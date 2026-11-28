@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo";
 import type { FaroValues } from "../shared/contracts";
 import { readRecap } from "../shared/recap";
 import { quietFinish } from "./done";

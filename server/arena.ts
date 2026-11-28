@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo";
 import { LABEL_ROLE, ROLE_JUDGE, SWARM_META, type FaroProfile, type FaroValues } from "../shared/contracts";
 import { laneLabel, pickConfig, vendorOf } from "../shared/router";
 import { readProfiles } from "./faro";

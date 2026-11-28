@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo";
 import { CHOICES_KIND, type FaroValues } from "../shared/contracts";
 import { RECAP_META, recapOf, type Recap } from "../shared/recap";
 import { DELEGATED_BY } from "./fleet";

@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo";
 import { LIMIT_KIND, ROUTE_META, type FaroValues } from "../shared/contracts";
 import { KIND_LABEL, classify, healthByProvider, laneLabel, pickConfig, subscriptionOf, vendorOf, type TaskKind } from "../shared/router";
 import { readFleet, routeMeta, routeNow } from "./fleet";

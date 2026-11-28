@@ -2,7 +2,7 @@
  * Restart fresh: a long chat writes what it learned to `.faro/progress.md`, then a new agent with
  * an empty context carries on from it, on the same provider, model, mode and effort.
  */
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo";
 import { stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { DELEGATION_KIND, LABEL_ROLE, RESTART_META, ROUTE_META } from "../shared/contracts";

@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./paseo";
 import type { FaroProfile, FaroValues } from "../shared/contracts";
 
 export const run = promisify(execFile);
