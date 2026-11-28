@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 — 2026-11-28
+
+- Installs from Git. The server took a type from `@getpaseo/client`, which Paseo doesn't provide at install, so `paseo plugin install git:…` failed to build. It now comes from `@getpaseo/plugin/server`.
+
 ## 1.0.0 — 2026-11-28
 
 First public release.
