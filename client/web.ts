@@ -61,7 +61,18 @@ type KeyLike = {
   isComposing: boolean;
   preventDefault(): void;
   stopPropagation(): void;
+  stopImmediatePropagation(): void;
 };
+
+/**
+ * The app loads one copy of Faro per connected host, all in this window. Anything they share on
+ * the page (the look, the title count) lives on `globalThis`, so one copy stopping or reloading
+ * doesn't wipe what another copy drew.
+ */
+function shared<T>(key: string, make: () => T): T {
+  const g = globalThis as unknown as Record<string, T | undefined>;
+  return (g[key] ??= make());
+}
 declare const window: {
   open(url: string, target: string, features: string): unknown;
   addEventListener(type: "keydown", listener: (event: KeyLike) => void, capture: boolean): void;
@@ -90,7 +101,8 @@ export function installNextShortcut(open: () => void): () => void {
     if (e.code !== "Period" || !e.shiftKey || e.altKey || e.repeat || e.isComposing) return;
     if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return;
     e.preventDefault();
-    e.stopPropagation();
+    // Each host's copy of Faro listens too; one is enough.
+    e.stopImmediatePropagation();
     open();
   };
   window.addEventListener("keydown", listener, true);
@@ -100,10 +112,12 @@ export function installNextShortcut(open: () => void): () => void {
 // ── Window title ──────────────────────────────────────────────────────────────────────────────
 
 const BADGE = /^\(\d+\) /;
-let badge = 0;
-let titleWatch: MutationObserver | null = null;
+// One count and one observer for the window: two observers with different counts would keep
+// rewriting the title after each other.
+const titleState = () => shared("__faroTitle", () => ({ badge: 0, watch: null as MutationObserver | null }));
 
 function paintTitle(): void {
+  const { badge } = titleState();
   const base = document.title.replace(BADGE, "");
   const next = badge > 0 ? `(${badge}) ${base}` : base;
   if (document.title !== next) document.title = next;
@@ -112,13 +126,61 @@ function paintTitle(): void {
 /** "(2) Paseo" while agents wait on you, so the taskbar says it without opening the app. */
 export function setTitleBadge(count: number): void {
   if (!isWeb()) return;
-  badge = count;
+  const state = titleState();
+  state.badge = count;
   paintTitle();
   // Paseo retitles the window on navigation; put the count back each time.
-  if (!titleWatch && typeof MutationObserver !== "undefined") {
-    titleWatch = new MutationObserver(paintTitle);
-    titleWatch.observe(document.head, { childList: true, characterData: true, subtree: true });
+  if (!state.watch && typeof MutationObserver !== "undefined") {
+    state.watch = new MutationObserver(paintTitle);
+    state.watch.observe(document.head, { childList: true, characterData: true, subtree: true });
   }
+}
+
+// ── Who owns the look ─────────────────────────────────────────────────────────────────────────
+
+type LookOwner = { at: number; restore: () => void };
+const lookOwners = () => shared("__faroLookOwners", () => new Map<string, LookOwner>());
+const OWNER = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+let lastAtmosphere: Parameters<typeof applyAtmosphere> | null = null;
+
+/** The copy that drew last owns the look; on release the look passes to the next-latest copy. */
+function claimLook(): void {
+  lookOwners().set(OWNER, { at: Date.now(), restore: restoreLook });
+}
+
+function restoreLook(): void {
+  applyChrome(chromeState?.c ?? null, chromeState?.glassy ?? false);
+  applyScenery(sceneryState);
+  applyAtmosphere(...(lastAtmosphere ?? ([null, "off", false] as const)));
+}
+
+/**
+ * Entry cleanup. Another host's Faro may still be running in this window: hand the look back to
+ * it instead of clearing the page under it. Clears only when no copy is left.
+ */
+export function releaseLook(): void {
+  if (!isWeb()) return;
+  const owners = lookOwners();
+  owners.delete(OWNER);
+  chromeState = null;
+  sceneryState = null;
+  lastAtmosphere = null;
+  syncLoop();
+  for (const [id, owner] of [...owners].sort((a, b) => b[1].at - a[1].at)) {
+    try {
+      owner.restore();
+      return;
+    } catch {
+      owners.delete(id);
+    }
+  }
+  clearLook();
+}
+
+function clearLook(): void {
+  for (const id of [CHROME_ID, DYN_ID, SCENERY_ID, ATMOS_ID, GRAIN_ID, DITHER_ID, ATMOS_STYLE_ID]) document.getElementById(id)?.remove();
+  for (const el of Array.from(document.querySelectorAll(`[${GLASS}]`))) el.removeAttribute(GLASS);
+  lastBubble = "";
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -244,6 +306,7 @@ let chromeState: ChromeState = null;
 
 export function applyChrome(c: Colors | null, glassy = false): void {
   if (!isWeb()) return;
+  claimLook();
   const existing = document.getElementById(CHROME_ID);
   chromeState = c ? { c, glassy } : null;
   if (!c) {
@@ -439,6 +502,7 @@ const ALPHA: Record<GlassLevel, { main: number; side: number; home: number }> = 
 
 export function applyScenery(config: SceneryConfig | null): void {
   if (!isWeb()) return;
+  claimLook();
   sceneryState = config;
   const existing = document.getElementById(SCENERY_ID);
   if (!config) {
@@ -663,6 +727,8 @@ export function activeFaroTheme(surface0: string): FaroTheme | null {
  */
 export function applyAtmosphere(theme: FaroTheme | null, level: AtmosphereLevel, grain: boolean, fields = true): void {
   if (!isWeb()) return;
+  claimLook();
+  lastAtmosphere = [theme, level, grain, fields];
   const art = theme?.atmosphere ?? null;
   if (!theme || level === "off" || (!(fields && art) && !grain)) {
     for (const id of [ATMOS_ID, GRAIN_ID, DITHER_ID, ATMOS_STYLE_ID]) document.getElementById(id)?.remove();

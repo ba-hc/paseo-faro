@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3 — 2026-11-28
+
+- The theme and painted background stay when you're connected to more than one host. The app loads one copy of Faro per host, and when one copy stopped (a plugin reload, a host going offline) it wiped the look the others had drawn. Each copy now hands the look back to the one still running, and the page is only cleaned when the last copy stops.
+- The window title shows one waiting count, not one per host, and Ctrl+Shift+. opens Next once.
+
 ## 1.0.2 — 2026-11-28
 
 - Mission Control, Home and `/next` now count agents waiting on a plan approval or a question mid-turn as Needs you. Paseo shows plugin clients no pending permissions, so Faro mirrors them into the agent's metadata (`faro.waiting`) from the permission hooks, clears it when the request is answered or the turn ends, and checks it against the daemon every 10 minutes.

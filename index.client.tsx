@@ -10,7 +10,7 @@ import { SettingsScreen } from "./client/settings";
 import { FaroSidebarView, HomeItem, MissionItem } from "./client/sidebar";
 import { addFaroThemes } from "./client/themes";
 import { addTimeline } from "./client/timeline";
-import { applyAtmosphere, applyChrome, applyPresetOnce, applyScenery, installNextShortcut, switchTheme, toggledTheme } from "./client/web";
+import { applyPresetOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
 
 export default function contribute(client: PluginClientContext) {
   applyPresetOnce();
@@ -203,8 +203,6 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     for (const remove of removers) remove();
     setOpenScreen(null);
-    applyChrome(null);
-    applyAtmosphere(null, "off", false);
-    applyScenery(null);
+    releaseLook();
   };
 }
