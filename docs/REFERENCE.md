@@ -24,11 +24,11 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 
 | Key | Default | Meaning |
 |---|---|---|
-| `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question. |
+| `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question, or when a top-level turn fails. |
 | `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. |
 | `notifySwarmDone` | `true` | One push when every thread a captain dispatched has finished. |
 | `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |
-| `digestQuiet` | `true` | No digest from 22:00 to 08:00. |
+| `digestQuiet` | `true` | Quiet at night: from 22:00 to 08:00 no digest, and finishes, thread groups, arenas and council decisions wait for the morning digest. Questions, permissions and failures still push. |
 | `timeZone` | `""` | Your IANA time zone, filled in by the first device that opens Faro. Empty means the server's. |
 
 ### Routing
@@ -36,13 +36,13 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | Key | Default | Meaning |
 |---|---|---|
 | `autoRoute` | `true` | Home starts on Auto: Faro picks provider, model and effort per task. |
-| `routeStrategy` | `"balanced"` | `quality` shifts every task one tier up, `saver` one tier down. |
+| `routeStrategy` | `"balanced"` | `quality` shifts every task one tier up, `saver` one tier down. Never past max (Opus, Sol): ultra models bill extra. |
 | `routeReserve` | `10` | Skip a subscription when its tightest window has less than this % left. 0–50. |
-| `routeOverrides` | `{}` | A lane (`provider` or `provider/model`) pinned per task kind. |
+| `routeOverrides` | `{}` | A lane (`provider` or `provider/model`) pinned per task kind. Ultra lanes (Fable, Astra) need the exact `provider/model`. |
 | `routeTools` | `true` | Give agents `faro_route`, `faro_delegate`, `faro_result` and `faro_council`. |
-| `routeWorkhorses` | `["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash"]` | Globs over lane keys for the models that take build, explore and quick jobs. |
+| `routeWorkhorses` | `["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"]` | Globs over lane keys for the models that take build, explore and quick jobs. |
 | `routeOpencode` | `"deepseek-go"` | OpenCode lanes the router may use: DeepSeek on Go only, all of Go (`go`), or Zen too (`all`, billed per use). |
-| `routeDecider` | `"go"` | Who settles the task kind when the keyword rules are unsure: Gemini Decision 1 through OpenCode Go (`go`) or Google (`gemini`), or rules only (`off`). |
+| `routeDecider` | `"off"` | Who settles the task kind when the keyword rules are unsure: rules only (`off`), or Gemini Decision 1 through OpenCode Go (`go`) or Google (`gemini`), which receive the task text. |
 | `autoResume` | `true` | When an agent hits a quota limit, send "continue" once the window resets. |
 
 ### Agents
@@ -204,7 +204,7 @@ Plugin timeline items Faro appends and draws.
 
 | Key | Set on | Holds |
 |---|---|---|
-| `faro.recap` | Every agent after a turn | Gist, Next, question, choices, unverified flag, context use, time. |
+| `faro.recap` | Every agent after a turn | Gist, Next, question (lettered or a closing «?»), choices, unverified flag, context use, time. The question and choices are cleared when the next turn starts. |
 | `faro.waiting` | Agents waiting mid-turn | `plan`, `question` or `permission`, the request's title, and when the wait began. Paseo shows plugin clients no pending permissions, so Faro mirrors them here; checked against the daemon every 10 minutes. |
 | `faro.role` | Role agents | `captain`, `critic`, `judge`, `swarm`, `council`, `council-chair`. |
 | `faro.route.kind`, `.lane`, `.why` | Routed agents | Task kind, chosen lane, reasons. |

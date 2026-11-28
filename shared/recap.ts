@@ -6,6 +6,8 @@
  * asks for, and the lettered options when the agent closed on a multiple-choice question.
  */
 
+import { COUNCIL_META, DELEGATED_BY, LABEL_ROLE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_SWARM, SWARM_META } from "./contracts";
+
 export const RECAP_META = "faro.recap";
 
 export type Choice = { letter: string; text: string; recommended: boolean };
@@ -170,6 +172,35 @@ export function gistOf(text: string): string | null {
   return first ? clip(first, 220) : null;
 }
 
+/** A Next line that hands the decision to you: "Next: tell me which one", "Next: dime cuál prefieres". */
+const ASKS_YOU = /^(?:please\s+|por favor,?\s+)?(?:tell me|let me know|choose|pick|decide|dime|ind[ií]came|av[ií]same|elige|escoge|decide|conf[ií]rmame)\b/i;
+
+/**
+ * The question an answer closes on, without lettered options. The «Next:» line counts if any
+ * sentence in it asks, or if it asks you to choose; a plain last line has to end on its question
+ * ("Shall I push? (recommended)" does). A question mid-answer is rhetoric, not a wait.
+ */
+export function closingQuestion(text: string): string | null {
+  const lines = proseLines(text).filter((l) => l.text.trim());
+  const last = lines[lines.length - 1]?.text;
+  if (!last) return null;
+  const next = NEXT.exec(last)?.[1];
+  // "Next: **…?**" leaves a closing "**" once the label's opening one is gone.
+  const line = plain(next ?? last)
+    .replace(/^(?:[-*•]|\d+[.)])\s+/, "")
+    .replace(/(?:\*\*|__)+$/, "")
+    .trim();
+  const sentences = line.split(/(?<=[.!?？])\s+/).map((s) => s.trim());
+  const asks = (s: string) => s.length >= 6 && /[?？]$/.test(s.replace(/\s*\([^)]*\)$/, "").replace(/[\s"'»”]+$/, ""));
+  if (next) {
+    const asked = sentences.find((s) => asks(s.replace(/^\([^)]*\)\s*/, "")));
+    if (asked) return clip(asked.replace(/^\([^)]*\)\s*/, ""), 160);
+    return ASKS_YOU.test(line) ? clip(line, 160) : null;
+  }
+  const closing = sentences.filter((s) => !/^\([^)]*\)$/.test(s)).pop() ?? "";
+  return asks(closing) ? clip(closing, 160) : null;
+}
+
 /** The whole recap for one answer. */
 const CLAIMS = /\b(list[oa]s?|hech[oa]s?|termin(?:ado|ada|é)|complet(?:ado|ada|é)|arreglad[oa]s?|resuelt[oa]s?|funciona(?:n)?|pasa(?:n)? (?:los|todos|el)|en verde|done|fixed|works|passing|all tests pass)\b/i;
 const EVIDENCE = /\((?:medido|measured)\)|```|\b\d+\s*(?:passed|tests? passed|pasan|pasaron|ok\b)|\bexit(?: code)? 0\b|✓|✔|\bPASS\b|\b0 errors?\b|TSC_OK/i;
@@ -192,7 +223,7 @@ export function recapOf(text: string, agentId: string, context: number | null, a
     agentId,
     gist: gistOf(text),
     next: nextLine(text),
-    question: parsed?.question ?? null,
+    question: parsed ? parsed.question : closingQuestion(text),
     choices: parsed?.choices ?? null,
     context,
     ...(!parsed && unverifiedClaim(text) ? { unverified: true } : {}),
@@ -220,4 +251,35 @@ export function readRecap(metadata: Readonly<Record<string, unknown>> | null | u
     context: typeof r.context === "number" ? r.context : null,
     ...(r.unverified === true ? { unverified: true } : {}),
   };
+}
+
+/** The recap ends on something only you can answer: lettered options or a closing question. */
+export const asksUser = (recap: Recap | null): boolean => !!recap && (!!recap.question || (recap.choices?.length ?? 0) >= 2);
+
+type AskingAgent = {
+  status?: string;
+  background?: boolean;
+  parentAgentId?: string | null;
+  labels?: Readonly<Record<string, string>>;
+  metadata?: Readonly<Record<string, unknown>> | null;
+};
+
+/** Roles whose answers go to Faro's own cards, never to you. */
+const CARD_ROLES = new Set<unknown>([ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_SWARM]);
+
+/**
+ * Idle on a question it asked you. Threads, council seats and arena candidates answer to their
+ * parent or their card instead, so their questions don't count.
+ */
+export function waitsOnAnswer(agent: AskingAgent): boolean {
+  if (agent.status !== "idle" || agent.background || agent.parentAgentId) return false;
+  const meta = agent.metadata ?? {};
+  if (typeof meta[DELEGATED_BY] === "string" || typeof meta[COUNCIL_META.id] === "string" || typeof meta[SWARM_META.id] === "string") return false;
+  if (CARD_ROLES.has(agent.labels?.[LABEL_ROLE] ?? meta["faro.role"])) return false;
+  return asksUser(readRecap(meta));
+}
+
+/** The recap once a new turn has started: the question is answered, so its options go too. */
+export function answered(recap: Recap, at = new Date().toISOString()): Recap {
+  return { ...recap, at, question: null, choices: null };
 }

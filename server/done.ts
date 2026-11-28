@@ -1,6 +1,5 @@
-import { COUNCIL_META, RESTART_META, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_SWARM, SWARM_META } from "../shared/contracts";
+import { COUNCIL_META, DELEGATED_BY, RESTART_META, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_SWARM, SWARM_META } from "../shared/contracts";
 import type { Recap } from "../shared/recap";
-import { DELEGATED_BY } from "./fleet";
 
 /**
  * The push when an agent finishes a turn. Paseo's own "Agent finished" is off by default and
@@ -33,6 +32,15 @@ export function doneNote(title: string | null, cwd: string, recap: Recap | null)
   const gist = recap?.gist ? clip(recap.gist, Math.max(40, room)) : null;
   const body = [gist, next].filter((l): l is string => !!l).join("\n") || "Finished.";
   return { title: head, body: `${clip(body, BODY_MAX - tail.length)}${tail}` };
+}
+
+/** The push when a turn fails: who, and the error's first line, so you know whether to open it now. */
+export function failNote(title: string | null, cwd: string, message: string): { title: string; body: string } {
+  const name = title?.trim() || "Agent";
+  const where = folder(cwd);
+  const head = where && !name.toLowerCase().includes(where.toLowerCase()) ? `${name} · ${where}` : name;
+  const first = message.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+  return { title: `${head} failed`, body: clip(first || "The turn ended with an error.", BODY_MAX) };
 }
 
 type DoneAgent = { parentAgentId: string | null; background: boolean; metadata: Record<string, unknown> };

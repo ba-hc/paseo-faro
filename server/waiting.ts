@@ -1,10 +1,15 @@
 import type { PaseoApi } from "./paseo";
+import { RECAP_META, readRecap, waitsOnAnswer } from "../shared/recap";
 import { WAITING_META, pickWaiting, readWaiting, sameWaiting, type Waiting } from "../shared/waiting";
 
 type Request = { id: string; kind?: string | null; title?: string | null };
 
 type Listed = {
   id: string;
+  status?: string;
+  background?: boolean;
+  parentAgentId?: string | null;
+  labels?: Record<string, string>;
   archivedAt?: string | null;
   metadata?: Record<string, unknown> | null;
   pendingPermissions?: Request[] | null;
@@ -46,8 +51,8 @@ export class Waits {
 
   /**
    * Rewrites the mark wherever it disagrees with the daemon. With `announce`, also rewrites marks
-   * that agree: the app caches agents without metadata, so a client that just loaded only sees a
-   * mark when it changes. Returns the agents it wrote.
+   * that agree, and the recap of agents idle on a question: the app caches agents without
+   * metadata, so a client that just loaded only sees it when it changes. Returns the agents it wrote.
    */
   async reconcile(paseo: PaseoApi, announce = false): Promise<string[]> {
     const agents: Listed[] = [];
@@ -66,7 +71,17 @@ export class Waits {
       const want = pickWaiting(pending);
       const have = readWaiting(a.metadata);
       if (want && have?.at && !this.since.has(a.id)) this.since.set(a.id, have.at);
-      if (sameWaiting(want, have) && !(announce && want)) continue;
+      if (sameWaiting(want, have) && !(announce && want)) {
+        if (!announce || !waitsOnAnswer(a)) continue;
+        try {
+          // Same value, so nothing changes but the app hears about it.
+          await paseo.agents.ref(a.id).setMetadata({ [RECAP_META]: readRecap(a.metadata) });
+          changed.push(a.id);
+        } catch (error) {
+          console.error(`Faro: recap ${a.id.slice(0, 8)}:`, error);
+        }
+        continue;
+      }
       try {
         await this.write(paseo, a.id);
         changed.push(a.id);

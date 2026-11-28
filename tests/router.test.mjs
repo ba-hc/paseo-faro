@@ -68,7 +68,7 @@ const q = R.quotasFromUsage(usage());
 // 3. Policy per kind
 let r = top(q, { kind: "plan" });
 assert.equal(r.picks[0].lane.key, "claude/claude-opus-5-5", "plan → Opus");
-assert.equal(r.picks[0].thinking, "xhigh");
+assert.equal(r.picks[0].thinking, "high", "plans at high, not xhigh");
 r = top(q, { kind: "build" });
 assert.equal(r.picks[0].lane.key, "codex/gpt-6.1", "build → Codex std");
 assert.equal(r.picks[0].thinking, "medium");

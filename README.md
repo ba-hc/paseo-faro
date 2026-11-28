@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.0.3** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.1.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -49,10 +49,12 @@ Most agent apps assume you sit in front of them and review every chat. In practi
 *Rendered from real payloads captured on a demo host.*
 
 - **Finished.** Title is the agent and its project. Body is the first real paragraph of the answer, then its `Next:` line. The Next line always fits, the summary is cut to make room.
-- **Asks.** When the answer ends on a lettered question, the push carries the question and the options. The title ends in "asks".
+- **Asks.** When the answer ends on a question, lettered options or a plain "Shall I push?", the push carries the question and any options. The title ends in "asks", and the agent stays in Needs you until you answer.
 - **Not verified.** When an answer says "done" or "works" without a command output, a test count or a `(measured)` tag, the push ends with "Not verified."
-- **Needs you.** Permission requests and plan approvals push right away.
-- **Digest.** Every few hours (default 3) a single push lists what waits on you, what failed and what finished. It's sent only when that list changed, never between 22:00 and 08:00 in your time zone, and `/digest` sends one now. Tapping it opens Mission Control.
+- **Needs you.** Permission requests and plan approvals push right away, one push per request.
+- **Failed.** A turn that ends in an error pushes with the error's first line. Quota limits get their own card instead.
+- **Digest.** Every few hours (default 3) a single push lists what waits on you, what failed and what finished. It's sent only when that list changed, and `/digest` sends one now. Tapping it opens Mission Control.
+- **Quiet at night.** From 22:00 to 08:00 in your time zone, finishes, thread groups, arenas, council decisions and the digest wait for the morning digest. Questions, permissions and failures still push.
 - **Quiet by design.** Subagents, council seats, arena candidates and restarted agents don't push on their own. Their group sends one push when it ends. Paseo itself never pings you about the agent you're looking at.
 
 Pushes go through Paseo's own notification system: to the desktop when you're at it, to your phone when you're not.
@@ -122,7 +124,7 @@ The main agent gets four tools:
 | `faro_result` | Waits for a subagent or council and returns its state and last answer. |
 | `faro_council` | Convenes a council from inside a chat. |
 
-Build, explore and quick jobs go to two **workhorses** (by default the latest Sonnet and DeepSeek Flash on OpenCode Go). Planning, UI, hard bugs and reviews stay on strong models. A review never goes to the vendor that wrote the code. Each delegated thread shows as a card in the parent's chat, with model, time and state.
+Build, explore and quick jobs go to the **workhorses** (by default the latest Sonnet, Codex and DeepSeek Flash on OpenCode Go). Planning, UI, hard bugs and reviews stay on strong models. A review never goes to the vendor that wrote the code. Each delegated thread shows as a card in the parent's chat, with model, time and state.
 
 The router ranks every provider/model/effort lane from:
 
@@ -131,9 +133,11 @@ The router ranks every provider/model/effort lane from:
 - how many agents already run on that subscription;
 - quota left in each window, the pace you're burning it at, and when it resets;
 - a reserve (default 10%) below which a subscription is left alone;
-- your strategy: balanced, quality (one tier up) or saver (one tier down);
+- your strategy: balanced, quality (one tier up) or saver (one tier down), never past Opus-class models;
 - model age, free or preview tiers, pay-per-use lanes;
 - pins per task kind in settings.
+
+Models that bill extra credits (Fable, Astra) are never picked on their own: not by the quality strategy, not after failed tries, not when an agent asks for them by name. Pin the exact lane for a task kind in settings to use one. Plans, council seats and the Captain run at `high` effort.
 
 Every pick carries its reasons, so the chip can say "Claude leads for plan · 1 agent already on this plan".
 
@@ -224,10 +228,13 @@ flowchart TD
     F -- yes --> G["Append the choices card to the chat"]
     D --> H{"Quiet finish? (thread, council seat, arena run, restart, background)"}
     H -- no --> I{"Notify when an agent finishes?"}
-    I -- yes --> J["Push: summary + Next, or question + options, or 'Not verified.'"]
+    I -- yes --> Q{"Asks you, or daytime?"}
+    Q -- yes --> J["Push: summary + Next, or question + options, or 'Not verified.'"]
+    Q -- no --> R["Waits for the morning digest"]
     H -- yes --> K["Group push when the last one ends"]
     B --> L{"Outcome is a quota limit?"}
     L -- yes --> M["Limit card: switch, resume now, resume at reset"]
+    L -- no, other failure --> N["Push: agent failed + first error line"]
 ```
 
 ### Where a push goes
@@ -321,7 +328,7 @@ flowchart LR
 flowchart TD
     A["Task text"] --> B{"Keyword rules sure?"}
     B -- yes --> K["Kind"]
-    B -- no --> D["Decision model (Gemini Decision 1 via OpenCode Go or Google), or rules only"]
+    B -- no --> D["Rules only (default), or a decision model: Gemini Decision 1 via OpenCode Go or Google"]
     D --> K
     K --> L["Every enabled provider/model/effort lane"]
     L --> S["Score: vendor lead, tier, load, quota and pace, reserve, age, pins, strategy"]
@@ -335,7 +342,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.0.3
+paseo plugin install git:ba-hc/paseo-faro --ref v1.1.0
 ```
 
 Or from a checkout:
@@ -361,10 +368,10 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 
 | Setting | Default | |
 |---|---|---|
-| Notify when needed | on | Permissions and questions push. |
+| Notify when needed | on | Permissions, questions and failures push. |
 | Notify when an agent finishes | on | Summary, question or next step. |
 | Digest | every 3 hours | Off, 1, 3, 6 or 12 hours. |
-| No digest at night | on | 22:00 to 08:00 in your time zone. |
+| Quiet at night | on | 22:00 to 08:00 in your time zone: no digest, no finish pushes. |
 | Notify when threads finish | on | One push per group. |
 | Auto by default | on | Faro picks the model on Home. |
 | Strategy | balanced | Or quality, or saver. |
@@ -488,9 +495,9 @@ Client rules that keep it working on phones: React Native primitives only, every
 ## Privacy
 
 - Recaps, choices, the unverified check, the project check and the digest run locally with no model call.
-- The only text that leaves your machine because of Faro is the text of an **unclear** task, sent to the decision model you picked (Gemini Decision 1 through OpenCode Go or Google) so it can name the task kind. Set **Decision model** to rules only and nothing leaves.
+- By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the text of an **unclear** task goes to it so it can name the task kind.
 - Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
-- No telemetry and no accounts. The decision model is Faro's only network call of its own.
+- No telemetry and no accounts. The optional decision model is Faro's only network call of its own.
 
 ---
 

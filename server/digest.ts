@@ -1,6 +1,6 @@
 import type { PaseoApi } from "./paseo";
 import type { FaroValues } from "../shared/contracts";
-import { readRecap } from "../shared/recap";
+import { readRecap, waitsOnAnswer } from "../shared/recap";
 import { quietFinish } from "./done";
 
 /**
@@ -24,6 +24,7 @@ export type DigestAgent = {
   pendingPermissions?: unknown[] | null;
   attentionTimestamp?: string | null;
   updatedAt?: string;
+  labels?: Record<string, string>;
 };
 
 type Kind = "needs" | "failed" | "done";
@@ -44,7 +45,7 @@ const folder = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop(
 
 function kindOf(a: DigestAgent, now: number): Kind | null {
   if (a.status === "error" || a.attentionReason === "error") return "failed";
-  if ((a.pendingPermissions?.length ?? 0) > 0 || a.attentionReason === "permission") return "needs";
+  if ((a.pendingPermissions?.length ?? 0) > 0 || a.attentionReason === "permission" || waitsOnAnswer(a)) return "needs";
   if (!a.requiresAttention || a.attentionReason !== "finished") return null;
   const at = Date.parse(a.attentionTimestamp ?? a.updatedAt ?? "");
   if (Number.isFinite(at) && now - at > DONE_WINDOW_MS) return null;
@@ -59,7 +60,7 @@ function itemOf(a: DigestAgent, kind: Kind): Item {
     kind === "failed"
       ? "failed"
       : kind === "needs"
-        ? recap?.question ?? "wants permission"
+        ? recap?.question ?? ((a.pendingPermissions?.length ?? 0) > 0 || a.attentionReason === "permission" ? "wants permission" : "asks you to choose")
         : recap?.question ?? (recap?.next ? `Next: ${recap.next}` : recap?.gist ?? "finished");
   return {
     id: a.id,

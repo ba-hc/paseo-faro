@@ -127,7 +127,7 @@ function remember(text: string, decision: KindDecision): KindDecision {
 export async function decideKind(text: string, values: FaroValues | null): Promise<KindDecision> {
   const rules = classifyDetail(text);
   const fallback: KindDecision = { kind: rules.kind, by: "rules", confidence: null };
-  const mode: Decider = values?.routeDecider ?? "go";
+  const mode: Decider = values?.routeDecider ?? "off";
   const trimmed = text.trim().slice(0, 4000);
   if (mode === "off" || rules.sure || trimmed.length < 12 || Date.now() < downUntil) return fallback;
   const cached = cache.get(trimmed);

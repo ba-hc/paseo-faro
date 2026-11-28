@@ -60,11 +60,11 @@ export const faroSettings = defineSettings({
     /** Give agents faro_route and faro_delegate so they can route subagents themselves. */
     routeTools: z.boolean().default(true),
     /** Globs over lane keys for the models that carry building, exploring and quick jobs. */
-    routeWorkhorses: z.array(z.string()).default(["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash"]),
+    routeWorkhorses: z.array(z.string()).default(["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"]),
     /** OpenCode lanes the router may use: DeepSeek on Go only, all of Go, or Zen too (billed per use). */
     routeOpencode: z.enum(["deepseek-go", "go", "all"]).default("deepseek-go"),
-    /** Who settles the task kind when the keyword rules are unsure: Gemini Decision 1 through Go or Google, or nobody. */
-    routeDecider: z.enum(["go", "gemini", "off"]).default("go"),
+    /** Who settles the task kind when the keyword rules are unsure: Gemini Decision 1 through Go or Google, or nobody. Off by default: it sends the task text out. */
+    routeDecider: z.enum(["go", "gemini", "off"]).default("off"),
     /** When an agent hits a quota limit, send "continue" once the window resets. */
     autoResume: z.boolean().default(true),
     /** Riso-style film grain over atmospheric themes. */
@@ -102,6 +102,9 @@ export const ROLE_SWARM = "swarm";
 export const ROLE_JUDGE = "judge";
 export const ROLE_COUNCIL = "council";
 export const ROLE_COUNCIL_CHAIR = "council-chair";
+
+/** Metadata key on agents that faro_delegate started: the id of the agent that delegated. */
+export const DELEGATED_BY = "faro.delegatedBy";
 
 /** Where a council keeps its state: on the chair, and a pointer on each member. */
 export const COUNCIL_META = { state: "faro.council", id: "faro.council.id", chair: "faro.council.chair" } as const;

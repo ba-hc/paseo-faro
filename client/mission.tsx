@@ -38,7 +38,7 @@ import {
 import { shareNavigation } from "./nav";
 import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, glass, useEase } from "./ui";
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
-import { readRecap } from "../shared/recap";
+import { asksUser, readRecap } from "../shared/recap";
 import { WAITING_LABEL, readWaiting } from "../shared/waiting";
 
 const QUICK_ORDERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
@@ -192,7 +192,7 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
   const asking = !!waiting || agent.attentionReason === "permission";
   const choices = !asking && agent.status !== "running" ? recap?.choices : null;
   const failed = agent.status === "error" || agent.attentionReason === "error";
-  const reason = failed ? "Failed" : waiting ? WAITING_LABEL[waiting.kind] : asking ? "Permission" : "Needs you";
+  const reason = failed ? "Failed" : waiting ? WAITING_LABEL[waiting.kind] : asking ? "Permission" : asksUser(recap) ? "Question" : "Needs you";
   const said = waiting ? (waiting.title ?? null) : (recap?.question ?? (recap?.next ? `Next: ${recap.next}` : (recap?.gist ?? null)));
   const tone = failed ? c.statusDanger : c.statusWarning;
   const send = async () => {
@@ -214,7 +214,8 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
             {agent.title?.trim() || "Untitled"}
           </Text>
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
-            {`${folderName(agent.cwd)}  ·  waiting ${ago(waiting?.at ?? agent.lastActivityAt)}`}
+            {/* Faro re-sends marks when the app opens, which moves lastActivityAt; the marks keep the real start. */}
+            {`${folderName(agent.cwd)}  ·  waiting ${ago(waiting?.at ?? (recap && asksUser(recap) ? recap.at : agent.lastActivityAt))}`}
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, height: 24, borderRadius: 999, backgroundColor: tone + "22" }}>
@@ -582,7 +583,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               {/* Wrapping a column sizes each card to its content, so only the board wraps. */}
               <View style={{ gap: 8, flexDirection: board ? "row" : "column", flexWrap: board ? "wrap" : "nowrap" }}>
                 {needs.map((ref, i) => (
-                  <Enter key={ref.key} delay={Math.min(i, 4) * 35} style={board ? { width: "49.4%" } : undefined}>
+                  // Two per row when they fit; a narrow pane or a lone card gets the full width.
+                  <Enter key={ref.key} delay={Math.min(i, 4) * 35} style={board ? { flexGrow: 1, flexBasis: 300, minWidth: 0 } : undefined}>
                     <InboxCard agentRef={ref} c={c} actions={actions} />
                   </Enter>
                 ))}

@@ -16,7 +16,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, wallpaperKey } from "../shared/contracts";
 import { agentBucket, ago, byActivity, isLight, isListed, isPending, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
-import { readRecap } from "../shared/recap";
+import { readRecap, waitsOnAnswer } from "../shared/recap";
 import { readWaiting } from "../shared/waiting";
 import { DiffStat, Glyph, Hop, PixelLoader, StatusSquare, useEase } from "./ui";
 import { FleetDock } from "./fleet";
@@ -168,12 +168,15 @@ const loaderTone = (c: Colors) => (isLight(c.surface0) ? "#2F8FB5" : "#5EC3E8");
 const GENERIC = /^(main|master|develop|dev|trunk|default)$/i;
 const isGeneric = (ws: PluginWorkspaceSnapshot) => ws.kind !== "directory" && (ws.name === ws.branch || GENERIC.test(ws.name));
 
-type Lead = { title: string | null; reason: string | null; question: string | null };
-const NO_LEAD: Lead = { title: null, reason: null, question: null };
+type Lead = { title: string | null; reason: string | null; question: string | null; asks: boolean };
+const NO_LEAD: Lead = { title: null, reason: null, question: null, asks: false };
+
+/** Paseo can't see a question an agent ended its turn on; the lead agent's recap can. */
+const rowBucket = (ws: PluginWorkspaceSnapshot, asks: boolean) => (asks && workspaceBucket(ws) === "rest" ? "needs" : workspaceBucket(ws));
 
 /** Right edge of a row: a loader while working, a square when it needs you, a dot when unread. */
-function RowStatus({ ws, c, hovered }: { ws: PluginWorkspaceSnapshot; c: Colors; hovered: boolean }) {
-  const bucket = workspaceBucket(ws);
+function RowStatus({ ws, c, hovered, asks }: { ws: PluginWorkspaceSnapshot; c: Colors; hovered: boolean; asks: boolean }) {
+  const bucket = rowBucket(ws, asks);
   if (bucket === "running") return <PixelLoader color={loaderTone(c)} />;
   if (bucket === "needs") return <StatusSquare color={ws.indicator === "failed" ? c.statusDanger : AMBER} />;
   if (hovered) {
@@ -208,7 +211,8 @@ function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
   const title = useAgent(agent, (a) => a.title?.trim() || "");
   const reason = useAgent(agent, (a) => (a.status === "error" ? "error" : (readWaiting(a.metadata)?.kind ?? a.attentionReason ?? "")));
   const question = useAgent(agent, (a) => readRecap(a.metadata)?.question ?? "");
-  return <RowView {...props} lead={{ title: title || null, reason: reason || null, question: question || null }} />;
+  const asks = useAgent(agent, (a) => waitsOnAnswer(a)) ?? false;
+  return <RowView {...props} lead={{ title: title || null, reason: reason || null, question: question || null, asks }} />;
 }
 
 function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, lead }: RowProps & { lead: Lead }) {
@@ -218,7 +222,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
   if (!ws) return null;
   const selected = active?.key === reference.key;
   const title = ws.title?.trim() || (isGeneric(ws) && lead.title) || ws.name;
-  const bucket = workspaceBucket(ws);
+  const bucket = rowBucket(ws, lead.asks);
   const unread = workspaceUnread(ws);
   const quiet = bucket === "rest" && !unread && !selected;
   const failed = ws.indicator === "failed" || lead.reason === "error";
@@ -230,7 +234,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
         ? "Has a question"
         : lead.reason === "permission"
           ? "Wants permission"
-          : lead.question || "Waiting for you";
+          : lead.question || (lead.asks ? "Asks you to choose" : "Waiting for you");
   const state = bucket === "running" ? "working" : bucket === "needs" ? (failed ? "failed" : "needs you") : unread ? "unread" : "idle";
   const small = depth > 0;
   return (
@@ -278,7 +282,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
                 </Text>
               ) : null}
             </View>
-            <RowStatus ws={ws} c={c} hovered={!!(s as Hover).hovered} />
+            <RowStatus ws={ws} c={c} hovered={!!(s as Hover).hovered} asks={lead.asks} />
           </>
         )}
       </Pressable>
@@ -400,7 +404,9 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
   };
 
   const topLevel = (ws: PluginWorkspaceSnapshot) => !ws.background && !ws.parentWorkspace;
-  const waiting = (ws: PluginWorkspaceSnapshot) => workspaceBucket(ws) === "needs";
+  // Workspaces whose agent ended on a question count too; Paseo shows them as merely unread.
+  const asking = new Set(useAgents({ where: (a) => isListed(a) && !a.parentAgent && waitsOnAnswer(a), groupBy: (a) => a.workspace.key }).map((g) => g.key));
+  const waiting = (ws: PluginWorkspaceSnapshot) => workspaceBucket(ws) === "needs" || asking.has(ws.ref.key);
   // What needs you rises to the top; everything else keeps its place in its project.
   const needs = useWorkspaces({ where: (ws) => !ws.background && waiting(ws), orderBy: byRecency });
   const pinned = useWorkspaces({ where: (ws) => topLevel(ws) && !!ws.pinnedAt && !waiting(ws), orderBy: byRecency });

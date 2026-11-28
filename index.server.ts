@@ -35,9 +35,10 @@ import { Limits, isLimitError } from "./server/limits";
 import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeNow, routingTools } from "./server/fleet";
 import { currentLanes, isWorkhorse, usableLanes } from "./shared/router";
 import { DISCIPLINE, ROLE_PROMPTS } from "./server/roles";
-import { claudeEnv, claudeProviders, recordTurn, sweepThreads } from "./server/turns";
-import { doneNote, quietFinish } from "./server/done";
-import { Digests } from "./server/digest";
+import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads } from "./server/turns";
+import { doneNote, failNote, quietFinish } from "./server/done";
+import { Digests, isNight } from "./server/digest";
+import { asksUser } from "./shared/recap";
 import { Councils } from "./server/council";
 import { readSceneryImage } from "./server/scenery";
 import { checkCommand, checkNote } from "./server/check";
@@ -105,6 +106,9 @@ export default function contribute(server: PluginServerContext) {
       return null;
     }
   }
+
+  /** Night in the user's zone: news that can wait (finishes, threads, arenas) waits for the morning digest. */
+  const quietNow = (current: FaroValues | null) => current?.digestQuiet !== false && isNight(Date.now(), current?.timeZone ?? "");
 
   // Timers have no context of their own; they use the API from the latest hook or RPC.
   let lastPaseo: PaseoApi | null = null;
@@ -225,7 +229,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(wallpaperKey, async () => faro.wallpaperKey(await values()));
 
   // ── Council: several vendors debate a decision; the daemon runs the rounds from turn hooks ──
-  const councils = new Councils(async ({ title, body, key, agentId }) => {
+  const councils = new Councils(async ({ title, body, key, agentId, canWait }) => {
+    if (canWait && quietNow(await valuesOrNull())) return;
     await notify({ title, body, key, open: { type: "agent", agentId } });
   });
   server.handle(startCouncil, async (input, { paseo }) => councils.start(paseo, await valuesOrNull(), input));
@@ -320,7 +325,7 @@ export default function contribute(server: PluginServerContext) {
         console.error("Faro: judge:", error);
       }
     }
-    if (!current?.notifySwarmDone) return;
+    if (!current?.notifySwarmDone || quietNow(current)) return;
     try {
       await notify({
         title: `Arena "${arena.title}" finished`,
@@ -374,9 +379,11 @@ export default function contribute(server: PluginServerContext) {
   );
 
   removers.push(
-    server.addHook("agent.turn.before", async ({ agent }) => {
+    server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
       // A new turn (by hand or by the timer) makes a pending auto-resume moot.
       limits.cancel(agent.id);
+      // and answers the question the last turn ended on.
+      void closeQuestion(paseo, agent).catch((error) => console.error("Faro: recap:", error));
       const parent = parentOf.get(agent.id);
       if (parent) threads.get(parent)?.set(agent.id, "running");
     }),
@@ -391,6 +398,8 @@ export default function contribute(server: PluginServerContext) {
           .then(async (current) => {
             const recap = await recordTurn(paseo, agent, turnId, current);
             if (!current?.notifyDone || quietFinish(agent)) return;
+            // A question needs you now; a plain finish can wait for the morning digest.
+            if (!asksUser(recap) && quietNow(current)) return;
             const note = doneNote(agent.title, agent.cwd, recap);
             // Paseo drops a repeated key for 60 s; one key per turn keeps quick follow-ups.
             const key = `done:${agent.id}:${turnId ?? recap?.at ?? Date.now()}`.slice(0, 128);
@@ -405,6 +414,15 @@ export default function contribute(server: PluginServerContext) {
         void valuesOrNull()
           .then((current) => limits.onLimit(paseo, agent, outcome.error.message, current))
           .catch((error) => console.error("Faro: limit:", error));
+      } else if (outcome.kind === "failed" && !quietFinish(agent)) {
+        // Threads, seats and candidates fail into their parent or card; a top-level failure needs you.
+        void valuesOrNull()
+          .then(async (current) => {
+            if (!current?.notifyNeedsYou) return;
+            const note = failNote(agent.title, agent.cwd, outcome.error.message);
+            await notify({ ...note, key: `failed:${agent.id}:${turnId ?? Date.now()}`.slice(0, 128), open: { type: "agent", agentId: agent.id } });
+          })
+          .catch((error) => console.error("Faro: failure notice:", error));
       }
       if (outcome.kind !== "canceled") void settleArena(agent, outcome.kind === "failed", paseo).catch((error) => console.error("Arena:", error));
       if (agent.title) titles.set(agent.id, agent.title);
@@ -416,7 +434,7 @@ export default function contribute(server: PluginServerContext) {
       const states = [...siblings.values()];
       if (states.some((s) => s === "running")) return;
       const current = await valuesOrNull();
-      if (!current?.notifySwarmDone) return;
+      if (!current?.notifySwarmDone || quietNow(current)) return;
       const failed = states.filter((s) => s === "failed").length;
       const total = states.length;
       try {
@@ -446,7 +464,8 @@ export default function contribute(server: PluginServerContext) {
         await notify({
           title: `${agent.title ?? "An agent"} ${what}`,
           body: (request as { title?: string; description?: string }).title ?? "Open it to answer.",
-          key: `needs:${agent.id}`,
+          // One key per request: Paseo drops a repeated key for 60 s, and a second request is news.
+          key: `needs:${agent.id}:${(request as { id?: string }).id ?? Date.now()}`.slice(0, 128),
           open: { type: "agent", agentId: agent.id },
         });
       } catch (error) {

@@ -1,6 +1,6 @@
 import type { PaseoApi } from "./paseo";
 import { CHOICES_KIND, type FaroValues } from "../shared/contracts";
-import { RECAP_META, recapOf, type Recap } from "../shared/recap";
+import { RECAP_META, answered, asksUser, readRecap, recapOf, type Recap } from "../shared/recap";
 import { DELEGATED_BY } from "./fleet";
 
 /**
@@ -48,6 +48,16 @@ export async function recordTurn(paseo: PaseoApi, agent: HookAgent, turnId: stri
     data: { at: recap.at, question: recap.question, choices: recap.choices },
   });
   return recap;
+}
+
+/**
+ * A new turn answers the question the last one ended on. Without this, a turn you stop right
+ * after answering would leave the old question, and its option buttons, looking open.
+ */
+export async function closeQuestion(paseo: PaseoApi, agent: { id: string; metadata?: Readonly<Record<string, unknown>> | null }): Promise<void> {
+  const recap = readRecap(agent.metadata);
+  if (!recap || !asksUser(recap)) return;
+  await paseo.agents.ref(agent.id).setMetadata({ [RECAP_META]: answered(recap) });
 }
 
 const HOUR_MS = 60 * 60 * 1000;

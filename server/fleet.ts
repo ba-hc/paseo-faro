@@ -1,7 +1,7 @@
 import type { PaseoApi } from "./paseo";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { ROUTE_META, taskKind, type FaroValues, type RoutePickOut } from "../shared/contracts";
+import { DELEGATED_BY, ROUTE_META, taskKind, type FaroValues, type RoutePickOut } from "../shared/contracts";
 import {
   KIND_LABEL,
   laneLabel,
@@ -22,8 +22,7 @@ import {
 import { decideKind } from "./decider";
 import { readCouncil, type CouncilState } from "../shared/council";
 
-/** Metadata key on agents that faro_delegate started: the id of the agent that delegated. */
-export const DELEGATED_BY = "faro.delegatedBy";
+export { DELEGATED_BY };
 
 const TTL_MS = 60_000;
 const LOAD_TTL_MS = 8_000;
@@ -96,7 +95,7 @@ export function prefsOf(values: FaroValues | null): RoutePrefs {
     strategy: values?.routeStrategy ?? "balanced",
     reservePct: values?.routeReserve ?? 10,
     overrides: (values?.routeOverrides ?? {}) as RoutePrefs["overrides"],
-    workhorses: values?.routeWorkhorses ?? ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash"],
+    workhorses: values?.routeWorkhorses ?? ["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"],
     opencode: values?.routeOpencode ?? "deepseek-go",
   };
 }

@@ -8,12 +8,16 @@ const { Waits } = await import(pathToFileURL(root + "/server/waiting.ts").href);
 function fakePaseo(agents = []) {
   const writes = [];
   const stamps = [];
+  const patches = [];
   const plain = (v) => (v ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "at")) : v);
   const paseo = {
     stamps,
+    patches,
     agents: {
       ref: (id) => ({
         setMetadata: async (patch) => {
+          patches.push({ id, keys: Object.keys(patch) });
+          if (!(WAITING_META in patch)) return;
           writes.push({ id, value: plain(patch[WAITING_META]) });
           stamps.push({ id, at: patch[WAITING_META]?.at ?? null });
         },
@@ -108,5 +112,18 @@ assert.ok(first.at && first.at === second.at);
 await waits.resolve(paseo, "c", "r1");
 await waits.resolve(paseo, "c", "r2");
 assert.equal(paseo.stamps.at(-1).at, null);
+
+// 8. Announce also re-sends the recap of a top-level agent idle on a question, and of no one else.
+const recap = (question) => ({ "faro.recap": { at: began, agentId: "x", gist: null, next: null, question, choices: null, context: null } });
+({ paseo, writes } = fakePaseo([
+  { id: "asks", status: "idle", metadata: recap("Shall I push?") },
+  { id: "thread", status: "idle", parentAgentId: "asks", metadata: recap("Shall I?") },
+  { id: "busy", status: "running", metadata: recap("Shall I push?") },
+  { id: "done", status: "idle", metadata: recap(null) },
+]));
+waits = new Waits();
+assert.deepEqual(await waits.reconcile(paseo), []);
+assert.deepEqual(await waits.reconcile(paseo, true), ["asks"]);
+assert.deepEqual(paseo.patches, [{ id: "asks", keys: ["faro.recap"] }]);
 
 console.log("waiting: ok");

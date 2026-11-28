@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 — 2026-11-28
+
+### Signals
+- An agent that ends its turn on a question waits on you: lettered options, or a plain question such as "Shall I push?" (with or without a `Next:` label). It shows in Needs you on the sidebar, Mission Control, Home, `/next` and the digest, and its push says "asks". Threads, council seats and arena candidates still answer to their parent or card.
+- The question and its option buttons clear when the next turn starts, so a turn you stop after answering doesn't reopen it.
+- Open questions show after a reload too: Faro re-sends them when the app opens, as it does for plan and permission waits.
+- Needs you cards on the board take the full width when two don't fit, instead of cutting the title.
+- A top-level turn that fails pushes "X failed" with the error's first line. Quota limits keep their own card.
+- A second permission request within a minute is no longer dropped: each request has its own push.
+- Quiet at night (the old "No digest at night", still on by default) now also holds finishes, thread groups, arenas and council decisions from 22:00 to 08:00. They show in the morning digest. Questions, permissions and failures still push.
+
+### Costs
+- Models that bill extra credits (Fable, Astra) are never picked on their own: not by the quality strategy, not after failed tries, not when an agent asks for them. Pin the exact lane in settings to use one.
+- Plans, council seats, the chair and the Captain run at `high` instead of `xhigh`.
+- New defaults: the decision model is off (rules only, nothing leaves the machine), and Codex joins the workhorses. Saved settings keep their values.
+
 ## 1.0.3 — 2026-11-28
 
 - The theme and painted background stay when you're connected to more than one host. The app loads one copy of Faro per host, and when one copy stopped (a plugin reload, a host going offline) it wiped the look the others had drawn. Each copy now hands the look back to the one still running, and the page is only cleaned when the last copy stops.

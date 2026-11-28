@@ -167,8 +167,8 @@ export function tierOf(id: string, label = ""): Tier {
 // ── Policy ────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * Tier each kind wants, before the strategy shifts it. Ultra models (Fable, Astra) cost the most
- * per message, so they come in only on request, on the quality strategy or after failed tries.
+ * Tier each kind wants, before the strategy shifts it. Ultra models (Fable, Astra) bill extra
+ * credits, so no kind, strategy or escalation asks for them: only a lane you pin in settings.
  */
 const WANTED_TIER: Record<TaskKind, Tier> = {
   plan: "max",
@@ -197,7 +197,8 @@ const VENDOR_ORDER: Record<TaskKind, string[]> = {
 
 /** Effort per kind, most wanted first; the first id the model offers wins. */
 const EFFORT: Record<TaskKind, string[]> = {
-  plan: ["xhigh", "high", "max", "medium"],
+  // high is enough for plans, council seats and the Captain; xhigh only where nothing else is offered.
+  plan: ["high", "xhigh", "max", "medium"],
   build: ["medium", "high", "default"],
   debug: ["high", "xhigh", "medium"],
   review: ["high", "medium"],
@@ -207,12 +208,13 @@ const EFFORT: Record<TaskKind, string[]> = {
 };
 
 const TIERS: Tier[] = ["fast", "std", "max", "ultra"];
+/** Never past max: ultra lanes are reached only by pinning them. */
 function shift(tier: Tier, strategy: Strategy, escalate = false): Tier {
   let i = TIERS.indexOf(tier);
   if (strategy === "quality") i += 1;
   if (strategy === "saver") i -= 1;
   if (escalate) i += 1;
-  return TIERS[Math.max(0, Math.min(TIERS.length - 1, i))]!;
+  return TIERS[Math.max(0, Math.min(TIERS.indexOf("max"), i))]!;
 }
 
 /** Kinds worth spending premium quota on. */
@@ -542,11 +544,16 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
   const ranked: Pick[] = lanes.map((lane) => {
     const reasons: string[] = [];
     let score = 0;
-    const asked = !!prefer && `${lane.key} ${lane.modelLabel ?? ""}`.toLowerCase().includes(prefer);
-    const pin = pinned === lane.key || pinned === lane.provider || asked;
+    const ultra = lane.tier === "ultra";
+    // An agent asking for Fable doesn't unlock it; only you can, by pinning that exact lane.
+    const asked = !!prefer && !ultra && `${lane.key} ${lane.modelLabel ?? ""}`.toLowerCase().includes(prefer);
+    const pin = pinned === lane.key || (pinned === lane.provider && !ultra) || asked;
     if (pin) {
       score += 20;
       reasons.push(asked ? "asked by the main agent" : "pinned in settings");
+    } else if (ultra) {
+      score -= 10;
+      reasons.push("bills extra credits: pin it in settings to use it");
     }
     const horse = horses.has(lane.key);
     if (workKind && horses.size > 0) {

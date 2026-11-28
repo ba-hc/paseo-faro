@@ -48,7 +48,7 @@ const READ_OPTIONS = [
 
 const RESERVE_OPTIONS = ["0", "10", "20", "30"].map((v) => ({ label: v === "0" ? "None" : `${v}%`, value: v }));
 
-const DEFAULT_HORSES = ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash"];
+const DEFAULT_HORSES = ["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"];
 const HORSE_PRESETS = [
   { label: "Latest Sonnet (Claude)", value: "claude/claude-sonnet-*" },
   { label: "Latest DeepSeek Flash (OpenCode Go)", value: "opencode/opencode-go/deepseek-*-flash" },
@@ -236,7 +236,12 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             options={DIGEST_OPTIONS}
             onValueChange={(v) => patch({ digestHours: Number(v) })}
           />
-          <SettingsSwitch label="No digest at night" hint="22:00 to 08:00." value={values.digestQuiet} onValueChange={(digestQuiet) => patch({ digestQuiet })} />
+          <SettingsSwitch
+            label="Quiet at night"
+            hint="22:00 to 08:00: no digest, no finish pushes. Questions, permissions and failures still come."
+            value={values.digestQuiet}
+            onValueChange={(digestQuiet) => patch({ digestQuiet })}
+          />
           <SettingsSwitch
             label="Notify when threads finish"
             value={values.notifySwarmDone}
@@ -268,9 +273,9 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             hint="Used only when keywords can't tell the task kind. Sends the task text."
             value={values.routeDecider}
             options={[
+              { label: "Rules only", value: "off" },
               { label: "Gemini Decision 1 (OpenCode Go)", value: "go" },
               { label: "Gemini Decision 1 (Gemini API)", value: "gemini" },
-              { label: "Rules only", value: "off" },
             ]}
             onValueChange={(v) => patch({ routeDecider: v as typeof values.routeDecider })}
           />

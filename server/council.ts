@@ -136,7 +136,8 @@ async function latestAnswer(paseo: PaseoApi, agentId: string, turnId?: string | 
 
 type HookAgent = { id: string; metadata: Record<string, unknown> };
 type Outcome = { kind: "completed" | "failed" | "canceled" };
-type Notify = (n: { title: string; body: string; key: string; agentId: string }) => Promise<void>;
+/** `canWait`: news, not a request; it may be held for the morning digest. */
+type Notify = (n: { title: string; body: string; key: string; agentId: string; canWait?: boolean }) => Promise<void>;
 
 export class Councils {
   private states = new Map<string, CouncilState>();
@@ -257,6 +258,7 @@ export class Councils {
           body: decision ?? state.question.slice(0, 140),
           key: `council:${state.id}`,
           agentId: chairId,
+          canWait: state.stage === "done",
         }).catch(() => undefined);
       }
       return;
