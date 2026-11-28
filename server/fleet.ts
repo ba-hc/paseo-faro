@@ -1,0 +1,354 @@
+import type { PaseoApi } from "@getpaseo/client";
+import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { ROUTE_META, taskKind, type FaroValues, type RoutePickOut } from "../shared/contracts";
+import {
+  KIND_LABEL,
+  laneLabel,
+  pickConfig,
+  providersFromSnapshot,
+  quotasFromUsage,
+  route,
+  subscriptionOf,
+  vendorOf,
+  type Pick,
+  type ProviderInfo,
+  type QuotaInfo,
+  type RoutePrefs,
+  type RouteRequest,
+  type RouteResult,
+  type TaskKind,
+} from "../shared/router";
+import { decideKind } from "./decider";
+import { readCouncil, type CouncilState } from "../shared/council";
+
+/** Metadata key on agents that faro_delegate started: the id of the agent that delegated. */
+export const DELEGATED_BY = "faro.delegatedBy";
+
+const TTL_MS = 60_000;
+const LOAD_TTL_MS = 8_000;
+let load: { at: number; byProvider: Record<string, number> } | null = null;
+
+/** Agents running right now per provider, so parallel work spreads across subscriptions. */
+export async function readLoad(paseo: PaseoApi): Promise<Record<string, number>> {
+  if (load && Date.now() - load.at < LOAD_TTL_MS) return load.byProvider;
+  const byProvider: Record<string, number> = {};
+  try {
+    const page = await paseo.agents.list();
+    for (const entry of page.entries) {
+      const a = entry.agent as { provider?: string; status?: string; archivedAt?: string | null };
+      if (a.status !== "running" || a.archivedAt || !a.provider) continue;
+      const plan = subscriptionOf(a.provider);
+      byProvider[plan] = (byProvider[plan] ?? 0) + 1;
+    }
+  } catch (error) {
+    console.error("Faro: agent load:", error);
+  }
+  load = { at: Date.now(), byProvider };
+  return byProvider;
+}
+type Fleet = { providers: ProviderInfo[]; quotas: QuotaInfo[]; fetchedAt: string; at: number };
+let cache: Fleet | null = null;
+let pending: Promise<Fleet> | null = null;
+
+/** The provider catalogue. Right after a daemon start, providers are still finding their models: wait once. */
+async function catalogue(paseo: PaseoApi) {
+  const first = await paseo.providers.snapshot();
+  const loading = providersFromSnapshot(first?.entries).some((p) => p.enabled && p.status === "loading" && p.models.length === 0);
+  if (!loading) return first;
+  return paseo.providers.waitForReady({ timeoutMs: 20_000 }).catch(() => first);
+}
+
+/** Providers and usage, cached for a minute so routing never waits on every call. */
+export async function readFleet(paseo: PaseoApi, force = false): Promise<Fleet> {
+  if (!force && cache && Date.now() - cache.at < TTL_MS) return cache;
+  if (pending) return pending;
+  pending = (async () => {
+    const [snapshot, usage] = await Promise.all([
+      catalogue(paseo).catch((error: unknown) => {
+        console.error("Faro: provider catalogue:", error);
+        return null;
+      }),
+      paseo.providers.listUsage().catch((error: unknown) => {
+        console.error("Faro: usage:", error);
+        return null;
+      }),
+    ]);
+    const next: Fleet = {
+      providers: providersFromSnapshot(snapshot?.entries),
+      quotas: quotasFromUsage(usage?.providers),
+      fetchedAt: new Date().toISOString(),
+      at: Date.now(),
+    };
+    // Keep the last good catalogue when a read fails.
+    if (!snapshot && cache) next.providers = cache.providers;
+    if (!usage && cache) next.quotas = cache.quotas;
+    cache = next;
+    return next;
+  })().finally(() => {
+    pending = null;
+  });
+  return pending;
+}
+
+export function prefsOf(values: FaroValues | null): RoutePrefs {
+  return {
+    strategy: values?.routeStrategy ?? "balanced",
+    reservePct: values?.routeReserve ?? 10,
+    overrides: (values?.routeOverrides ?? {}) as RoutePrefs["overrides"],
+    workhorses: values?.routeWorkhorses ?? ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash"],
+    opencode: values?.routeOpencode ?? "deepseek-go",
+  };
+}
+
+export async function routeNow(paseo: PaseoApi, values: FaroValues | null, req: RouteRequest): Promise<RouteResult> {
+  const [fleet, running] = await Promise.all([readFleet(paseo), req.load ? Promise.resolve(req.load) : readLoad(paseo)]);
+  return route(fleet.providers, fleet.quotas, prefsOf(values), { ...req, load: running });
+}
+
+export function pickOut(p: Pick): RoutePickOut {
+  return {
+    key: p.lane.key,
+    provider: p.lane.provider,
+    providerLabel: p.lane.providerLabel,
+    vendor: p.lane.vendor,
+    model: p.lane.model,
+    modelLabel: p.lane.modelLabel,
+    tier: p.lane.tier,
+    thinking: p.thinking,
+    label: laneLabel(p),
+    score: p.score,
+    reasons: p.reasons,
+    quota: p.quota,
+  };
+}
+
+/** Metadata for an agent Faro routed, so cards and lists can say why. */
+export function routeMeta(p: Pick, kind: TaskKind): Record<string, string> {
+  return {
+    [ROUTE_META.lane]: laneLabel(p),
+    [ROUTE_META.kind]: kind,
+    [ROUTE_META.why]: p.reasons.slice(0, 3).join("; ") || `best for ${KIND_LABEL[kind].toLowerCase()}`,
+  };
+}
+
+function describe(result: RouteResult): string {
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+  const lines = result.ranked.slice(0, 6).map((p, i) => {
+    const q = p.quota ? `, ${p.quota.window} ${pct(p.quota.remaining)} left` : "";
+    return `${i === 0 ? "→" : " "} ${laneLabel(p)} (${p.score}${q})${p.reasons.length ? `: ${p.reasons.join("; ")}` : ""}`;
+  });
+  return [
+    `Kind: ${KIND_LABEL[result.kind]}.`,
+    ...(lines.length ? ["Best first:", ...lines] : ["No provider available."]),
+    ...(result.blocked.length ? ["Unavailable:", ...result.blocked.map((b) => `- ${b}`)] : []),
+    lines.length ? `Config: ${JSON.stringify(pickConfig(result.ranked[0]!))}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** The latest request and answer in an agent's timeline. */
+export async function lastMessages(paseo: PaseoApi, agentId: string): Promise<{ request: string | null; answer: string | null }> {
+  try {
+    const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 400 });
+    const items = page.entries.map((e) => e.item as { type: string; text?: string }).reverse();
+    return {
+      request: items.find((i) => i.type === "user_message")?.text ?? null,
+      answer: items.find((i) => i.type === "assistant_message" && !!i.text?.trim())?.text ?? null,
+    };
+  } catch (error) {
+    console.error("Faro: timeline:", error);
+    return { request: null, answer: null };
+  }
+}
+
+const STATUS_TEXT: Record<string, string> = {
+  idle: "done",
+  error: "failed",
+  permission: "waiting for the user",
+  timeout: "still working",
+};
+
+const clipped = (text: string) => (text.length > 8000 ? `${text.slice(0, 8000)}\n…(clipped)` : text);
+
+/** Waits for a delegated agent and reports its state and last answer. */
+async function collect(paseo: PaseoApi, agentId: string, seconds: number): Promise<{ text: string; status: string; isError: boolean }> {
+  const handle = paseo.agents.ref(agentId);
+  const result = await handle.waitForFinish(seconds * 1000);
+  // An empty lastMessage is not an answer: read the timeline instead.
+  const answer = result.lastMessage?.trim() || (await lastMessages(paseo, agentId)).answer;
+  const snap = handle.current();
+  const who = snap ? `${snap.title ?? agentId.slice(0, 8)} (${snap.provider}${snap.model ? `, ${snap.model}` : ""})` : agentId;
+  const lines = [`Subagent ${who}: ${STATUS_TEXT[result.status] ?? result.status}.`];
+  if (result.error) lines.push(`Error: ${result.error}`);
+  if (result.status === "timeout") lines.push(`Call faro_result with agent "${agentId}" again to keep waiting.`);
+  if (answer) lines.push("", "## Last answer", clipped(answer));
+  return { text: lines.join("\n"), status: result.status, isError: result.status === "error" };
+}
+
+const KIND_HELP = "plan, build, debug, review, ui, explore or quick. Faro infers it if omitted.";
+
+export type Convene = (
+  paseo: PaseoApi,
+  input: { question: string; workspaceId: string; size: number; parentAgentId?: string | null },
+) => Promise<{ chairId: string; members: string[] }>;
+
+async function councilOf(paseo: PaseoApi, chairId: string): Promise<CouncilState | null> {
+  try {
+    const result = await paseo.agents.ref(chairId).refresh();
+    return readCouncil((result?.agent.metadata ?? {}) as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+const STAGE_TEXT: Record<string, string> = {
+  positions: "members are writing positions",
+  rebuttals: "members are rebutting",
+  synthesis: "the chair is deciding",
+  done: "decided",
+  failed: "no decision",
+};
+
+/** A chair sits idle until the synthesis, so waiting on a council means polling its state. */
+async function collectCouncil(paseo: PaseoApi, chairId: string, ms: number): Promise<{ text: string; status: string; isError: boolean }> {
+  const until = Date.now() + ms;
+  let state = await councilOf(paseo, chairId);
+  while (state && state.stage !== "done" && state.stage !== "failed" && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 4000));
+    state = (await councilOf(paseo, chairId)) ?? state;
+  }
+  if (!state) return { text: `No council found for ${chairId}.`, status: "error", isError: true };
+  const finished = state.stage === "done" || state.stage === "failed";
+  const lines = [`Council "${state.question.split(NL_CHAR)[0]!.slice(0, 80)}": ${STAGE_TEXT[state.stage] ?? state.stage}.`];
+  for (const [i, m] of state.members.entries()) {
+    const last = m.rounds[1] ?? m.rounds[0];
+    const conf = last?.confidence != null ? ` (${last.confidence}%)` : "";
+    lines.push(`- Member ${i + 1}, ${m.lens.split(":")[0]}, ${m.lane}: ${last?.failed ? "no answer" : (last?.stance ?? "pending")}${conf}`);
+  }
+  if (!finished) lines.push(`Call faro_result with agent "${chairId}" again to keep waiting.`);
+  if (state.stage === "done") {
+    const answer = (await lastMessages(paseo, chairId)).answer;
+    if (answer) lines.push("", "## Decision", clipped(answer));
+  }
+  return { text: lines.join(NL_CHAR), status: finished ? (state.stage === "done" ? "idle" : "error") : "timeout", isError: state.stage === "failed" };
+}
+
+const NL_CHAR = String.fromCharCode(10);
+
+/** Tools for the main agent: pick a model, delegate, collect, convene a council. */
+export function routingTools(values: () => Promise<FaroValues | null>, convene?: Convene): AgentToolDefinition[] {
+  return [
+    defineAgentTool({
+      name: "faro_route",
+      title: "Pick a model",
+      description: "Recommends provider, model and effort for a task from its kind, load and remaining quota. Advice only; faro_delegate launches.",
+      input: z.object({
+        task: z.string().min(1).describe("What needs doing"),
+        kind: taskKind.optional().describe(KIND_HELP),
+        avoid: z.array(z.string()).optional().describe("Vendors to avoid: anthropic, openai, deepseek, google, opencode"),
+        attempt: z.number().int().min(1).max(10).optional().describe("Attempt number. From 3, Faro steps up a tier."),
+      }),
+      async execute({ task, kind: given, avoid: avoided, attempt }, { agent, paseo }) {
+        const current = await values();
+        const kind = given ?? (await decideKind(task, current)).kind;
+        const avoid = avoided ?? (kind === "review" ? [vendorOf(agent.provider, null)] : []);
+        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3 });
+        // Claude Code shows the model structuredContent instead of text when both exist: keep the report in it.
+        const text = describe(result);
+        return { text, structuredContent: { report: text, kind, picks: result.ranked.slice(0, 6).map(pickOut), blocked: result.blocked } };
+      },
+    }),
+    defineAgentTool({
+      name: "faro_delegate",
+      title: "Delegate",
+      description:
+        "Starts a subagent in this workspace on the model Faro picks and gives it the brief. Returns its id at once; launch independent tasks together and collect each with faro_result. wait=true waits and returns its answer.",
+      input: z.object({
+        task: z.string().min(1).describe("Self-contained brief (the subagent can't see this chat): goal, files, limits, check, reply format"),
+        title: z.string().max(70).optional(),
+        kind: taskKind.optional().describe(KIND_HELP),
+        model: z.string().max(40).optional().describe("Only with a reason: one word like 'sonnet', 'deepseek', 'codex', 'opus'"),
+        avoid: z.array(z.string()).optional(),
+        attempt: z.number().int().min(1).max(10).optional(),
+        wait: z.boolean().optional().describe("Wait for it and return its answer"),
+        wait_seconds: z.number().int().min(10).max(1500).optional().describe("Max wait with wait=true (default 600)"),
+      }),
+      async execute({ task, title: given, kind: givenKind, model, avoid: avoided, attempt, wait, wait_seconds }, { agent, paseo }) {
+        const current = await values();
+        const kind = givenKind ?? (await decideKind(task, current)).kind;
+        const avoid = avoided ?? (kind === "review" ? [vendorOf(agent.provider, null)] : []);
+        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3, prefer: model });
+        const pick = result.picks[0];
+        if (!pick || pick.score <= -5) return { isError: true, text: `Nobody to delegate to.\n${describe(result)}` };
+        const title = (given ?? task.split("\n")[0] ?? "Thread").slice(0, 70);
+        const options = {
+          config: pickConfig(pick),
+          prompt: task,
+          title,
+          parent: agent.id,
+          metadata: { ...routeMeta(pick, kind), [DELEGATED_BY]: agent.id },
+        };
+        const child = agent.workspaceId
+          ? await paseo.workspaces.ref(agent.workspaceId).agents.create(options)
+          : await paseo.agents.create({ ...options, cwd: agent.cwd });
+        const head = `Subagent ${child.id} started on ${laneLabel(pick)} (${KIND_LABEL[kind].toLowerCase()}). Why: ${pick.reasons.slice(0, 3).join("; ") || "top score"}.`;
+        if (!wait) {
+          const text = `${head}\nCollect it with faro_result (agent "${child.id}").`;
+          return { text, structuredContent: { report: text, agentId: child.id, pick: pickOut(pick), kind } };
+        }
+        const done = await collect(paseo, child.id, wait_seconds ?? 600);
+        const text = `${head}\n\n${done.text}`;
+        return { text, isError: done.isError, structuredContent: { report: text, agentId: child.id, pick: pickOut(pick), kind, status: done.status } };
+      },
+    }),
+    defineAgentTool({
+      name: "faro_result",
+      title: "Collect result",
+      description: "Waits for a subagent or council you started and returns its state and last answer. On timeout, call again.",
+      input: z.object({
+        agent: z.string().min(1).describe("Id from faro_delegate or faro_council"),
+        wait_seconds: z.number().int().min(0).max(1500).optional().describe("Max wait (default 300; 0 only checks)"),
+      }),
+      async execute({ agent: id, wait_seconds }, { paseo }) {
+        const council = await councilOf(paseo, id);
+        const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? 300) * 1000) : await collect(paseo, id, wait_seconds ?? 300);
+        return { text: done.text, isError: done.isError, structuredContent: { report: done.text, agentId: id, status: done.status } };
+      },
+    }),
+    ...(convene
+      ? [
+          defineAgentTool({
+            name: "faro_council",
+            title: "Convene a council",
+            description:
+              "2–4 models from different vendors debate a hard decision; a chair decides with the dissent visible. Costly: use it for architecture, build vs buy or serious risk. wait=true returns the decision.",
+            input: z.object({
+              question: z.string().min(3).max(8000).describe("The decision with all the context they need (they can't see this chat): options, limits, relevant files"),
+              members: z.number().int().min(2).max(4).optional().describe("How many (default 3)"),
+              wait: z.boolean().optional().describe("Wait for the decision"),
+              wait_seconds: z.number().int().min(30).max(1800).optional().describe("Max wait with wait=true (default 900)"),
+            }),
+            async execute({ question, members: size, wait, wait_seconds }, { agent, paseo }) {
+              if (!agent.workspaceId) return { isError: true, text: "A council needs a workspace." };
+              const { chairId, members } = await convene(paseo, {
+                question,
+                workspaceId: agent.workspaceId,
+                size: size ?? 3,
+                parentAgentId: agent.id,
+              });
+              const head = `Council convened: chair ${chairId}, ${members.length} members.`;
+              if (!wait) {
+                const text = `${head}${NL_CHAR}Takes a few minutes. Collect it with faro_result (agent "${chairId}").`;
+                return { text, structuredContent: { report: text, chairId, members } };
+              }
+              const done = await collectCouncil(paseo, chairId, (wait_seconds ?? 900) * 1000);
+              const text = `${head}${NL_CHAR}${NL_CHAR}${done.text}`;
+              return { text, isError: done.isError, structuredContent: { report: text, chairId, members, status: done.status } };
+            },
+          }),
+        ]
+      : []),
+  ];
+}

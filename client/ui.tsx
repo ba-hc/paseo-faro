@@ -1,0 +1,502 @@
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { R, SANS, T, alpha, isLight, markFor, type Colors, type Hover } from "./tokens";
+
+const NATIVE_DRIVER = Platform.OS !== "web";
+
+export function useReducedMotion(): boolean {
+  const [reduce, setReduce] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then((value) => alive && setReduce(value))
+      .catch(() => undefined);
+    const sub = AccessibilityInfo.addEventListener?.("reduceMotionChanged", setReduce);
+    return () => {
+      alive = false;
+      sub?.remove();
+    };
+  }, []);
+  return reduce;
+}
+
+/** Fades and lifts children in once on mount. */
+export function Enter({ children, delay = 0, style }: { children: ReactNode; delay?: number; style?: ViewStyle }) {
+  const reduce = useReducedMotion();
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduce) {
+      v.setValue(1);
+      return;
+    }
+    Animated.timing(v, { toValue: 1, duration: 220, delay, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER }).start();
+  }, [reduce, v, delay]);
+  return (
+    <Animated.View style={[style, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }) }] }]}>
+      {children}
+    </Animated.View>
+  );
+}
+
+/** A status dot. Working agents breathe. */
+export function Dot({ color, live = false, size = 7 }: { color: string; live?: boolean; size?: number }) {
+  const reduce = useReducedMotion();
+  const v = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (!live || reduce) {
+      v.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(v, { toValue: 0.35, duration: 750, easing: Easing.inOut(Easing.quad), useNativeDriver: NATIVE_DRIVER }),
+        Animated.timing(v, { toValue: 1, duration: 750, easing: Easing.inOut(Easing.quad), useNativeDriver: NATIVE_DRIVER }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [live, reduce, v]);
+  return (
+    <View style={{ width: size + 6, height: size + 6, alignItems: "center", justifyContent: "center" }}>
+      {live ? (
+        <Animated.View
+          style={{ position: "absolute", width: size + 6, height: size + 6, borderRadius: size, backgroundColor: alpha(color, 0.22), opacity: v }}
+        />
+      ) : null}
+      <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />
+    </View>
+  );
+}
+
+/** A small rounded-square agent mark: pastel fill with two eyes. */
+export function Mark({ seed, size = 22, bg, fg }: { seed: string; size?: number; bg?: string; fg?: string }) {
+  const m = markFor(seed);
+  const fill = bg ?? m.bg;
+  const ink = fg ?? m.fg;
+  const eyeW = Math.max(2, Math.round(size * 0.11));
+  const eyeH = Math.max(3, Math.round(size * 0.24));
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.round(size * 0.3),
+        backgroundColor: fill,
+        alignItems: "center",
+        justifyContent: "center",
+        flexDirection: "row",
+        gap: Math.round(size * 0.16),
+      }}
+    >
+      <View style={{ width: eyeW, height: eyeH, borderRadius: eyeW, backgroundColor: ink }} />
+      <View style={{ width: eyeW, height: eyeH, borderRadius: eyeW, backgroundColor: ink }} />
+    </View>
+  );
+}
+
+/** Uppercase section label with tracking, plus an optional count and trailing slot. */
+export function Label({ c, children, count, trailing }: { c: Colors; children: string; count?: number; trailing?: ReactNode }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 22 }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "600", letterSpacing: 0.7, textTransform: "uppercase" }}>
+        {children}
+      </Text>
+      {count !== undefined ? (
+        <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], opacity: 0.7 }}>{count}</Text>
+      ) : null}
+      <View style={{ flex: 1 }} />
+      {trailing}
+    </View>
+  );
+}
+
+/** A pill chip. `active` fills it; `onPress` makes it a button. */
+export function Chip({
+  c,
+  label,
+  icon,
+  active,
+  onPress,
+  dot,
+  count,
+  mono,
+  accessibilityLabel,
+}: {
+  c: Colors;
+  label: string;
+  icon?: string;
+  active?: boolean;
+  onPress?: () => void;
+  dot?: string;
+  count?: number;
+  mono?: boolean;
+  accessibilityLabel?: string;
+}) {
+  const ease = useEase("background-color, border-color, color");
+  const body = (hovered: boolean) => (
+    <View
+      style={[{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        height: 28,
+        paddingHorizontal: 11,
+        borderRadius: R.chip,
+        backgroundColor: active ? c.foreground : hovered ? glass(c).fill : glass(c).soft,
+        borderWidth: 1,
+        borderColor: active ? c.foreground : isLight(c.surface0) ? "rgba(22, 26, 34, 0.08)" : "rgba(255, 255, 255, 0.08)",
+      }, ease]}
+    >
+      {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
+      {icon ? <Icon name={icon} size={13} color={active ? c.surface0 : c.foregroundMuted} /> : null}
+      <Text
+        numberOfLines={1}
+        style={{
+          color: active ? c.surface0 : c.foreground,
+          fontSize: 12.5,
+          fontWeight: "500",
+          fontFamily: mono ? undefined : SANS,
+        }}
+      >
+        {label}
+      </Text>
+      {count !== undefined ? (
+        <Text style={{ color: active ? c.surface0 : c.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{count}</Text>
+      ) : null}
+    </View>
+  );
+  if (!onPress) return body(false);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ selected: !!active }}
+      onPress={onPress}
+    >
+      {(state) => body(!!(state as Hover).hovered)}
+    </Pressable>
+  );
+}
+
+/** Icon-only button with a soft hover fill. */
+export function IconButton({
+  c,
+  icon,
+  label,
+  onPress,
+  size = 30,
+  tone,
+  filled,
+  disabled,
+  busy,
+}: {
+  c: Colors;
+  icon: string;
+  label: string;
+  onPress: () => void;
+  size?: number;
+  tone?: string;
+  filled?: boolean;
+  disabled?: boolean;
+  /** Swaps the icon for a pixel loader while an action runs. */
+  busy?: boolean;
+}) {
+  const ease = useEase("background-color, transform, opacity", 140);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      style={(state) => [{
+        width: size,
+        height: size,
+        borderRadius: filled ? size / 2 : R.control,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: filled ? (disabled ? c.surface2 : c.foreground) : (state as Hover).hovered ? c.surface2 : "transparent",
+        opacity: disabled && !filled ? 0.4 : 1,
+        transform: [{ scale: (state as { pressed?: boolean }).pressed && !disabled ? 0.92 : 1 }],
+      }, ease]}
+    >
+      {busy ? (
+        <PixelLoader color={filled ? (disabled ? c.foregroundMuted : c.surface0) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
+      ) : (
+        <Icon name={icon} size={Math.round(size * 0.5)} color={filled ? (disabled ? c.foregroundMuted : c.surface0) : (tone ?? c.foregroundMuted)} />
+      )}
+    </Pressable>
+  );
+}
+
+/** A hairline card. */
+/** Clonk-style glass: a translucent fill with a light top edge and a hairline ring. */
+export function glass(c: Colors): { fill: string; soft: string; edge: string } {
+  const light = isLight(c.surface0);
+  return light
+    ? {
+        fill: "rgba(255, 255, 255, 0.7)",
+        soft: "rgba(255, 255, 255, 0.48)",
+        edge: "inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(255, 255, 255, 0.4), 0 0 0 1px rgba(22, 26, 34, 0.06), 0 8px 24px -12px rgba(0, 0, 0, 0.2)",
+      }
+    : {
+        fill: "rgba(30, 30, 34, 0.56)",
+        soft: "rgba(30, 30, 34, 0.38)",
+        edge: "inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -1px 0 rgba(255, 255, 255, 0.02), 0 0 0 1px rgba(255, 255, 255, 0.07), 0 12px 32px -14px rgba(0, 0, 0, 0.62)",
+      };
+}
+
+/**
+ * Liquid glass for the surfaces that float: the glass fill, a blur and saturation of whatever is
+ * behind it on web, and a specular top edge. Native gets the same fill without the blur.
+ */
+export function liquid(c: Colors, tone: "fill" | "soft" = "fill", blur = 22): ViewStyle {
+  const g = glass(c);
+  const web = Platform.OS === "web" ? ({ backdropFilter: `blur(${blur}px) saturate(1.7)`, WebkitBackdropFilter: `blur(${blur}px) saturate(1.7)` } as unknown as ViewStyle) : {};
+  return { backgroundColor: tone === "fill" ? g.fill : g.soft, boxShadow: g.edge, ...web } as ViewStyle;
+}
+
+/** The thin light line along the top of a glass surface, inset from its rounded corners. */
+export function Sheen({ c, inset = 18 }: { c: Colors; inset?: number }) {
+  const light = isLight(c.surface0);
+  return (
+    <View
+      pointerEvents="none"
+      style={{ position: "absolute", top: 0, left: inset, right: inset, height: 1, backgroundColor: light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.14)" }}
+    />
+  );
+}
+
+export function Card({ c, children, style, padded = true }: { c: Colors; children: ReactNode; style?: ViewStyle; padded?: boolean }) {
+  return (
+    <View style={[liquid(c, "fill", 18), { borderRadius: 18, overflow: "hidden", padding: padded ? 14 : 0 }, style]}>
+      <Sheen c={c} />
+      {children}
+    </View>
+  );
+}
+
+/** +additions −deletions in mono. */
+export function DiffStat({ c, add, del, size = 12 }: { c: Colors; add: number; del: number; size?: number }) {
+  if (!add && !del) return null;
+  return (
+    <View style={{ flexDirection: "row", gap: 5 }}>
+      <Text style={{ color: c.statusSuccess, fontSize: size, fontVariant: ["tabular-nums"] }}>+{add}</Text>
+      <Text style={{ color: c.statusDanger, fontSize: size, fontVariant: ["tabular-nums"] }}>−{del}</Text>
+    </View>
+  );
+}
+
+/** A thin progress bar whose fill glides to each new value. */
+export function Progress({ c, value, color }: { c: Colors; value: number; color?: string }) {
+  const pct = Math.max(0, Math.min(1, value));
+  const width = useGlide(pct);
+  return (
+    <View style={{ height: 4, borderRadius: 2, backgroundColor: c.surface2, overflow: "hidden" }}>
+      <Animated.View
+        style={{
+          width: width.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
+          height: 4,
+          borderRadius: 2,
+          backgroundColor: color ?? c.accent,
+        }}
+      />
+    </View>
+  );
+}
+
+/** An animated value that eases to `target` whenever it changes (instantly with reduced motion). */
+export function useGlide(target: number, duration = 420): Animated.Value {
+  const reduce = useReducedMotion();
+  const v = useRef(new Animated.Value(target)).current;
+  useEffect(() => {
+    if (reduce) {
+      v.setValue(target);
+      return;
+    }
+    const anim = Animated.timing(v, { toValue: target, duration, easing: Easing.out(Easing.cubic), useNativeDriver: false });
+    anim.start();
+    return () => anim.stop();
+  }, [reduce, v, target, duration]);
+  return v;
+}
+
+/**
+ * CSS transitions for hover and state changes on web, where they cost nothing; native ignores
+ * them. Empty with reduced motion.
+ */
+export function useEase(props: string, ms = 160): ViewStyle {
+  const reduce = useReducedMotion();
+  if (Platform.OS !== "web" || reduce) return {};
+  return { transitionProperty: props, transitionDuration: `${ms}ms`, transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)" } as unknown as ViewStyle;
+}
+
+function clock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+/** "2:14" since `since`, ticking every second: proof of life that needs no animation. */
+export function Elapsed({ since, style }: { since: string | null | undefined; style?: object }) {
+  const start = since ? Date.parse(since) : NaN;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!Number.isFinite(start)) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [start]);
+  if (!Number.isFinite(start)) return null;
+  return <Text style={[{ fontVariant: ["tabular-nums"] }, style]}>{clock(now - start)}</Text>;
+}
+
+/** A keyboard hint like ⏎ or ⌘K. */
+export function Kbd({ c, children }: { c: Colors; children: string }) {
+  return (
+    <View style={{ paddingHorizontal: 5, height: 18, minWidth: 18, borderRadius: 5, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center" }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{children}</Text>
+    </View>
+  );
+}
+
+// ── Pixel glyphs: one small invader per session, like a crew roster ─────────────────────────
+
+/** Clonk-like crew colours, picked from a seed so a session keeps its colour. */
+const CREW = ["#4BCB71", "#60A5FA", "#F6C951", "#F472B6", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171"] as const;
+
+/** 5×4 pixel shapes. "1" is a lit pixel. */
+const SHAPES = [
+  ["01010", "11111", "10101", "01010"],
+  ["10001", "01110", "11011", "10101"],
+  ["01110", "10101", "11111", "10101"],
+  ["11111", "10101", "11111", "01010"],
+  ["00100", "01110", "10101", "11011"],
+  ["10101", "11111", "01110", "10001"],
+] as const;
+
+function hash(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619) >>> 0;
+  return h;
+}
+
+export function crewColor(seed: string): string {
+  return CREW[hash(seed) % CREW.length]!;
+}
+
+/** A rounded tile in the session's colour holding a dark pixel invader. */
+export function Glyph({ seed, size = 20, dim = false }: { seed: string; size?: number; dim?: boolean }) {
+  const h = hash(seed);
+  const color = CREW[h % CREW.length]!;
+  const shape = SHAPES[(h >>> 8) % SHAPES.length]!;
+  const px = Math.max(1.5, Math.round((size * 0.11) * 2) / 2);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.round(size * 0.3),
+        backgroundColor: color,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: dim ? 0.55 : 1,
+      }}
+    >
+      <View style={{ gap: 0 }}>
+        {shape.map((rowBits, r) => (
+          <View key={r} style={{ flexDirection: "row" }}>
+            {rowBits.split("").map((bit, i) => (
+              <View key={i} style={{ width: px, height: px, backgroundColor: bit === "1" ? "rgba(16, 20, 26, 0.82)" : "transparent" }} />
+            ))}
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** Working: a 3×2 grid of pixels lighting up in turn. */
+export function PixelLoader({ color, size = 3 }: { color: string; size?: number }) {
+  const reduce = useReducedMotion();
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduce) {
+      v.setValue(2.5);
+      return;
+    }
+    const loop = Animated.loop(Animated.timing(v, { toValue: 6, duration: 1100, easing: Easing.linear, useNativeDriver: NATIVE_DRIVER }));
+    loop.start();
+    return () => loop.stop();
+  }, [reduce, v]);
+  const order = [0, 1, 2, 5, 4, 3];
+  return (
+    <View style={{ width: size * 3 + 2, flexDirection: "row", flexWrap: "wrap", gap: 1 }}>
+      {[0, 1, 2, 3, 4, 5].map((cell) => {
+        const step = order.indexOf(cell);
+        const opacity = v.interpolate({
+          inputRange: [0, step, step + 0.5, step + 1.6, 6],
+          outputRange: [0.25, 0.25, 1, 0.25, 0.25],
+          extrapolate: "clamp",
+        });
+        return <Animated.View key={cell} style={{ width: size, height: size, borderRadius: 0.5, backgroundColor: color, opacity }} />;
+      })}
+    </View>
+  );
+}
+
+/** Faro's loading state: the pixel loader, centred, with an optional line under it. */
+export function Loading({ c, label }: { c: Colors; label?: string }) {
+  return (
+    <View accessibilityRole="progressbar" accessibilityLabel={label ?? "Loading"} style={{ alignItems: "center", gap: 8, paddingVertical: 10 }}>
+      <PixelLoader color={c.foregroundMuted} size={3.5} />
+      {label ? <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{label}</Text> : null}
+    </View>
+  );
+}
+
+/** Gives its child a small double hop each time `when` turns true: a glance-able "look at me". */
+export function Hop({ when, children }: { when: boolean; children: ReactNode }) {
+  const reduce = useReducedMotion();
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!when || reduce) return;
+    const up = (h: number) =>
+      Animated.sequence([
+        Animated.timing(v, { toValue: h, duration: 140, easing: Easing.out(Easing.quad), useNativeDriver: NATIVE_DRIVER }),
+        Animated.timing(v, { toValue: 0, duration: 180, easing: Easing.bounce, useNativeDriver: NATIVE_DRIVER }),
+      ]);
+    const anim = Animated.sequence([up(-3), Animated.delay(60), up(-1.5)]);
+    anim.start();
+    return () => anim.stop();
+  }, [when, reduce, v]);
+  return <Animated.View style={{ transform: [{ translateY: v }] }}>{children}</Animated.View>;
+}
+
+/** A tiny square status chip: needs you, failed or ready to review. It pops in when it appears. */
+export function StatusSquare({ color, size = 7 }: { color: string; size?: number }) {
+  const reduce = useReducedMotion();
+  const v = useRef(new Animated.Value(reduce ? 1 : 0)).current;
+  useEffect(() => {
+    if (reduce) {
+      v.setValue(1);
+      return;
+    }
+    const anim = Animated.spring(v, { toValue: 1, friction: 5, tension: 160, useNativeDriver: NATIVE_DRIVER });
+    anim.start();
+    return () => anim.stop();
+  }, [reduce, v]);
+  return (
+    <Animated.View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: 1.5,
+        backgroundColor: color,
+        opacity: v.interpolate({ inputRange: [0, 0.4, 1], outputRange: [0, 1, 1] }),
+        transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) }],
+      }}
+    />
+  );
+}

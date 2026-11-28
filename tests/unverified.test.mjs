@@ -1,0 +1,14 @@
+import assert from "node:assert/strict";
+import { fileURLToPath, pathToFileURL } from "node:url";
+const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const { unverifiedClaim, recapOf, readRecap } = await import(pathToFileURL(root + "/shared/recap.ts").href);
+assert.equal(unverifiedClaim("Listo, ya funciona el login."), true);
+assert.equal(unverifiedClaim("Arreglado. (medido) npm test: 42 passed"), false);
+assert.equal(unverifiedClaim("Hecho.\n\n```\n$ npm test\n12 passed\n```"), false);
+assert.equal(unverifiedClaim("He revisado el código y propongo dos caminos."), false);
+assert.equal(unverifiedClaim("Fixed the bug; tsc: 0 errors"), false);
+const r = recapOf("Listo, funciona.\n\nSiguiente: nada", "a", null);
+assert.equal(r.unverified, true);
+assert.equal(readRecap({ "faro.recap": r }).unverified, true);
+assert.equal(recapOf("¿Seguimos?\nA) Sí (recomendado)\nB) No", "a", null).unverified, undefined, "questions are not claims");
+console.log("unverified: ok");

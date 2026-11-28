@@ -1,0 +1,210 @@
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { restartAgent, sendDigest, startCouncil } from "./shared/contracts";
+import { addComposerItems } from "./client/composer";
+import { HomeScreen } from "./client/home";
+import { MissionScreen } from "./client/mission";
+import { NextScreen } from "./client/next";
+import { setOpenScreen } from "./client/nav";
+import { OverviewPanel } from "./client/panel";
+import { SettingsScreen } from "./client/settings";
+import { FaroSidebarView, HomeItem, MissionItem } from "./client/sidebar";
+import { addFaroThemes } from "./client/themes";
+import { addTimeline } from "./client/timeline";
+import { applyAtmosphere, applyChrome, applyPresetOnce, applyScenery, installNextShortcut, switchTheme, toggledTheme } from "./client/web";
+
+export default function contribute(client: PluginClientContext) {
+  applyPresetOnce();
+  setOpenScreen((input) => client.openScreen(input));
+  const openNext = () => client.openScreen({ screenId: "next", params: { n: String(Date.now()) } });
+
+  const removers: Array<() => void> = [
+    ...addFaroThemes(client),
+    ...addTimeline(client),
+    ...addComposerItems(client),
+
+    // Screens and sidebar
+    client.addScreen({
+      id: "home",
+      title: (params) => (params.mode === "new" ? "New project" : params.mode === "swarm" ? "Arena" : params.mode === "council" ? "Council" : "Home"),
+      Component: HomeScreen,
+    }),
+    client.addScreen({ id: "mission", title: "Mission Control", Component: MissionScreen }),
+    client.addScreen({ id: "next", title: "Next", Component: NextScreen }),
+    installNextShortcut(openNext),
+    client.addSidebarHeaderItem({ id: "home", title: "Home", Component: HomeItem }),
+    client.addSidebarHeaderItem({ id: "mission", title: "Mission Control", Component: MissionItem }),
+    client.addSidebarView({
+      id: "faro",
+      title: "Faro",
+      description: "What needs you on top, then pinned, then each project.",
+      Component: FaroSidebarView,
+    }),
+    client.addWorkspacePanel({ id: "overview", title: "Overview", icon: "PanelRight", locations: ["explorer"], Component: OverviewPanel }),
+    client.addSettingsScreen({ id: "faro", title: "Faro", icon: "Sparkle", Component: SettingsScreen }),
+
+    // Command Center
+    client.addCommandCenterItem({
+      id: "home",
+      title: "Home",
+      icon: "Sparkle",
+      keywords: ["new", "chat", "task", "launcher", "inicio", "nuevo"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "home" }),
+    }),
+    client.addCommandCenterItem({
+      id: "swarm",
+      title: "Arena",
+      icon: "Layers",
+      keywords: ["arena", "swarm", "best of n", "parallel", "compare", "worktrees", "enjambre"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm" } }),
+    }),
+    client.addCommandCenterItem({
+      id: "council",
+      title: "Council",
+      icon: "Scale",
+      keywords: ["council", "debate", "decision", "decide", "second opinion", "consejo", "decisión"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "council" } }),
+    }),
+    client.addCommandCenterItem({
+      id: "new-project",
+      title: "New project",
+      icon: "FolderPlus",
+      keywords: ["project", "folder", "git init", "proyecto"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "new" } }),
+    }),
+    client.addCommandCenterItem({
+      id: "mission",
+      title: "Mission Control",
+      icon: "LayoutGrid",
+      keywords: ["mission", "board", "kanban", "agents", "captain", "tablero", "capitán"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "mission" }),
+    }),
+    client.addCommandCenterItem({
+      id: "next",
+      title: "Next agent waiting",
+      icon: "BellDot",
+      keywords: ["next", "waiting", "question", "permission", "inbox", "siguiente"],
+      context: "global",
+      onSelect: () => openNext(),
+    }),
+    client.addCommandCenterItem({
+      id: "overview",
+      title: "Overview",
+      icon: "PanelRight",
+      keywords: ["overview", "git", "changes", "diff", "commits", "critic", "resumen"],
+      context: "workspace",
+      onSelect: ({ openPanel }) => openPanel("overview"),
+    }),
+    client.addCommandCenterItem({
+      id: "restart",
+      title: "Restart fresh",
+      icon: "RotateCcw",
+      keywords: ["restart", "fresh", "context", "progress", "handoff", "reiniciar"],
+      context: "agent",
+      onSelect: async ({ agent, rpc }) => {
+        await rpc(restartAgent, { agentId: agent.id });
+      },
+    }),
+    client.addCommandCenterItem({
+      id: "theme",
+      title: "Toggle light / dark",
+      icon: "SunMoon",
+      keywords: ["theme", "dark", "light", "tema", "oscuro"],
+      context: "global",
+      onSelect: () => switchTheme(toggledTheme(), null),
+    }),
+    client.addCommandCenterItem({
+      id: "settings",
+      title: "Faro settings",
+      icon: "Settings2",
+      keywords: ["faro", "settings", "archive", "notifications", "ajustes"],
+      context: "global",
+      onSelect: ({ openSettings }) => openSettings("faro"),
+    }),
+
+    // Slash commands
+    client.addSlashCommand({
+      name: "captain",
+      description: "Send a task to the captain",
+      argumentHint: "<task>",
+      context: "workspace",
+      onSubmit: ({ args, openScreen }) => openScreen({ screenId: "mission", params: args.trim() ? { prompt: args.trim() } : {} }),
+    }),
+    client.addSlashCommand({
+      name: "arena",
+      description: "Same task, several models",
+      argumentHint: "<task>",
+      context: "workspace",
+      onSubmit: ({ args, openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm", prompt: args.trim() } }),
+    }),
+    client.addSlashCommand({
+      name: "project",
+      description: "New folder with git and an agent",
+      argumentHint: "<name>: <what to build>",
+      context: "workspace",
+      onSubmit: ({ args, openScreen }) => {
+        const [rawName, ...rest] = args.split(":");
+        openScreen({ screenId: "home", params: { mode: "new", name: (rawName ?? "").trim(), prompt: rest.join(":").trim() } });
+      },
+    }),
+    client.addSlashCommand({
+      name: "council",
+      description: "Models from several vendors debate a decision",
+      argumentHint: "<decision>",
+      context: "workspace",
+      onSubmit: async ({ args, workspace, rpc, openScreen }) => {
+        const question = args.trim();
+        if (question.length < 3) {
+          openScreen({ screenId: "home", params: { mode: "council" } });
+          return;
+        }
+        const { chairId } = await rpc(startCouncil, { question, workspaceId: workspace.id, size: 3 });
+        openScreen({ screenId: "next", params: { agent: chairId, n: String(Date.now()) } });
+      },
+    }),
+    client.addSlashCommand({
+      name: "restart",
+      description: "Save progress, continue in a fresh agent",
+      argumentHint: "",
+      context: "agent",
+      onSubmit: async ({ agent, rpc }) => {
+        await rpc(restartAgent, { agentId: agent.id });
+      },
+    }),
+    client.addSlashCommand({
+      name: "next",
+      description: "Open the next agent waiting (Ctrl+Shift+.)",
+      argumentHint: "",
+      context: "workspace",
+      onSubmit: () => openNext(),
+    }),
+    client.addSlashCommand({
+      name: "digest",
+      description: "Push what waits on you now",
+      argumentHint: "",
+      context: "workspace",
+      onSubmit: async ({ rpc }) => {
+        await rpc(sendDigest, { force: true });
+      },
+    }),
+    client.addSlashCommand({
+      name: "mission",
+      description: "Open Mission Control",
+      argumentHint: "",
+      context: "workspace",
+      onSubmit: ({ openScreen }) => openScreen({ screenId: "mission" }),
+    }),
+  ];
+
+  return () => {
+    for (const remove of removers) remove();
+    setOpenScreen(null);
+    applyChrome(null);
+    applyAtmosphere(null, "off", false);
+    applyScenery(null);
+  };
+}

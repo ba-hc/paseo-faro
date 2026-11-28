@@ -1,0 +1,31 @@
+Faro makes Paseo a calm place to start work and hear back from every agent without watching them. Painted scenery sits behind frosted glass.
+
+## What it adds
+
+- **Routing.** Auto picks provider, model and effort per task from what each subscription has left. A chip under the composer says why.
+- **Delegation.** The main agent gets `faro_delegate`, `faro_result`, `faro_route` and `faro_council`. Build, explore and quick work goes to two cheap workhorses; planning, UI, hard bugs and reviews stay on strong models.
+- **Quotas.** A dock in the sidebar shows every window, its reset and its pace.
+- **Quota limits.** When a turn hits a limit, a card offers another subscription, resume now, or resume after the reset.
+- **Home.** One composer with five modes: Chat, Project, New, Arena and Council.
+- **Arena.** The same task goes to 2–4 models in their own worktrees, then a judge from another vendor scores them.
+- **Council.** 2–4 models from different vendors debate a decision. They answer alone, rebut each other's unsigned positions, and a fresh chair decides with the dissent visible. The rebuttal is skipped when everyone agrees at 80% or more.
+- **Notifications.** When an agent finishes, a push carries its summary, its question with the options, or its next step, and says when a claim wasn't checked. Questions and permissions push too. Threads, council seats and arena runs send one push when the group ends. Every few hours a digest lists what waits on you and what finished, only when that changed and never at night. `/digest` sends one now.
+- **Sidebar.** Needs you on top with what each agent waits on, then pinned, then projects. Unread finishes are bold with a dot. Checkouts named after a branch show the agent's title. The window title counts what waits on you.
+- **Mission Control.** Agents grouped into Needs you, Working and Done, with inline replies and a Captain for orchestration.
+- **Overview panel.** Branch, changes, commits, agents, the project check, and Critic, Cross-examine, Verify, Commit and Open PR.
+- **Project check.** Faro finds the command that says "done" (`.faro/check`, package.json, Makefile, justfile, pytest, cargo, go) and gives it to every agent.
+- **Restart fresh.** The agent writes `.faro/progress.md`, then a new agent with a clean context carries on from it. Mission Control flags chats past 60% context.
+- **One-tap answers.** Lettered options at the end of an answer become buttons.
+- **Unverified.** A quiet badge when an answer claims done without a check.
+- **Composer.** Templates, Steer (common course corrections), Structure and Sharpen (poteto's `/sharpen`).
+- **Look.** Seven themes, six with an original painting, liquid glass on desktop, quiet motion. Reduced motion stops all of it.
+
+## Behaviour
+
+- **Faro discipline** (on by default) adds short working rules to every agent: smallest change, check first, prototype when an experiment can decide, verify before claiming, reply in the user's language.
+- Claude sessions compact at 400K tokens and read files in 10K chunks.
+- New agents start in full access unless you picked a mode.
+- Delegated threads and council members are archived after 12 quiet hours. Nothing is deleted.
+- Only an unclear task's text leaves the machine, to the decision model you chose. Set it to rules only to keep everything local.
+
+Requires Paseo 0.18 or later.

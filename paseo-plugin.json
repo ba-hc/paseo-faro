@@ -1,0 +1,8 @@
+{
+  "id": "faro",
+  "name": "Faro",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}

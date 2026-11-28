@@ -1,0 +1,515 @@
+# Faro
+
+A [Paseo](https://paseo.sh) plugin for people who run many coding agents and don't want to watch them.
+
+Agents tell you when they finish, what they found and what they need. You answer from the notification, the sidebar or Mission Control. Faro also picks the model for each task, lets the main agent hand work to cheaper models, runs councils and arenas, and paints the app.
+
+![Home](docs/screenshots/home.jpg)
+
+**v1.0.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+
+*Screenshots come from a demo host with three made-up projects and real agents.*
+
+---
+
+## Contents
+
+- [The idea](#the-idea)
+- [What's in v1](#whats-in-v1)
+- [How it works](#how-it-works)
+- [Install](#install)
+- [Settings](#settings)
+- [Commands](#commands)
+- [Architecture](#architecture)
+- [Development](#development)
+- [Privacy](#privacy)
+- [Known limits](#known-limits)
+- [Credits](#credits)
+
+Full tables of settings, RPCs, hooks, agent tools and contributions: [docs/REFERENCE.md](docs/REFERENCE.md).
+
+---
+
+## The idea
+
+Most agent apps assume you sit in front of them and review every chat. In practice you start five agents, walk away, and come back to a wall of "Done". Faro is built for the other way of working:
+
+1. **Agents report to you.** When one finishes, you get a push with its summary and its next step, or its question with the options. If it claimed success without running a check, the push says so.
+2. **Only what needs you rises.** The sidebar puts permissions, questions and failures on top. Finished work is a dot, not a task.
+3. **Nothing reads your agents with a model to do this.** Summaries, questions and options come from parsing the agent's last answer. No extra tokens, nothing leaves the machine.
+
+---
+
+## What's in v1
+
+### Notifications
+
+![Notifications](docs/screenshots/notifications.jpg)
+
+*Rendered from real payloads captured on a demo host.*
+
+- **Finished.** Title is the agent and its project. Body is the first real paragraph of the answer, then its `Next:` line. The Next line always fits, the summary is cut to make room.
+- **Asks.** When the answer ends on a lettered question, the push carries the question and the options. The title ends in "asks".
+- **Not verified.** When an answer says "done" or "works" without a command output, a test count or a `(measured)` tag, the push ends with "Not verified."
+- **Needs you.** Permission requests and plan approvals push right away.
+- **Digest.** Every few hours (default 3) a single push lists what waits on you, what failed and what finished. It's sent only when that list changed, never between 22:00 and 08:00 in your time zone, and `/digest` sends one now. Tapping it opens Mission Control.
+- **Quiet by design.** Subagents, council seats, arena candidates and restarted agents don't push on their own. Their group sends one push when it ends. Paseo itself never pings you about the agent you're looking at.
+
+Pushes go through Paseo's own notification system: to the desktop when you're at it, to your phone when you're not.
+
+### Sidebar
+
+<img src="docs/screenshots/sidebar.png" width="320" align="right" alt="Faro sidebar">
+
+Select it in **Settings → Sidebar → View → Faro**.
+
+- **Needs you** on top: every agent waiting on a permission, a question or a failure, with its project and what it waits on.
+- **Pinned**, then **projects**, five recent workspaces each with "N older" behind a tap. The active one always shows.
+- Checkouts named after a branch (`main`, `master`, `dev`…) show the lead agent's title instead.
+- Unread finishes are bold with a dot. Working rows have a spinner.
+- The window title counts what waits on you: `(2) Paseo`.
+
+<br clear="right">
+
+### Mission Control
+
+![Mission Control](docs/screenshots/mission-control.jpg)
+
+Every agent on the host in three columns, **Needs you**, **Working** and **Done**, or as a list. Threads sit under the agent that started them. Cards show the model, the next step, thread count and context use; chats past 60% context get a "restart fresh" hint. Search filters by title, project or provider.
+
+On top sits the **Captain**: a long-lived orchestrator agent. It writes `.faro/plan.md`, keeps a ledger, delegates one task per agent, reviews each result and checks the whole branch at the end. Shortcuts: Status, Review done, Unblock, Plan today.
+
+### Home
+
+One composer, five modes.
+
+| Mode | What it does |
+|---|---|
+| **Chat** | A quick agent in `~/Paseo/Chats`, no project needed. |
+| **Project** | An agent in one of your projects. |
+| **New** | Creates a folder with `git init` under `~/Work` and starts an agent in it. |
+| **Arena** | Same task to 2–4 models in separate worktrees, then a judge. |
+| **Council** | 2–4 models from different vendors debate a decision. |
+
+With **Auto** on, Faro picks provider, model and effort for the task and shows why (the chip under the composer). **Plan first** starts the agent in plan mode. Starters: Fix a bug, Feature, Review repo, Write tests, Polish UI. Below, the recent agents.
+
+| Arena | Council |
+|---|---|
+| ![Arena mode](docs/screenshots/home-arena.jpg) | ![Council mode](docs/screenshots/home-council.jpg) |
+
+### One-tap answers
+
+![Choices card](docs/screenshots/choices-card.png)
+
+When an answer ends on lettered options, they become buttons under it. The recommended one is marked. "Other answer…" focuses the composer. The parser reads `A) …`, `**B.** …`, `- C: …` and `Opción D — …`, in English or Spanish.
+
+### Needs you, in the chat
+
+![Plan approval](docs/screenshots/needs-you-plan.jpg)
+
+A plan waiting for approval sits at the top of the sidebar until you answer it.
+
+### Routing and delegation
+
+![Delegation card](docs/screenshots/delegation-card.png)
+
+The main agent gets four tools:
+
+| Tool | What it does |
+|---|---|
+| `faro_route` | Advice only: which provider, model and effort fit a task, and why. |
+| `faro_delegate` | Starts a subagent in the same workspace on the model Faro picks. Returns at once, or waits and returns the answer. |
+| `faro_result` | Waits for a subagent or council and returns its state and last answer. |
+| `faro_council` | Convenes a council from inside a chat. |
+
+Build, explore and quick jobs go to two **workhorses** (by default the latest Sonnet and DeepSeek Flash on OpenCode Go). Planning, UI, hard bugs and reviews stay on strong models. A review never goes to the vendor that wrote the code. Each delegated thread shows as a card in the parent's chat, with model, time and state.
+
+The router ranks every provider/model/effort lane from:
+
+- the task kind: plan, build, debug, review, ui, explore, quick;
+- which vendor leads for that kind;
+- how many agents already run on that subscription;
+- quota left in each window, the pace you're burning it at, and when it resets;
+- a reserve (default 10%) below which a subscription is left alone;
+- your strategy: balanced, quality (one tier up) or saver (one tier down);
+- model age, free or preview tiers, pay-per-use lanes;
+- pins per task kind in settings.
+
+Every pick carries its reasons, so the chip can say "Claude leads for plan · 1 agent already on this plan".
+
+### Council
+
+![Council card](docs/screenshots/council-card.png)
+
+For decisions, not code. 2–4 models from different vendors each get a lens (Pragmatic, Skeptic, Long term…):
+
+1. **Positions.** Each answers alone, with a confidence.
+2. **Rebuttals.** Each reads the others' positions, unsigned and shuffled, and may change its mind. Skipped when everyone already agrees at 80% or more.
+3. **Synthesis.** A fresh chair reads the final positions and decides: decision, confidence, why, the strongest dissent, what would change the decision, next step.
+
+The card in the chair's chat tracks the stages live. The decision lands below it.
+
+![Council decision](docs/screenshots/council-decision.jpg)
+
+### Arena
+
+The same task goes to 2–4 models, each in its own worktree. When the last one finishes, a judge from another vendor compares the diffs and scores them, read-only. You keep the winner.
+
+### Overview panel
+
+<img src="docs/screenshots/overview-card.png" width="320" align="right" alt="Overview panel">
+
+A tab in the Explorer of every workspace:
+
+- branch, divergence, changed files with line counts, latest commits;
+- the agents in the workspace and their state;
+- the project check (see below);
+- **Critic**: one or two reviewers from other vendors read the diff;
+- **Cross-examine**: two critics from different vendors review the same changes on their own, so their blind spots differ;
+- **Verify**: run the check and report;
+- **Commit** and **Open PR**.
+
+<br clear="right">
+
+### Composer
+
+| Templates | Steer |
+|---|---|
+| ![Templates](docs/screenshots/templates-menu.png) | ![Steer](docs/screenshots/steer-menu.png) |
+
+- **Templates** insert a work pattern: Brainstorm, Prototypes, Written plan, Run the plan, Strict TDD, Debug, Competing hypotheses, Verify first, Cold review, Progress file, Lock in the lesson, Verify script, Wrap up.
+- **Steer** sends a common course correction: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong.
+- **Structure** wraps your prompt in a short spec: Goal, Context, Done when, Check.
+- **Sharpen** (after poteto's `/sharpen`) asks the agent for a deeper version of the task, not a bigger one.
+
+### Smaller things
+
+- **Project check.** Faro finds the command that says "done" in each project: `.faro/check`, `package.json` scripts, Makefile, justfile, pytest, cargo, go. Every agent in the workspace gets it in its instructions. No model call.
+- **Faro discipline.** Short working rules appended to every agent: smallest change, pick the check first, prototype when an experiment can decide, fix root causes, verify before claiming, tag claims (measured) / (inferred) / (guess), end with `Next:`. On by default.
+- **Restart fresh.** A long chat writes `.faro/progress.md`, then a new agent with an empty context continues from it, on the same model, mode and effort. `/restart`.
+- **Quota limits.** When a turn hits a usage limit, a card offers another subscription, resume now, or resume when the window resets. With auto-resume on, Faro sends "continue" after the reset.
+- **Unverified badge.** A quiet mark on answers that claim done without a check.
+- **Claude Code context.** Claude sessions compact at 400K tokens and cap single reads at 10K, so long sessions stay useful.
+- **Full access by default.** New agents skip permission prompts unless you picked a mode. Off in settings if you prefer prompts.
+- **Auto-archive.** Plain-folder workspaces idle for 3 days, and delegated threads quiet for 12 hours, are archived. Never worktrees, never pinned, never deleted.
+- **Next agent.** `Ctrl+Shift+.` or `/next` opens the next agent waiting on you.
+
+### Themes
+
+![Themes](docs/screenshots/themes.jpg)
+
+Seven themes. Six carry an original oil or pixel painting behind frosted glass: **Sunset** (Mediterranean bay), **Lavender** (lavender fields), **Matcha** (alpine valley in mist), **Aurora** (fjord under the northern lights), **Ember** (dunes at dusk, lo-fi), **Pixel** (pixel-art lighthouse, green phosphor). **Graphite** is plain. Backdrop (painting, colour fields, plain), glass level and film grain are adjustable, and you can use your own image. Reduced motion stops all animation.
+
+### Settings
+
+![Settings](docs/screenshots/settings.jpg)
+
+Under **Settings → Plugins → Faro**. Every option is listed in [docs/REFERENCE.md](docs/REFERENCE.md#settings).
+
+---
+
+## How it works
+
+### After every turn
+
+Nothing here calls a model.
+
+```mermaid
+flowchart TD
+    A["Agent finishes a turn"] --> B["agent.turn.after"]
+    B --> C["Read the last answer from the timeline"]
+    C --> D["Recap: gist, Next line, question and options, unverified claim, context use"]
+    D --> E["Store the recap on the agent's metadata"]
+    D --> F{"Ends on lettered options?"}
+    F -- yes --> G["Append the choices card to the chat"]
+    D --> H{"Quiet finish? (thread, council seat, arena run, restart, background)"}
+    H -- no --> I{"Notify when an agent finishes?"}
+    I -- yes --> J["Push: summary + Next, or question + options, or 'Not verified.'"]
+    H -- yes --> K["Group push when the last one ends"]
+    B --> L{"Outcome is a quota limit?"}
+    L -- yes --> M["Limit card: switch, resume now, resume at reset"]
+```
+
+### Where a push goes
+
+Faro hands the push to Paseo. Paseo decides per device.
+
+```mermaid
+sequenceDiagram
+    participant F as Faro (daemon)
+    participant P as Paseo daemon
+    participant D as Desktop app
+    participant M as Phone
+    F->>P: notify(title, body, open target)
+    P->>P: plan per device
+    alt a client was active in the last 3 minutes
+        P->>D: OS notification
+    else nobody active
+        P->>M: mobile push
+    end
+    Note over P,D: Nothing is shown if that agent is open and focused
+    D-->>F: tap opens the agent, workspace or Mission Control
+```
+
+Limits Paseo enforces: one push per key per minute, bursts of 10 then one every 6 seconds, title 160 characters, body 500. Faro keeps bodies near 220.
+
+### The digest
+
+```mermaid
+flowchart LR
+    T["Every 10 minutes"] --> A{"Digest on, and N hours since the last one?"}
+    A -- no --> X["Skip"]
+    A -- yes --> N{"Night (22:00–08:00, your time zone)?"}
+    N -- yes --> X
+    N -- no --> L["List agents: needs you, failed, finished in the last 24 h"]
+    L --> E{"Anything? Different from the last digest?"}
+    E -- no --> X
+    E -- yes --> P["Push: '1 need you · 1 finished · 2 working', up to 6 lines, opens Mission Control"]
+```
+
+### Delegation
+
+```mermaid
+sequenceDiagram
+    participant U as You
+    participant A as Main agent
+    participant F as Faro
+    participant R as Router
+    participant W as Workhorse
+    U->>A: task
+    A->>F: faro_delegate(task, kind?, wait?)
+    F->>F: kind from keywords, or the decision model when unsure
+    F->>R: rank lanes (kind, quotas, load, reserve, strategy)
+    R-->>F: pick + reasons
+    F->>W: new agent in the same workspace, parent = A
+    F-->>A: thread card in A's chat
+    W-->>F: answers
+    A->>F: faro_result(agent)
+    F-->>A: state + last answer
+    A-->>U: checked summary
+```
+
+### Council
+
+```mermaid
+stateDiagram-v2
+    [*] --> Positions: chair + 2-4 members from different vendors
+    Positions --> Rebuttals: positions differ
+    Positions --> Synthesis: everyone agrees at 80% or more
+    Rebuttals --> Synthesis: final positions, unsigned and shuffled
+    Synthesis --> Decided: chair writes decision, dissent, what would change it
+    Decided --> [*]
+```
+
+### Arena
+
+```mermaid
+flowchart LR
+    T["Task"] --> W1["Model A in worktree 1"]
+    T --> W2["Model B in worktree 2"]
+    T --> W3["Model C in worktree 3"]
+    W1 --> J{"All finished?"}
+    W2 --> J
+    W3 --> J
+    J -- yes --> K["Judge from another vendor compares diffs, read-only"]
+    K --> V["Scores and a pick"]
+```
+
+### Picking a model
+
+```mermaid
+flowchart TD
+    A["Task text"] --> B{"Keyword rules sure?"}
+    B -- yes --> K["Kind"]
+    B -- no --> D["Decision model (Gemini Decision 1 via OpenCode Go or Google), or rules only"]
+    D --> K
+    K --> L["Every enabled provider/model/effort lane"]
+    L --> S["Score: vendor lead, tier, load, quota and pace, reserve, age, pins, strategy"]
+    S --> P["Top pick + reasons"]
+```
+
+---
+
+## Install
+
+From GitHub, on the machine that runs the Paseo daemon:
+
+```bash
+paseo plugin install git:ba-hc/paseo-faro --ref v1.0.0
+```
+
+Or from a checkout:
+
+```bash
+git clone https://github.com/ba-hc/paseo-faro.git
+paseo plugin install ./paseo-faro
+```
+
+Then, in the app:
+
+1. **Settings → Sidebar → View → Faro** for the sidebar.
+2. **Settings → Appearance** to pick a Faro theme, or choose one in Faro's settings.
+3. **Settings → Notifications**: keep plugin notifications on. You can leave Paseo's own "Agent finished" off; Faro's is more useful.
+
+Faro works with whatever providers your daemon has. Routing and councils get better with more than one vendor.
+
+---
+
+## Settings
+
+The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#settings).
+
+| Setting | Default | |
+|---|---|---|
+| Notify when needed | on | Permissions and questions push. |
+| Notify when an agent finishes | on | Summary, question or next step. |
+| Digest | every 3 hours | Off, 1, 3, 6 or 12 hours. |
+| No digest at night | on | 22:00 to 08:00 in your time zone. |
+| Notify when threads finish | on | One push per group. |
+| Auto by default | on | Faro picks the model on Home. |
+| Strategy | balanced | Or quality, or saver. |
+| Minimum reserve | 10% | Below it a subscription is skipped. |
+| Delegation tools | on | `faro_delegate` and friends for the main agent. |
+| Faro discipline | on | Working rules for every agent. |
+| Full access by default | on | New agents skip permission prompts. |
+| Theme | Sunset | Seven themes. |
+
+---
+
+## Commands
+
+| Slash command | Does |
+|---|---|
+| `/captain <task>` | Send a task to the Captain. |
+| `/arena <task>` | Same task, several models. |
+| `/project <name>: <what to build>` | New folder with git and an agent. |
+| `/council <decision>` | Models from several vendors debate a decision. |
+| `/restart` | Save progress, continue in a fresh agent. |
+| `/next` | Open the next agent waiting (`Ctrl+Shift+.`). |
+| `/digest` | Push what waits on you now. |
+| `/mission` | Open Mission Control. |
+
+Command Center: Home, Arena, Council, New project, Mission Control, Next agent waiting, Overview, Restart fresh, Toggle light / dark, Faro settings.
+
+---
+
+## Architecture
+
+Paseo runs plugin code in two places: the **client** bundle inside every app (desktop, web, iOS, Android) and the **server** bundle in a daemon subprocess. `shared/` holds contracts and pure functions both use.
+
+```mermaid
+flowchart LR
+    subgraph App["Paseo app (each device)"]
+        C["index.client.tsx<br/>screens, sidebar view, panels,<br/>composer items, timeline cards, themes"]
+    end
+    subgraph Daemon["Paseo daemon"]
+        S["index.server.ts<br/>hooks, RPCs, agent tools,<br/>notifications, digest timer"]
+        AG["Agents: Claude Code, Codex, OpenCode"]
+    end
+    SH["shared/<br/>contracts, router, recap, council"]
+    C -- "RPC (faro.*)" --> S
+    S -- "hooks" --- AG
+    AG -- "faro_* tools over MCP" --> S
+    C -.-> SH
+    S -.-> SH
+```
+
+```
+paseo-faro/
+├─ paseo-plugin.json      manifest: id, name, Paseo >= 0.18
+├─ OVERVIEW.md            the listing text shown in Paseo
+├─ index.client.tsx       registers every client contribution
+├─ index.server.ts        hooks, RPC handlers, agent tools, timers
+├─ client/
+│  ├─ home.tsx            Home: five modes, Auto routing, recent agents
+│  ├─ mission.tsx         Mission Control and the Captain
+│  ├─ sidebar.tsx         the Faro sidebar view and header items
+│  ├─ panel.tsx           the Overview panel: git, check, critic, commit, PR
+│  ├─ timeline.tsx        chat cards: threads, plans, compaction, limits, choices, council
+│  ├─ council.tsx         the live council card
+│  ├─ choices.tsx         one-tap answer buttons
+│  ├─ composer.tsx        Templates, Steer, Structure, Sharpen
+│  ├─ fleet.tsx           quota dock and route chips
+│  ├─ settings.tsx        the settings screen
+│  ├─ next.tsx            "next agent waiting"
+│  ├─ themes.ts           seven themes and their palettes
+│  ├─ tokens.ts           type scale, buckets, helpers
+│  ├─ ui.tsx              shared components and motion
+│  ├─ nav.ts              client state shared across surfaces
+│  └─ web.ts              the only file that touches the DOM (desktop and web polish)
+├─ server/
+│  ├─ fleet.ts            provider catalogue, usage, agent tools
+│  ├─ turns.ts            recap and choices after each turn, sweeps
+│  ├─ done.ts             the "finished" push and who stays quiet
+│  ├─ digest.ts           the digest
+│  ├─ council.ts          council rounds
+│  ├─ arena.ts            arena tracking and the judge
+│  ├─ decider.ts          the decision model for unclear tasks
+│  ├─ limits.ts           quota-limit detection and auto-resume
+│  ├─ restart.ts          restart fresh
+│  ├─ check.ts            find the project's check command
+│  ├─ git.ts              git summary for the panel
+│  ├─ roles.ts            discipline and role prompts
+│  ├─ faro.ts             profiles, folders, auto-archive
+│  └─ scenery.ts          serves the theme paintings
+├─ shared/
+│  ├─ contracts.ts        settings schema, RPC contracts, card schemas
+│  ├─ router.ts           the model router (pure)
+│  ├─ recap.ts            reads an answer: gist, Next, choices, unverified
+│  └─ council.ts          council state shape
+├─ assets/wallpapers/     the six paintings
+├─ tests/                 node --test suites, no framework
+└─ docs/                  reference and screenshots
+```
+
+About 10,000 lines of TypeScript. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
+
+---
+
+## Development
+
+```bash
+npm install          # types only: Paseo bundles the plugin itself
+npm run typecheck
+npm test             # 11 suites with node --test, against the TypeScript sources
+```
+
+Point a daemon at your checkout and reload after edits:
+
+```bash
+paseo plugin install /absolute/path/to/paseo-faro
+paseo plugin reload faro
+```
+
+Client rules that keep it working on phones: React Native primitives only, every colour from the theme, DOM code only in `client/web.ts` behind `Platform.OS === "web"`.
+
+---
+
+## Privacy
+
+- Recaps, choices, the unverified check, the project check and the digest run locally with no model call.
+- The only text that leaves your machine because of Faro is the text of an **unclear** task, sent to the decision model you picked (Gemini Decision 1 through OpenCode Go or Google) so it can name the task kind. Set **Decision model** to rules only and nothing leaves.
+- Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
+- No telemetry and no accounts. The decision model is Faro's only network call of its own.
+
+---
+
+## Known limits
+
+- **Mission Control and permission waits.** The agent snapshot a plugin client sees has no pending-permission field. Mission Control's "Needs you" column relies on the agent's attention flag, so a plan approval can show under Working there while the sidebar, which reads the workspace state, shows it under Needs you.
+- **Desktop toasts** need the app to have been active in the last 3 minutes; otherwise Paseo sends the push to your phone instead.
+- **Full access by default** is convenient and risky. Turn it off if your agents touch anything you can't undo.
+- Tested on Paseo 0.18.1 with Claude Code, Codex and OpenCode on Linux and Windows.
+
+---
+
+## Credits
+
+- [Paseo](https://paseo.sh) for the app and the plugin API.
+- Working patterns from [Superpowers](https://github.com/obra/superpowers), poteto's pstack and `/sharpen`, Karpathy's notes on working with LLMs, and Anthropic's writing on long-running agent harnesses.
+- Ideas borrowed from other agent workspaces: Capy, Orca, T3 Code and Factory Droid.
+- The paintings were generated for Faro.
+
+## License
+
+[MIT](LICENSE)

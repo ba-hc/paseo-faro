@@ -1,0 +1,610 @@
+import type { PluginAgentSnapshot } from "@getpaseo/plugin";
+import {
+  useAgent,
+  useAgents,
+  usePaseo,
+  useRpc,
+  useSettings,
+  useWorkspace,
+  type AgentRef,
+  type PluginScreenProps,
+  type WorkspaceRef,
+} from "@getpaseo/plugin/client";
+import { copyText, Icon, Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { LABEL_ROLE, ROLE_CAPTAIN, ROLE_CRITIC, ROUTE_META, captainHome, faroDevice, listProfiles, restartAgent, routeTask } from "../shared/contracts";
+import { vendorOf } from "../shared/router";
+import {
+  BUCKETS,
+  R,
+  SANS,
+  T,
+  agentBucket,
+  isUnread,
+  ago,
+  bucketTone,
+  byActivity,
+  folderName,
+  isCaptain,
+  isListed,
+  modelLabel,
+  roleLabel,
+  type Bucket,
+  type Colors,
+  type Hover,
+} from "./tokens";
+import { shareNavigation } from "./nav";
+import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, glass, useEase } from "./ui";
+import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
+import { readRecap } from "../shared/recap";
+
+const QUICK_ORDERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
+  { label: "Status", icon: "Radar", text: "Give me the status of every agent: what's running, what waits on me, what needs review." },
+  { label: "Review done", icon: "CheckCheck", text: "Review what the agents in Review delivered: read each diff, run its check, tell me what you'd approve." },
+  { label: "Unblock", icon: "Unlock", text: "Find agents that are blocked, asking permission or failed. Fix what you can and tell me what you need from me." },
+  { label: "Plan today", icon: "CalendarCheck", text: "Propose today's plan from what's open: priorities, what to delegate, in what order." },
+];
+
+const REST_LIMIT = 12;
+
+type Actions = {
+  open: (agent: PluginAgentSnapshot) => void;
+  archive: (agent: PluginAgentSnapshot) => void;
+  mention: (agent: PluginAgentSnapshot) => void;
+  critic: (agent: PluginAgentSnapshot) => void;
+  restart: (agent: PluginAgentSnapshot) => void;
+  reply: (agent: PluginAgentSnapshot, text: string) => Promise<void>;
+};
+
+// ── Cards ─────────────────────────────────────────────────────────────────────────────────────
+
+function WorkspaceDiff({ c, wsRef }: { c: Colors; wsRef: WorkspaceRef }) {
+  const diff = useWorkspace(wsRef, (ws) => ws.diffStat);
+  return diff ? <DiffStat c={c} add={diff.additions} del={diff.deletions} size={11.5} /> : null;
+}
+
+/** "working 2:14": a live clock instead of another spinner. */
+function Working({ c, wsRef }: { c: Colors; wsRef: WorkspaceRef }) {
+  const since = useWorkspace(wsRef, (ws) => ws.statusEnteredAt);
+  return (
+    <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
+      {"working  "}
+      {since ? <Elapsed since={since} /> : null}
+    </Text>
+  );
+}
+
+function AgentCard({
+  agentRef,
+  c,
+  actions,
+  search,
+  dense,
+  touch,
+}: {
+  agentRef: AgentRef;
+  c: Colors;
+  actions: Actions;
+  search: string;
+  dense?: boolean;
+  touch?: boolean;
+}) {
+  const agent = useAgent(agentRef);
+  const children = useAgents({ where: (a) => a.parentAgentId === agentRef.id && !a.background }).length;
+  const [hover, setHover] = useState(false);
+  const ease = useEase("transform, border-color, background-color");
+  if (!agent) return null;
+  const title = agent.title?.trim() || "Untitled";
+  const project = folderName(agent.cwd);
+  if (search) {
+    const hay = `${title} ${project} ${agent.provider}`.toLowerCase();
+    if (!hay.includes(search.toLowerCase())) return null;
+  }
+  const bucket = agentBucket(agent);
+  const tone = bucketTone(bucket, c, agent.status === "error" || agent.attentionReason === "error");
+  const role = agent.labels["faro/role"];
+  // Past 60 % of its window, a fresh agent reading a progress file does better.
+  const heavy = bucket !== "running" && (readRecap(agent.metadata)?.context ?? 0) >= 0.6;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${tone.label}`}
+      onPress={() => actions.open(agent)}
+      onHoverIn={() => setHover(true)}
+      onHoverOut={() => setHover(false)}
+      style={[
+        {
+          backgroundColor: hover ? glass(c).fill : glass(c).soft,
+          borderRadius: 16,
+          boxShadow: glass(c).edge,
+          padding: dense ? 10 : 12,
+          gap: 8,
+          transform: [{ translateY: hover ? -1 : 0 }],
+        },
+        ease,
+      ]}
+    >
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+        <Mark seed={agent.id} size={dense ? 20 : 24} />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text numberOfLines={2} style={{ color: c.foreground, fontSize: T.body, fontWeight: "600", fontFamily: SANS, letterSpacing: -0.15 }}>
+            {agent.parentAgentId ? "↳ " : ""}
+            {title}
+          </Text>
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
+            {[project, modelLabel(agent.provider, agent.model), roleLabel(role)].filter(Boolean).join("  ·  ")}
+          </Text>
+        </View>
+        {bucket !== "rest" ? <Dot color={tone.color} live={bucket === "running"} /> : isUnread(agent) ? <Dot color={c.accent} size={6} /> : null}
+      </View>
+      {bucket !== "running" ? <RecapLine c={c} metadata={agent.metadata} lines={dense ? 2 : 3} /> : null}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 22 }}>
+        {bucket === "running" ? (
+          <Working c={c} wsRef={agent.workspace} />
+        ) : (
+          <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, fontVariant: ["tabular-nums"] }}>{ago(agent.lastActivityAt)}</Text>
+        )}
+        <ContextMeter c={c} metadata={agent.metadata} />
+        {children > 0 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+            <Icon name="GitFork" size={11} color={c.foregroundMuted} />
+            <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>{children} threads</Text>
+          </View>
+        ) : null}
+        <WorkspaceDiff c={c} wsRef={agent.workspace} />
+        <View style={{ flex: 1 }} />
+        {heavy && !(hover || touch) ? (
+          <View accessible accessibilityLabel="Context is heavy: restart fresh">
+            <Icon name="RotateCcw" size={12} color={c.statusWarning} />
+          </View>
+        ) : null}
+        {hover || touch ? (
+          <View style={{ flexDirection: "row", gap: 2 }}>
+            {heavy ? (
+              <IconButton c={c} icon="RotateCcw" label="Restart fresh" size={24} onPress={() => actions.restart(agent)} />
+            ) : null}
+            <IconButton c={c} icon="ShieldCheck" label="Critic" size={24} onPress={() => void actions.critic(agent)} />
+            <IconButton c={c} icon="AtSign" label="Mention to captain" size={24} onPress={() => actions.mention(agent)} />
+            {bucket === "rest" ? (
+              <IconButton c={c} icon="Archive" label="Archive" size={24} onPress={() => actions.archive(agent)} />
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+/** A blocked agent with an inline reply, so most unblocks never leave this screen. */
+function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; actions: Actions }) {
+  const agent = useAgent(agentRef);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const answer = useAnswer(agentRef.id);
+  if (!agent) return null;
+  const recap = readRecap(agent.metadata);
+  const choices = agent.attentionReason !== "permission" && agent.status !== "running" ? recap?.choices : null;
+  const failed = agent.status === "error" || agent.attentionReason === "error";
+  const reason = failed ? "Failed" : agent.attentionReason === "permission" ? "Permission" : "Needs you";
+  const tone = failed ? c.statusDanger : c.statusWarning;
+  const send = async () => {
+    if (!text.trim() || sending) return;
+    setSending(true);
+    try {
+      await actions.reply(agent, text.trim());
+      setText("");
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <View style={{ backgroundColor: c.surface1, borderRadius: R.card, borderWidth: 1, borderColor: c.border, padding: 12, gap: 10 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Mark seed={agent.id} size={24} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: "600" }}>
+            {agent.title?.trim() || "Untitled"}
+          </Text>
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
+            {`${folderName(agent.cwd)}  ·  waiting ${ago(agent.lastActivityAt)}`}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, height: 24, borderRadius: 999, backgroundColor: tone + "22" }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone }} />
+          <Text style={{ color: c.foreground, fontSize: 11.5, fontWeight: "600" }}>{reason}</Text>
+        </View>
+      </View>
+      {recap?.question || recap?.next || recap?.gist ? (
+        <Text numberOfLines={3} style={{ color: c.foreground, fontSize: 13, lineHeight: 18 }}>
+          {recap.question ?? (recap.next ? `Next: ${recap.next}` : recap.gist)}
+        </Text>
+      ) : null}
+      {choices?.length ? <ChoiceChips c={c} choices={choices} compact onPick={(x) => void answer.pick(x)} disabled={answer.sending} /> : null}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder={agent.attentionReason === "permission" ? "Open to approve, or reply" : "Reply…"}
+          placeholderTextColor={c.foregroundMuted}
+          accessibilityLabel="Reply"
+          onSubmitEditing={() => void send()}
+          style={{
+            flex: 1,
+            height: 34,
+            paddingHorizontal: 12,
+            borderRadius: R.control,
+            backgroundColor: c.surface2,
+            color: c.foreground,
+            fontSize: 13,
+            outlineWidth: 0,
+          }}
+        />
+        <IconButton c={c} icon="ArrowUp" busy={sending} label="Send" filled size={30} disabled={!text.trim()} onPress={() => void send()} />
+        <IconButton c={c} icon="ArrowUpRight" label="Open" onPress={() => actions.open(agent)} />
+      </View>
+    </View>
+  );
+}
+
+/** What the captain is doing, and its last answer once the turn ends. */
+function CaptainReply({ agentRef, c }: { agentRef: AgentRef; c: Colors }) {
+  const paseo = usePaseo();
+  const toast = useToast();
+  const agent = useAgent(agentRef);
+  const [reply, setReply] = useState<string | null>(null);
+  const working = agent?.status === "running" || agent?.status === "initializing";
+  const stamp = agent?.lastActivityAt ?? "";
+
+  useEffect(() => {
+    if (working) return;
+    let cancelled = false;
+    paseo.agents
+      .ref(agentRef)
+      .timeline.refetch({ direction: "tail", limit: 40 })
+      .then((page) => {
+        if (cancelled) return;
+        const entries = (page as { entries?: ReadonlyArray<{ item?: { type?: string; text?: string } }> }).entries ?? [];
+        const last = [...entries].reverse().find((e) => e.item?.type === "assistant_message" && e.item.text?.trim());
+        setReply(last?.item?.text?.trim().slice(0, 8000) ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [paseo, agentRef, working, stamp]);
+
+  if (working) {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: c.border }}>
+        <Dot color={c.accent} live />
+        <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>Captain is working…</Text>
+      </View>
+    );
+  }
+  if (!reply) return null;
+  return (
+    <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 10, gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, flex: 1 }}>{`Last reply  ·  ${ago(stamp)}`}</Text>
+        <IconButton
+          c={c}
+          icon="Copy"
+          label="Copy reply"
+          size={24}
+          onPress={() => {
+            void copyText(reply)
+              .then(() => toast.show("Copied"))
+              .catch(() => toast.error("Copy failed"));
+          }}
+        />
+      </View>
+      <ScrollView style={{ maxHeight: 240 }} nestedScrollEnabled>
+        <Markdown>{reply}</Markdown>
+      </ScrollView>
+    </View>
+  );
+}
+
+// ── Screen ────────────────────────────────────────────────────────────────────────────────────
+
+export function MissionScreen({ theme, layout, navigation, params, host }: PluginScreenProps) {
+  const paseo = usePaseo();
+  const toast = useToast();
+  const home = useRpc(captainHome);
+  const fetchProfiles = useRpc(listProfiles);
+  const fetchRoute = useRpc(routeTask);
+  const restart = useRpc(restartAgent);
+  const device = useSettings(faroDevice);
+  const c = theme.colors;
+  shareNavigation(navigation);
+
+  const groups = useAgents({ where: (a) => isListed(a) && !isCaptain(a), orderBy: byActivity, groupBy: agentBucket });
+  const captains = useAgents({ where: isCaptain, orderBy: byActivity });
+  const captain = captains[0] ?? null;
+  const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
+
+  const [search, setSearch] = useState("");
+  const [draft, setDraft] = useState(params.prompt ?? "");
+  const [fresh, setFresh] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [showAllRest, setShowAllRest] = useState(false);
+  const inputRef = useRef<{ focus(): void } | null>(null);
+
+  const layoutPref = device.status === "ready" ? device.values.missionLayout : "board";
+  const board = layoutPref === "board" && !layout.compact;
+  const setLayoutPref = (value: "board" | "list") => {
+    if (device.status === "ready") void device.save({ ...device.values, missionLayout: value }, device.revision);
+  };
+
+  const items = (key: Bucket) => groups.find((g) => g.key === key)?.items ?? [];
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+
+  const actions: Actions = useMemo(
+    () => ({
+      open: (agent) => navigation?.openAgent({ agentId: agent.id, serverId: agent.hostId }),
+      archive: (agent) => {
+        void paseo.agents
+          .ref(agent.ref)
+          .archive()
+          .then(() => toast.show("Archived"))
+          .catch((e) => toast.error(e instanceof Error ? e.message : String(e)));
+      },
+      mention: (agent) => {
+        const m = `Re "${agent.title?.trim() || "untitled"}" (${agent.id.slice(0, 7)}, ${folderName(agent.cwd)}): `;
+        setDraft((d) => (d.trim() ? `${d.trimEnd()}\n${m}` : m));
+        inputRef.current?.focus();
+      },
+      critic: (agent) => {
+        void (async () => {
+          try {
+            // Faro routes the critic to another vendor with quota; profiles are the fallback.
+            const route = await fetchRoute({ kind: "review", avoidVendors: [vendorOf(agent.provider, agent.model ?? null)] }).catch(() => null);
+            const pick = route?.picks.find((x) => x.score > -5) ?? null;
+            const data = pick ? null : (profiles.data ?? (await fetchProfiles({})));
+            const p = data ? (data.profiles.find((x) => x.id === data.defaultId) ?? data.profiles[0]) : null;
+            if (!pick && !p) throw new Error("No agent profiles.");
+            await paseo.workspaces.ref(agent.workspace).agents.create({
+              config: pick
+                ? { provider: pick.key, ...(pick.thinking ? { thinkingOptionId: pick.thinking } : {}) }
+                : { provider: p!.provider, ...(p!.thinkingOptionId ? { thinkingOptionId: p!.thinkingOptionId } : {}) },
+              title: `Critic · ${agent.title?.trim() || "thread"}`.slice(0, 70),
+              parent: agent.id,
+              prompt: `Review the work agent "${agent.title?.trim() || agent.id}" left in this workspace.`,
+              labels: { [LABEL_ROLE]: ROLE_CRITIC },
+              metadata: {
+                ...(pick ? { [ROUTE_META.lane]: pick.label, [ROUTE_META.kind]: "review", [ROUTE_META.why]: pick.reasons.slice(0, 3).join("; ") } : {}),
+                "faro.role": ROLE_CRITIC,
+              },
+            });
+            toast.show(pick ? `Critic: ${pick.label}` : "Critic started");
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : String(e));
+          }
+        })();
+      },
+      restart: (agent) => {
+        void restart({ agentId: agent.id })
+          .then((r) => toast.show(r.message))
+          .catch((e) => toast.error(e instanceof Error ? e.message : String(e)));
+      },
+      reply: async (agent, text) => {
+        try {
+          await paseo.agents.ref(agent.ref).send(text, { activeTurnBehavior: "steer" });
+          toast.show("Sent");
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : String(e));
+        }
+      },
+    }),
+    [navigation, paseo, toast, profiles.data, fetchProfiles, restart],
+  );
+
+  async function sendToCaptain() {
+    const text = draft.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    try {
+      let delivered = false;
+      if (captain && !fresh) {
+        try {
+          await paseo.agents.ref(captain).send(text, { activeTurnBehavior: "steer" });
+          delivered = true;
+        } catch {
+          delivered = false;
+        }
+      }
+      if (!delivered) {
+        const { path, profile } = await home({});
+        // The captain plans and manages: Faro routes it like planning work, unless a captain
+        // profile exists on the host.
+        const pinnedProfile = profile && ["claude-orquestador", "claude-capitan", "captain"].includes(profile.id) ? profile : null;
+        const pick = pinnedProfile ? null : ((await fetchRoute({ kind: "plan" }).catch(() => null))?.picks.find((x) => x.score > -5) ?? null);
+        const chosen = pinnedProfile ?? (pick ? null : profile);
+        if (!pick && !chosen) throw new Error("No provider available for the captain.");
+        const ws = await paseo.workspaces.create({ source: { kind: "directory", path }, title: "Captain" });
+        await ws.agents.create({
+          config: pick
+            ? { provider: pick.key, ...(pick.thinking ? { thinkingOptionId: pick.thinking } : {}) }
+            : {
+                provider: chosen!.provider,
+                ...(chosen!.thinkingOptionId ? { thinkingOptionId: chosen!.thinkingOptionId } : {}),
+                ...(chosen!.modeId ? { modeId: chosen!.modeId } : {}),
+              },
+          title: "Captain",
+          prompt: text,
+          labels: { [LABEL_ROLE]: ROLE_CAPTAIN },
+          metadata: {
+            ...(pick ? { [ROUTE_META.lane]: pick.label, [ROUTE_META.kind]: "plan", [ROUTE_META.why]: pick.reasons.slice(0, 3).join("; ") } : {}),
+            "faro.role": ROLE_CAPTAIN,
+          },
+        });
+      }
+      setDraft("");
+      setFresh(false);
+      toast.show("Sent to captain");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const pad = layout.compact ? 16 : 28;
+  const needs = items("needs");
+  const rest = items("rest");
+  const restShown = showAllRest || search ? rest : rest.slice(0, REST_LIMIT);
+
+  const column = (key: Bucket, refs: readonly AgentRef[], footer?: ReactNode) => {
+    const meta = BUCKETS.find((b) => b.key === key)!;
+    const tone = bucketTone(key, c);
+    return (
+      <View key={key} style={{ flex: board ? 1 : undefined, minWidth: 0, gap: 8 }}>
+        <Label c={c} count={key === "rest" ? rest.length : refs.length} trailing={<Dot color={tone.color} live={key === "running" && refs.length > 0} size={6} />}>
+          {meta.title}
+        </Label>
+        {refs.length === 0 ? (
+          <View style={{ borderRadius: R.card, borderWidth: 1, borderStyle: "dashed", borderColor: c.border, padding: 14, alignItems: "center" }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{meta.hint}</Text>
+          </View>
+        ) : (
+          // Keyed per agent: a card that changes column fades and lifts into its new place.
+          refs.map((ref, i) => (
+            <Enter key={ref.key} delay={Math.min(i, 6) * 25}>
+              <AgentCard agentRef={ref} c={c} actions={actions} search={search} dense={board} touch={layout.compact} />
+            </Enter>
+          ))
+        )}
+        {footer}
+      </View>
+    );
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: "transparent" }}>
+      <ScrollView contentContainerStyle={{ padding: pad, paddingBottom: 72, alignItems: "center" }} keyboardShouldPersistTaps="handled">
+        <View style={{ width: "100%", maxWidth: board ? 1240 : 780, gap: 22 }}>
+          {/* Header */}
+          <Enter style={{ flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <View style={{ flex: 1, minWidth: 220, gap: 2 }}>
+              <Text style={{ color: c.foreground, fontSize: layout.compact ? 22 : 26, fontWeight: "600", letterSpacing: -0.8, fontFamily: SANS }}>
+                Mission Control
+              </Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>
+                {total === 0
+                  ? "No active agents."
+                  : [`${total} agents`, `${items("running").length} working`, needs.length ? `${needs.length} need you` : null].filter(Boolean).join("  ·  ")}
+              </Text>
+            </View>
+            <View
+              style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 34, paddingHorizontal: 10, borderRadius: R.control, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, minWidth: 200 }}
+            >
+              <Icon name="Search" size={14} color={c.foregroundMuted} />
+              <TextInput
+                value={search}
+                onChangeText={setSearch}
+                placeholder="Search"
+                placeholderTextColor={c.foregroundMuted}
+                accessibilityLabel="Search agents"
+                style={{ flex: 1, color: c.foreground, fontSize: 13, outlineWidth: 0 }}
+              />
+            </View>
+            {!layout.compact ? (
+              <View style={{ flexDirection: "row", padding: 2, borderRadius: R.control, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1 }}>
+                <IconButton c={c} icon="Columns3" label="Board" size={28} tone={board ? c.foreground : undefined} onPress={() => setLayoutPref("board")} />
+                <IconButton c={c} icon="Rows3" label="List" size={28} tone={!board ? c.foreground : undefined} onPress={() => setLayoutPref("list")} />
+              </View>
+            ) : null}
+          </Enter>
+
+          {/* Captain */}
+          <Enter delay={40}>
+            <Card c={c} style={{ gap: 12 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                <Mark seed="captain" size={26} bg={c.foreground} fg={c.surface0} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>Captain</Text>
+                  <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
+                    {captain ? "Splits, delegates, asks only for decisions." : "Your first task creates one."}
+                  </Text>
+                </View>
+                {captain ? (
+                  <>
+                    <Chip c={c} label="New" icon="RotateCcw" active={fresh} onPress={() => setFresh((v) => !v)} accessibilityLabel="Start a new captain" />
+                    <IconButton c={c} icon="ArrowUpRight" label="Open captain" onPress={() => navigation?.openAgent({ agentId: captain.id, serverId: captain.hostId })} />
+                  </>
+                ) : null}
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, backgroundColor: c.surface2, borderRadius: R.control + 4, paddingLeft: 14, paddingRight: 6, paddingVertical: 6 }}>
+                <TextInput
+                  ref={inputRef as never}
+                  value={draft}
+                  onChangeText={setDraft}
+                  multiline
+                  placeholder="Ask the captain…"
+                  placeholderTextColor={c.foregroundMuted}
+                  accessibilityLabel="Task for the captain"
+                  style={{ flex: 1, minHeight: 36, maxHeight: 160, paddingVertical: 8, color: c.foreground, fontSize: 14, lineHeight: 20, outlineWidth: 0 }}
+                  onKeyPress={(event) => {
+                    const native = event.nativeEvent as { key: string; shiftKey?: boolean };
+                    if (native.key === "Enter" && !native.shiftKey) {
+                      event.preventDefault?.();
+                      void sendToCaptain();
+                    }
+                  }}
+                />
+                <IconButton c={c} icon="ArrowUp" busy={busy} label="Send to captain" filled size={32} disabled={!draft.trim() || busy} onPress={() => void sendToCaptain()} />
+              </View>
+              {!draft.trim() ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {QUICK_ORDERS.map((o) => (
+                    <Chip key={o.label} c={c} icon={o.icon} label={o.label} onPress={() => setDraft(o.text)} />
+                  ))}
+                </View>
+              ) : null}
+              {captain ? <CaptainReply agentRef={captain} c={c} /> : null}
+            </Card>
+          </Enter>
+
+          {/* Inbox */}
+          {needs.length > 0 ? (
+            <Enter delay={80} style={{ gap: 8 }}>
+              <Label c={c} count={needs.length} trailing={<Dot color={c.statusWarning} size={6} />}>
+                Needs you
+              </Label>
+              <View style={{ gap: 8, flexDirection: board ? "row" : "column", flexWrap: "wrap" }}>
+                {needs.map((ref, i) => (
+                  <Enter key={ref.key} delay={Math.min(i, 4) * 35} style={board ? { width: "49.4%" } : undefined}>
+                    <InboxCard agentRef={ref} c={c} actions={actions} />
+                  </Enter>
+                ))}
+              </View>
+            </Enter>
+          ) : null}
+
+          {/* Board */}
+          <Enter delay={120} style={{ flexDirection: board ? "row" : "column", gap: board ? 14 : 22, alignItems: "flex-start" }}>
+            {column("running", items("running"))}
+            {column(
+              "rest",
+              restShown,
+              rest.length > REST_LIMIT && !search ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setShowAllRest((v) => !v)}
+                  style={(s) => ({ alignItems: "center", paddingVertical: 8, borderRadius: R.control, backgroundColor: (s as Hover).hovered ? c.surface2 : "transparent" })}
+                >
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{showAllRest ? "Show less" : `${rest.length - REST_LIMIT} more`}</Text>
+                </Pressable>
+              ) : undefined,
+            )}
+          </Enter>
+
+          {profiles.isLoading ? <Loading c={c} /> : null}
+        </View>
+      </ScrollView>
+    </View>
+  );
+}

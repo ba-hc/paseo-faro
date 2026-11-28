@@ -1,0 +1,241 @@
+# Faro reference
+
+Everything Faro v1 registers, stores and exposes. For the tour, see the [README](../README.md).
+
+- [Settings](#settings)
+- [Agent tools](#agent-tools)
+- [Notifications](#notifications)
+- [Hooks](#hooks)
+- [RPCs](#rpcs)
+- [Client contributions](#client-contributions)
+- [Chat cards](#chat-cards)
+- [Agent metadata](#agent-metadata)
+- [Files Faro writes](#files-faro-writes)
+- [Composer templates and steers](#composer-templates-and-steers)
+- [Task kinds and tiers](#task-kinds-and-tiers)
+
+---
+
+## Settings
+
+Stored per host (`faro`, scope `host`), so every device connected to a daemon shares them. Edit them in **Settings → Plugins → Faro**.
+
+### Notifications
+
+| Key | Default | Meaning |
+|---|---|---|
+| `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question. |
+| `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. |
+| `notifySwarmDone` | `true` | One push when every thread a captain dispatched has finished. |
+| `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |
+| `digestQuiet` | `true` | No digest from 22:00 to 08:00. |
+| `timeZone` | `""` | Your IANA time zone, filled in by the first device that opens Faro. Empty means the server's. |
+
+### Routing
+
+| Key | Default | Meaning |
+|---|---|---|
+| `autoRoute` | `true` | Home starts on Auto: Faro picks provider, model and effort per task. |
+| `routeStrategy` | `"balanced"` | `quality` shifts every task one tier up, `saver` one tier down. |
+| `routeReserve` | `10` | Skip a subscription when its tightest window has less than this % left. 0–50. |
+| `routeOverrides` | `{}` | A lane (`provider` or `provider/model`) pinned per task kind. |
+| `routeTools` | `true` | Give agents `faro_route`, `faro_delegate`, `faro_result` and `faro_council`. |
+| `routeWorkhorses` | `["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash"]` | Globs over lane keys for the models that take build, explore and quick jobs. |
+| `routeOpencode` | `"deepseek-go"` | OpenCode lanes the router may use: DeepSeek on Go only, all of Go (`go`), or Zen too (`all`, billed per use). |
+| `routeDecider` | `"go"` | Who settles the task kind when the keyword rules are unsure: Gemini Decision 1 through OpenCode Go (`go`) or Google (`gemini`), or rules only (`off`). |
+| `autoResume` | `true` | When an agent hits a quota limit, send "continue" once the window resets. |
+
+### Agents
+
+| Key | Default | Meaning |
+|---|---|---|
+| `discipline` | `true` | Append Faro's working rules to every agent. |
+| `autoJudge` | `true` | When every model in an arena finishes, start a read-only judge from another vendor. |
+| `bypassByDefault` | `true` | New agents without an explicit mode start in full access (Claude `bypassPermissions`, Codex `full-access`, OpenCode `build`). |
+| `claudeCompactAt` | `400` | Claude Code compacts at this many thousand tokens. `0` keeps its default. |
+| `claudeReadCap` | `10` | Largest single Read for Claude Code, in thousands of tokens. `0` keeps its default (25). |
+
+### Workspaces
+
+| Key | Default | Meaning |
+|---|---|---|
+| `autoArchive` | `true` | Archive idle, unpinned plain-folder workspaces. Worktrees are never touched. |
+| `archiveAfterDays` | `3` | Days without activity before that. 1–90. |
+| `archiveThreadsAfterHours` | `12` | Archive delegated threads quiet this many hours. `0` = never. |
+| `chatsDir` | `""` | Folder for quick chats. Empty means `~/Paseo/Chats`. |
+| `projectsDir` | `""` | Parent folder for new projects. Empty means `~/Work`. |
+
+### Look
+
+| Key | Default | Meaning |
+|---|---|---|
+| `chatCards` | `true` | Draw Faro's chat cards: threads, plans, compaction, choices. |
+| `chromePolish` | `true` | Restyle the desktop chat, composer and chrome (floating composer, quiet tool rows, Geist). |
+| `backdrop` | `"painting"` | Behind the app: the theme's painting under glass, soft colour `fields`, or `plain`. |
+| `glass` | `"medium"` | How much of the painting shows through: `high`, `medium`, `low`. |
+| `atmosphere` | `"vivid"` | Colour fields when the backdrop is `fields`: `off`, `soft`, `vivid`. |
+| `grain` | `true` | Film grain over painted themes. |
+| `wallpaperPath` | `""` | Your own PNG, JPEG or WebP instead of the theme's painting (up to 8 MB). |
+| `wallpaperOpacity` | `0.06` | Opacity of that image. 0.02–0.4. |
+
+### Per device
+
+Stored on each device (`faro-device`, scope `device`).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `collapsed` | `[]` | Collapsed sidebar groups. |
+| `missionLayout` | `"board"` | Mission Control as columns (`board`) or a `list`. |
+
+---
+
+## Agent tools
+
+Given to every interactive, top-level agent when `routeTools` is on. Subagents, council members and other workers don't get them, so delegation never nests. They reach the agent through Paseo's MCP injection (`daemon.mcp.injectIntoAgents`).
+
+| Tool | Input | Returns |
+|---|---|---|
+| `faro_route` | `task`, `kind?`, `avoid?` (vendors), `attempt?` | Ranked lanes with reasons. Advice only. |
+| `faro_delegate` | `task` (a self-contained brief), `title?`, `kind?`, `model?` (one word, only with a reason), `avoid?` (vendors), `attempt?` (3+ escalates a tier), `wait?`, `wait_seconds?` (10–1500, default 600) | The subagent's id at once, or with `wait` its state and last answer. |
+| `faro_result` | `agent`, `wait_seconds?` (0–1500, default 300) | State and last answer of a subagent or council. On timeout, call again. |
+| `faro_council` | `question`, `members?` (2–4, default 3), `wait?`, `wait_seconds?` (30–1800, default 900) | The chair's id, or with `wait` the decision. |
+
+Each tool returns its report both as text and inside `structuredContent.report`, because some clients show the model only the structured part.
+
+Reviews default to avoiding the author's vendor. Subagents start in the same workspace with the caller as parent, so they show as threads.
+
+---
+
+## Notifications
+
+All go through Paseo's plugin notification API. Paseo picks the device: the desktop if it was active in the last 3 minutes, otherwise a mobile push, and nothing when that agent is open and focused.
+
+| When | Title | Body | Opens |
+|---|---|---|---|
+| A top-level agent finishes a turn | `Agent · project` | Gist, then `Next: …`. Ends with `Not verified.` when it claimed success without a check. | The agent |
+| …and its answer ends on a lettered question | `Agent · project asks` | The question, then `A) … B) …` | The agent |
+| An agent asks for permission, plan approval or an answer | `Agent needs permission` / `wants plan approval` / `has a question` | What it wants | The agent |
+| Every thread an agent dispatched has finished | `All N threads done` or `Threads done, N failed` | ✓ or ✕ per thread | The parent agent |
+| Every model in an arena has finished | `Arena "…" finished` | How many finished; the judge is comparing them | The judge |
+| Digest | `N need you · N failed · N finished · N working`, or `All clear` | Up to 6 lines, `+N more` | Mission Control |
+
+Who never pushes on finish: background agents, agents with a parent, delegated threads, council seats and chairs, arena candidates, restarted agents.
+
+Limits from Paseo: a repeated key is dropped for 60 s; bursts of 10, then one every 6 s; title 160 characters, body 500. Faro keeps bodies under 220.
+
+---
+
+## Hooks
+
+| Hook | What Faro does |
+|---|---|
+| `agent.create.before` | New agents start in full access unless a mode was picked on purpose. |
+| `agent.open.before` | Appends role prompts (Captain, Critic, Judge, arena candidate), Faro's discipline and the project check; sets Claude Code's compaction and read limits; adds the agent tools. |
+| `agent.create.after` | Tracks arena candidates, council members and delegated threads; adds the thread card to the parent's chat. |
+| `agent.turn.before` | A new turn cancels a pending auto-resume. |
+| `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push. |
+| `agent.permission.before` | "Needs you" push. |
+| `agent.archive.after` | Forgets the agent's arena, council and resume state. |
+
+---
+
+## RPCs
+
+Client → daemon, all under `faro.*`.
+
+| RPC | Purpose |
+|---|---|
+| `faro.profiles` | Agent profiles on the host, or a fallback list. |
+| `faro.captain-home` | The Captain's folder and the profile it starts with. |
+| `faro.prepare-folder` | Create a chat or project folder (`git init` for projects). |
+| `faro.sweep` | Archive idle plain-folder workspaces, or list them with `dryRun`. |
+| `faro.auto-sweep` | Run the sweep if it's due. |
+| `faro.git-summary` | Branch, upstream, ahead/behind, changed files, commits and the project check for a folder. |
+| `faro.wallpaper-key`, `faro.wallpaper` | The custom wallpaper, as a cache key and a data URL. |
+| `faro.fleet` | Providers the host can run and the quota left on each subscription. |
+| `faro.route` | Faro's pick for a task, with reasons and runners-up. |
+| `faro.limit-action` | Act on a limit card: hand off to another vendor, resume now, or stop the auto-resume. |
+| `faro.council` | Convene a council in a workspace; returns the chair. |
+| `faro.digest` | Send the digest now, even when nothing changed. |
+| `faro.restart` | Restart fresh: write progress, continue in a new agent. |
+| `faro.scenery` | A theme's painting as a data URL. |
+
+---
+
+## Client contributions
+
+| Kind | Id | What |
+|---|---|---|
+| Screen | `home` | Home: five modes, Auto routing, recent agents. |
+| Screen | `mission` | Mission Control. |
+| Screen | `next` | Opens the next agent waiting. |
+| Sidebar header item | `home`, `mission` | Home and Mission Control rows; Mission Control shows the waiting count. |
+| Sidebar view | `faro` | Needs you, pinned, projects. |
+| Workspace panel | `overview` | The Overview panel, in the Explorer. |
+| Settings screen | `faro` | All settings above. |
+| Composer items | `templates`, `steer`, `structure`, `sharpen` | See below. |
+| Timeline renderers | see [Chat cards](#chat-cards) | |
+| Timeline transformers | `council-step`, `plan`, `compaction` | Council round messages folded to one line; plans and compactions drawn as cards. |
+| Themes | 7 | `Faro Sunset`, `Lavender`, `Matcha`, `Aurora`, `Ember`, `Pixel`, `Graphite`. |
+| Slash commands | 8 | `/captain`, `/arena`, `/project`, `/council`, `/restart`, `/next`, `/digest`, `/mission`. |
+| Command Center | 10 | Home, Arena, Council, New project, Mission Control, Next agent waiting, Overview, Restart fresh, Toggle light / dark, Faro settings. |
+| Shortcut | `Ctrl+Shift+.` | Next agent waiting. |
+
+---
+
+## Chat cards
+
+Plugin timeline items Faro appends and draws.
+
+| Kind | Shows |
+|---|---|
+| `faro-thread` | A delegated thread: title, model, age, state. Tap opens it. |
+| `faro-plan` | A plan as a card. |
+| `faro-compaction` | A divider where the context was compacted. |
+| `faro-limit` | A quota limit with switch, resume now and resume-at-reset. |
+| `faro-choices` | One button per lettered option. Live only while it matches the agent's latest recap. |
+| `faro-council` | The live council card: stages, members, confidence, changed minds. |
+| `faro-council-step` | A message Faro sent in a council round, folded into one line. |
+
+---
+
+## Agent metadata
+
+| Key | Set on | Holds |
+|---|---|---|
+| `faro.recap` | Every agent after a turn | Gist, Next, question, choices, unverified flag, context use, time. |
+| `faro.role` | Role agents | `captain`, `critic`, `judge`, `swarm`, `council`, `council-chair`. |
+| `faro.route.kind`, `.lane`, `.why` | Routed agents | Task kind, chosen lane, reasons. |
+| `faro.delegatedBy` | Threads | The id of the agent that delegated. |
+| `faro.council`, `.council.id`, `.council.chair` | Council chair and members | The council's state, and pointers to it. |
+| `faro.swarm.*`, `faro.arena` | Arena candidates and judge | Arena id, size, prompt, root, project. |
+| `faro.restart`, `faro.restart.from`, `faro.handoff.from` | Restarted agents | Where they came from. |
+
+---
+
+## Files Faro writes
+
+All inside the project, under `.faro/`. Add it to `.gitignore` if you don't want it committed.
+
+| File | Written by | |
+|---|---|---|
+| `.faro/plan.md` | The Captain | Small tasks with files, a done criterion and a check. |
+| `.faro/ledger.md` | The Captain | Task, agent, status, evidence. |
+| `.faro/progress.md` | Restart fresh | What the old agent learned, for the new one. |
+| `.faro/check` | You (optional) | The command that says "done", if Faro can't find it. |
+
+---
+
+## Composer templates and steers
+
+**Templates:** Brainstorm (key questions, 2–3 approaches, a pick) · Prototypes (throwaway options, chosen on evidence) · Written plan (small tasks, each with its check) · Run the plan (one subagent per task, reviewed) · Strict TDD (red, green, refactor) · Debug (reproduce, isolate, root cause) · Competing hypotheses (parallel subagents, one cause each) · Verify first (no done without output) · Cold review (another vendor, proven bugs only) · Progress file (state for the next session) · Lock in the lesson · Verify script · Wrap up.
+
+**Steers:** Prove it works (run it and quote the output) · Attack the premise (test the shared assumption) · Reproduce, don't fix (undo the fix, show the repro) · Only what I asked (revert the extras) · Smaller (least change that works) · Stop and rethink (five-line status) · Tell me if I'm wrong (no polite agreement).
+
+---
+
+## Task kinds and tiers
+
+Kinds: `plan`, `build`, `debug`, `review`, `ui`, `explore`, `quick`. Keyword rules decide most tasks in English or Spanish; the decision model settles the rest.
+
+Tiers: **ultra** (Fable, Astra) · **max** (Opus, Sol, Gemini Neon) · **std** (Sonnet, Terra) · **fast** (Haiku, Luna, Go).

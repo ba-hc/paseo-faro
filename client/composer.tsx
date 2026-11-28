@@ -1,0 +1,191 @@
+import { useComposer, type PluginClientContext } from "@getpaseo/plugin/client";
+import { Action, Combobox } from "@getpaseo/plugin/client/ui";
+
+type Snippet = { id: string; label: string; description: string; text: string };
+
+/** Work patterns from Superpowers, poteto's pstack and long-running agent harnesses. */
+const TEMPLATES: ReadonlyArray<Snippet> = [
+  {
+    id: "brainstorm",
+    label: "Brainstorm",
+    description: "Key questions, 2–3 approaches, a pick",
+    text: "Before coding, ask me up to 3 questions that would change the design, offer 2–3 approaches with their costs and recommend one.",
+  },
+  {
+    id: "prototypes",
+    label: "Prototypes",
+    description: "Throwaway options, chosen on evidence",
+    text: "Before choosing a design, build 2–3 throwaway prototypes in `.faro/proto/`. Run them and show what you observed, then recommend one.",
+  },
+  {
+    id: "plan",
+    label: "Written plan",
+    description: "Small tasks, each with its check",
+    text: "Write `.faro/plan.md`: goal, limits, then small tasks with exact files, signatures, the test and the check command with expected output. No code bodies. Have a fresh subagent say what it would need to run it, fix the small gaps, then wait for my OK.",
+  },
+  {
+    id: "sdd",
+    label: "Run the plan",
+    description: "One subagent per task, reviewed",
+    text: "Run `.faro/plan.md` with subagents, one task each. Review every result against the spec, then for quality, and log it in `.faro/ledger.md`. Finish by reviewing the whole branch against the base.",
+  },
+  {
+    id: "tdd",
+    label: "Strict TDD",
+    description: "Red, green, refactor",
+    text: "Strict TDD: write the test, show it failing for the right reason, write the least code to pass, rerun, refactor on green.",
+  },
+  {
+    id: "debug",
+    label: "Debug",
+    description: "Reproduce, isolate, root cause",
+    text: "Reproduce the bug with a command, gather evidence before changing anything, test one hypothesis at a time, fix the root cause and add a test that fails without the fix. After 3 failed fixes, stop and tell me what's wrong with the approach.",
+  },
+  {
+    id: "hypotheses",
+    label: "Competing hypotheses",
+    description: "Parallel subagents, one cause each",
+    text: "Launch 3 subagents, each with a different hypothesis about the cause, each trying to prove theirs and refute the others by running things. Keep the one that survives and say why the others fell.",
+  },
+  {
+    id: "verify",
+    label: "Verify first",
+    description: "No done without output",
+    text: "Don't say done, fixed or passing without running the command that proves it now and quoting the output. Tag claims (measured), (inferred) or (guess).",
+  },
+  {
+    id: "cold-review",
+    label: "Cold review",
+    description: "Another vendor, proven bugs only",
+    text: "Get a reviewer from another vendor with `faro_delegate` and kind review. Give it only the goal, the done criterion and the diff. Ask for correctness bugs proven by a test or command, no style. Rerun each finding and keep the ones that reproduce.",
+  },
+  {
+    id: "handoff",
+    label: "Progress file",
+    description: "State for the next session",
+    text: "Update `.faro/progress.md` so a fresh session can resume: goal, done with evidence, what's left in order, decisions, check command, traps.",
+  },
+  {
+    id: "lesson",
+    label: "Lock in the lesson",
+    description: "Turn a mistake into a test or rule",
+    text: "Make what just broke impossible to repeat: add it to the strongest layer that would have caught it (type, test, lint, script, hook). Show it fails with the bug and passes without it.",
+  },
+  {
+    id: "feature-map",
+    label: "Verify script",
+    description: "Self-check without me",
+    text: "Add a `verify` script that runs tests, typecheck and lint with clear output, and use it to check your work from now on.",
+  },
+  {
+    id: "summary",
+    label: "Wrap up",
+    description: "Changes, proof, what's left",
+    text: "In 5 lines: what changed, how you verified it, risks left, next step.",
+  },
+];
+
+/** The redirects people type most, written once. Shown on a running agent. */
+const STEERS: ReadonlyArray<Snippet> = [
+  { id: "prove", label: "Prove it works", description: "Run it and quote the output", text: "Prove it works: run the command that shows it now and quote the output. If you can't, say so." },
+  { id: "premise", label: "Attack the premise", description: "Test the shared assumption", text: "Stop fixing. Write the premise your attempts share in one line and test it with the smallest experiment. If it falls, propose another approach first." },
+  { id: "reproduce", label: "Reproduce, don't fix", description: "Undo the fix, show the repro", text: "I asked you to reproduce it, not fix it. Undo the fix, give me the command that reproduces it with its output, and wait." },
+  { id: "scope", label: "Only what I asked", description: "Revert the extras", text: "Only what I asked: revert anything the task didn't need and show me the remaining diff." },
+  { id: "smaller", label: "Smaller", description: "Least change that works", text: "This is growing. Keep the smallest change that does the job and tell me what you left out." },
+  { id: "rethink", label: "Stop and rethink", description: "Five-line status", text: "Stop editing. In five lines: what you're trying, what you tried, what you know and don't, and the cheapest next step. Then wait." },
+  { id: "candor", label: "Tell me if I'm wrong", description: "No polite agreement", text: "Don't agree to be polite. If what I ask or assume is wrong, say so with evidence and propose the alternative." },
+];
+
+function Picker({ title, icon, items, prepend }: { title: string; icon: string; items: ReadonlyArray<Snippet>; prepend?: boolean }) {
+  const composer = useComposer();
+  return (
+    <Combobox
+      title={title}
+      icon={icon}
+      value={null}
+      search={async ({ query }) => {
+        const q = query.trim().toLowerCase();
+        return items
+          .filter((t) => !q || `${t.label} ${t.description}`.toLowerCase().includes(q))
+          .map((t) => ({ id: t.id, label: t.label, description: t.description }));
+      }}
+      onSelect={async ({ item }) => {
+        const snippet = items.find((t) => t.id === item.id);
+        if (!snippet) return;
+        const current = composer.prompt.trimEnd();
+        composer.setPrompt(!current ? snippet.text : prepend ? `${snippet.text}\n\n${current}` : `${current}\n\n${snippet.text}`);
+        await composer.focus();
+      }}
+    />
+  );
+}
+
+function Templates() {
+  return <Picker title="Templates" icon="BookText" items={TEMPLATES} />;
+}
+
+function Steer() {
+  const composer = useComposer();
+  if (composer.context !== "agent") return null;
+  return <Picker title="Steer" icon="Compass" items={STEERS} prepend />;
+}
+
+/** Turns a loose prompt into a short spec the agent can check itself against. */
+function Structure() {
+  const composer = useComposer();
+  const prompt = composer.prompt.trim();
+  return (
+    <Action
+      title="Structure"
+      icon="Wand2"
+      disabled={!prompt || prompt.startsWith("## Goal")}
+      onPress={async () => {
+        composer.setPrompt(["## Goal", prompt, "", "## Context", "- ", "", "## Done when", "- ", "", "## Check", "- "].join("\n"));
+        await composer.focus();
+      }}
+    />
+  );
+}
+
+/** poteto's /sharpen: a deeper version of the task, not a bigger one. */
+const SHARPEN_HEAD = "I want a deeper version of this task, not a bigger one.";
+
+export function sharpened(prompt: string): string {
+  return [
+    `${SHARPEN_HEAD} Before rewriting it:`,
+    "1. Say what a top professional in this field would do here that I'm not asking for.",
+    "2. Name the rawest material they'd start from.",
+    "3. Name their specific methods and tools.",
+    "4. Say what, other than you or me, would show the result is right.",
+    "",
+    "Then rewrite my task to ask for exactly that. It should prototype any choice an experiment can settle and recommend from what it observed, and leave taste calls to me. Show me only the rewritten task and wait.",
+    "",
+    "## My task",
+    prompt,
+  ].join("\n");
+}
+
+function Sharpen() {
+  const composer = useComposer();
+  const prompt = composer.prompt.trim();
+  return (
+    <Action
+      title="Sharpen"
+      icon="Gem"
+      disabled={!prompt || prompt.startsWith(SHARPEN_HEAD)}
+      onPress={async () => {
+        composer.setPrompt(sharpened(prompt));
+        await composer.focus();
+      }}
+    />
+  );
+}
+
+export function addComposerItems(client: PluginClientContext): Array<() => void> {
+  return [
+    client.addComposerItem({ id: "templates", Component: Templates }),
+    client.addComposerItem({ id: "steer", Component: Steer }),
+    client.addComposerItem({ id: "structure", Component: Structure }),
+    client.addComposerItem({ id: "sharpen", Component: Sharpen }),
+  ];
+}

@@ -1,0 +1,451 @@
+import type { PaseoApi } from "@getpaseo/client";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  BYPASS_MODES,
+  COUNCIL_META,
+  DELEGATION_KIND,
+  LABEL_ROLE,
+  ROLE_COUNCIL,
+  ROLE_COUNCIL_CHAIR,
+  ROUTE_META,
+  SWARM_META,
+  autoSweep,
+  captainHome,
+  faroSettings,
+  gitSummary,
+  listProfiles,
+  prepareFolder,
+  readWallpaper,
+  readScenery,
+  readFleet,
+  routeTask,
+  limitAction,
+  restartAgent,
+  sendDigest,
+  startCouncil,
+  sweepWorkspaces,
+  wallpaperKey,
+  type FaroValues,
+} from "./shared/contracts";
+import * as faro from "./server/faro";
+import { gitSummary as readGitSummary } from "./server/git";
+import { Arenas, startJudge } from "./server/arena";
+import { decideKind } from "./server/decider";
+import { Limits, isLimitError } from "./server/limits";
+import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeNow, routingTools } from "./server/fleet";
+import { currentLanes, isWorkhorse, usableLanes } from "./shared/router";
+import { DISCIPLINE, ROLE_PROMPTS } from "./server/roles";
+import { claudeEnv, claudeProviders, recordTurn, sweepThreads } from "./server/turns";
+import { doneNote, quietFinish } from "./server/done";
+import { Digests } from "./server/digest";
+import { Councils } from "./server/council";
+import { readSceneryImage } from "./server/scenery";
+import { checkCommand, checkNote } from "./server/check";
+import { Restarts } from "./server/restart";
+
+const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
+
+const NEWLINE = String.fromCharCode(10);
+
+/** The main agent leads and delegates; Faro names the user's workhorses when it can. */
+function mainNote(workhorses: string[]): string {
+  const horses = workhorses.length ? workhorses.join(" and ") : "the models Faro picks by task and quota";
+  return [
+    "## Faro delegation",
+    "You are the main agent: you lead, other models execute.",
+    `- Workhorses: ${horses}. Faro sends them build, explore and quick work, spread by load and quota.`,
+    "- Delegate bounded work with `faro_delegate` and a `kind`: building a piece with its check, searching code, tests, mechanical edits.",
+    "- Launch independent tasks together, then collect each with `faro_result`. For one task you depend on, use `wait: true`.",
+    "- Keep for yourself: understanding the request, planning, architecture, integration, hard bugs, final verification.",
+    "- Subagents can't see this chat. Every brief needs goal, files, limits, check and reply format.",
+    "- You own what a subagent returns: read the diff and run the check.",
+    "- Reviews: `kind: review` goes to another vendor.",
+    "- For a hard decision with defensible options, `faro_council` has several vendors debate it. It's costly.",
+    "- Set `model` only with a reason. Do trivial things yourself.",
+  ].join(NEWLINE);
+}
+
+/** Agents faro_delegate started do the work themselves and report in a fixed shape. */
+const WORKER_NOTE = [
+  "## Faro subagent",
+  "The main agent delegated this to you. Do it yourself, without delegating or asking. If something is ambiguous, pick the sensible option and note it.",
+  "Verify with real commands and quote the output. Nothing irreversible, no push.",
+  "End with: Status (DONE, DONE_WITH_CONCERNS, NEEDS_CONTEXT or BLOCKED), files changed, check run and result, risks.",
+  "For searches, answer in under 300 words with paths and line numbers, no code dumps.",
+].join(NEWLINE);
+
+const DIGEST_TICK_MS = 10 * 60_000;
+const WORKER_ROLES = new Set(["swarm", "judge", "critic", "council", "council-chair"]);
+
+type ThreadState = "running" | "done" | "failed";
+
+export default function contribute(server: PluginServerContext) {
+  /** Paseo 0.18 added plugin notifications; on an older daemon Faro just skips them. */
+  async function notify(note: Parameters<PluginServerContext["notifications"]["send"]>[0]): Promise<void> {
+    const notifications = (server as Partial<PluginServerContext>).notifications;
+    // Paseo refuses titles over 160 characters and bodies over 500.
+    const fit = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+    if (notifications) await notifications.send({ ...note, title: fit(note.title, 160), body: fit(note.body, 500) });
+  }
+
+  const settings = server.registerSettings(faroSettings);
+
+  async function values(): Promise<FaroValues> {
+    const current = await settings.read();
+    if (current.status !== "ready") throw new Error("Faro settings are invalid.");
+    return current.values;
+  }
+  async function valuesOrNull(): Promise<FaroValues | null> {
+    try {
+      return await values();
+    } catch {
+      return null;
+    }
+  }
+
+  // Timers have no context of their own; they use the API from the latest hook or RPC.
+  let lastPaseo: PaseoApi | null = null;
+
+  // ── Auto-archive, throttled, run from hook and RPC contexts ──
+  let lastSweep = 0;
+  let sweeping = false;
+  async function maybeSweep(paseo: PaseoApi): Promise<boolean> {
+    lastPaseo = paseo;
+    if (sweeping || Date.now() - lastSweep < SWEEP_THROTTLE_MS) return false;
+    sweeping = true;
+    try {
+      const current = await values();
+      if (!current.autoArchive && current.archiveThreadsAfterHours <= 0) return false;
+      lastSweep = Date.now();
+      if (current.autoArchive) {
+        const { archived } = await faro.sweep(paseo, current, false);
+        if (archived.length > 0) console.log(`Faro: archived ${archived.length} idle workspaces.`);
+      }
+      const threads = await sweepThreads(paseo, current.archiveThreadsAfterHours);
+      if (threads.length > 0) console.log(`Faro: archived ${threads.length} finished threads.`);
+      return true;
+    } catch (error) {
+      console.error("Faro: auto-archive:", error);
+      return false;
+    } finally {
+      sweeping = false;
+    }
+  }
+
+  // ── RPCs ──
+  server.handle(listProfiles, async (_input, { paseo }) => faro.readProfiles(paseo));
+  server.handle(captainHome, async (_input, { paseo }) => faro.captainHome(paseo));
+  server.handle(prepareFolder, async ({ kind, name }) => faro.prepareFolder(await values(), kind, name));
+  server.handle(sweepWorkspaces, async ({ dryRun }, { paseo }) => faro.sweep(paseo, await values(), dryRun));
+  server.handle(autoSweep, async (_input, { paseo }) => ({ ran: await maybeSweep(paseo) }));
+  server.handle(gitSummary, async ({ cwd }) => {
+    const [summary, check] = await Promise.all([readGitSummary(cwd), checkCommand(cwd).catch(() => null)]);
+    return { ...summary, check: check?.command ?? null };
+  });
+  server.handle(readWallpaper, async () => faro.readWallpaper(await values()));
+  server.handle(readScenery, async ({ key }) => ({ dataUrl: await readSceneryImage(key) }));
+  server.handle(readFleet, async ({ force }, { paseo }) => {
+    const fleet = await loadFleet(paseo, !!force);
+    return { providers: fleet.providers, quotas: fleet.quotas, fetchedAt: fleet.fetchedAt };
+  });
+  server.handle(routeTask, async ({ kind, text, avoidVendors, count, escalate }, { paseo }) => {
+    const current = await valuesOrNull();
+    const result = await routeNow(paseo, current, { kind: kind ?? (await decideKind(text ?? "", current)).kind, avoidVendors, count, escalate });
+    return { kind: result.kind, picks: result.picks.map(pickOut), ranked: result.ranked.slice(0, 8).map(pickOut), blocked: result.blocked };
+  });
+  // The council is created further down; the tool only runs once an agent calls it.
+  const tools = routingTools(valuesOrNull, async (paseo, input) => councils.start(paseo, await valuesOrNull(), input));
+
+  /** "Sonnet 5.5 (Claude)" for each workhorse the host can run now, newest of each family. */
+  async function workhorseNames(paseo: PaseoApi, current: FaroValues | null): Promise<string[]> {
+    try {
+      const prefs = prefsOf(current);
+      const fleet = await loadFleet(paseo);
+      return currentLanes(usableLanes(fleet.providers, prefs))
+        .filter((l) => isWorkhorse(l, prefs.workhorses))
+        .map((l) => `${l.modelLabel ?? l.model ?? l.key} (${l.providerLabel})`);
+    } catch {
+      return [];
+    }
+  }
+
+  // ── Quota limits: Faro owns the fallback, since neither Codex nor Claude Code switches on a 429 ──
+  const limits = new Limits(async ({ title, body, key, agentId }) => {
+    if (!(await valuesOrNull())?.notifyNeedsYou) return;
+    await notify({ title, body, key, open: { type: "agent", agentId } });
+  });
+  server.handle(limitAction, async ({ agentId, action }, { paseo }) => {
+    if (action === "cancel") {
+      const had = limits.cancel(agentId);
+      return { ok: true, agentId: null, message: had ? "Auto-resume off." : "Nothing pending." };
+    }
+    if (action === "resume") {
+      limits.cancel(agentId);
+      await paseo.agents.ref(agentId).send("Continue exactly where you left off.");
+      return { ok: true, agentId, message: "Resumed." };
+    }
+    const handle = paseo.agents.ref(agentId);
+    await handle.refresh();
+    const snap = handle.current();
+    if (!snap) throw new Error("Agent not found.");
+    const result = await limits.handoff(
+      paseo,
+      {
+        id: snap.id,
+        workspaceId: snap.workspaceId ?? null,
+        cwd: snap.cwd,
+        provider: snap.provider,
+        title: snap.title ?? null,
+        metadata: (snap.metadata ?? {}) as Record<string, unknown>,
+      },
+      await valuesOrNull(),
+    );
+    return { ok: true, agentId: result.agentId, message: `Handoff to ${result.lane}.` };
+  });
+  server.handle(wallpaperKey, async () => faro.wallpaperKey(await values()));
+
+  // ── Council: several vendors debate a decision; the daemon runs the rounds from turn hooks ──
+  const councils = new Councils(async ({ title, body, key, agentId }) => {
+    await notify({ title, body, key, open: { type: "agent", agentId } });
+  });
+  server.handle(startCouncil, async (input, { paseo }) => councils.start(paseo, await valuesOrNull(), input));
+
+  // ── Digest: a roll-up push every few hours, only when something changed ──
+  const digests = new Digests(async (note) => {
+    await notify(note);
+  });
+  server.handle(sendDigest, async ({ force }, { paseo }) => {
+    lastPaseo = paseo;
+    return digests.tick(paseo, await valuesOrNull(), force ?? true);
+  });
+  const digestTimer = setInterval(() => {
+    const paseo = lastPaseo;
+    if (!paseo) return;
+    void valuesOrNull()
+      .then((current) => digests.tick(paseo, current))
+      .catch((error) => console.error("Faro: digest:", error));
+  }, DIGEST_TICK_MS);
+
+  // ── Restart fresh: progress file, then a new agent from it ──
+  const restarts = new Restarts(async ({ title, body, key, agentId }) => {
+    await notify({ title, body, key, open: { type: "agent", agentId } });
+  });
+  server.handle(restartAgent, async ({ agentId }, { paseo }) => restarts.request(paseo, agentId));
+
+  const removers: Array<() => void> = [];
+
+  // ── New agents start in full access unless a mode was picked on purpose ──
+  removers.push(
+    server.addHook("agent.create.before", async ({ request }) => {
+      if (!(await valuesOrNull())?.bypassByDefault) return request;
+      const provider = String(request.config.provider).split("/")[0] ?? "";
+      const bypass = BYPASS_MODES[provider];
+      const current = request.config.modeId;
+      if (!bypass || (current && !(provider === "claude" && current === "default"))) return request;
+      return { ...request, config: { ...request.config, modeId: bypass } };
+    }),
+  );
+
+  // ── Role instructions for captains, critics, judges and arena candidates, plus Faro's discipline ──
+  removers.push(
+    server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+      const role = request.labels?.[LABEL_ROLE];
+      const extra: string[] = [];
+      const rolePrompt = role ? ROLE_PROMPTS[role] : undefined;
+      if (rolePrompt) extra.push(rolePrompt);
+      const interactive = !request.background && request.purpose === "interactive";
+      const settings = request.purpose === "interactive" ? await valuesOrNull() : null;
+      const current = interactive ? settings : null;
+      if (current?.discipline) extra.push(DISCIPLINE);
+      // The project's own "done" command, so every agent in a workspace holds the same bar.
+      if (current?.discipline && role !== ROLE_COUNCIL && role !== ROLE_COUNCIL_CHAIR) {
+        const check = await checkCommand(request.cwd).catch(() => null);
+        if (check) extra.push(checkNote(check));
+      }
+      // Claude Code's context budget: compact earlier and cap single reads (helpers too).
+      const env = (await claudeProviders(paseo)).has(request.provider) ? claudeEnv(settings) : {};
+      const withEnv = Object.keys(env).length > 0;
+      const delegated = typeof request.metadata?.[DELEGATED_BY] === "string";
+      const worker = delegated || (!!role && WORKER_ROLES.has(role));
+      if (current?.routeTools && delegated) extra.push(WORKER_NOTE);
+      const withTools = !!current?.routeTools && !worker;
+      if (withTools) extra.push(mainNote(await workhorseNames(paseo, current)));
+      if (extra.length === 0 && !withEnv) return undefined;
+      return {
+        ...request,
+        ...(withEnv ? { env: { ...request.env, ...env } } : {}),
+        appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...extra],
+        ...(withTools ? { tools: [...request.tools.filter((t) => !t.name.startsWith("faro_")), ...tools] } : {}),
+      };
+    }),
+  );
+
+  // ── Arenas: when every model in a best-of-N run finishes, a judge compares them ──
+  const arenas = new Arenas();
+  async function settleArena(agent: Parameters<Arenas["track"]>[0], failed: boolean, paseo: PaseoApi) {
+    const swarmId = agent.metadata?.[SWARM_META.id];
+    if (typeof swarmId !== "string") return;
+    await arenas.recover(paseo, swarmId);
+    const arena = arenas.finish(agent, failed);
+    if (!arena) return;
+    const current = await valuesOrNull();
+    const total = arena.candidates.size;
+    const errors = [...arena.candidates.values()].filter((c) => c.state === "failed").length;
+    let judge: { agentId: string } | null = null;
+    if (current?.autoJudge) {
+      try {
+        judge = await startJudge(paseo, arena, current);
+      } catch (error) {
+        console.error("Faro: judge:", error);
+      }
+    }
+    if (!current?.notifySwarmDone) return;
+    try {
+      await notify({
+        title: `Arena "${arena.title}" finished`,
+        body: [
+          `${total - errors} of ${total} finished.`,
+          judge ? "The judge is comparing them." : "Open it to compare.",
+        ].join(" "),
+        key: `arena:${arena.id}`,
+        ...(judge ? { open: { type: "agent" as const, agentId: judge.agentId } } : {}),
+      });
+    } catch (error) {
+      console.error("Faro: arena notice:", error);
+    }
+  }
+
+  // ── Threads: a card in the parent's chat, and a push when the whole swarm is done ──
+  const threads = new Map<string, Map<string, ThreadState>>();
+  const parentOf = new Map<string, string>();
+  const titles = new Map<string, string>();
+
+  removers.push(
+    server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+      arenas.track(agent);
+      if (!agent.parentAgentId || agent.background) return;
+      // Council members are drawn by the council card, not as loose threads.
+      if (typeof agent.metadata?.[COUNCIL_META.id] === "string") return;
+      parentOf.set(agent.id, agent.parentAgentId);
+      const siblings = threads.get(agent.parentAgentId) ?? new Map<string, ThreadState>();
+      siblings.set(agent.id, "running");
+      threads.set(agent.parentAgentId, siblings);
+      if (agent.title) titles.set(agent.id, agent.title);
+      if (!(await valuesOrNull())?.chatCards) return;
+      try {
+        await paseo.agents.ref(agent.parentAgentId).timeline.append({
+          type: "plugin",
+          id: `thread-${agent.id}`,
+          kind: DELEGATION_KIND,
+          version: 1,
+          data: {
+            childId: agent.id,
+            title: agent.title ?? null,
+            provider: agent.provider,
+            role: typeof agent.metadata?.["faro.role"] === "string" ? (agent.metadata["faro.role"] as string) : null,
+            route: typeof agent.metadata?.[ROUTE_META.why] === "string" ? (agent.metadata[ROUTE_META.why] as string) : null,
+          },
+        });
+      } catch (error) {
+        console.error("Faro: thread card:", error);
+      }
+    }),
+  );
+
+  removers.push(
+    server.addHook("agent.turn.before", async ({ agent }) => {
+      // A new turn (by hand or by the timer) makes a pending auto-resume moot.
+      limits.cancel(agent.id);
+      const parent = parentOf.get(agent.id);
+      if (parent) threads.get(parent)?.set(agent.id, "running");
+    }),
+  );
+
+  removers.push(
+    server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+      void maybeSweep(paseo);
+      if (outcome.kind === "completed") {
+        void valuesOrNull()
+          .then(async (current) => {
+            const recap = await recordTurn(paseo, agent, turnId, current);
+            if (!current?.notifyDone || quietFinish(agent)) return;
+            const note = doneNote(agent.title, agent.cwd, recap);
+            // Paseo drops a repeated key for 60 s; one key per turn keeps quick follow-ups.
+            const key = `done:${agent.id}:${turnId ?? recap?.at ?? Date.now()}`.slice(0, 128);
+            await notify({ ...note, key, open: { type: "agent", agentId: agent.id } });
+          })
+          .catch((error) => console.error("Faro: recap:", error));
+      }
+      void valuesOrNull().then((current) => councils.onTurn(paseo, agent, turnId, outcome, current));
+      // Cheap when nothing is pending: it only looks at an in-memory map and the agent's metadata.
+      void restarts.onTurn(paseo, agent, outcome.kind === "completed").catch((error) => console.error("Faro: restart:", error));
+      if (outcome.kind === "failed" && !agent.background && isLimitError(outcome.error.message)) {
+        void valuesOrNull()
+          .then((current) => limits.onLimit(paseo, agent, outcome.error.message, current))
+          .catch((error) => console.error("Faro: limit:", error));
+      }
+      if (outcome.kind !== "canceled") void settleArena(agent, outcome.kind === "failed", paseo).catch((error) => console.error("Arena:", error));
+      if (agent.title) titles.set(agent.id, agent.title);
+      const parent = parentOf.get(agent.id) ?? agent.parentAgentId ?? null;
+      if (!parent || agent.background) return;
+      const siblings = threads.get(parent);
+      if (!siblings) return;
+      siblings.set(agent.id, outcome.kind === "failed" ? "failed" : "done");
+      const states = [...siblings.values()];
+      if (states.some((s) => s === "running")) return;
+      const current = await valuesOrNull();
+      if (!current?.notifySwarmDone) return;
+      const failed = states.filter((s) => s === "failed").length;
+      const total = states.length;
+      try {
+        await notify({
+          title: failed ? `Threads done, ${failed} failed` : `All ${total} threads done`,
+          body: [...siblings.keys()]
+            .map((id) => `${siblings.get(id) === "failed" ? "✕" : "✓"} ${titles.get(id) ?? id.slice(0, 8)}`)
+            .join("\n"),
+          key: `swarm:${parent}:${total}`,
+          open: { type: "agent", agentId: parent },
+        });
+      } catch (error) {
+        console.error("Faro: threads notice:", error);
+      }
+    }),
+  );
+
+  removers.push(
+    server.addHook("agent.permission.before", async ({ agent, request }) => {
+      if (agent.background) return;
+      if (!(await valuesOrNull())?.notifyNeedsYou) return;
+      const kind = (request as { kind?: string }).kind;
+      const what = kind === "question" ? "has a question" : kind === "plan" ? "wants plan approval" : "needs permission";
+      try {
+        await notify({
+          title: `${agent.title ?? "An agent"} ${what}`,
+          body: (request as { title?: string; description?: string }).title ?? "Open it to answer.",
+          key: `needs:${agent.id}`,
+          open: { type: "agent", agentId: agent.id },
+        });
+      } catch (error) {
+        console.error("Faro: permission notice:", error);
+      }
+    }),
+  );
+
+  removers.push(
+    server.addHook("agent.archive.after", async ({ agent }) => {
+      parentOf.delete(agent.id);
+      threads.delete(agent.id);
+      arenas.forget(agent.id);
+      limits.cancel(agent.id);
+      councils.forget(agent.id);
+      restarts.forget(agent.id);
+      for (const siblings of threads.values()) siblings.delete(agent.id);
+    }),
+  );
+
+  return () => {
+    clearInterval(digestTimer);
+    limits.dispose();
+    for (const remove of removers) remove();
+  };
+}

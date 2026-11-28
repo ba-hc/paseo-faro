@@ -1,0 +1,385 @@
+import { useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import {
+  SettingsAction,
+  SettingsCard,
+  SettingsInput,
+  SettingsSection,
+  SettingsSelect,
+  SettingsSwitch,
+  useToast,
+  type SettingsInputHandle,
+} from "@getpaseo/plugin/client/ui";
+import { useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { Text } from "react-native";
+import { faroSettings, sweepWorkspaces } from "../shared/contracts";
+import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
+import { useFleet } from "./fleet";
+import { FARO_THEMES } from "./themes";
+import { currentThemeKey, switchTheme } from "./web";
+
+const DIGEST_OPTIONS = [
+  { label: "Off", value: "0" },
+  { label: "Every hour", value: "1" },
+  { label: "Every 3 hours", value: "3" },
+  { label: "Every 6 hours", value: "6" },
+  { label: "Twice a day", value: "12" },
+];
+const THREAD_OPTIONS = [
+  { label: "Never", value: "0" },
+  { label: "6 hours", value: "6" },
+  { label: "12 hours", value: "12" },
+  { label: "1 day", value: "24" },
+  { label: "3 days", value: "72" },
+];
+const COMPACT_OPTIONS = [
+  { label: "Claude Code default", value: "0" },
+  { label: "150K tokens", value: "150" },
+  { label: "250K tokens", value: "250" },
+  { label: "400K tokens (default)", value: "400" },
+  { label: "600K tokens", value: "600" },
+];
+const READ_OPTIONS = [
+  { label: "Claude Code default (25K)", value: "0" },
+  { label: "8K tokens", value: "8" },
+  { label: "10K tokens (default)", value: "10" },
+  { label: "15K tokens", value: "15" },
+];
+
+const RESERVE_OPTIONS = ["0", "10", "20", "30"].map((v) => ({ label: v === "0" ? "None" : `${v}%`, value: v }));
+
+const DEFAULT_HORSES = ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash"];
+const HORSE_PRESETS = [
+  { label: "Latest Sonnet (Claude)", value: "claude/claude-sonnet-*" },
+  { label: "Latest DeepSeek Flash (OpenCode Go)", value: "opencode/opencode-go/deepseek-*-flash" },
+  { label: "None", value: "" },
+];
+
+/** Two slots for the models that take build, explore and quick jobs. */
+function Workhorses({ globs, scope, onChange }: { globs: string[]; scope: OpencodeScope; onChange: (next: string[]) => void }) {
+  const fleet = useFleet();
+  const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope })) : [];
+  const options = [...HORSE_PRESETS, ...lanes.map((l) => ({ label: [l.providerLabel, l.modelLabel ?? l.model].filter(Boolean).join(" · "), value: l.key }))];
+  const slots = [globs[0] ?? "", globs[1] ?? ""];
+  const now = lanes.filter((l) => isWorkhorse(l, globs)).map((l) => l.modelLabel ?? l.model ?? l.key);
+  return (
+    <>
+      {slots.map((glob, i) => (
+        <SettingsSelect
+          key={i}
+          label={`Workhorse ${i + 1}`}
+          hint={i === 0 ? "Gets build, explore and quick jobs first." : now.length ? `Now: ${now.join(", ")}.` : "Neither is available on this host."}
+          value={options.some((o) => o.value === glob) ? glob : ""}
+          options={options}
+          onValueChange={(v) => {
+            const next = [...slots];
+            next[i] = v;
+            onChange(next.filter(Boolean));
+          }}
+        />
+      ))}
+    </>
+  );
+}
+
+function RouteOverrides({ overrides, scope, onChange }: { overrides: Record<string, string>; scope: OpencodeScope; onChange: (kind: TaskKind, key: string) => void }) {
+  const fleet = useFleet();
+  // Newest of each family only, nothing free or alpha: 155 lanes is not a menu.
+  const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope })) : [];
+  if (fleet.isLoading) return <SettingsAction label="Pinned models" hint="Loading providers…" actionLabel="…" onPress={() => undefined} />;
+  if (lanes.length === 0)
+    return <SettingsAction label="Pinned models" hint="No agent CLIs found on this host." actionLabel="Retry" onPress={() => void fleet.refetch()} />;
+  const options = [{ label: "Auto", value: "" }, ...lanes.map((l) => ({ label: [l.providerLabel, l.modelLabel ?? l.model].filter(Boolean).join(" · "), value: l.key }))];
+  return (
+    <>
+      {TASK_KINDS.map((kind) => (
+        <SettingsSelect
+          key={kind}
+          label={KIND_LABEL[kind]}
+          value={options.some((o) => o.value === overrides[kind]) ? (overrides[kind] ?? "") : ""}
+          options={options}
+          onValueChange={(v) => onChange(kind, v)}
+        />
+      ))}
+    </>
+  );
+}
+
+const DAY_OPTIONS = ["1", "2", "3", "5", "7", "14", "30"].map((d) => ({ label: d === "1" ? "1 day" : `${d} days`, value: d }));
+
+function useAppQueryClient() {
+  try {
+    return useQueryClient();
+  } catch {
+    return null;
+  }
+}
+
+export function SettingsScreen({ theme }: PluginSurfaceProps) {
+  const settings = useSettings(faroSettings);
+  const sweep = useRpc(sweepWorkspaces);
+  const toast = useToast();
+  const queryClient = useAppQueryClient();
+  const [preview, setPreview] = useState<string | null>(null);
+  const chatsRef = useRef<SettingsInputHandle>(null);
+  const projectsRef = useRef<SettingsInputHandle>(null);
+  const wallpaperRef = useRef<SettingsInputHandle>(null);
+  const [themeKey, setThemeKey] = useState(() => currentThemeKey() ?? "");
+
+  if (settings.status !== "ready") return <Text style={{ color: theme.colors.foregroundMuted }}>Loading…</Text>;
+  const { values, revision } = settings;
+  const patch = (next: Partial<typeof values>) => void settings.save({ ...values, ...next }, revision);
+
+  async function run(dryRun: boolean) {
+    try {
+      const result = await sweep({ dryRun });
+      const names = result.archived.slice(0, 6).map((w) => `${w.name} (${w.idleDays}d)`);
+      const more = result.archived.length > 6 ? ` and ${result.archived.length - 6} more` : "";
+      if (dryRun) setPreview(result.archived.length === 0 ? "Nothing to archive." : `Would archive ${result.archived.length}: ${names.join(", ")}${more}.`);
+      else {
+        setPreview(null);
+        toast.show(`Archived ${result.archived.length} workspaces.`);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  return (
+    <>
+      <SettingsSection title="Appearance">
+        <SettingsCard>
+          <SettingsSelect
+            label="Theme"
+            value={themeKey}
+            options={FARO_THEMES.map((t) => ({ label: `${t.name} · ${t.tagline}`, value: t.key }))}
+            onValueChange={(v) => {
+              setThemeKey(v);
+              switchTheme(v as (typeof FARO_THEMES)[number]["key"], queryClient);
+            }}
+          />
+          <SettingsSelect
+            label="Background"
+            value={values.backdrop}
+            options={[
+              { label: "Painting", value: "painting" },
+              { label: "Color fields", value: "fields" },
+              { label: "Plain", value: "plain" },
+            ]}
+            onValueChange={(v) => patch({ backdrop: v as typeof values.backdrop })}
+          />
+          <SettingsSelect
+            label="Transparency"
+            value={values.glass}
+            options={[
+              { label: "High", value: "high" },
+              { label: "Medium", value: "medium" },
+              { label: "Low", value: "low" },
+            ]}
+            onValueChange={(v) => patch({ glass: v as typeof values.glass })}
+          />
+          <SettingsSwitch label="Film grain" value={values.grain} onValueChange={(grain) => patch({ grain })} />
+          <SettingsSwitch
+            label="Faro chat style"
+            hint="Floating composer, quiet tool rows, Geist."
+            value={values.chromePolish}
+            onValueChange={(chromePolish) => patch({ chromePolish })}
+          />
+          <SettingsSwitch
+            label="Chat cards"
+            hint="Threads, plans and compaction as cards."
+            value={values.chatCards}
+            onValueChange={(chatCards) => patch({ chatCards })}
+          />
+          <SettingsInput
+            label="Custom image"
+            hint="PNG, JPEG or WebP, up to 8 MB. Save under Folders."
+            initialValue={values.wallpaperPath}
+            placeholder="Theme painting"
+            ref={wallpaperRef}
+            onChangeText={() => undefined}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Agents">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Faro discipline"
+            hint="Agents verify before claiming and fix root causes."
+            value={values.discipline}
+            onValueChange={(discipline) => patch({ discipline })}
+          />
+          <SettingsSwitch
+            label="Arena judge"
+            hint="Another vendor scores the arena when it ends."
+            value={values.autoJudge}
+            onValueChange={(autoJudge) => patch({ autoJudge })}
+          />
+          <SettingsSwitch
+            label="Full access by default"
+            hint="New agents skip permission prompts."
+            value={values.bypassByDefault}
+            onValueChange={(bypassByDefault) => patch({ bypassByDefault })}
+          />
+          <SettingsSwitch label="Notify when needed" value={values.notifyNeedsYou} onValueChange={(notifyNeedsYou) => patch({ notifyNeedsYou })} />
+          <SettingsSwitch
+            label="Notify when an agent finishes"
+            hint="With its summary. Not while you're looking at it."
+            value={values.notifyDone}
+            onValueChange={(notifyDone) => patch({ notifyDone })}
+          />
+          <SettingsSelect
+            label="Digest"
+            hint="What waits on you, only when it changed. /digest sends one now."
+            value={String(values.digestHours)}
+            options={DIGEST_OPTIONS}
+            onValueChange={(v) => patch({ digestHours: Number(v) })}
+          />
+          <SettingsSwitch label="No digest at night" hint="22:00 to 08:00." value={values.digestQuiet} onValueChange={(digestQuiet) => patch({ digestQuiet })} />
+          <SettingsSwitch
+            label="Notify when threads finish"
+            value={values.notifySwarmDone}
+            onValueChange={(notifySwarmDone) => patch({ notifySwarmDone })}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Routing">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Auto by default"
+            hint="Picks provider, model and effort per task."
+            value={values.autoRoute}
+            onValueChange={(autoRoute) => patch({ autoRoute })}
+          />
+          <SettingsSelect
+            label="Strategy"
+            value={values.routeStrategy}
+            options={[
+              { label: "Balanced", value: "balanced" },
+              { label: "Quality", value: "quality" },
+              { label: "Saver", value: "saver" },
+            ]}
+            onValueChange={(v) => patch({ routeStrategy: v as typeof values.routeStrategy })}
+          />
+          <SettingsSelect
+            label="Decision model"
+            hint="Used only when keywords can't tell the task kind. Sends the task text."
+            value={values.routeDecider}
+            options={[
+              { label: "Gemini Decision 1 (OpenCode Go)", value: "go" },
+              { label: "Gemini Decision 1 (Gemini API)", value: "gemini" },
+              { label: "Rules only", value: "off" },
+            ]}
+            onValueChange={(v) => patch({ routeDecider: v as typeof values.routeDecider })}
+          />
+          <SettingsSelect
+            label="Minimum reserve"
+            hint="Below this, a subscription is left alone."
+            value={String(values.routeReserve)}
+            options={RESERVE_OPTIONS}
+            onValueChange={(v) => patch({ routeReserve: Number(v) })}
+          />
+          <SettingsSelect
+            label="OpenCode models"
+            hint="Zen bills per use."
+            value={values.routeOpencode}
+            options={[
+              { label: "DeepSeek on Go", value: "deepseek-go" },
+              { label: "All of Go", value: "go" },
+              { label: "Go and Zen", value: "all" },
+            ]}
+            onValueChange={(v) => patch({ routeOpencode: v as OpencodeScope })}
+          />
+          <Workhorses globs={values.routeWorkhorses ?? DEFAULT_HORSES} scope={values.routeOpencode} onChange={(routeWorkhorses) => patch({ routeWorkhorses })} />
+          <SettingsSwitch
+            label="Delegation tools"
+            hint="The main agent can hand work to workhorses."
+            value={values.routeTools}
+            onValueChange={(routeTools) => patch({ routeTools })}
+          />
+          <SettingsSwitch
+            label="Resume after quota reset"
+            value={values.autoResume}
+            onValueChange={(autoResume) => patch({ autoResume })}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Pinned models">
+        <SettingsCard>
+          <RouteOverrides
+            overrides={values.routeOverrides}
+            scope={values.routeOpencode}
+            onChange={(kind, key) => {
+              const next = { ...values.routeOverrides };
+              if (key) next[kind] = key;
+              else delete next[kind];
+              patch({ routeOverrides: next });
+            }}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Claude Code context">
+        <SettingsCard>
+          <SettingsSelect
+            label="Compact at"
+            hint="Applies when a session opens."
+            value={String(values.claudeCompactAt)}
+            options={COMPACT_OPTIONS}
+            onValueChange={(v) => patch({ claudeCompactAt: Number(v) })}
+          />
+          <SettingsSelect
+            label="Max file read"
+            hint="Bigger files are read in parts."
+            value={String(values.claudeReadCap)}
+            options={READ_OPTIONS}
+            onValueChange={(v) => patch({ claudeReadCap: Number(v) })}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Cleanup">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Archive idle workspaces"
+            hint="Plain folders only. Never worktrees or pinned."
+            value={values.autoArchive}
+            onValueChange={(autoArchive) => patch({ autoArchive })}
+          />
+          <SettingsSelect label="After" value={String(values.archiveAfterDays)} options={DAY_OPTIONS} onValueChange={(v) => patch({ archiveAfterDays: Number(v) })} />
+          <SettingsSelect
+            label="Archive idle threads"
+            value={String(values.archiveThreadsAfterHours)}
+            options={THREAD_OPTIONS}
+            onValueChange={(v) => patch({ archiveThreadsAfterHours: Number(v) })}
+          />
+          <SettingsAction label="Preview" hint={preview ?? undefined} actionLabel="Check" onPress={() => void run(true)} />
+          <SettingsAction label="Archive now" actionLabel="Archive" onPress={() => void run(false)} />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Folders">
+        <SettingsCard>
+          <SettingsInput label="Chats" initialValue={values.chatsDir} placeholder="~/Paseo/Chats" ref={chatsRef} onChangeText={() => undefined} />
+          <SettingsInput label="New projects" initialValue={values.projectsDir} placeholder="~/Work" ref={projectsRef} onChangeText={() => undefined} />
+          <SettingsAction
+            label="Paths"
+            hint="Saves folders and custom image."
+            actionLabel="Save"
+            onPress={() => {
+              patch({
+                chatsDir: chatsRef.current?.getText().trim() ?? values.chatsDir,
+                projectsDir: projectsRef.current?.getText().trim() ?? values.projectsDir,
+                wallpaperPath: wallpaperRef.current?.getText().trim() ?? values.wallpaperPath,
+              });
+              toast.show("Saved.");
+            }}
+          />
+        </SettingsCard>
+      </SettingsSection>
+    </>
+  );
+}

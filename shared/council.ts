@@ -1,0 +1,117 @@
+/** The shape of a council, shared by the daemon that runs it and the card that draws it. */
+
+export type CouncilStage = "positions" | "rebuttals" | "synthesis" | "done" | "failed";
+export type CouncilRound = { stance: string | null; confidence: number | null; failed: boolean; vote?: string | null; turn?: string | null };
+export type CouncilMember = { id: string; lens: string; lane: string; vendor: string; rounds: CouncilRound[] };
+export type CouncilState = {
+  id: string;
+  chairId: string;
+  question: string;
+  stage: CouncilStage;
+  members: CouncilMember[];
+  chair: string;
+  startedAt: string;
+  updatedAt?: string;
+  /** Everyone agreed with high confidence in round one, so the rebuttals were skipped. */
+  unanimous?: boolean;
+};
+
+/**
+ * One lens per seat: what to look at first, never what to conclude. Diverse starting points are
+ * what helps a debate; forced dissent is not, so every member critiques in round two instead.
+ */
+export const COUNCIL_LENSES: readonly string[] = [
+  "Pragmatic: the simplest thing that works today, and its cost.",
+  "Skeptic: what we take for granted and what evidence is missing.",
+  "Long term: maintenance, architecture and the debt it leaves.",
+  "User and product: the real impact on whoever uses it.",
+];
+
+export const COUNCIL_STATE_KEY = "faro.council";
+
+/** How the messages Faro sends in each round begin, so the chat can fold them into one line. */
+export const COUNCIL_OPENERS = {
+  brief: "You sit on a council of",
+  rebuttal: "The other members' positions, unsigned:",
+  synthesis: "You chair a council of",
+} as const;
+export type CouncilStep = keyof typeof COUNCIL_OPENERS;
+
+/** Openers of councils run before Faro switched to English, so old chats still fold. */
+const LEGACY_OPENERS: ReadonlyArray<[CouncilStep, string]> = [
+  ["brief", "Eres miembro de un consejo de"],
+  ["rebuttal", "Estas son las posiciones de los otros miembros, sin firma:"],
+  ["synthesis", "Presides un consejo de"],
+];
+
+export function councilStepOf(text: string | null | undefined): CouncilStep | null {
+  const head = (text ?? "").trimStart().slice(0, 80);
+  const all = [...(Object.entries(COUNCIL_OPENERS) as Array<[CouncilStep, string]>), ...LEGACY_OPENERS];
+  for (const [step, opener] of all) if (head.startsWith(opener)) return step;
+  return null;
+}
+
+/**
+ * "Stance: …" and "Confidence: 70%" from an answer, tolerating bold and bullets. `label` may list
+ * alternatives ("Stance|Postura"): members sometimes translate labels into the user's language.
+ */
+export function stanceOf(text: string, label: string): { stance: string | null; confidence: number | null } {
+  const line = new RegExp(`^\\s*(?:[-*]\\s+)?(?:\\*\\*|__)?(?:${label})(?:\\*\\*|__)?\\s*[:：]\\s*(?:\\*\\*|__)?\\s*(.+)$`, "im").exec(text);
+  const conf = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Confidence|Confianza)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(\d{1,3})/im.exec(text);
+  const stance = line?.[1]?.replace(/\*\*|__|`/g, "").trim() ?? null;
+  const n = conf ? Number(conf[1]) : NaN;
+  return {
+    stance: stance ? (stance.length > 200 ? `${stance.slice(0, 199)}…` : stance) : null,
+    confidence: Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null,
+  };
+}
+
+/** "Vote: B" as the letter, or a short free-text vote; null when the member did not vote. */
+export function voteOf(text: string): string | null {
+  const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Vote|Voto)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.+)$/im.exec(text);
+  const raw = m?.[1]?.replace(/\*\*|__|`/g, "").trim();
+  if (!raw) return null;
+  const letter = /^([A-H])(?:[).:,\s]|$)/.exec(raw);
+  if (letter) return letter[1]!;
+  return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
+}
+
+/** Round one ended with everyone on the same lettered option at 80 % or more: no rebuttal needed. */
+export function unanimous(members: readonly CouncilMember[]): boolean {
+  if (members.length < 2) return false;
+  const first = members.map((m) => m.rounds[0]);
+  if (first.some((r) => !r || r.failed || !r.vote || !/^[A-H]$/.test(r.vote) || (r.confidence ?? 0) < 80)) return false;
+  return new Set(first.map((r) => r!.vote)).size === 1;
+}
+
+export function readCouncil(metadata: Readonly<Record<string, unknown>> | null | undefined): CouncilState | null {
+  const raw = metadata?.[COUNCIL_STATE_KEY];
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw as Partial<CouncilState>;
+  if (typeof s.id !== "string" || typeof s.question !== "string" || !Array.isArray(s.members)) return null;
+  return {
+    id: s.id,
+    chairId: typeof s.chairId === "string" ? s.chairId : "",
+    question: s.question,
+    stage: (["positions", "rebuttals", "synthesis", "done", "failed"] as const).includes(s.stage as CouncilStage) ? (s.stage as CouncilStage) : "positions",
+    members: s.members.map((m) => ({
+      id: String(m.id),
+      lens: String(m.lens ?? ""),
+      lane: String(m.lane ?? ""),
+      vendor: String(m.vendor ?? ""),
+      rounds: Array.isArray(m.rounds) ? m.rounds : [],
+    })),
+    chair: typeof s.chair === "string" ? s.chair : "",
+    startedAt: typeof s.startedAt === "string" ? s.startedAt : "",
+    ...(typeof s.updatedAt === "string" ? { updatedAt: s.updatedAt } : {}),
+    ...(s.unanimous ? { unanimous: true } : {}),
+  };
+}
+
+/** Did this member change its stance between the rounds? */
+export function shifted(member: CouncilMember): boolean {
+  const [a, b] = member.rounds;
+  if (!a?.stance || !b?.stance) return false;
+  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "").trim();
+  return norm(a.stance) !== norm(b.stance);
+}
