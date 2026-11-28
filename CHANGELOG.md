@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2 — 2026-11-28
+
+- Mission Control, Home and `/next` now count agents waiting on a plan approval or a question mid-turn as Needs you. Paseo shows plugin clients no pending permissions, so Faro mirrors them into the agent's metadata (`faro.waiting`) from the permission hooks, clears it when the request is answered or the turn ends, and checks it against the daemon every 10 minutes.
+- Needs you cards say what the agent waits on (Plan approval, Question, Permission) with the request's title, and how long it has waited.
+- The sidebar row says "Wants plan approval" or "Has a question" instead of a generic "Waiting for you".
+- Waits show after a reload too. Paseo's app caches agents without plugin metadata, so Faro re-sends wait marks each time the app opens.
+- On a narrow screen, Needs you cards use the full width instead of shrinking to their content.
+
 ## 1.0.1 — 2026-11-28
 
 - Installs from Git. The server took a type from `@getpaseo/client`, which Paseo doesn't provide at install, so `paseo plugin install git:…` failed to build. It now comes from `@getpaseo/plugin/server`.

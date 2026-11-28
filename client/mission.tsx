@@ -39,6 +39,7 @@ import { shareNavigation } from "./nav";
 import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, glass, useEase } from "./ui";
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
 import { readRecap } from "../shared/recap";
+import { WAITING_LABEL, readWaiting } from "../shared/waiting";
 
 const QUICK_ORDERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
   { label: "Status", icon: "Radar", text: "Give me the status of every agent: what's running, what waits on me, what needs review." },
@@ -186,9 +187,13 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
   const answer = useAnswer(agentRef.id);
   if (!agent) return null;
   const recap = readRecap(agent.metadata);
-  const choices = agent.attentionReason !== "permission" && agent.status !== "running" ? recap?.choices : null;
+  // Mid-turn waits come with their own text; the recap is from the turn before.
+  const waiting = readWaiting(agent.metadata);
+  const asking = !!waiting || agent.attentionReason === "permission";
+  const choices = !asking && agent.status !== "running" ? recap?.choices : null;
   const failed = agent.status === "error" || agent.attentionReason === "error";
-  const reason = failed ? "Failed" : agent.attentionReason === "permission" ? "Permission" : "Needs you";
+  const reason = failed ? "Failed" : waiting ? WAITING_LABEL[waiting.kind] : asking ? "Permission" : "Needs you";
+  const said = waiting ? (waiting.title ?? null) : (recap?.question ?? (recap?.next ? `Next: ${recap.next}` : (recap?.gist ?? null)));
   const tone = failed ? c.statusDanger : c.statusWarning;
   const send = async () => {
     if (!text.trim() || sending) return;
@@ -209,7 +214,7 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
             {agent.title?.trim() || "Untitled"}
           </Text>
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
-            {`${folderName(agent.cwd)}  ·  waiting ${ago(agent.lastActivityAt)}`}
+            {`${folderName(agent.cwd)}  ·  waiting ${ago(waiting?.at ?? agent.lastActivityAt)}`}
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, height: 24, borderRadius: 999, backgroundColor: tone + "22" }}>
@@ -217,9 +222,9 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
           <Text style={{ color: c.foreground, fontSize: 11.5, fontWeight: "600" }}>{reason}</Text>
         </View>
       </View>
-      {recap?.question || recap?.next || recap?.gist ? (
+      {said ? (
         <Text numberOfLines={3} style={{ color: c.foreground, fontSize: 13, lineHeight: 18 }}>
-          {recap.question ?? (recap.next ? `Next: ${recap.next}` : recap.gist)}
+          {said}
         </Text>
       ) : null}
       {choices?.length ? <ChoiceChips c={c} choices={choices} compact onPick={(x) => void answer.pick(x)} disabled={answer.sending} /> : null}
@@ -227,7 +232,7 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
         <TextInput
           value={text}
           onChangeText={setText}
-          placeholder={agent.attentionReason === "permission" ? "Open to approve, or reply" : "Reply…"}
+          placeholder={asking ? "Open to approve, or reply" : "Reply…"}
           placeholderTextColor={c.foregroundMuted}
           accessibilityLabel="Reply"
           onSubmitEditing={() => void send()}
@@ -574,7 +579,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               <Label c={c} count={needs.length} trailing={<Dot color={c.statusWarning} size={6} />}>
                 Needs you
               </Label>
-              <View style={{ gap: 8, flexDirection: board ? "row" : "column", flexWrap: "wrap" }}>
+              {/* Wrapping a column sizes each card to its content, so only the board wraps. */}
+              <View style={{ gap: 8, flexDirection: board ? "row" : "column", flexWrap: board ? "wrap" : "nowrap" }}>
                 {needs.map((ref, i) => (
                   <Enter key={ref.key} delay={Math.min(i, 4) * 35} style={board ? { width: "49.4%" } : undefined}>
                     <InboxCard agentRef={ref} c={c} actions={actions} />

@@ -17,6 +17,7 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, wallpaperKey } from "../shared/contracts";
 import { agentBucket, ago, byActivity, isLight, isListed, isPending, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap } from "../shared/recap";
+import { readWaiting } from "../shared/waiting";
 import { DiffStat, Glyph, Hop, PixelLoader, StatusSquare, useEase } from "./ui";
 import { FleetDock } from "./fleet";
 import { setCardsEnabled, setRefOpener } from "./nav";
@@ -205,7 +206,7 @@ function WorkspaceRow(props: RowProps) {
 /** Primitives only, so the row redraws when one of them changes and not on every agent update. */
 function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
   const title = useAgent(agent, (a) => a.title?.trim() || "");
-  const reason = useAgent(agent, (a) => (a.status === "error" ? "error" : (a.attentionReason ?? "")));
+  const reason = useAgent(agent, (a) => (a.status === "error" ? "error" : (readWaiting(a.metadata)?.kind ?? a.attentionReason ?? "")));
   const question = useAgent(agent, (a) => readRecap(a.metadata)?.question ?? "");
   return <RowView {...props} lead={{ title: title || null, reason: reason || null, question: question || null }} />;
 }
@@ -221,7 +222,15 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
   const unread = workspaceUnread(ws);
   const quiet = bucket === "rest" && !unread && !selected;
   const failed = ws.indicator === "failed" || lead.reason === "error";
-  const waitingOn = failed ? "Failed" : lead.reason === "permission" ? "Wants permission" : lead.question || "Waiting for you";
+  const waitingOn = failed
+    ? "Failed"
+    : lead.reason === "plan"
+      ? "Wants plan approval"
+      : lead.reason === "question"
+        ? "Has a question"
+        : lead.reason === "permission"
+          ? "Wants permission"
+          : lead.question || "Waiting for you";
   const state = bucket === "running" ? "working" : bucket === "needs" ? (failed ? "failed" : "needs you") : unread ? "unread" : "idle";
   const small = depth > 0;
   return (

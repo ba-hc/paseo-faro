@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.0.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.0.2** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -35,7 +35,7 @@ Full tables of settings, RPCs, hooks, agent tools and contributions: [docs/REFER
 Most agent apps assume you sit in front of them and review every chat. In practice you start five agents, walk away, and come back to a wall of "Done". Faro is built for the other way of working:
 
 1. **Agents report to you.** When one finishes, you get a push with its summary and its next step, or its question with the options. If it claimed success without running a check, the push says so.
-2. **Only what needs you rises.** The sidebar puts permissions, questions and failures on top. Finished work is a dot, not a task.
+2. **Only what needs you rises.** The sidebar puts permissions, plan approvals, questions and failures on top. Finished work is a dot, not a task.
 3. **Nothing reads your agents with a model to do this.** Summaries, questions and options come from parsing the agent's last answer. No extra tokens, nothing leaves the machine.
 
 ---
@@ -63,7 +63,7 @@ Pushes go through Paseo's own notification system: to the desktop when you're at
 
 Select it in **Settings → Sidebar → View → Faro**.
 
-- **Needs you** on top: every agent waiting on a permission, a question or a failure, with its project and what it waits on.
+- **Needs you** on top: every agent waiting on a permission, a plan approval, a question or a failure, with its project and what it waits on.
 - **Pinned**, then **projects**, five recent workspaces each with "N older" behind a tap. The active one always shows.
 - Checkouts named after a branch (`main`, `master`, `dev`…) show the lead agent's title instead.
 - Unread finishes are bold with a dot. Working rows have a spinner.
@@ -75,7 +75,7 @@ Select it in **Settings → Sidebar → View → Faro**.
 
 ![Mission Control](docs/screenshots/mission-control.jpg)
 
-Every agent on the host in three columns, **Needs you**, **Working** and **Done**, or as a list. Threads sit under the agent that started them. Cards show the model, the next step, thread count and context use; chats past 60% context get a "restart fresh" hint. Search filters by title, project or provider.
+Every agent on the host in three columns, **Needs you**, **Working** and **Done**, or as a list. Needs you cards say what the agent waits on (Plan approval, Question, Permission or Failed) and take a reply inline. Threads sit under the agent that started them. Cards show the model, the next step, thread count and context use; chats past 60% context get a "restart fresh" hint. Search filters by title, project or provider.
 
 On top sits the **Captain**: a long-lived orchestrator agent. It writes `.faro/plan.md`, keeps a ledger, delegates one task per agent, reviews each result and checks the whole branch at the end. Shortcuts: Status, Review done, Unblock, Plan today.
 
@@ -335,7 +335,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.0.1
+paseo plugin install git:ba-hc/paseo-faro --ref v1.0.2
 ```
 
 Or from a checkout:
@@ -496,7 +496,7 @@ Client rules that keep it working on phones: React Native primitives only, every
 
 ## Known limits
 
-- **Mission Control and permission waits.** The agent snapshot a plugin client sees has no pending-permission field. Mission Control's "Needs you" column relies on the agent's attention flag, so a plan approval can show under Working there while the sidebar, which reads the workspace state, shows it under Needs you.
+- **Agent metadata after a reload.** Paseo 0.18's app caches agents without the metadata plugins store on them, so after a reload older agents can lose their recap line and choice buttons until they change again. Faro re-sends waits (permissions, plans, questions) each time the app opens, so Needs you stays right.
 - **Desktop toasts** need the app to have been active in the last 3 minutes; otherwise Paseo sends the push to your phone instead.
 - **Full access by default** is convenient and risky. Turn it off if your agents touch anything you can't undo.
 - Tested on Paseo 0.18.1 with Claude Code, Codex and OpenCode on Linux and Windows.

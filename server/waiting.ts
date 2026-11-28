@@ -1,0 +1,93 @@
+import type { PaseoApi } from "./paseo";
+import { WAITING_META, pickWaiting, readWaiting, sameWaiting, type Waiting } from "../shared/waiting";
+
+type Request = { id: string; kind?: string | null; title?: string | null };
+
+type Listed = {
+  id: string;
+  archivedAt?: string | null;
+  metadata?: Record<string, unknown> | null;
+  pendingPermissions?: Request[] | null;
+};
+
+/**
+ * Keeps `faro.waiting` in step with each agent's open permission requests. The hooks keep it
+ * live; `reconcile` repairs what a daemon restart or a missed hook left behind.
+ */
+export class Waits {
+  private open = new Map<string, Map<string, Request>>();
+  private shown = new Map<string, Waiting | null>();
+  private since = new Map<string, string>();
+
+  async request(paseo: PaseoApi, agentId: string, request: Request): Promise<void> {
+    let requests = this.open.get(agentId);
+    if (!requests) this.open.set(agentId, (requests = new Map()));
+    requests.set(request.id, request);
+    await this.write(paseo, agentId);
+  }
+
+  async resolve(paseo: PaseoApi, agentId: string, requestId: string): Promise<void> {
+    this.open.get(agentId)?.delete(requestId);
+    await this.write(paseo, agentId);
+  }
+
+  /** A turn that ended isn't waiting on anything. */
+  async settle(paseo: PaseoApi, agentId: string, metadata: Readonly<Record<string, unknown>> | null | undefined): Promise<void> {
+    this.open.delete(agentId);
+    if (!this.shown.get(agentId) && !readWaiting(metadata)) return;
+    await this.write(paseo, agentId);
+  }
+
+  forget(agentId: string): void {
+    this.open.delete(agentId);
+    this.shown.delete(agentId);
+    this.since.delete(agentId);
+  }
+
+  /**
+   * Rewrites the mark wherever it disagrees with the daemon. With `announce`, also rewrites marks
+   * that agree: the app caches agents without metadata, so a client that just loaded only sees a
+   * mark when it changes. Returns the agents it wrote.
+   */
+  async reconcile(paseo: PaseoApi, announce = false): Promise<string[]> {
+    const agents: Listed[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+      for (const entry of page.entries) agents.push(entry.agent as Listed);
+      cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    } while (cursor);
+    const changed: string[] = [];
+    for (const a of agents) {
+      if (a.archivedAt) continue;
+      const pending = a.pendingPermissions ?? [];
+      if (pending.length) this.open.set(a.id, new Map(pending.map((r) => [r.id, r])));
+      else this.open.delete(a.id);
+      const want = pickWaiting(pending);
+      const have = readWaiting(a.metadata);
+      if (want && have?.at && !this.since.has(a.id)) this.since.set(a.id, have.at);
+      if (sameWaiting(want, have) && !(announce && want)) continue;
+      try {
+        await this.write(paseo, a.id);
+        changed.push(a.id);
+      } catch (error) {
+        console.error(`Faro: waiting mark ${a.id.slice(0, 8)}:`, error);
+      }
+    }
+    return changed;
+  }
+
+  private async write(paseo: PaseoApi, agentId: string): Promise<void> {
+    const requests = this.open.get(agentId);
+    const want = pickWaiting([...(requests?.values() ?? [])]);
+    if (want) {
+      want.at = this.since.get(agentId) ?? new Date().toISOString();
+      this.since.set(agentId, want.at);
+    } else {
+      this.open.delete(agentId);
+      this.since.delete(agentId);
+    }
+    await paseo.agents.ref(agentId).setMetadata({ [WAITING_META]: want ? { ...want } : null });
+    this.shown.set(agentId, want);
+  }
+}

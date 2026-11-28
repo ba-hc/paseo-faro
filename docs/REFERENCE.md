@@ -133,8 +133,9 @@ Limits from Paseo: a repeated key is dropped for 60 s; bursts of 10, then one ev
 | `agent.open.before` | Appends role prompts (Captain, Critic, Judge, arena candidate), Faro's discipline and the project check; sets Claude Code's compaction and read limits; adds the agent tools. |
 | `agent.create.after` | Tracks arena candidates, council members and delegated threads; adds the thread card to the parent's chat. |
 | `agent.turn.before` | A new turn cancels a pending auto-resume. |
-| `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push. |
-| `agent.permission.before` | "Needs you" push. |
+| `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push; clears the wait mark. |
+| `agent.permission.before` | "Needs you" push; marks the agent as waiting (`faro.waiting`). |
+| `agent.permission.after` | Clears the wait mark once nothing else is pending. |
 | `agent.archive.after` | Forgets the agent's arena, council and resume state. |
 
 ---
@@ -149,7 +150,7 @@ Client → daemon, all under `faro.*`.
 | `faro.captain-home` | The Captain's folder and the profile it starts with. |
 | `faro.prepare-folder` | Create a chat or project folder (`git init` for projects). |
 | `faro.sweep` | Archive idle plain-folder workspaces, or list them with `dryRun`. |
-| `faro.auto-sweep` | Run the sweep if it's due. |
+| `faro.auto-sweep` | Run the sweep if it's due. The sidebar calls it when the app opens, so it also re-sends wait marks. |
 | `faro.git-summary` | Branch, upstream, ahead/behind, changed files, commits and the project check for a folder. |
 | `faro.wallpaper-key`, `faro.wallpaper` | The custom wallpaper, as a cache key and a data URL. |
 | `faro.fleet` | Providers the host can run and the quota left on each subscription. |
@@ -204,6 +205,7 @@ Plugin timeline items Faro appends and draws.
 | Key | Set on | Holds |
 |---|---|---|
 | `faro.recap` | Every agent after a turn | Gist, Next, question, choices, unverified flag, context use, time. |
+| `faro.waiting` | Agents waiting mid-turn | `plan`, `question` or `permission`, the request's title, and when the wait began. Paseo shows plugin clients no pending permissions, so Faro mirrors them here; checked against the daemon every 10 minutes. |
 | `faro.role` | Role agents | `captain`, `critic`, `judge`, `swarm`, `council`, `council-chair`. |
 | `faro.route.kind`, `.lane`, `.why` | Routed agents | Task kind, chosen lane, reasons. |
 | `faro.delegatedBy` | Threads | The id of the agent that delegated. |

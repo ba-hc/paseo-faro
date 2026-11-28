@@ -1,4 +1,5 @@
 import type { PluginAgentSnapshot, PluginTheme, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+import { readWaiting } from "../shared/waiting";
 
 export type Colors = PluginTheme["colors"];
 export type Hover = { hovered?: boolean; pressed?: boolean };
@@ -70,9 +71,10 @@ export const BUCKETS: ReadonlyArray<{ key: Bucket; title: string; hint: string }
   { key: "rest", title: "Done", hint: "Nothing pending" },
 ];
 
-/** Only a question, a permission or a failure needs you. A finished turn is just unread. */
+/** Only a question, a permission, a plan or a failure needs you. A finished turn is just unread. */
 export function agentBucket(agent: PluginAgentSnapshot): Bucket {
   if (agent.status === "error" || agent.attentionReason === "permission" || agent.attentionReason === "error") return "needs";
+  if (readWaiting(agent.metadata)) return "needs";
   if (agent.status === "running" || agent.status === "initializing") return "running";
   return "rest";
 }

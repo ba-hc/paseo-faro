@@ -42,8 +42,11 @@ import { Councils } from "./server/council";
 import { readSceneryImage } from "./server/scenery";
 import { checkCommand, checkNote } from "./server/check";
 import { Restarts } from "./server/restart";
+import { Waits } from "./server/waiting";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
+const RECONCILE_THROTTLE_MS = 60 * 1000;
+const ANNOUNCE_THROTTLE_MS = 3 * 1000;
 
 const NEWLINE = String.fromCharCode(10);
 
@@ -132,12 +135,29 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
+  // ── Waits: open permission requests mirrored into agent metadata, where clients can see them ──
+  const waits = new Waits();
+  let lastReconcile = 0;
+  let lastAnnounce = 0;
+  /** `announce` when a client just loaded: it can't see marks set before it connected. */
+  function reconcileWaits(paseo: PaseoApi, announce = false): void {
+    const now = Date.now();
+    if (announce ? now - lastAnnounce < ANNOUNCE_THROTTLE_MS : now - lastReconcile < RECONCILE_THROTTLE_MS) return;
+    lastReconcile = now;
+    if (announce) lastAnnounce = now;
+    void waits.reconcile(paseo, announce).catch((error) => console.error("Faro: waiting marks:", error));
+  }
+
   // ── RPCs ──
   server.handle(listProfiles, async (_input, { paseo }) => faro.readProfiles(paseo));
   server.handle(captainHome, async (_input, { paseo }) => faro.captainHome(paseo));
   server.handle(prepareFolder, async ({ kind, name }) => faro.prepareFolder(await values(), kind, name));
   server.handle(sweepWorkspaces, async ({ dryRun }, { paseo }) => faro.sweep(paseo, await values(), dryRun));
-  server.handle(autoSweep, async (_input, { paseo }) => ({ ran: await maybeSweep(paseo) }));
+  // The sidebar calls this once each time the app loads.
+  server.handle(autoSweep, async (_input, { paseo }) => {
+    reconcileWaits(paseo, true);
+    return { ran: await maybeSweep(paseo) };
+  });
   server.handle(gitSummary, async ({ cwd }) => {
     const [summary, check] = await Promise.all([readGitSummary(cwd), checkCommand(cwd).catch(() => null)]);
     return { ...summary, check: check?.command ?? null };
@@ -221,6 +241,7 @@ export default function contribute(server: PluginServerContext) {
   const digestTimer = setInterval(() => {
     const paseo = lastPaseo;
     if (!paseo) return;
+    reconcileWaits(paseo);
     void valuesOrNull()
       .then((current) => digests.tick(paseo, current))
       .catch((error) => console.error("Faro: digest:", error));
@@ -364,6 +385,7 @@ export default function contribute(server: PluginServerContext) {
   removers.push(
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
       void maybeSweep(paseo);
+      void waits.settle(paseo, agent.id, agent.metadata).catch((error) => console.error("Faro: waiting mark:", error));
       if (outcome.kind === "completed") {
         void valuesOrNull()
           .then(async (current) => {
@@ -413,8 +435,10 @@ export default function contribute(server: PluginServerContext) {
   );
 
   removers.push(
-    server.addHook("agent.permission.before", async ({ agent, request }) => {
+    server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
       if (agent.background) return;
+      lastPaseo = paseo;
+      void waits.request(paseo, agent.id, request).catch((error) => console.error("Faro: waiting mark:", error));
       if (!(await valuesOrNull())?.notifyNeedsYou) return;
       const kind = (request as { kind?: string }).kind;
       const what = kind === "question" ? "has a question" : kind === "plan" ? "wants plan approval" : "needs permission";
@@ -432,7 +456,15 @@ export default function contribute(server: PluginServerContext) {
   );
 
   removers.push(
+    server.addHook("agent.permission.after", async ({ agent, requestId }, { paseo }) => {
+      if (agent.background) return;
+      void waits.resolve(paseo, agent.id, requestId).catch((error) => console.error("Faro: waiting mark:", error));
+    }),
+  );
+
+  removers.push(
     server.addHook("agent.archive.after", async ({ agent }) => {
+      waits.forget(agent.id);
       parentOf.delete(agent.id);
       threads.delete(agent.id);
       arenas.forget(agent.id);
