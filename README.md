@@ -496,7 +496,7 @@ Client rules that keep it working on phones: React Native primitives only, every
 
 ## Known limits
 
-- **Agent metadata after a reload.** Paseo 0.18's app caches agents without the metadata plugins store on them, so after a reload older agents can lose their recap line and choice buttons until they change again. Faro re-sends waits (permissions, plans, questions) each time the app opens, so Needs you stays right.
+- **Agent metadata after a reload.** Paseo 0.18's app caches agents without the metadata plugins store on them, so after a reload older agents can lose their recap line and choice buttons until they change again. Faro re-sends waits (permissions, plans, questions) each time the app opens, so Needs you stays right. Reported as [getpaseo/paseo#11250](https://github.com/getpaseo/paseo/issues/11250).
 - **Desktop toasts** need the app to have been active in the last 3 minutes; otherwise Paseo sends the push to your phone instead.
 - **Full access by default** is convenient and risky. Turn it off if your agents touch anything you can't undo.
 - Tested on Paseo 0.18.1 with Claude Code, Codex and OpenCode on Linux and Windows.
