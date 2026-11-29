@@ -55,7 +55,7 @@ Most agent apps assume you sit in front of them and review every chat. In practi
 - **Failed.** A turn that ends in an error pushes with the error's first line. Quota limits get their own card instead.
 - **Digest.** Every few hours (default 3) a single push lists what waits on you, what failed and what finished. It's sent only when that list changed, and `/digest` sends one now. Tapping it opens Mission Control.
 - **Quiet at night.** From 22:00 to 08:00 in your time zone, finishes, thread groups, arenas, council decisions and the digest wait for the morning digest. Questions, permissions and failures still push.
-- **Calm.** Finishes wait about 12 seconds and a burst arrives as one push. Nothing pushes while a Paseo window has focus; questions don't wait.
+- **Calm.** Finishes wait about 12 seconds and a burst arrives as one push. Nothing pushes while you're using Paseo (focused and touched in the last 2 minutes); questions don't wait.
 - **Quiet by design.** Subagents, council seats, arena candidates and restarted agents don't push on their own. Their group sends one push when it ends. Paseo itself never pings you about the agent you're looking at.
 
 Pushes go through Paseo's own notification system: to the desktop when you're at it, to your phone when you're not.

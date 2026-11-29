@@ -27,7 +27,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question, or when a top-level turn fails. |
 | `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. |
 | `notifySwarmDone` | `true` | One push when every thread a captain dispatched has finished. |
-| `calmPush` | `true` | Finishes wait ~12 s and go out as one push; none while a Paseo window has focus. Questions don't wait. |
+| `calmPush` | `true` | Finishes wait ~12 s and go out as one push; none while you're using Paseo (a window focused and touched in the last 2 minutes). Questions don't wait. |
 | `guardTurns` | `true` | A silent `git stash create` checkpoint before each top-level turn (Rewind turn in the Overview panel), and cards for loops, stuck threads and overlapping edits. |
 | `notifyPace` | `true` | One push per window when a subscription will run dry before it resets (under half left). |
 | `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |

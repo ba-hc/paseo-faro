@@ -42,7 +42,7 @@ Fixes and hardening from a second audit, plus a guard that watches turns.
 - **Going in circles?** Three turns in a row on the same files with the same red check raise a card: Attack the premise, Stop and rethink, or Rewind.
 - **Escalate.** When a delegated thread comes back BLOCKED or with concerns, or fails twice, its parent gets a card that re-delegates it to the strongest model with the current diff.
 - **Same files.** When two agents in one folder edit the same files within half an hour, a card names them and offers to coordinate.
-- **Calm pushes.** Finishes wait about 12 seconds and arrive as one push, and none arrive while a Paseo window has focus. Questions still push at once.
+- **Calm pushes.** Finishes wait about 12 seconds and arrive as one push, and none arrive while you are using Paseo (window focused and touched in the last 2 minutes, so a desktop left in front while you walk away stops counting). Questions still push at once.
 - Settings → Agents: **Calm pushes** and **Turn guard**, both on by default.
 
 ## 1.5.0 — 2026-11-29
