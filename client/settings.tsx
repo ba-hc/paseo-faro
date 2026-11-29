@@ -13,7 +13,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Text } from "react-native";
-import { ROUTE_META, archiveWorktrees, faroSettings, listWorktrees, readInsights, readLogs, runDoctor, sweepWorkspaces } from "../shared/contracts";
+import { ROUTE_META, archiveWorktrees, faroSettings, type FaroValues, listWorktrees, readInsights, readLogs, runDoctor, sweepWorkspaces } from "../shared/contracts";
 import { insightLine } from "../shared/insights";
 import { ago } from "./tokens";
 import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
@@ -305,6 +305,44 @@ function WorktreeGC() {
   );
 }
 
+/**
+ * Saves settings one write at a time. Each save carries the revision it read, so two quick
+ * toggles used to race: the second went out with the first's stale revision and was dropped.
+ * Changes made while a save is in flight are merged and sent once the new revision arrives.
+ */
+function useQueuedSave(settings: ReturnType<typeof useSettings<typeof faroSettings.schema>>, onError: (message: string) => void) {
+  const latest = useRef<{ values: FaroValues; revision: string } | null>(null);
+  if (settings.status === "ready") latest.current = { values: settings.values, revision: settings.revision };
+  const queued = useRef<Partial<FaroValues>>({});
+  const inflight = useRef(false);
+  const flush = useRef<() => void>(() => undefined);
+  flush.current = () => {
+    const base = latest.current;
+    if (inflight.current || !base || settings.status !== "ready" || !Object.keys(queued.current).length) return;
+    const next = queued.current;
+    queued.current = {};
+    inflight.current = true;
+    settings
+      .save({ ...base.values, ...next }, base.revision)
+      .then((ok) => {
+        // Refused (changed elsewhere): keep the change for the next revision, under anything newer.
+        if (!ok) queued.current = { ...next, ...queued.current };
+      })
+      .catch((e) => onError(e instanceof Error ? e.message : String(e)))
+      .finally(() => {
+        inflight.current = false;
+        // The revision may already have moved on while this save was out.
+        if (latest.current && latest.current.revision !== base.revision) flush.current();
+      });
+  };
+  const revision = settings.status === "ready" ? settings.revision : null;
+  useEffect(() => flush.current(), [revision]);
+  return (next: Partial<FaroValues>) => {
+    queued.current = { ...queued.current, ...next };
+    flush.current();
+  };
+}
+
 export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
   const settings = useSettings(faroSettings);
   const sweep = useRpc(sweepWorkspaces);
@@ -315,10 +353,10 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
   const projectsRef = useRef<SettingsInputHandle>(null);
   const wallpaperRef = useRef<SettingsInputHandle>(null);
   const [themeKey, setThemeKey] = useState(() => currentThemeKey() ?? "");
+  const patch = useQueuedSave(settings, (message) => toast.error(message));
 
   if (settings.status !== "ready") return <Text style={{ color: theme.colors.foregroundMuted }}>Loading…</Text>;
-  const { values, revision } = settings;
-  const patch = (next: Partial<typeof values>) => void settings.save({ ...values, ...next }, revision);
+  const { values } = settings;
 
   async function run(dryRun: boolean) {
     try {
@@ -383,11 +421,21 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
           />
           <SettingsInput
             label="Custom image"
-            hint="PNG, JPEG or WebP, up to 8 MB. Save under Folders."
+            hint="PNG, JPEG or WebP, up to 8 MB. Empty uses the theme's painting."
             initialValue={values.wallpaperPath}
             placeholder="Theme painting"
             ref={wallpaperRef}
             onChangeText={() => undefined}
+          />
+          <SettingsAction
+            label=""
+            actionLabel="Apply image"
+            onPress={() => {
+              const path = wallpaperRef.current?.getText().trim() ?? "";
+              if (path === values.wallpaperPath) return;
+              patch({ wallpaperPath: path });
+              toast.show(path ? "Image applied." : "Back to the theme's painting.");
+            }}
           />
         </SettingsCard>
       </SettingsSection>
@@ -627,13 +675,12 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
           <SettingsInput label="New projects" initialValue={values.projectsDir} placeholder="~/Work" ref={projectsRef} onChangeText={() => undefined} />
           <SettingsAction
             label="Paths"
-            hint="Saves folders and custom image."
+            hint="Saves both folders."
             actionLabel="Save"
             onPress={() => {
               patch({
                 chatsDir: chatsRef.current?.getText().trim() ?? values.chatsDir,
                 projectsDir: projectsRef.current?.getText().trim() ?? values.projectsDir,
-                wallpaperPath: wallpaperRef.current?.getText().trim() ?? values.wallpaperPath,
               });
               toast.show("Saved.");
             }}

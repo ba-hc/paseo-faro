@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.3.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.6.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -168,7 +168,7 @@ The same task goes to 2–4 models, each in its own worktree. When the last one 
 
 A tab in the Explorer of every workspace:
 
-- branch, divergence, changed files with line counts, latest commits;
+- branch, divergence, changed files with line counts, latest commits; tap a file for its diff, read with git (no model, no tokens), or use its **Ask** button to have the agent explain it;
 - the agents in the workspace and their state;
 - the project check (see below);
 - **Critic**: one or two reviewers from other vendors read the diff;
@@ -204,13 +204,13 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 ### Smaller things
 
 - **Project check.** Faro finds the command that says "done" in each project: `.faro/check` (once trusted), `package.json` scripts, Makefile, justfile, pytest, cargo, go, Flutter, Gradle, Maven, .NET, Composer. Watch modes are avoided. Every agent in the workspace gets it in its instructions. No model call.
-- **Turn guard.** Quiet cards when an agent edits the same files three turns running with the same red check (Attack the premise, Stop and rethink, Rewind), when a delegated thread comes back BLOCKED or fails twice (Escalate with the current diff), and when two agents in one folder edit the same files (Coordinate).
+- **Turn guard.** Quiet cards when an agent edits the same files three turns running with the same red check (Attack the premise, Stop and rethink, Rewind), when a delegated thread comes back BLOCKED or fails twice (Escalate opens a new thread on a stronger model from another vendor, with the task, the last answer and the current diff), and when two agents in one folder edit the same files (Coordinate).
 - **Recent logs.** Settings → Insights shows Faro's last log lines on the daemon, tagged by area, without SSH.
 - **Faro discipline.** Short working rules appended to every agent: smallest change, pick the check first, prototype when an experiment can decide, fix root causes, verify before claiming, tag claims (measured) / (inferred) / (guess), end with `Next:`. On by default.
 - **Restart fresh.** A long chat writes its own progress file (`.faro/progress-<id>.md`), then a new agent with an empty context continues from it, on the same model, mode and effort, told which commit and files it started from. `/restart`, or the button on the context meter past 75 %.
 - **Run check.** The Overview panel runs the project check on the host and shows the output; a failure goes to the agent in one tap.
 - **Council actions.** Decide without a stuck member, then Implement, Send to captain or Save as ADR (`docs/adr/`).
-- **Presets.** Save a Home setup (mode, models, council size, toggles) and restore it in one tap.
+- **Presets.** Save a Home setup (mode, models, council size, lens pack, quick round, toggles) and restore it in one tap.
 - **Pace alerts and routing log.** A push when a quota will run dry before it resets; settings list the last routing picks and why.
 - **Quota limits.** When a turn hits a usage limit, a card offers another subscription, resume now, or resume when the window resets. With auto-resume on, Faro sends "continue" after the reset.
 - **Unverified badge.** A quiet mark on answers that claim done without a check.
@@ -363,7 +363,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.3.1
+paseo plugin install git:ba-hc/paseo-faro --ref v1.6.1
 ```
 
 Or from a checkout:
@@ -458,6 +458,7 @@ paseo-faro/
 ├─ index.server.ts        hooks, RPC handlers, agent tools, timers
 ├─ client/
 │  ├─ home.tsx            Home: five modes, Auto routing, recent agents
+│  ├─ home/               Home's parts: council setup, project selector, presets, theme gallery
 │  ├─ mission.tsx         Mission Control and the Captain
 │  ├─ sidebar.tsx         the Faro sidebar view and header items
 │  ├─ panel.tsx           the Overview panel: git, check, critic, commit, PR
@@ -510,7 +511,7 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 10,000 lines of TypeScript. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
+About 18,000 lines of TypeScript, plus 2,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
 
 ---
 

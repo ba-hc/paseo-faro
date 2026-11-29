@@ -3,10 +3,10 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { z } from "zod";
-import { CHECKPOINT_META, guardAction, type guardCard } from "../shared/contracts";
+import { CHECKPOINT_META, GUARD_DONE_META, guardAction, readGuardDone, type guardCard } from "../shared/contracts";
 import { openAgent } from "./nav";
 import { alpha, type Colors, type Hover } from "./tokens";
-import { PixelLoader, edge, glass } from "./ui";
+import { PixelLoader, edge, glass, useArm } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -22,35 +22,47 @@ const LOOK = {
  * A quiet card when an agent loops, a thread is stuck, or two agents edit the same files. It folds
  * once used or once the agent runs again, so it never nags.
  */
-export function GuardCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<typeof guardCard>>) {
+export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProps<z.output<typeof guardCard>>) {
   const c: Colors = theme.colors;
   const d = item.data;
   const act = useRpc(guardAction);
   const toast = useToast();
   const [busy, setBusy] = useState<Action | null>(null);
-  const [used, setUsed] = useState(false);
-  /** Rewind resets tracked files, so it asks for a second tap. */
-  const [arming, setArming] = useState(false);
-  // A later turn moved past the card: it is running, or took a checkpoint after the card was added.
-  // (lastActivityAt can't tell: Faro's own metadata writes move it too.)
-  const stale =
-    useAgent(agentId, (a) => {
-      const cp = (a.metadata as Record<string, unknown> | null | undefined)?.[CHECKPOINT_META] as { at?: unknown } | null | undefined;
-      return a.status === "running" || (typeof cp?.at === "string" && cp.at > d.at);
-    }) ?? false;
+  /** This client acted; the daemon's mark on the agent says the same to every other view. */
+  const [usedHere, setUsedHere] = useState(false);
+  /** Rewind resets tracked files, so it asks for a second tap, and disarms itself after 5 s. */
+  const { armed: arming, arm, disarm } = useArm();
+  // Folded once acted on (here or anywhere), or once a later turn moved past the card: it is
+  // running, or took a checkpoint after the card was added. (lastActivityAt can't tell: Faro's
+  // own metadata writes move it too.)
+  const state = useAgent(
+    agentId,
+    (a) => {
+      const meta = a.metadata as Record<string, unknown> | null | undefined;
+      const cp = meta?.[CHECKPOINT_META] as { at?: unknown } | null | undefined;
+      return {
+        stale: a.status === "running" || (typeof cp?.at === "string" && cp.at > d.at),
+        done: readGuardDone(meta?.[GUARD_DONE_META]).includes(d.at),
+      };
+    },
+    (x, y) => x === y || (!!x && !!y && x.stale === y.stale && x.done === y.done),
+  );
+  const used = usedHere || !!state?.done;
+  const stale = !!state?.stale;
   const look = LOOK[d.variant];
   const run = async (action: Action) => {
     if (action === "rewind" && !arming) {
-      setArming(true);
+      arm();
       return;
     }
-    setArming(false);
+    disarm();
     setBusy(action);
     try {
-      const result = await act({ agentId, action, otherId: d.otherId });
+      const result = await act({ agentId, action, otherId: d.otherId, at: d.at });
       if (result.ok) {
         toast.show(result.message);
-        setUsed(true);
+        setUsedHere(true);
+        if (result.agentId) openAgent(result.agentId, host.id);
       } else toast.error(result.message);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -76,7 +88,7 @@ export function GuardCard({ item, theme, agentId }: PluginTimelineItemProps<z.ou
           <Icon name={look.icon} size={14} color={c.statusWarning} />
           <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{d.title}</Text>
           {d.otherId && d.variant === "overlap" ? (
-            <Pressable accessibilityRole="link" accessibilityLabel="Open the other agent" onPress={() => openAgent(d.otherId!)}>
+            <Pressable accessibilityRole="link" accessibilityLabel="Open the other agent" onPress={() => openAgent(d.otherId!, host.id)}>
               <Text style={{ color: c.accent, fontSize: 11.5 }}>Open other</Text>
             </Pressable>
           ) : null}
@@ -114,6 +126,16 @@ export function GuardCard({ item, theme, agentId }: PluginTimelineItemProps<z.ou
               </Pressable>
             );
           })}
+          {arming ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel rewind"
+              onPress={disarm}
+              style={{ height: 28, paddingHorizontal: 11, borderRadius: 999, justifyContent: "center" }}
+            >
+              <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>Cancel</Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
     </View>

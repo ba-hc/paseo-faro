@@ -6,20 +6,12 @@ import type { z } from "zod";
 import { restartAgent, type choicesCard } from "../shared/contracts";
 import { RECAP_META, answerFor, readRecap, type Choice } from "../shared/recap";
 import { SANS, T, alpha, type Colors, type Hover } from "./tokens";
-import { Enter, glass, useEase } from "./ui";
+import { Enter, Kbd, glass, useEase } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
 const WEB = Platform.OS === "web";
 
-/** A small key cap, for the shortcut on each option. */
-function Kbd({ c, children }: { c: Colors; children: string }) {
-  return (
-    <View style={{ minWidth: 16, height: 16, paddingHorizontal: 3, borderRadius: 4, alignItems: "center", justifyContent: "center", backgroundColor: alpha(c.foreground, 0.07) }}>
-      <Text style={{ color: c.foregroundMuted, fontSize: 10, fontWeight: "600", fontFamily: SANS }}>{children}</Text>
-    </View>
-  );
-}
 
 /**
  * One button per lettered option. A tap answers; the recommended option carries the accent.
@@ -144,22 +136,26 @@ export function ChoiceChips({
  */
 const answered = new Set<string>();
 
-/** Sends a choice to an agent and puts a note draft in its composer. */
-export function useAnswer(agentId: string, at?: string) {
+/**
+ * Sends a choice to an agent and puts a note draft in its composer. "Done" belongs to one question
+ * (`at`): when the agent ends a later turn on a new one, the same mounted card is live again.
+ */
+export function useAnswer(agentId: string, at?: string | null) {
   const paseo = usePaseo();
   const toast = useToast();
   const composer = useComposers({ agentId })[0] ?? null;
   const [sending, setSending] = useState(false);
-  const [done, setDone] = useState(() => !!at && answered.has(`${agentId}:${at}`));
+  const key = at ? `${agentId}:${at}` : null;
+  const [answeredKey, setAnsweredKey] = useState<string | null>(null);
+  const done = !!key && (answeredKey === key || answered.has(key));
   const pick = async (choice: Choice) => {
-    const key = at ? `${agentId}:${at}` : null;
-    // Claimed before the send: the same chat shown twice can't answer the question twice.
+    // Claimed before the send: the same question shown in the chat and in Mission Control can't be answered twice.
     if (sending || done || (key && answered.has(key))) return;
     if (key) answered.add(key);
     setSending(true);
     try {
       await paseo.agents.ref(agentId).send(answerFor(choice));
-      setDone(true);
+      setAnsweredKey(key);
     } catch (e) {
       if (key) answered.delete(key);
       toast.error(e instanceof Error ? e.message : String(e));
@@ -179,11 +175,22 @@ export function useAnswer(agentId: string, at?: string) {
 /** The parts of a DOM keydown event the shortcuts read (no DOM types in this build). */
 type KeyEv = { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat: boolean; preventDefault(): void };
 
-/** Is the user typing somewhere? Shortcuts stay out of the way while they are. */
-function typing(): boolean {
-  const el = (globalThis as { document?: { activeElement?: { tagName?: string; isContentEditable?: boolean } | null } }).document?.activeElement;
-  if (!el) return false;
-  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || !!el.isContentEditable;
+type ShortcutDoc = {
+  activeElement?: { tagName?: string; isContentEditable?: boolean } | null;
+  querySelectorAll?: (selector: string) => ArrayLike<{ getClientRects?: () => ArrayLike<unknown> }>;
+};
+
+/**
+ * Is the user busy elsewhere? Shortcuts stay out of the way while they type, and while a dialog,
+ * sheet or the command palette is open: a letter typed there is not an answer.
+ */
+function busyElsewhere(): boolean {
+  const doc = (globalThis as { document?: ShortcutDoc }).document;
+  const el = doc?.activeElement;
+  if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return true;
+  // Only dialogs on screen count: an app may keep a closed drawer mounted with role="dialog".
+  const open = doc?.querySelectorAll?.('[role="dialog"], [aria-modal="true"], [data-testid="command-center-panel"]');
+  return !!open && Array.from(open).some((el) => (el.getClientRects?.().length ?? 0) > 0);
 }
 
 /** The options under a question in the chat, live only while it is still the open question. */
@@ -207,7 +214,7 @@ export function ChoicesCard({ item, theme, agentId }: PluginTimelineItemProps<z.
     const doc = (globalThis as { document?: { addEventListener: (t: string, f: (e: KeyEv) => void) => void; removeEventListener: (t: string, f: (e: KeyEv) => void) => void } }).document;
     if (!WEB || !active || !sole || !doc) return;
     const onKey = (e: KeyEv) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || typing()) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || busyElsewhere()) return;
       const h = handlers.current;
       if (h.sending) return;
       const choice = h.choices.find((x) => x.letter.toLowerCase() === e.key.toLowerCase());

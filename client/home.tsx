@@ -16,10 +16,10 @@ import {
   type FaroProfile,
   type RoutePickOut,
 } from "../shared/contracts";
-import { COUNCIL_PACKS, COUNCIL_PACK_KEYS, type CouncilPack } from "../shared/council";
+import { seatsFor, type CouncilPack } from "../shared/council";
 import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
-import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, Search, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
+import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
 import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
@@ -27,67 +27,14 @@ import { R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, isLight, i
 import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Loading, Mark, Segmented, Sheen, edge, liquid, useEase } from "./ui";
 import { openFaro, shareNavigation } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
-
-type Mode = "chat" | "project" | "new" | "swarm" | "council";
+import { ProjectSelector } from "./home/ProjectSelector";
+import { CouncilSetup } from "./home/CouncilSetup";
+import { MAX_PRESETS, PresetBar } from "./home/PresetBar";
+import { ThemeGallery } from "./home/ThemeGallery";
+import { COUNCIL_STARTERS, MODES, PLAN_FIRST, STARTERS, type Mode } from "./home/constants";
 
 /** A stable empty list, so the merged projects memo holds while the list loads. */
 const NO_PROJECTS: never[] = [];
-
-const MODES: ReadonlyArray<{ key: Mode; label: string; icon: string; hint: string }> = [
-  { key: "chat", label: "Chat", icon: "MessageCircle", hint: "No project" },
-  { key: "project", label: "Project", icon: "Folder", hint: "An existing project" },
-  { key: "new", label: "New", icon: "FolderPlus", hint: "New folder with git" },
-  { key: "swarm", label: "Arena", icon: "Swords", hint: "Several models, one worktree each" },
-  { key: "council", label: "Council", icon: "Scale", hint: "Several models debate a decision" },
-];
-
-const COUNCIL_STARTERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
-  {
-    label: "Architecture",
-    icon: "Boxes",
-    text: "Which architecture for <system>?\n\nContext: <team, scale, deadline>. Options: <A>, <B>.",
-  },
-  {
-    label: "Build or buy",
-    icon: "Scale",
-    text: "Build <piece> or use <service or library>?\n\nConstraints: <cost, GDPR, upkeep>.",
-  },
-  {
-    label: "Refactor or rewrite",
-    icon: "GitCompare",
-    text: "<module> is hard to change. Refactor in steps or rewrite?\n\nWhat hurts: <symptoms>.",
-  },
-];
-
-const STARTERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
-  {
-    label: "Fix a bug",
-    icon: "Bug",
-    text: "Bug: <symptom>.\n\nReproduce it, find the root cause, fix it with the smallest change and add a test that fails without the fix.",
-  },
-  {
-    label: "Feature",
-    icon: "ListChecks",
-    text: "I want <feature>.\n\nWrite a short plan (files, steps, risks) and wait for my OK. Then build and verify it.",
-  },
-  {
-    label: "Review repo",
-    icon: "ScanSearch",
-    text: "Review this repo: architecture, debt, likely bugs, security. Top 10 findings with file:line.",
-  },
-  {
-    label: "Write tests",
-    icon: "FlaskConical",
-    text: "Cover the untested paths in <module> with useful tests and leave the suite green.",
-  },
-  {
-    label: "Polish UI",
-    icon: "Sparkles",
-    text: "Improve <screen>: hierarchy, spacing, type, empty and loading states. Keep the design system.",
-  },
-];
-
-const PLAN_FIRST = "\n\nWork in phases: plan briefly, build, then verify and summarize what changed.";
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -224,26 +171,33 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [quickCouncil, setQuickCouncil] = useState(false);
   // Escape closes an open model or arena panel and puts focus back on the button that opened it.
   const triggerRef = useRef<{ focus?: () => void } | null>(null);
+  // Escape also closes the project list (once its search is empty: the search's own Escape clears it first).
   useEffect(() => {
-    if (!picking || Platform.OS !== "web" || typeof window === "undefined") return;
+    if ((!picking && !showAllProjects) || Platform.OS !== "web" || typeof window === "undefined") return;
     const onKey = (e: { key: string }) => {
       if (e.key !== "Escape") return;
-      setPicking(false);
-      triggerRef.current?.focus?.();
+      if (picking) {
+        setPicking(false);
+        triggerRef.current?.focus?.();
+        return;
+      }
+      if (!projectQuery.trim()) setShowAllProjects(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [picking]);
+  }, [picking, showAllProjects, projectQuery]);
   const [councilInProject, setCouncilInProject] = useState(false);
   // Paseo's compact flag only knows the window; a side pane can be narrow on a wide screen.
   const [width, setWidth] = useState<number | null>(null);
   const narrow = layout.compact || (width !== null && width < 640);
   const convene = useRpc(startCouncil);
 
-  /** Changing mode closes the open picker, so the layout doesn't jump under it. */
+  /** Changing mode closes the open picker and project list, so the layout doesn't jump under them. */
   const setMode = (next: Mode) => {
     setModeState(next);
     setPicking(false);
+    setShowAllProjects(false);
+    setProjectQuery("");
     setTriedSubmit(false);
   };
 
@@ -257,10 +211,11 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     debate: forceDebate,
     isolate,
     planFirst,
+    ...(mode === "council" ? { councilPack, quickCouncil } : {}),
   };
   // Something worth keeping: not the plain starting setup, and not already saved.
   const plain = mode === "chat" && !choice && !isolate && !planFirst;
-  const canSavePreset = settings.status === "ready" && !plain && presets.length < 12 && !presets.some((p) => samePreset(p, currentPreset));
+  const canSavePreset = settings.status === "ready" && !plain && presets.length < MAX_PRESETS && !presets.some((p) => samePreset(p, currentPreset));
   const applyPreset = (p: PresetShape) => {
     setMode(p.mode);
     setChoice(
@@ -271,6 +226,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     setForceDebate(p.debate);
     setIsolate(p.isolate);
     setPlanFirst(p.planFirst);
+    setCouncilPack(p.councilPack ?? "general");
+    setQuickCouncil(!!p.quickCouncil);
+    setSeatOverrides({});
   };
   const savePresets = (next: typeof presets) => {
     if (settings.status !== "ready") return;
@@ -382,7 +340,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
   /** The council's seats as they will run: the router's picks, with the user's taps on top. */
   const ranked = routing.data?.ranked ?? [];
-  const seatPicks = (routing.data?.picks ?? []).slice(0, councilSize).map((p, i) => ranked.find((r) => r.key === seatOverrides[i]) ?? p);
+  // One row per seat, filled the way the daemon fills them (models repeat when vendors run out).
+  const seatPicks = seatsFor(routing.data?.picks ?? [], [...(routing.data?.picks ?? []), ...ranked], councilSize, Array.from({ length: councilSize }, (_, i) => seatOverrides[i]));
+  // Only taps on seats that still exist count: shrinking the council drops the rest.
+  const seatsChanged = Object.keys(seatOverrides).some((k) => Number(k) < councilSize);
   const cycleSeat = (i: number) => {
     const pool = ranked.filter((r) => r.score > -5);
     if (pool.length < 2) return;
@@ -409,7 +370,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         const workspace = inProject
           ? await paseo.workspaces.create({ source: { kind: "directory", path: project.projectRootPath, projectId: project.projectId }, title })
           : await paseo.workspaces.create({ source: { kind: "directory", path: (await prepare({ kind: "chat" })).path }, title });
-        const seats = Object.keys(seatOverrides).length ? seatPicks.map((p) => p.key) : undefined;
+        const seats = seatsChanged ? seatPicks.map((p) => p.key) : undefined;
         const { chairId, members } = await convene({ question: prompt.trim(), workspaceId: workspace.id, size: councilSize,
           seats,
           debate: (forceDebate && !quickCouncil) || undefined,
@@ -650,34 +611,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           </Enter>
 
           {/* Presets: saved setups, one tap to restore; long press removes */}
-          {/* The row and the Save chip keep their space while hidden, so toggling a mode doesn't shift the composer */}
           {settings.status === "ready" ? (
-            <Enter delay={60} style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 6 }}>
-              {presets.map((p) => (
-                <Chip
-                  key={p.id}
-                  c={c}
-                  flat
-                  icon="Bookmark"
-                  label={p.name}
-                  active={samePreset(p, currentPreset)}
-                  accessibilityLabel={`Preset ${p.name}. Long press to remove`}
-                  onPress={() => applyPreset(p)}
-                  onLongPress={() => removePreset(p.id)}
-                />
-              ))}
-              {canSavePreset || presets.length < 12 ? (
-                <View
-                  pointerEvents={canSavePreset ? "auto" : "none"}
-                  aria-hidden={!canSavePreset}
-                  importantForAccessibility={canSavePreset ? "auto" : "no-hide-descendants"}
-                  accessibilityElementsHidden={!canSavePreset}
-                  style={{ opacity: canSavePreset ? 1 : 0 }}
-                >
-                  <Chip c={c} flat icon="BookmarkPlus" label={presets.length ? "Save" : "Save as preset"} accessibilityLabel="Save this setup as a preset" disabled={!canSavePreset} onPress={savePreset} />
-                </View>
-              ) : null}
-            </Enter>
+            <PresetBar c={c} presets={presets} current={currentPreset} canSave={canSavePreset} onApply={applyPreset} onRemove={removePreset} onSave={savePreset} />
           ) : null}
 
           {/* Composer */}
@@ -703,117 +638,30 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 />
               ) : null}
 
-              {council ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                  <Chip c={c} flat icon="MessageCircle" label="No project" active={!councilInProject} onPress={() => setCouncilInProject(false)} />
-                  {shownProjects.map((p) => (
-                    <Chip
-                      key={p.projectId}
-                      c={c}
-                      flat
-                      icon="Folder"
-                      label={p.projectDisplayName}
-                      active={councilInProject && p.projectId === project?.projectId}
-                      onPress={() => {
-                        setProjectId(p.projectId);
-                        setCouncilInProject(true);
-                      }}
-                      accessibilityLabel={`Council reads ${p.projectDisplayName}`}
-                    />
-                  ))}
-                  {projects.length > shownProjects.length ? (
-                    <Chip c={c} flat icon="FolderSearch" label={`All projects (${projects.length})`} active={showAllProjects} onPress={() => setShowAllProjects((v) => !v)} />
-                  ) : null}
-                </ScrollView>
-              ) : null}
-
-              {needsProject ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                  {projectsQuery.isLoading && projects.length === 0 ? (
-                    <Loading c={c} />
-                  ) : projects.length === 0 ? (
-                    <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>No projects on this host.</Text>
-                  ) : (
-                    <>
-                      {shownProjects.map((p) => (
-                        <Chip
-                          key={p.projectId}
-                          c={c}
-                          flat
-                          icon="Folder"
-                          label={p.projectDisplayName}
-                          active={p.projectId === project?.projectId}
-                          onPress={() => setProjectId(p.projectId)}
-                        />
-                      ))}
-                      {projects.length > shownProjects.length ? (
-                        <Chip c={c} flat icon="FolderSearch" label={`All projects (${projects.length})`} active={showAllProjects} onPress={() => setShowAllProjects((v) => !v)} />
-                      ) : null}
-                    </>
-                  )}
-                </ScrollView>
-              ) : null}
-
-              {showAllProjects && (needsProject || council) ? (
-                <View style={{ gap: 4 }}>
-                  <Search
-                    c={c}
-                    value={projectQuery}
-                    onChange={setProjectQuery}
-                    placeholder="Search projects"
-                    onSubmit={() => {
-                      const p = allProjects[0];
-                      if (!p) return;
-                      setProjectId(p.projectId);
-                      if (council) setCouncilInProject(true);
-                      setShowAllProjects(false);
-                      setProjectQuery("");
-                    }}
-                  />
-                  <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                    {allProjects.length === 0 ? (
-                      <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 8 }}>No project matches.</Text>
-                    ) : (
-                      allProjects.map((p) => {
-                        const selected = p.projectId === project?.projectId && (!council || councilInProject);
-                        return (
-                          <Pressable
-                            key={p.projectId}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected }}
-                            accessibilityLabel={`Use ${p.projectDisplayName}`}
-                            onPress={() => {
-                              setProjectId(p.projectId);
-                              if (council) setCouncilInProject(true);
-                              setShowAllProjects(false);
-                              setProjectQuery("");
-                            }}
-                            style={(st) => ({
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: 9,
-                              paddingVertical: 7,
-                              paddingHorizontal: 10,
-                              borderRadius: 10,
-                              backgroundColor: selected ? alpha(c.accent, 0.14) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-                            })}
-                          >
-                            <Icon name="Folder" size={13} color={selected ? c.accent : c.foregroundMuted} />
-                            <View style={{ flex: 1, minWidth: 0 }}>
-                              <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: selected ? "600" : "500", fontFamily: SANS }}>
-                                {p.projectDisplayName}
-                              </Text>
-                              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>
-                                {p.projectRootPath}
-                              </Text>
-                            </View>
-                          </Pressable>
-                        );
-                      })
-                    )}
-                  </ScrollView>
-                </View>
-              ) : null}
+              <ProjectSelector
+                c={c}
+                council={council}
+                needsProject={needsProject}
+                councilInProject={councilInProject}
+                project={project}
+                projects={projects}
+                shownProjects={shownProjects}
+                allProjects={allProjects}
+                loading={projectsQuery.isLoading}
+                showAll={showAllProjects}
+                query={projectQuery}
+                onQuery={setProjectQuery}
+                onToggleAll={() => setShowAllProjects((v) => !v)}
+                onNoProject={() => setCouncilInProject(false)}
+                onChoose={(id, fromList) => {
+                  setProjectId(id);
+                  if (council) setCouncilInProject(true);
+                  if (fromList) {
+                    setShowAllProjects(false);
+                    setProjectQuery("");
+                  }
+                }}
+              />
 
               <TextInput
                 value={prompt}
@@ -839,88 +687,24 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               />
 
               {council ? (
-                <View style={{ gap: 4 }}>
-                  {seatPicks.map((p, i) => (
-                    <Pressable
-                      key={`${p.key}-${i}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Seat ${i + 1}: ${p.modelLabel ?? p.label}. Tap for another model`}
-                      onPress={() => cycleSeat(i)}
-                      style={(st) => ({
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 10,
-                        paddingHorizontal: 4,
-                        minHeight: 30,
-                        borderRadius: 8,
-                        backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-                      })}
-                    >
-                      <ModelTile c={c} vendor={p.vendor} size={22} />
-                      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500", minWidth: narrow ? 0 : 140, fontFamily: SANS }}>
-                        {`Seat ${i + 1}`}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: seatOverrides[i] ? c.foreground : c.foregroundMuted, fontSize: 12.5, flex: 1, fontFamily: SANS }}>
-                        {p.modelLabel ?? p.label}
-                      </Text>
-                      <Icon name="RefreshCw" size={11} color={c.foregroundMuted} />
-                    </Pressable>
-                  ))}
-                  {seatPicks.length >= 2 ? (
-                    <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 4, fontFamily: SANS }}>
-                      {`Lenses: ${COUNCIL_PACKS[councilPack].lenses
-                        .slice(0, councilSize)
-                        .map((l) => l.split(":")[0])
-                        .join(" · ")}, rotated across seats.`}
-                    </Text>
-                  ) : null}
-                  {seatPicks.length >= 2 ? (
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingTop: 2 }}>
-                      {COUNCIL_PACK_KEYS.map((k) => (
-                        <Chip
-                          key={k}
-                          c={c}
-                          flat
-                          label={COUNCIL_PACKS[k].label}
-                          active={councilPack === k}
-                          onPress={() => setCouncilPack(k)}
-                          accessibilityLabel={`${COUNCIL_PACKS[k].label} lenses`}
-                        />
-                      ))}
-                      <Chip
-                        c={c}
-                        flat
-                        icon="FastForward"
-                        label="Quick (1 round)"
-                        active={quickCouncil}
-                        onPress={() => setQuickCouncil((v) => !v)}
-                        accessibilityLabel="One round only: no rebuttals"
-                      />
-                      {!quickCouncil ? (
-                        <Chip
-                          c={c}
-                          flat
-                          icon="Swords"
-                          label="Always rebut"
-                          active={forceDebate}
-                          onPress={() => setForceDebate((v) => !v)}
-                          accessibilityLabel="Hold the rebuttal round even when everyone agrees"
-                        />
-                      ) : null}
-                      {Object.keys(seatOverrides).length ? <LinkButton c={c} label="Reset seats" onPress={() => setSeatOverrides({})} /> : null}
-                    </View>
-                  ) : null}
-                  {routing.isLoading ? <Loading c={c} /> : null}
-                  {routing.data && routing.data.picks.length < 2 ? (
-                    <Text style={{ color: c.statusWarning, fontSize: 11.5, paddingHorizontal: 4 }}>
-                      {`Needs two models. ${routing.data.blocked.slice(0, 2).join(" · ")}`}
-                    </Text>
-                  ) : routing.data && routing.data.picks.length < councilSize ? (
-                    <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 4 }}>
-                      {`${routing.data.picks.length} providers free. Some models repeat.`}
-                    </Text>
-                  ) : null}
-                </View>
+                <CouncilSetup
+                  c={c}
+                  narrow={narrow}
+                  seats={seatPicks}
+                  size={councilSize}
+                  overridden={(i) => !!seatOverrides[i]}
+                  seatsChanged={seatsChanged}
+                  councilPack={councilPack}
+                  quickCouncil={quickCouncil}
+                  forceDebate={forceDebate}
+                  route={routing.data}
+                  loading={routing.isLoading}
+                  onCycleSeat={cycleSeat}
+                  onPack={setCouncilPack}
+                  onToggleQuick={() => setQuickCouncil((v) => !v)}
+                  onToggleDebate={() => setForceDebate((v) => !v)}
+                  onResetSeats={() => setSeatOverrides({})}
+                />
               ) : null}
 
               {/* Send stays bottom-right while the controls wrap beside it. */}
@@ -934,7 +718,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                         label="Council members"
                         options={[2, 3, 4].map((n) => ({ key: String(n), label: String(n) }))}
                         value={String(councilSize)}
-                        onChange={(n) => setCouncilSize(Number(n))}
+                        onChange={(n) => {
+                          const size = Number(n);
+                          setCouncilSize(size);
+                          // Taps on seats that no longer exist would ride along with the next council.
+                          setSeatOverrides((o) => Object.fromEntries(Object.entries(o).filter(([k]) => Number(k) < size)));
+                        }}
                       />
                       <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>members</Text>
                     </View>
@@ -980,6 +769,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   filled
                   size={34}
                   disabled={busy}
+                  // Still pressable when it can't start, so a press says why; it just looks off.
+                  dimmed={!canSubmit}
                 />
               </View>
 
@@ -1042,71 +833,17 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           ) : null}
 
           {/* Theme gallery */}
-          <Enter delay={200} style={{ gap: 8, marginTop: 8 }}>
-            <Label c={c}>Theme</Label>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              {FARO_THEMES.map((t) => {
-                const active = themeKey === t.key;
-                return (
-                  <Pressable
-                    key={t.key}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t.name} theme`}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => {
-                      setThemeKey(t.key);
-                      switchTheme(t.key, queryClient);
-                    }}
-                    style={(st) => ({
-                      flexGrow: 1,
-                      flexBasis: narrow ? "46%" : "22%",
-                      gap: 8,
-                      padding: 10,
-                      borderRadius: R.card,
-                      ...edge(active ? `0 0 0 2px ${c.accent}` : "none"),
-                      backgroundColor: (st as Hover).hovered ? glassFill : glassSoft,
-                    })}
-                  >
-                    <View
-                      style={{
-                        height: 46,
-                        borderRadius: 10,
-                        backgroundColor: t.colors.background,
-                        overflow: "hidden",
-                        flexDirection: "row",
-                        alignItems: "flex-end",
-                        padding: 7,
-                        gap: 4,
-                      }}
-                    >
-                      {t.swatch.map((color, i) => (
-                        <View
-                          key={color}
-                          style={{
-                            width: 16 + i * 2,
-                            height: 16 + i * 2,
-                            borderRadius: 999,
-                            backgroundColor: color,
-                            marginLeft: i === 0 ? 0 : -8,
-                            borderWidth: 2,
-                            borderColor: t.colors.background,
-                          }}
-                        />
-                      ))}
-                      <View style={{ flex: 1 }} />
-                      <View style={{ width: 18, height: 6, borderRadius: 3, backgroundColor: t.colors.accent ?? t.colors.foreground }} />
-                    </View>
-                    <View>
-                      <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{t.name}</Text>
-                      <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                        {t.tagline}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </Enter>
+          <ThemeGallery
+            c={c}
+            narrow={narrow}
+            themeKey={themeKey}
+            glassFill={glassFill}
+            glassSoft={glassSoft}
+            onPick={(key) => {
+              setThemeKey(key);
+              switchTheme(key, queryClient);
+            }}
+          />
         </View>
       </ScrollView>
     </View>

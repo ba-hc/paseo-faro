@@ -138,6 +138,51 @@ export function setTitleBadge(count: number): void {
 
 // ── Who owns the look ─────────────────────────────────────────────────────────────────────────
 
+// ── Motion ────────────────────────────────────────────────────────────────────────────────────
+
+const MOTION_ID = "faro-motion";
+export const PIXEL_ORDER = [0, 1, 2, 5, 4, 3];
+export const PIXEL_MS = 1100;
+/** The Faro copies in this window that drew a looping dot or loader; the last one out removes the rules. */
+const motionUsers = () => shared("__faroMotionUsers", () => new Set<string>());
+
+function motionCss(): string {
+  const steps = PIXEL_ORDER.map((cell, step) => `[data-faro-px="${cell}"] { animation-delay: ${Math.round((step * PIXEL_MS) / 6 - PIXEL_MS)}ms; }`).join("\n");
+  return `
+@keyframes faro-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes faro-px { 0% { opacity: 0.25; } 8.3% { opacity: 1; } 26.7% { opacity: 0.25; } 100% { opacity: 0.25; } }
+[data-faro-pulse] { animation: faro-pulse 1.5s ease-in-out infinite; will-change: opacity; }
+[data-faro-px] { opacity: 0.25; animation: faro-px ${PIXEL_MS}ms linear infinite; }
+${steps}
+@media (prefers-reduced-motion: reduce) {
+  [data-faro-pulse] { animation: none; }
+  [data-faro-px] { animation: none; opacity: 0.6; }
+}`;
+}
+
+/**
+ * The keyframes behind the breathing dot and the pixel loader. Each copy writes its own rules the
+ * first time it draws one, so an updated Faro replaces an older copy's CSS instead of inheriting
+ * it; releaseLook removes them once no copy uses them.
+ */
+export function ensureMotionCss(): void {
+  if (!isWeb()) return;
+  const users = motionUsers();
+  const el = document.getElementById(MOTION_ID);
+  if (users.has(OWNER) && el) return;
+  users.add(OWNER);
+  const style = el ?? document.createElement("style");
+  style.id = MOTION_ID;
+  style.textContent = motionCss();
+  if (!el) document.head.appendChild(style);
+}
+
+function releaseMotion(): void {
+  const users = motionUsers();
+  users.delete(OWNER);
+  if (users.size === 0) document.getElementById(MOTION_ID)?.remove();
+}
+
 type LookOwner = { at: number; restore: () => void };
 const lookOwners = () => shared("__faroLookOwners", () => new Map<string, LookOwner>());
 const OWNER = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -160,6 +205,7 @@ function restoreLook(): void {
  */
 export function releaseLook(): void {
   if (!isWeb()) return;
+  releaseMotion();
   const owners = lookOwners();
   owners.delete(OWNER);
   chromeState = null;

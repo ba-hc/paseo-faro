@@ -153,15 +153,6 @@ export function escalationReason(status: WorkerStatus | null, failures: number):
   return null;
 }
 
-export function escalatePrompt(title: string, reason: string, diffStat: string): string {
-  return [
-    `The delegated thread "${title}" ${reason}.`,
-    "Re-delegate the same task with faro_delegate and escalate: true, so it runs on the strongest model available.",
-    "Pass it the thread's last answer and the current diff, and say what the first attempt got wrong.",
-    diffStat ? `Current diff:\n${diffStat}` : "There are no uncommitted changes yet.",
-  ].join("\n");
-}
-
 // ── Two agents, one folder ─────────────────────────────────────────────────────────────────────
 
 export type Touch = { agentId: string; title: string; cwd: string; files: readonly string[]; at: number };

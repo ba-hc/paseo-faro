@@ -26,7 +26,11 @@ export type CouncilState = {
   nonce?: string;
   /** Schema version of this object in metadata. */
   v?: 1;
+  /** What was done with the decision, so each follow-up runs once, across reloads and devices. */
+  followUps?: CouncilFollowUps;
 };
+
+export type CouncilFollowUps = { built?: string; adr?: string; captain?: boolean };
 
 /**
  * One lens per seat: what to look at first, never what to conclude. Diverse starting points are
@@ -93,6 +97,25 @@ export function seatLenses(pack: CouncilPack | undefined, size: number, seed: st
 export function wrapPosition(text: string, nonce: string, attrs: string): string {
   const safe = text.split(nonce).join("·").replace(/<\s*\/?\s*position\b/gi, (m) => m.replace("<", "‹"));
   return `<position ${attrs} nonce="${nonce}">\n${safe}\n</position>`;
+}
+
+/**
+ * The models a council's seats cycle through, from the router's picks: the best tier when it has
+ * two of them, else the top two. Shared so Home's seat rows show what the daemon will run.
+ */
+export function seatPool<P extends { score: number; tier: string }>(picks: readonly P[]): P[] {
+  const usable = picks.filter((p) => p.score > -5);
+  if (!usable.length) return [];
+  const top = usable.filter((p) => p.tier === usable[0]!.tier);
+  return top.length >= 2 ? top : usable.slice(0, 2);
+}
+
+/** One pick per seat: the user's choice where it is still available, else the pool in turn. */
+export function seatsFor<P extends { key: string; score: number; tier: string }>(picks: readonly P[], known: readonly P[], size: number, chosen: ReadonlyArray<string | undefined> = []): P[] {
+  const pool = seatPool(picks);
+  if (!pool.length) return [];
+  const live = known.filter((p) => p.score > -5);
+  return Array.from({ length: size }, (_, i) => live.find((p) => p.key === chosen[i]) ?? pool[i % pool.length]!);
 }
 
 export const COUNCIL_STATE_KEY = "faro.council";
@@ -206,6 +229,20 @@ export function readCouncil(metadata: Readonly<Record<string, unknown>> | null |
     ...(s.unanimous ? { unanimous: true } : {}),
     ...(s.debate ? { debate: true } : {}),
     ...(s.forced ? { forced: true } : {}),
+    ...(s.quick ? { quick: true } : {}),
+    ...(typeof s.pack === "string" && (COUNCIL_PACK_KEYS as readonly string[]).includes(s.pack) ? { pack: s.pack } : {}),
+    ...(typeof s.nonce === "string" && /^[\w-]{4,40}$/.test(s.nonce) ? { nonce: s.nonce } : {}),
+    ...(s.v === 1 ? { v: 1 as const } : {}),
+    ...(s.followUps && typeof s.followUps === "object" ? { followUps: readFollowUps(s.followUps) } : {}),
+  };
+}
+
+function readFollowUps(raw: object): CouncilFollowUps {
+  const f = raw as Record<string, unknown>;
+  return {
+    ...(typeof f.built === "string" ? { built: f.built } : {}),
+    ...(typeof f.adr === "string" ? { adr: f.adr } : {}),
+    ...(f.captain === true ? { captain: true } : {}),
   };
 }
 

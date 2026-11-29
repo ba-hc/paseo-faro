@@ -171,6 +171,8 @@ function Tools({ theme }: PluginComposerItemProps) {
   // Read when the sheet opens; no query client is assumed in a composer item.
   const [repo, setRepo] = useState<{ data: Awaited<ReturnType<typeof fetchTools>> | null }>({ data: null });
   useEffect(() => {
+    // Another repo, or none: the last repo's tools must not linger under "This repo".
+    setRepo({ data: null });
     if (!open || !cwd) return;
     let live = true;
     fetchTools({ cwd }).then(
@@ -268,7 +270,7 @@ function Tools({ theme }: PluginComposerItemProps) {
   const steers = steering ? STEERS.filter((t) => matches(q, t.label, t.description)) : [];
   const templates = TEMPLATES.filter((t) => matches(q, t.label, t.description));
   const own = mine.filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
-  const repoSnippets = (repo.data?.snippets ?? []).filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
+  const repoSnippets = (cwd ? (repo.data?.snippets ?? []) : []).filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
   const attachRows = cwd
     ? [
         { id: "diff" as const, label: "Attach git diff", description: repo.data ? `${repo.data.changed} changed files` : "The working tree's changes", icon: "GitCompare", off: repo.data?.changed === 0 },
@@ -429,6 +431,9 @@ function Tools({ theme }: PluginComposerItemProps) {
               const tool = tools[0];
               if (tool && !empty) shape(tool.id);
               else if (steers[0]) insert(steers[0], true);
+              // Then "This repo", in the order its rows show.
+              else if (attachRows.find((t) => !t.off)) void attach(attachRows.find((t) => !t.off)!.id);
+              else if (repoSnippets[0]) insert(repoSnippets[0], repoSnippets[0].steer);
               else if (own[0]) insert(own[0], own[0].steer);
               else if (templates[0]) insert(templates[0], false);
             }}

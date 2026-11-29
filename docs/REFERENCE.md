@@ -160,10 +160,11 @@ Client → daemon, all under `faro.*`.
 | `faro.route` | Faro's pick for a task, with reasons and runners-up. |
 | `faro.limit-action` | Act on a limit card: hand off to another vendor, resume now, or stop the auto-resume. |
 | `faro.council` | Convene a council in a workspace; returns the chair. Takes optional `seats` (a lane key per seat), `debate`, `quick` (one round) and `pack` (`general`, `security`, `architecture`, `product`). |
-| `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. |
+| `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. Each follow-up is recorded on the council (`followUps`), so its button stays done after a reload and a second tap answers "Already …". |
 | `faro.run-check` | Run the project check in a folder on the host: command, exit code, output tail, duration. |
 | `faro.trust` | Trust (or forget) a repo's `.faro/check` and `.faro/config.json`, by content hash. |
-| `faro.guard-action` | On a guard card: `premise`, `rethink`, `escalate`, `coordinate`; or `rewind` the agent's last turn. |
+| `faro.guard-action` | On a guard card: `premise`, `rethink`, `escalate`, `coordinate`; or `rewind` the agent's last turn. Takes the card's `at`, recorded in `faro.guard.done`. `escalate` returns the new agent's id. |
+| `faro.file-diff` | One changed file's diff for the Overview panel (`git diff HEAD`, or a new file's first 400 lines), cut at 12,000 characters. Only files git reports as changed. |
 | `faro.presence` | A client's window gained or lost focus, for calm pushes. |
 | `faro.logs` | Faro's recent log lines on the daemon, newest first. |
 | `faro.digest` | Send the digest now, even when nothing changed. |
@@ -228,6 +229,9 @@ Plugin timeline items Faro appends and draws.
 | `faro.limit.open` | Agents that ran out of quota | The `at` of the limit card still waiting; the next turn clears it and the card folds. |
 | `faro.handoff.to` | Agents handed off after a limit | `{ to, limitAt }`: the agent that took over and the limit card it answered, which links to it. |
 | `faro.council.from` | Agents started from a council decision | The chair. |
+| `faro.council` → `followUps` | Council chairs | `{ built?, adr?, captain? }`: what Implement, Save as ADR and Send to captain already did (agent ids, ADR path). |
+| `faro.guard.done` | Agents with guard cards | The `at` of the last 20 guard cards acted on, so a card stays answered after a reload. |
+| `faro.escalatedFrom` | Agents started by Escalate | The thread that came back blocked or failed. |
 | `faro.checkpoint` | Top-level agents in a git repo | `{ at, head, stash, cwd }`: the tree before the latest turn, for Rewind turn. `stash` is a dangling `git stash create` commit, or null when the tree was clean. |
 
 ---
