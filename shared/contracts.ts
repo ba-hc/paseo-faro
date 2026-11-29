@@ -625,7 +625,8 @@ export const guardAction = defineRpc({
   name: "faro.guard-action",
   input: z.object({
     agentId: z.string(),
-    action: z.enum(["premise", "rethink", "escalate", "coordinate", "rewind"]),
+    /** `dismiss`: a false alarm; the card folds as dismissed (marked `x:<at>`) and nothing runs. */
+    action: z.enum(["premise", "rethink", "escalate", "coordinate", "rewind", "dismiss"]),
     otherId: z.string().nullable().optional(),
     /** The card acted on, marked done on the agent so it folds on every device. */
     at: z.string().max(40).optional(),
@@ -671,13 +672,16 @@ export const startCouncil = defineRpc({
 /**
  * What the council card can do. `force`: decide without the members still thinking. After the
  * decision: `implement` starts an agent on it, `captain` sends it to whoever convened the council,
- * `adr` writes it to `docs/adr/NNNN-title.md` in the chair's folder.
+ * `adr` writes it to `docs/adr/NNNN-title.md` in the chair's folder. After a failed council:
+ * `retry` convenes it again (same question, models and lenses) and returns the new chair.
  */
 export const councilAction = defineRpc({
   name: "faro.council-action",
-  input: z.object({ chairId: z.string(), action: z.enum(["force", "implement", "captain", "adr"]) }),
+  input: z.object({ chairId: z.string(), action: z.enum(["force", "implement", "captain", "adr", "retry"]) }),
   output: z.object({ message: z.string(), agentId: z.string().nullable(), path: z.string().nullable() }),
 });
+/** On a failed council's chair: the chair of the council Retry convened in its place, so it runs once. */
+export const COUNCIL_RETRY_META = "faro.council.retried";
 
 /** Marks an agent asked to write its progress file; its successor opens when that turn ends. */
 export const RESTART_META = "faro.restart";

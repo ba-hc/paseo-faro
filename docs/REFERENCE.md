@@ -183,7 +183,7 @@ Client → daemon, all under `faro.*`.
 | `faro.route` | Faro's pick for a task, with reasons and runners-up. |
 | `faro.limit-action` | Act on a limit card: hand off to another vendor, resume now, or stop the auto-resume. |
 | `faro.council` | Convene a council in a workspace; returns the chair. Takes optional `seats` (a lane key per seat), `debate`, `quick` (one round) and `pack` (`general`, `security`, `architecture`, `product`). |
-| `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. Each follow-up is recorded on the council (`followUps`), so its button stays done after a reload and a second tap answers "Already …". |
+| `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. Each follow-up is recorded on the council (`followUps`), so its button stays done after a reload and a second tap answers "Already …". On a failed council, `retry` convenes it again (same question, lenses and models where still available) and returns the new chair; it runs once. |
 | `faro.run-check` | Run the project check in a folder on the host: command, exit code, output tail, duration. |
 | `faro.trust` | Trust (or forget) a repo's `.faro/check` and `.faro/config.json`, by content hash. With `hash` (from `faro.trust-preview`), only when the files still match what the card showed. |
 | `faro.guard-action` | On a guard card: `premise`, `rethink`, `escalate`, `coordinate`; or `rewind` the agent's last turn. Takes the card's `at`, recorded in `faro.guard.done`. `escalate` returns the new agent's id. |
@@ -270,7 +270,8 @@ Plugin timeline items Faro appends and draws.
 | `faro.handoff.to` | Agents handed off after a limit | `{ to, limitAt }`: the agent that took over and the limit card it answered, which links to it. |
 | `faro.council.from` | Agents started from a council decision | The chair. |
 | `faro.council` → `followUps` | Council chairs | `{ built?, adr?, captain? }`: what Implement, Save as ADR and Send to captain already did (agent ids, ADR path). |
-| `faro.guard.done` | Agents with guard cards | The `at` of the last 20 guard cards acted on, so a card stays answered after a reload. |
+| `faro.guard.done` | Agents with guard cards | The `at` of the last 20 guard cards acted on (`x:<at>` for one dismissed as a false alarm), so a card stays answered after a reload. |
+| `faro.council.retried` | Chairs of failed councils | The chair of the council Retry convened in its place, so a second Retry opens it instead of starting another. |
 | `faro.escalatedFrom` | Agents started by Escalate | The thread that came back blocked or failed. |
 | `faro.turnEnd` | Agents in a git repo | `{ sha, at, untracked }`: the tree when the last turn ended, for Hand back to agent. |
 | `faro.queue` | Agents with queued follow-ups | `{ items, paused }`, plus a one-off `kick` tag while the composer hands the queue to the server. |

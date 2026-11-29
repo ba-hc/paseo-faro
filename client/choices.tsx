@@ -6,6 +6,7 @@ import type { z } from "zod";
 import { restartAgent, type choicesCard } from "../shared/contracts";
 import { RECAP_META, answerFor, readRecap, type Choice } from "../shared/recap";
 import { useT } from "./i18n";
+import { useTooltip } from "./motion";
 import { R, SANS, T, alpha, type Colors, type Hover } from "./tokens";
 import { Enter, Kbd, PixelLoader, glass, useEase } from "./ui";
 
@@ -14,11 +15,36 @@ const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as c
 const WEB = Platform.OS === "web";
 
 
+/** The pencil after an option: answer with a note. Its tooltip says so on web. */
+function NoteButton({ c, letter, disabled, visible, onPress }: { c: Colors; letter: string; disabled?: boolean; visible: boolean; onPress: () => void }) {
+  const t = useT();
+  const label = t("Answer {letter} with a note", { letter });
+  const tip = useTooltip(c, label);
+  const fade = useEase("opacity", 140);
+  return (
+    <Pressable
+      {...tip}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      hitSlop={6}
+      onPress={(e) => {
+        e.stopPropagation?.();
+        onPress();
+      }}
+      style={[{ opacity: visible ? 1 : 0 }, fade]}
+    >
+      {(s) => <Icon name="Pencil" size={13} color={(s as Hover).hovered ? c.foreground : c.foregroundMuted} />}
+    </Pressable>
+  );
+}
+
 /**
  * One button per lettered option. A tap answers; the recommended option carries the accent.
  * `onNote` (the pencil, a long press, or the last chip) puts the answer in the composer to add a
  * line first. `keys` shows each option's keyboard shortcut. `pending` is the letter being sent: its
  * box shows a loader and the others dim; without it, the last tapped option counts while disabled.
+ * `answered` is the letter already sent: its box shows a check and the others stay dimmed.
  */
 export function ChoiceChips({
   c,
@@ -29,6 +55,7 @@ export function ChoiceChips({
   compact,
   keys,
   pending,
+  answered,
 }: {
   c: Colors;
   choices: readonly Choice[];
@@ -38,11 +65,14 @@ export function ChoiceChips({
   compact?: boolean;
   keys?: boolean;
   pending?: string | null;
+  answered?: string | null;
 }) {
   const t = useT();
   const ease = useEase("background-color, border-color, transform, opacity");
+  const fade = useEase("opacity", 140);
   const [tapped, setTapped] = useState<string | null>(null);
-  const sending = pending !== undefined ? pending : disabled ? tapped : null;
+  const sending = answered ? null : pending !== undefined ? pending : disabled ? tapped : null;
+  const settled = answered ?? null;
   return (
     <View style={{ gap: 6 }}>
       {choices.map((choice, i) => (
@@ -63,8 +93,9 @@ export function ChoiceChips({
               const hovered = !!(state as Hover).hovered;
               const pressed = !!(state as { pressed?: boolean }).pressed;
               const lead = choice.recommended ? c.accent : c.foregroundMuted;
-              // The chosen option stays lit while it sends; the rest step back.
+              // The chosen option stays lit while it sends, and once sent; the rest step back.
               const chosen = sending === choice.letter;
+              const sent = settled === choice.letter;
               return (
                 <View
                   style={[
@@ -80,7 +111,7 @@ export function ChoiceChips({
                       backgroundColor: hovered ? glass(c).fill : glass(c).soft,
                       borderWidth: 1,
                       borderColor: choice.recommended ? alpha(c.accent, hovered ? 0.7 : 0.45) : hovered ? alpha(c.foreground, 0.16) : alpha(c.foreground, 0.08),
-                      opacity: chosen ? 1 : sending ? 0.4 : disabled ? 0.5 : 1,
+                      opacity: chosen || sent ? 1 : sending || settled ? 0.4 : disabled ? 0.5 : 1,
                       transform: [{ translateY: hovered && !pressed ? -1 : 0 }, { scale: pressed ? 0.985 : 1 }],
                     },
                     ease,
@@ -96,7 +127,9 @@ export function ChoiceChips({
                       backgroundColor: choice.recommended ? c.accent : alpha(c.foreground, 0.08),
                     }}
                   >
-                    {chosen ? (
+                    {sent ? (
+                      <Icon name="Check" size={13} color={choice.recommended ? c.accentForeground : c.statusSuccess} />
+                    ) : chosen ? (
                       <PixelLoader color={choice.recommended ? c.accentForeground : c.foreground} size={2} />
                     ) : (
                       <Text style={{ color: choice.recommended ? c.accentForeground : lead, fontSize: 12, fontWeight: "700", fontFamily: SANS }}>
@@ -110,21 +143,13 @@ export function ChoiceChips({
                   {choice.recommended ? (
                     <Text style={{ color: c.accent, fontSize: T.micro, fontWeight: "600", letterSpacing: 0.3, fontFamily: SANS }}>{t("RECOMMENDED")}</Text>
                   ) : null}
-                  {keys && WEB && hovered ? <Kbd c={c}>{choice.letter}</Kbd> : null}
-                  {onNote && (hovered || !WEB) ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t("Answer {letter} with a note", { letter: choice.letter })}
-                      disabled={disabled}
-                      hitSlop={6}
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        onNote(choice);
-                      }}
-                    >
-                      {(s) => <Icon name="Pencil" size={13} color={(s as Hover).hovered ? c.foreground : c.foregroundMuted} />}
-                    </Pressable>
+                  {/* Always laid out, faded in on hover: mounting them on hover shifted the row. */}
+                  {keys && WEB ? (
+                    <View style={[{ opacity: hovered ? 1 : 0 }, fade]}>
+                      <Kbd c={c}>{choice.letter}</Kbd>
+                    </View>
                   ) : null}
+                  {onNote ? <NoteButton c={c} letter={choice.letter} disabled={disabled} visible={hovered || !WEB} onPress={() => onNote(choice)} /> : null}
                 </View>
               );
             }}

@@ -402,6 +402,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(startCouncil, async (input, { paseo }) => councils.start(paseo, await valuesOrNull(), input));
   server.handle(councilAction, async ({ chairId, action }, { paseo }) => {
     if (action === "force") return { message: await councils.force(paseo, chairId), agentId: null, path: null };
+    if (action === "retry") {
+      const again = await councils.retry(paseo, await valuesOrNull(), chairId);
+      return { message: again.message, agentId: again.chairId, path: null };
+    }
     const { state, text } = await councils.decision(paseo, chairId);
     const handle = paseo.agents.ref(chairId);
     await handle.refresh();

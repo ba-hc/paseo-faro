@@ -7,7 +7,10 @@ import { CHECKPOINT_META, GUARD_DONE_META, guardAction, readGuardDone, type guar
 import { useT } from "./i18n";
 import { openAgent } from "./nav";
 import { MONO, R, SANS, alpha, type Colors, type Hover } from "./tokens";
-import { PixelLoader, Sheen, edge, glass, listGlass, useArm } from "./ui";
+import { IconButton, PixelLoader, Sheen, edge, glass, listGlass, useArm } from "./ui";
+
+/** A dismissed card sits in the same list as acted-on ones, marked apart so it reads "dismissed". */
+const dismissMark = (at: string) => `x:${at}`;
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -32,6 +35,8 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
   const [busy, setBusy] = useState<Action | null>(null);
   /** This client acted; the daemon's mark on the agent says the same to every other view. */
   const [usedHere, setUsedHere] = useState(false);
+  /** A false alarm waved off here; the mark on the agent keeps it folded after a reload. */
+  const [dismissedHere, setDismissedHere] = useState(false);
   /** Rewind resets tracked files, so it asks for a second tap, and disarms itself after 5 s. */
   const { armed: arming, arm, disarm } = useArm();
   // Folded once acted on (here or anywhere), or once a later turn moved past the card: it is
@@ -42,16 +47,30 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
     (a) => {
       const meta = a.metadata as Record<string, unknown> | null | undefined;
       const cp = meta?.[CHECKPOINT_META] as { at?: unknown } | null | undefined;
+      const marks = readGuardDone(meta?.[GUARD_DONE_META]);
       return {
         stale: a.status === "running" || (typeof cp?.at === "string" && cp.at > d.at),
-        done: readGuardDone(meta?.[GUARD_DONE_META]).includes(d.at),
+        done: marks.includes(d.at),
+        dismissed: marks.includes(dismissMark(d.at)),
       };
     },
-    (x, y) => x === y || (!!x && !!y && x.stale === y.stale && x.done === y.done),
+    (x, y) => x === y || (!!x && !!y && x.stale === y.stale && x.done === y.done && x.dismissed === y.dismissed),
   );
   const used = usedHere || !!state?.done;
+  const dismissed = !used && (dismissedHere || !!state?.dismissed);
   const stale = !!state?.stale;
   const look = LOOK[d.variant];
+  /** The daemon writes the mark, in line with the marks its buttons write, so neither drops the other. */
+  const dismiss = async () => {
+    setDismissedHere(true);
+    try {
+      const r = await act({ agentId, action: "dismiss", at: d.at });
+      if (!r.ok) throw new Error(r.message);
+    } catch (e) {
+      setDismissedHere(false);
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
   const run = async (action: Action) => {
     if (action === "rewind" && !arming) {
       arm();
@@ -73,12 +92,14 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
     }
   };
   const g = glass(c);
-  if (used || stale) {
+  if (used || dismissed || stale) {
     return (
       <View style={[COLUMN, { paddingVertical: 2 }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 4, opacity: 0.7 }}>
           <Icon name={look.icon} size={12} color={c.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{used ? t("{title} · handled", { title: d.title }) : d.title}</Text>
+          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+            {used ? t("{title} · handled", { title: d.title }) : dismissed ? t("{title} · dismissed", { title: d.title }) : d.title}
+          </Text>
         </View>
       </View>
     );
@@ -98,6 +119,7 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
               <Text style={{ color: c.accent, fontSize: 11.5, fontFamily: SANS }}>{t("Open other")}</Text>
             </Pressable>
           ) : null}
+          <IconButton c={c} icon="X" size={24} label={t("Dismiss")} tip={t("Dismiss: a false alarm")} disabled={!!busy} onPress={() => void dismiss()} />
         </View>
         <Text style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>{d.body}</Text>
         {d.files.length ? (

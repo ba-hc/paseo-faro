@@ -194,4 +194,41 @@ export const ES_TIMELINE: Readonly<Record<string, string>> = {
   "Image gone (cleaned up)": "La imagen ya no está (se limpió)",
   "Approved.": "Aprobado.",
   "Sent back to the agent.": "Devuelto al agente.",
+
+  // 1.8.2
+  // Before / after: compare modes and the full-size view.
+  Compare: "Comparar",
+  "Side by side": "Lado a lado",
+  Slider: "Deslizador",
+  "After only": "Solo después",
+  "Open full size": "Ver a tamaño completo",
+  "{label} screenshot. Open full size": "Captura de {label}. Ver a tamaño completo",
+  "Divider between before and after": "Divisor entre antes y después",
+  // Council.
+  "{n}/{total} answered": "{n}/{total} respondieron",
+  "Open new council": "Abrir el nuevo consejo",
+  "Open the council convened again": "Abrir el consejo convocado de nuevo",
+  "Convene the council again: same question, models and lenses": "Convocar el consejo de nuevo: misma pregunta, modelos y enfoques",
+  "Convened again.": "Convocado de nuevo.",
+  "Already convened again.": "Ya se convocó de nuevo.",
+  // Guard.
+  "Dismiss: a false alarm": "Descartar: falsa alarma",
+  "{title} · dismissed": "{title} · descartado",
+  // Composer Tools: your prompts.
+  "More actions for {label}": "Más acciones para {label}",
+  "Replace draft, edit or remove": "Reemplazar borrador, editar o quitar",
+  "Replace draft": "Reemplazar borrador",
+
+  // What the council's buttons answer.
+  "The chair is deciding.": "El presidente está decidiendo.",
+  "The chair is already deciding.": "El presidente ya está decidiendo.",
+  "This council has finished.": "Este consejo ya terminó.",
+  "The chair decides without one member.": "El presidente decide sin un miembro.",
+  "The chair decides without {n} members.": "El presidente decide sin {n} miembros.",
+  "Sent to the captain.": "Enviado al capitán.",
+  "Already sent to the captain.": "Ya se envió al capitán.",
+  "Already building this decision.": "Ya se está construyendo esta decisión.",
+  "Saved {path}.": "Guardado en {path}.",
+  "Already saved as {path}.": "Ya se guardó como {path}.",
+  "Building on {lane}.": "Construyendo con {lane}.",
 };

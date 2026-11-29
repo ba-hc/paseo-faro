@@ -2,17 +2,14 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Animated, Platform, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { Animated, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import type { z } from "zod";
 import { readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
 import { vendorOf, windowPace } from "../shared/router";
 import { useT } from "./i18n";
 import { MONO, R, SANS, alpha, hairline, type Colors, type Hover } from "./tokens";
 import { Enter, PixelLoader, StatusSquare, glideFill, useGlide, useNow } from "./ui";
-
-/** A native tooltip on web. React Native Web drops a `title` prop, so it is set on the node. */
-const tooltip = (text: string) =>
-  Platform.OS === "web" ? (node: unknown) => (node as { setAttribute?: (k: string, v: string) => void } | null)?.setAttribute?.("title", text) : undefined;
+import { Chevron, Collapse, useTooltip } from "./motion";
 
 type Provider = z.output<typeof providerInfo>;
 type Quota = z.output<typeof quotaInfo>;
@@ -210,6 +207,19 @@ function lowestLeft(rows: readonly Row[]): number | null {
   return low;
 }
 
+/**
+ * One subscription's square in the dock's header, named by a tooltip on hover. A tap opens the
+ * dock like the rest of the header; the header's own label speaks for the squares.
+ */
+function DockSquare({ c, color, tip, onPress }: { c: Colors; color: string; tip: string; onPress: () => void }) {
+  const tipProps = useTooltip(c, tip);
+  return (
+    <Pressable {...tipProps} accessible={false} focusable={false} onPress={onPress} style={{ paddingVertical: 4, paddingHorizontal: 2 }}>
+      <StatusSquare color={color} size={7} />
+    </Pressable>
+  );
+}
+
 /** Sidebar footer: one square per subscription, opening to its windows. */
 export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
   const t = useT();
@@ -262,43 +272,44 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
           {t("Quotas")}
           {lowPct != null ? <Text style={{ color: lowTone, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{` · ${lowPct}%`}</Text> : null}
         </Text>
-        <View style={{ flexDirection: "row", gap: 4, flex: 1 }}>
+        <View style={{ flexDirection: "row", flex: 1 }}>
           {rows.slice(0, 6).map((r) => {
             const tight = r.windows.reduce((m, w) => Math.min(m, (w.remainingPct ?? 100) / 100), 1);
             const dry = r.windows.some((w) => runsDry(w));
-            // Hovering a square names it: provider · window · % free, one line per window.
+            // Hovering a square names it: provider, then each window and what is left of it.
             const tip = r.problem
               ? `${r.label} · ${OWN_PROBLEMS.has(r.problem) ? t(r.problem) : r.problem}`
               : r.windows.length
-                ? r.windows.map((w) => `${r.label} · ${w.label} · ${t("{pct}% free", { pct: Math.round(w.remainingPct ?? 0) })}`).join("\n")
+                ? [r.label, ...r.windows.map((w) => t("{label}: {pct}% left", { label: w.label, pct: Math.round(w.remainingPct ?? 0) }))].join(" · ")
                 : r.label;
             return (
-              <View key={r.key} ref={tooltip(tip) as never} style={{ paddingVertical: 4 }}>
-                <StatusSquare
-                  color={r.problem ? alpha(c.foregroundMuted, 0.5) : tight < 0.15 ? c.statusDanger : tight < 0.35 || dry ? c.statusWarning : vendorColor(r.vendor)}
-                  size={7}
-                />
-              </View>
+              <DockSquare
+                key={r.key}
+                c={c}
+                tip={tip}
+                onPress={() => setOpen((v) => !v)}
+                color={r.problem ? alpha(c.foregroundMuted, 0.5) : tight < 0.15 ? c.statusDanger : tight < 0.35 || dry ? c.statusWarning : vendorColor(r.vendor)}
+              />
             );
           })}
         </View>
-        <Icon name={open ? "ChevronDown" : "ChevronUp"} size={13} color={c.foregroundMuted} />
+        <Chevron open={open} from={180} to={0} size={13} color={c.foregroundMuted} />
       </Pressable>
-      {open ? (
+      <Collapse open={open} style={{ flexShrink: 1, minHeight: 0 }}>
         <ScrollView style={{ flexShrink: 1, maxHeight: Math.max(160, Math.round(windowHeight * 0.45)) }} contentContainerStyle={{ paddingTop: 2 }}>
           {rows.map((r, i) => (
             <Enter key={r.key} delay={i * 30}>
               <FleetRow c={c} row={r} now={now} />
             </Enter>
           ))}
-          {legend ? (
+          <Collapse open={legend}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingTop: 4 }}>
               <View style={{ width: 2, height: 8, borderRadius: R.chip, backgroundColor: alpha(c.foreground, 0.55) }} />
               <Text numberOfLines={2} style={{ flex: 1, color: c.foregroundMuted, fontSize: 10.5, lineHeight: 14, fontFamily: SANS }}>
                 {t("Even pace. A bar short of its tick is spending faster than the window allows.")}
               </Text>
             </View>
-          ) : null}
+          </Collapse>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingTop: 4 }}>
             <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 10.5, fontFamily: SANS }}>
               {fleet.isFetching ? t("Updating…") : updated == null ? "" : updated < 1 ? t("Updated just now") : t("Updated {n}m ago", { n: updated })}
@@ -333,7 +344,7 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
             </Pressable>
           </View>
         </ScrollView>
-      ) : null}
+      </Collapse>
     </View>
   );
 }

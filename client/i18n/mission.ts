@@ -110,7 +110,6 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   "{n} under": "{n} debajo",
   "Archive the finished agents in this subtree": "Archivar los agentes terminados de esta rama",
   "Tap again: archive the whole subtree, running agents too": "Toca otra vez: archiva toda la rama, también los que trabajan",
-  "Stop the subtree": "Detener la rama",
   "No agents.": "No hay agentes.",
 
   // Next
@@ -148,7 +147,6 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   "Lowest {pct}% left.": "La más baja: queda {pct}%.",
   Show: "Mostrar",
   Hide: "Ocultar",
-  "{pct}% free": "{pct}% libre",
   "{label}: {pct}% left": "{label}: queda {pct}%",
   "resets in {time}": "se renueva en {time}",
   "even pace {pct}%": "ritmo parejo {pct}%",
@@ -162,4 +160,15 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   "Updated just now": "Actualizado ahora mismo",
   "Updated {n}m ago": "Actualizado hace {n} min",
   "Refresh quotas": "Actualizar cuotas",
+
+  // 1.8.2
+  "New task": "Nueva tarea",
+  "Open workspace": "Abrir espacio",
+  "Expand all": "Expandir todo",
+  "Collapse all": "Contraer todo",
+  "Archive subtree?": "¿Archivar la rama?",
+  "Archive the whole subtree, running agents too": "Archivar toda la rama, también los que trabajan",
+  // Roles Faro's own helpers carry (roleLabel passes them through), shown in the tree.
+  committer: "commit",
+  distiller: "destilador",
 };

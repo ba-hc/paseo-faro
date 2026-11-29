@@ -1,8 +1,8 @@
-import { useComposer, useSettings, type PluginComposerItemProps } from "@getpaseo/plugin/client";
+import { useComposer, useRpc, useSettings, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
-import { faroSettings, type FaroProfile, type RoutePickOut } from "../shared/contracts";
+import { faroSettings, readFleet, type FaroProfile, type RoutePickOut } from "../shared/contracts";
 import {
   VENDOR_LABEL,
   currentLanes,
@@ -18,8 +18,9 @@ import {
 } from "../shared/router";
 import { useFleet, vendorColor } from "./fleet";
 import { useT } from "./i18n";
+import { Chevron, Collapse, Fold } from "./motion";
 import { R, SANS, alpha, hairline, isLight, modelLabel, type Colors, type Hover } from "./tokens";
-import { Enter, PixelLoader, Segmented, useEase } from "./ui";
+import { Chip, PixelLoader, Segmented, useEase } from "./ui";
 import { holdNativePicker } from "./web";
 
 /**
@@ -60,8 +61,20 @@ function startEffort(lane: Lane, horses: string[] | undefined): string | null {
  * Current models the host can run, with quota and workhorse marks. `all` adds older, long-context
  * and out-of-scope models, so a chat already on one of them still finds its row.
  */
-export function useModels(hostId: string): { loading: boolean; options: ModelOption[]; all: ModelOption[] } {
+export function useModels(hostId: string): { loading: boolean; options: ModelOption[]; all: ModelOption[]; refresh: () => Promise<void>; refreshing: boolean } {
   const fleet = useFleet(hostId);
+  const fetchFleet = useRpc(readFleet);
+  const [refreshing, setRefreshing] = useState(false);
+  /** Reads the providers and their quotas again, past the daemon's one-minute cache. */
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await fetchFleet({ force: true });
+      await fleet.refetch();
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const settings = useSettings(faroSettings);
   const values = settings.status === "ready" ? settings.values : null;
   const scope = values?.routeOpencode ?? "deepseek-go";
@@ -89,7 +102,7 @@ export function useModels(hostId: string): { loading: boolean; options: ModelOpt
       all: usableLanes(providers, { opencode: "all" }).map(option),
     };
   }, [data, scope, horses]);
-  return { loading: fleet.isLoading, options, all };
+  return { loading: fleet.isLoading, options, all, refresh, refreshing };
 }
 
 export function profileLaunch(p: FaroProfile): Launch {
@@ -239,7 +252,7 @@ export function Row({
   /** The keyboard highlight (useHighlight): what Enter picks. */
   highlighted?: boolean;
 }) {
-  const ease = useEase("background-color", 120);
+  const ease = useEase("background-color, transform", 120);
   const ref = useRef<unknown>(null);
   // Arrowing through a list that scrolls keeps the highlighted row in view.
   useEffect(() => {
@@ -268,6 +281,7 @@ export function Row({
             : (st as Hover).hovered
               ? alpha(c.foreground, 0.05)
               : "transparent",
+        transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
       } as ViewStyle, ease]}
     >
       {tile}
@@ -386,7 +400,7 @@ export function ModelTrigger({
   focusRef?: { current: { focus?: () => void } | null };
 }) {
   const light = isLight(c.surface0);
-  const ease = useEase("background-color", 140);
+  const ease = useEase("background-color, transform", 140);
   return (
     <Pressable
       testID={testID}
@@ -405,6 +419,7 @@ export function ModelTrigger({
         paddingRight: 10,
         borderRadius: R.chip,
         backgroundColor: alpha(c.foreground, open || (st as Hover).hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07),
+        transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
       } as ViewStyle, ease]}
     >
       {tile}
@@ -416,7 +431,7 @@ export function ModelTrigger({
           {detail}
         </Text>
       ) : null}
-      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={13} color={c.foregroundMuted} />
+      <Chevron open={open} color={c.foregroundMuted} size={13} />
     </Pressable>
   );
 }
@@ -469,6 +484,8 @@ export function ModelPanel({
   bare = false,
   note,
   title,
+  onRefresh,
+  refreshing = false,
 }: {
   c: Colors;
   choice: ModelChoice;
@@ -483,6 +500,9 @@ export function ModelPanel({
   note?: string | null;
   /** The models section's title. */
   title?: string;
+  /** Reads the providers and quotas again; offered when nothing is free or no model shows. */
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }) {
   const t = useT();
   const [query, setQuery] = useState("");
@@ -498,6 +518,8 @@ export function ModelPanel({
         ? [pickName(pick), pick.thinking ? t(effortLabel(pick.thinking)) : null, pick.reasons[0]].filter(Boolean).join(" · ")
         : (route.blocked[0] ?? t("Nothing available"));
   const showAuto = !!route && matches(q, "auto");
+  // Nothing free, or no model at all: a quota may have reset since the last read.
+  const dry = !!onRefresh && ((!!route && !route.loading && !pick) || (!models.loading && models.options.length === 0));
   // The keyboard's rows, in the order they show: Auto, profiles, models.
   const nav: Array<{ key: string; pick: () => void }> = [
     ...(showAuto ? [{ key: "auto", pick: () => onChoose({ kind: "auto" }, true) }] : []),
@@ -508,7 +530,7 @@ export function ModelPanel({
   const { hi, move } = useHighlight(nav.length, q, showAuto && nav.length > 1 ? 1 : 0);
   const lit = hi === null ? null : (nav[hi]?.key ?? null);
   return (
-    <Enter style={bare ? { paddingTop: 2 } : panelStyle(c)}>
+    <View style={bare ? { paddingTop: 2 } : panelStyle(c)}>
       {profiles.length + models.options.length > 7 ? (
         <Search
           c={c}
@@ -532,6 +554,19 @@ export function ModelPanel({
             label={pick ? t("Auto: Faro picks by task and quota, now {model}", { model: pickName(pick) }) : t("Auto: Faro picks by task and quota")}
             onPress={() => onChoose({ kind: "auto" }, true)}
           />
+        ) : null}
+        {dry && onRefresh ? (
+          <View style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 2, paddingBottom: 6 }}>
+            <Chip
+              c={c}
+              flat
+              icon="RefreshCw"
+              label={t("Refresh models")}
+              busy={refreshing}
+              accessibilityLabel={t("Read the providers and their quotas again")}
+              onPress={onRefresh}
+            />
+          </View>
         ) : null}
         {shownProfiles.length > 0 ? (
           <Section c={c} title="Profiles">
@@ -576,8 +611,8 @@ export function ModelPanel({
                     label={`${t("Use {model} on {maker}", { model: o.name, maker: o.maker })}${left}${o.extra ? t(", bills extra credits") : ""}`}
                     onPress={() => onChoose({ kind: "lane", key: o.lane.key, effort }, efforts.length < 2)}
                   />
-                  {on && efforts.length >= 2 ? (
-                    <Enter style={{ paddingHorizontal: 8, paddingBottom: 8, paddingTop: 2 }}>
+                  <Collapse open={on && efforts.length >= 2}>
+                    <View style={{ paddingHorizontal: 8, paddingBottom: 8, paddingTop: 2 }}>
                       <Segmented
                         c={c}
                         label={t("{model} effort", { model: o.name })}
@@ -585,8 +620,8 @@ export function ModelPanel({
                         value={effort}
                         onChange={(id) => onChoose({ kind: "lane", key: o.lane.key, effort: id }, true)}
                       />
-                    </Enter>
-                  ) : null}
+                    </View>
+                  </Collapse>
                 </View>
               );
             })
@@ -594,7 +629,7 @@ export function ModelPanel({
         </Section>
       </List>
       {note ? <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingTop: 8, fontFamily: SANS }}>{t(note)}</Text> : null}
-    </Enter>
+    </View>
   );
 }
 
@@ -724,7 +759,7 @@ export function ArenaPanel({
   const { hi, move } = useHighlight(nav.length, q, nav.length > 1 ? 1 : 0);
   const lit = hi === null ? null : (nav[hi] ?? null);
   return (
-    <Enter style={panelStyle(c)}>
+    <View style={panelStyle(c)}>
       {profiles.length + models.options.length > 7 ? (
         <Search
           c={c}
@@ -807,6 +842,6 @@ export function ArenaPanel({
       <Text style={{ color: ids.length === 1 ? c.statusWarning : c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, fontFamily: SANS }}>
         {ids.length === 0 ? t("Or pick 2 to 4 yourself.") : ids.length === 1 ? t("Pick at least one more.") : t("{count} of {max} picked.", { count: ids.length, max: ARENA_MAX })}
       </Text>
-    </Enter>
+    </View>
   );
 }

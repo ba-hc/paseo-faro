@@ -44,6 +44,8 @@ export class Guards {
   private strikes = new Strikes();
   private touches = new Map<string, Touch>();
   private raised = new Set<string>();
+  /** Per agent: the last write to its done marks, so two marks in a row both land. */
+  private marking = new Map<string, Promise<void>>();
   private readonly route: EscalateRoute | null;
 
   constructor(route: EscalateRoute | null = null) {
@@ -146,18 +148,33 @@ export class Guards {
   /** A card's button, or Rewind from the panel. A card that worked is marked done on its agent. */
   async act(
     paseo: PaseoApi,
-    input: { agentId: string; action: "premise" | "rethink" | "escalate" | "coordinate" | "rewind"; otherId?: string | null; at?: string },
+    input: { agentId: string; action: "premise" | "rethink" | "escalate" | "coordinate" | "rewind" | "dismiss"; otherId?: string | null; at?: string },
   ): Promise<{ ok: boolean; message: string; agentId?: string | null }> {
-    const result = await this.run(paseo, input);
+    if (input.action === "dismiss") {
+      if (!input.at) return { ok: false, message: "No card to dismiss." };
+      await this.markDone(paseo, input.agentId, `x:${input.at}`);
+      return { ok: true, message: "Dismissed." };
+    }
+    const result = await this.run(paseo, { ...input, action: input.action });
     if (result.ok && input.at) await this.markDone(paseo, input.agentId, input.at).catch((error) => console.error("Faro: guard mark:", error));
     return result;
   }
 
-  private async markDone(paseo: PaseoApi, agentId: string, at: string): Promise<void> {
-    const ref = paseo.agents.ref(agentId);
-    const agent = (await ref.refresh())?.agent as { metadata?: Record<string, unknown> | null } | undefined;
-    const done = readGuardDone(agent?.metadata?.[GUARD_DONE_META]).filter((x) => x !== at);
-    await ref.setMetadata({ [GUARD_DONE_META]: [...done, at].slice(-20) });
+  /** Read, add and write the agent's marks, one write at a time per agent. */
+  private markDone(paseo: PaseoApi, agentId: string, at: string): Promise<void> {
+    const write = async () => {
+      const ref = paseo.agents.ref(agentId);
+      const agent = (await ref.refresh())?.agent as { metadata?: Record<string, unknown> | null } | undefined;
+      const done = readGuardDone(agent?.metadata?.[GUARD_DONE_META]).filter((x) => x !== at);
+      await ref.setMetadata({ [GUARD_DONE_META]: [...done, at].slice(-20) });
+    };
+    const next = (this.marking.get(agentId) ?? Promise.resolve()).then(write, write);
+    const settled = next.catch(() => undefined);
+    this.marking.set(agentId, settled);
+    void settled.then(() => {
+      if (this.marking.get(agentId) === settled) this.marking.delete(agentId);
+    });
+    return next;
   }
 
   private async run(

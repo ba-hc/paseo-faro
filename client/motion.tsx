@@ -72,6 +72,19 @@ export function Collapse({ open, children, duration = 180, style }: { open: bool
 
 // ── Chevron ───────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * A Collapse inside a column that spaces its children with `gap`: it brings that gap in with it
+ * (and spaces its own children by it), so opening and closing glide from the sibling above
+ * instead of jumping by the gap first.
+ */
+export function Fold({ open, gap, children }: { open: boolean; gap: number; children: ReactNode }) {
+  return (
+    <Collapse open={open} style={{ marginTop: -gap }}>
+      <View style={{ paddingTop: gap, gap }}>{children}</View>
+    </Collapse>
+  );
+}
+
 /** One chevron that turns to show open or closed. `from` and `to` are degrees from ChevronDown. */
 export function Chevron({ open, color, size = 14, from = 0, to = 180 }: { open: boolean; color: string; size?: number; from?: number; to?: number }) {
   const reduce = useReducedMotion();

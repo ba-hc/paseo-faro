@@ -2,6 +2,7 @@ import type { PaseoApi } from "./paseo";
 import {
   COUNCIL_KIND,
   COUNCIL_META,
+  COUNCIL_RETRY_META,
   LABEL_ROLE,
   ROLE_COUNCIL,
   ROLE_COUNCIL_CHAIR,
@@ -210,6 +211,9 @@ export class Councils {
       debate?: boolean;
       quick?: boolean;
       pack?: CouncilPack;
+      /** Retry only: each seat's lens and model (lane label) from the council it replaces. */
+      lenses?: string[];
+      lanes?: string[];
     },
   ): Promise<{ chairId: string; members: string[] }> {
     const size = Math.max(2, Math.min(4, input.size));
@@ -222,7 +226,9 @@ export class Councils {
     // in Home keeps that model while it is still available. (Same rule Home previews: seatsFor.)
     const flat = (p: Pick) => ({ key: p.lane.key, tier: p.lane.tier, score: p.score, pick: p });
     const known = [...usable, ...((routed as { ranked?: Pick[] }).ranked ?? [])].map(flat);
-    const seats: Pick[] = seatsFor(usable.map(flat), known, size, input.seats ?? []).map((s) => s.pick);
+    // A retry names its seats by the lane they ran on; one no longer available follows the router.
+    const chosen = input.seats ?? (input.lanes ?? []).map((l) => known.find((k) => laneLabel(k.pick) === l)?.key);
+    const seats: Pick[] = seatsFor(usable.map(flat), known, size, chosen).map((s) => s.pick);
     // Judges favour their own style even unsigned: the chair comes from a vendor no member uses,
     // else at least not seat one's.
     const memberVendors = new Set(seats.map((p) => p.lane.vendor));
@@ -232,7 +238,7 @@ export class Councils {
       chairPool.find((p) => !memberVendors.has(p.lane.vendor)) ?? chairPool.find((p) => p.lane.vendor !== seats[0]!.lane.vendor) ?? chairPool[0] ?? usable[0]!;
 
     const id = `co-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const lenses = seatLenses(input.pack, size, id);
+    const lenses = seatLenses(input.pack, size, id).map((lens, i) => input.lenses?.[i] || lens);
     const firstLine = input.question.trim().split(NL)[0]!.slice(0, 60);
     const ws = paseo.workspaces.ref(input.workspaceId);
     const state: CouncilState = {
@@ -495,6 +501,47 @@ export class Councils {
           await this.save(paseo, state);
           await this.advance(paseo, state, round);
           resolve(silent.length ? `The chair decides without ${silent.length === 1 ? "one member" : `${silent.length} members`}.` : "The chair is deciding.");
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+  }
+
+  /**
+   * A failed council, convened again through `start`: the same question, lenses and models (where
+   * still available), in the same workspace and under the same parent. It runs once: the new chair
+   * is written on the old one, and a second press, here or on another device, returns it.
+   */
+  retry(paseo: PaseoApi, values: FaroValues | null, chairId: string): Promise<{ chairId: string; message: string }> {
+    return new Promise((resolve, reject) => {
+      this.enqueue(chairId, async () => {
+        try {
+          const handle = paseo.agents.ref(chairId);
+          const chair = (await handle.refresh())?.agent as { workspaceId?: string | null; parentAgentId?: string | null; metadata?: Record<string, unknown> | null } | undefined;
+          const meta = chair?.metadata ?? {};
+          const state = readCouncil(meta);
+          if (!state) throw new Error("No council in this chat.");
+          const already = meta[COUNCIL_RETRY_META];
+          if (typeof already === "string") {
+            resolve({ chairId: already, message: "Already convened again." });
+            return;
+          }
+          if (state.stage !== "failed") throw new Error("Only a council that failed can be retried.");
+          if (!chair?.workspaceId) throw new Error("The council's workspace is gone.");
+          const next = await this.start(paseo, values, {
+            question: state.question,
+            workspaceId: chair.workspaceId,
+            size: Math.max(2, state.members.length),
+            parentAgentId: chair.parentAgentId ?? null,
+            ...(state.debate ? { debate: true } : {}),
+            ...(state.quick ? { quick: true } : {}),
+            ...(state.pack ? { pack: state.pack } : {}),
+            lenses: state.members.map((m) => m.lens),
+            lanes: state.members.map((m) => m.lane),
+          });
+          await handle.setMetadata({ [COUNCIL_RETRY_META]: next.chairId });
+          resolve({ chairId: next.chairId, message: "Convened again." });
         } catch (error) {
           reject(error);
         }

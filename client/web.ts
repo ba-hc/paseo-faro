@@ -706,7 +706,9 @@ declare function requestAnimationFrame(fn: () => void): number;
 
 /**
  * Switching paintings crossfades: the old one stays on a layer just above the page's background,
- * under everything else, and fades out over the new one. Reduced motion switches at once.
+ * under everything else, and fades out over the new one. Reduced motion switches at once. The
+ * painting sits on <html> alone (the canvas) with <body> clear: a body background would paint
+ * over this layer, since body is not a stacking context.
  */
 function fadeOutScenery(from: { image: string; canvas: string } | null): void {
   document.getElementById(SCENERY_FADE_ID)?.remove();
@@ -759,7 +761,8 @@ export function applyScenery(config: SceneryConfig | null): void {
   if (sceneryShown && sceneryShown.image !== image) fadeOutScenery(sceneryShown);
   sceneryShown = { image, canvas: config.canvas };
   style.textContent = `
-html, body { background: ${config.canvas} url("${image}") center / cover no-repeat fixed !important; }
+html { background: ${config.canvas} url("${image}") center / cover no-repeat fixed !important; }
+body { background: transparent !important; }
 :root:root { --colors-surface-sidebar: ${alpha(config.side, a.side + bump)} !important; }
 [${GLASS}="side"] { -webkit-backdrop-filter: blur(26px) saturate(1.5); backdrop-filter: blur(26px) saturate(1.5); }
 [${GLASS}="main"] {

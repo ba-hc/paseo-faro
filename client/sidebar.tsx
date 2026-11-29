@@ -25,7 +25,7 @@ import { useT } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
 import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, watchPresence } from "./web";
-import { Chevron, useTooltip } from "./motion";
+import { Chevron, Collapse, useTooltip } from "./motion";
 import { usePendingArchives } from "./pending";
 
 const recency = (ws: PluginWorkspaceSnapshot) => ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
@@ -455,6 +455,7 @@ function Group({
 }) {
   const t = useT();
   const { touch } = useContext(RosterContext);
+  const fade = useEase("opacity", 120);
   return (
     <View style={{ marginTop: 12 }}>
       <Pressable
@@ -473,11 +474,15 @@ function Group({
                 {title}
               </Text>
               {collapsed && busy ? <PixelLoader color={c.accent} size={2} /> : null}
-              {hovered ? (
-                <Chevron open={!collapsed} from={-90} to={0} size={12} color={c.foregroundMuted} />
-              ) : collapsed || marker ? (
-                <Text style={{ color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"], opacity: 0.75, fontFamily: MONO }}>{count}</Text>
-              ) : null}
+              {/* The count and the chevron share one slot and trade places by fading, so hover never moves the title. */}
+              <View style={{ minWidth: 12, height: 16, alignItems: "center", justifyContent: "center" }}>
+                {collapsed || marker ? (
+                  <Text style={[{ color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"], opacity: hovered ? 0 : 0.75, fontFamily: MONO }, fade]}>{count}</Text>
+                ) : null}
+                <View pointerEvents="none" style={[{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0, alignItems: "center", justifyContent: "center", opacity: hovered ? 1 : 0 }, fade]}>
+                  <Chevron open={!collapsed} from={-90} to={0} size={12} color={c.foregroundMuted} />
+                </View>
+              </View>
               {onAdd && (hovered || touch) ? (
                 <AddButton c={c} label={addLabel ?? t("New chat")} onPress={onAdd} strong={hovered} />
               ) : onAdd ? (
@@ -488,7 +493,9 @@ function Group({
           );
         }}
       </Pressable>
-      {collapsed ? null : <View style={{ gap: 1, marginTop: 2 }}>{children}</View>}
+      <Collapse open={!collapsed}>
+        <View style={{ gap: 1, marginTop: 2 }}>{children}</View>
+      </Collapse>
     </View>
   );
 }
