@@ -15,13 +15,13 @@ import { Icon, SidebarRow, TextInput } from "@getpaseo/plugin/client/ui";
 import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, reportPresence, wallpaperKey } from "../shared/contracts";
-import { agentBucket, ago, byActivity, isLight, isListed, isPending, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
+import { agentBucket, ago, byActivity, isLight, isListed, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap, waitsOnAnswer } from "../shared/recap";
 import { readWaiting } from "../shared/waiting";
 import { DiffStat, Glyph, Hop, PixelLoader, StatusSquare, edge, useEase } from "./ui";
 import { FleetDock } from "./fleet";
 import { rowBucket } from "./logic";
-import { setCardsEnabled, setRefOpener } from "./nav";
+import { setCardsEnabled, setRefOpener, setThisHost, useThisHost } from "./nav";
 import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, watchPresence } from "./web";
 
 const recency = (ws: PluginWorkspaceSnapshot) => ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
@@ -34,7 +34,8 @@ const PROJECT_LIMIT = 5;
  * "Home" in the sidebar. It stays mounted while the app is open, so it also owns the
  * background effects: the painting under glass, chat styling, grain and the auto-archive sweep.
  */
-export function HomeItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSidebarItemProps) {
+  useEffect(() => setThisHost(host.id), [host.id]);
   const sweep = useRpc(autoSweep);
   const fetchScenery = useRpc(readScenery);
   const fetchCustom = useRpc(readWallpaper);
@@ -171,7 +172,7 @@ export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarI
             {running > 0 ? <PixelLoader color={c.accent} size={2.5} /> : null}
             {pending > 0 ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <StatusSquare color="rgba(217, 119, 6, 0.92)" size={6} />
+                <StatusSquare color={c.statusWarning} size={6} />
                 <Text style={{ color: c.foreground, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{pending}</Text>
               </View>
             ) : null}
@@ -205,8 +206,16 @@ const sameLead = (a: Lead | null, b: Lead | null) =>
  * What every row needs from the collections, read once by the view instead of once per row: the
  * latest top-level agent of each workspace and the children of each workspace.
  */
-type Roster = { leads: ReadonlyMap<string, AgentRef>; children: ReadonlyMap<string, readonly WorkspaceRef[]>; filter: string };
-const RosterContext = createContext<Roster>({ leads: new Map(), children: new Map(), filter: "" });
+type Roster = {
+  leads: ReadonlyMap<string, AgentRef>;
+  children: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  filter: string;
+  /** While filtering: the workspaces that match themselves (not through a child). */
+  hits: ReadonlySet<string> | null;
+  /** Project groups with a workspace working, keyed like the groups. */
+  busy: ReadonlySet<string>;
+};
+const RosterContext = createContext<Roster>({ leads: new Map(), children: new Map(), filter: "", hits: null, busy: new Set() });
 
 /** Right edge of a row: a loader while working, a square when it needs you, a dot when unread. */
 function RowStatus({ ws, c, hovered, asks }: { ws: PluginWorkspaceSnapshot; c: Colors; hovered: boolean; asks: boolean }) {
@@ -260,11 +269,9 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
   const children = roster.children.get(reference.key) ?? [];
   const ease = useEase("background-color, box-shadow", 140);
   if (!ws) return null;
-  // The filter matches the row's own title, its agent's title or its project; children still show.
-  if (roster.filter && depth === 0) {
-    const hay = `${ws.title ?? ""} ${ws.name} ${lead.title ?? ""} ${ws.projectDisplayName}`.toLowerCase();
-    if (!hay.includes(roster.filter)) return null;
-  }
+  // Top-level rows are filtered by the view. A child shows when it matches or its parent does, so
+  // a matching worktree keeps its parent row (as context) without dragging in its siblings.
+  if (roster.hits && depth > 0 && !roster.hits.has(reference.key) && !(ws.parentWorkspace && roster.hits.has(ws.parentWorkspace.key))) return null;
   const selected = active?.key === reference.key;
   const title = ws.title?.trim() || (isGeneric(ws) && lead.title) || ws.name;
   const bucket = rowBucket(ws, lead.asks);
@@ -411,9 +418,8 @@ function ProjectGroup({
   toggle: (id: string) => void;
 }) {
   const [all, setAll] = useState(false);
-  const { filter } = useContext(RosterContext);
-  const keys = new Set(group.items.map((r) => r.key));
-  const busy = useWorkspaces({ where: (w) => keys.has(w.ref.key) && workspaceBucket(w) === "running" }).length > 0;
+  const { filter, busy: busyGroups } = useContext(RosterContext);
+  const busy = busyGroups.has(group.key);
   // The open workspace always shows, even past the fold; a filter searches the whole project.
   const shown = all || filter ? group.items : group.items.filter((r, i) => i < PROJECT_LIMIT || r.key === active?.key);
   const hidden = group.items.length - shown.length;
@@ -439,6 +445,7 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
   const c = theme.colors;
   const fills = fillsFor(c);
   useEffect(() => setRefOpener(navigation.openAgent), [navigation.openAgent]);
+  const dockHost = useThisHost();
   const device = useSettings(faroDevice);
   const [query, setQuery] = useState("");
   const filter = query.trim().toLowerCase();
@@ -448,20 +455,39 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
     const set = new Set(device.values.collapsed);
     if (set.has(id)) set.delete(id);
     else set.add(id);
-    void device.save({ ...device.values, collapsed: [...set] }, device.revision);
+    void device.save({ ...device.values, collapsed: [...set] }, device.revision).catch(() => undefined);
   };
 
   const topLevel = (ws: PluginWorkspaceSnapshot) => !ws.background && !ws.parentWorkspace;
   // Workspaces whose agent ended on a question count too; Paseo shows them as merely unread.
   // What needs you rises to the top; everything else keeps its place in its project.
-  const { refs: needs, waiting } = useNeedsYou();
-  const pinned = useWorkspaces({ where: (ws) => topLevel(ws) && !!ws.pinnedAt && !waiting(ws), orderBy: byRecency });
+  const { waiting } = useNeedsYou();
+
+  // The filter matches a workspace's title, name or project, or its lead agent's title. It runs
+  // here, before grouping, so groups with no match disappear and their counts are what is shown.
+  const agentHits = useAgents({ where: (a) => !!filter && !a.background && !a.parentAgent && (a.title ?? "").toLowerCase().includes(filter), groupBy: (a) => a.workspace.key });
+  const agentHitKeys = useMemo(() => new Set(agentHits.map((g) => String(g.key))), [agentHits]);
+  const selfMatch = (ws: PluginWorkspaceSnapshot) =>
+    agentHitKeys.has(ws.ref.key) || `${ws.title ?? ""} ${ws.name} ${ws.projectDisplayName}`.toLowerCase().includes(filter);
+  const hitRefs = useWorkspaces({ where: (ws) => !!filter && !ws.background && selfMatch(ws) });
+  const hits = useMemo(() => (filter ? new Set(hitRefs.map((r) => r.key)) : null), [filter, hitRefs]);
+  // Parents of matching children stay, so the child has a row to hang from.
+  const childHits = useWorkspaces({ where: (ws) => !!filter && !ws.background && !!ws.parentWorkspace && selfMatch(ws), groupBy: (ws) => ws.parentWorkspace!.key });
+  const parentKeys = useMemo(() => new Set(childHits.map((g) => String(g.key))), [childHits]);
+  const shows = (ws: PluginWorkspaceSnapshot) => !hits || hits.has(ws.ref.key) || parentKeys.has(ws.ref.key);
+
+  const needs = useWorkspaces({ where: (ws) => !ws.background && waiting(ws) && shows(ws), orderBy: byRecency });
+  const pinned = useWorkspaces({ where: (ws) => topLevel(ws) && !!ws.pinnedAt && !waiting(ws) && shows(ws), orderBy: byRecency });
+  // Two checkouts of one repo read as one project.
+  const projectOf = (ws: PluginWorkspaceSnapshot) => ({ key: `${ws.hostId}:${ws.projectDisplayName.trim().toLowerCase()}`, title: ws.projectDisplayName });
   const projects = useWorkspaces({
-    where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws),
+    where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws) && shows(ws),
     orderBy: byRecency,
-    // Two checkouts of one repo read as one project.
-    groupBy: (ws) => ({ key: `${ws.hostId}:${ws.projectDisplayName.trim().toLowerCase()}`, title: ws.projectDisplayName }),
+    groupBy: projectOf,
   });
+  // One subscription for every project's "working" mark, not one per group.
+  const busyGroups = useWorkspaces({ where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws) && workspaceBucket(ws) === "running", groupBy: projectOf });
+  const busy = useMemo(() => new Set(busyGroups.map((g) => String(g.key))), [busyGroups]);
   const open = (ref: WorkspaceRef) => navigation.openWorkspace(ref);
 
   // Read once here, handed to every row through context.
@@ -472,8 +498,10 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
       leads: new Map(leadGroups.filter((g) => g.items[0]).map((g) => [g.key, g.items[0]!])),
       children: new Map(childGroups.map((g) => [g.key, g.items])),
       filter,
+      hits,
+      busy,
     }),
-    [leadGroups, childGroups, filter],
+    [leadGroups, childGroups, filter, hits, busy],
   );
   const total = needs.length + pinned.length + projects.reduce((n, g) => n + g.items.length, 0);
 
@@ -532,7 +560,7 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
         ))}
       </ScrollView>
       {/* The sidebar spans hosts and has no host of its own; its RPCs go to the one it was loaded from. */}
-      <FleetDock c={c} hostId="sidebar" />
+      {dockHost ? <FleetDock c={c} hostId={dockHost} /> : null}
     </View>
     </RosterContext.Provider>
   );

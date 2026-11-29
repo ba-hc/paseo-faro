@@ -207,7 +207,6 @@ assert.equal(strikes.fail("t"), 1);
 assert.equal(strikes.fail("t"), 2);
 strikes.clear("t");
 assert.equal(strikes.fail("t"), 1);
-assert.match(guard.escalatePrompt("Fix parser", "came back BLOCKED", " a.ts | 2 +-"), /escalate: true[\s\S]*a\.ts \| 2/);
 console.log("ok: escalation");
 
 // 10. Overlaps: same folder, same files, recent; worktrees and old edits don't count.

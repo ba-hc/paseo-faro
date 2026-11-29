@@ -17,6 +17,7 @@ import {
   verifyWorkspace,
   trustProject,
   readLogs,
+  fileDiff,
   guardAction,
   reportPresence,
   DELEGATION_KIND,
@@ -254,6 +255,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(verifyWorkspace, async ({ cwd, agentId }, { paseo }) => actions.verify(paseo, cwd, agentId ?? null));
   server.handle(quickCommit, async (input, { paseo }) => actions.quickCommit(paseo, await valuesOrNull(), input));
   server.handle(attachContext, async ({ cwd, what }) => actions.attach(cwd, what));
+  server.handle(fileDiff, async ({ cwd, path }) => actions.fileDiff(cwd, path));
   server.handle(projectTools, async ({ cwd }) => actions.projectTools(cwd));
   server.handle(listWorktrees, async (_input, { paseo }) => ({ worktrees: await listWorktreeSpaces(paseo) }));
   server.handle(archiveWorktrees, async ({ ids }, { paseo }) => archiveWorktreeSpaces(paseo, ids));
@@ -263,7 +265,10 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(readLogs, async ({ limit }) => ({ entries: recentLogs(limit ?? 50) }));
   // Checkpoints, loops, stuck threads and overlapping edits; and finishes that wait for a quiet moment.
-  const guards = new Guards();
+  const guards = new Guards(async (paseo, { kind, cwd, avoidVendors }) => {
+    const pick = (await routeNow(paseo, await valuesOrNull(), { kind: kind as never, escalate: true, avoidVendors }, cwd)).picks[0];
+    return pick && pick.score > -5 ? { config: pickConfig(pick) as Record<string, unknown>, metadata: routeMeta(pick, kind as never), label: laneLabel(pick) } : null;
+  });
   const calm = new Calm((note) => notify(note));
   server.handle(guardAction, async (input, { paseo }) => guards.act(paseo, input));
   server.handle(reportPresence, async ({ client, focused }) => {
@@ -353,15 +358,25 @@ export default function contribute(server: PluginServerContext) {
     await handle.refresh();
     const chair = handle.current();
     if (!chair) throw new Error("The council's chair is gone.");
+    const rel = (path: string) => path.slice(chair.cwd.length + 1).replace(/\\/g, "/");
+    // Each follow-up runs once, wherever it is pressed: the card on another device, or after a reload.
+    const done = state.followUps ?? {};
+    const record = (patch: Partial<typeof done>) =>
+      handle.setMetadata({ [COUNCIL_META.state]: { ...state, followUps: { ...done, ...patch } } }).catch((error) => console.error("Faro: council follow-up:", error));
     if (action === "adr") {
+      if (done.adr) return { message: `Already saved as ${rel(done.adr)}.`, agentId: null, path: done.adr };
       const path = await saveAdr(chair.cwd, state, text);
-      return { message: `Saved ${path.slice(chair.cwd.length + 1).replace(/\\/g, "/")}.`, agentId: null, path };
+      await record({ adr: path });
+      return { message: `Saved ${rel(path)}.`, agentId: null, path };
     }
+    if (action === "implement" && done.built) return { message: "Already building this decision.", agentId: done.built, path: null };
     const brief = ["A council of models from different vendors decided this. Act on it.", "", "## Question", state.question, "", "## Decision", text].join("\n");
     if (action === "captain") {
       const parent = (chair as { parentAgentId?: string | null }).parentAgentId ?? null;
       if (!parent) throw new Error("Nobody convened this council from a chat. Use Implement instead.");
+      if (done.captain) return { message: "Already sent to the captain.", agentId: parent, path: null };
       await paseo.agents.ref(parent).send(brief);
+      await record({ captain: true });
       return { message: "Sent to the captain.", agentId: parent, path: null };
     }
     const current = await valuesOrNull();
@@ -376,6 +391,7 @@ export default function contribute(server: PluginServerContext) {
     const created = chair.workspaceId
       ? await paseo.workspaces.ref(chair.workspaceId).agents.create(options)
       : await paseo.agents.create({ ...options, cwd: chair.cwd });
+    await record({ built: created.id });
     return { message: `Building on ${laneLabel(pick)}.`, agentId: created.id, path: null };
   });
 

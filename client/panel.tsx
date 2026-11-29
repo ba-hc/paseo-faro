@@ -12,12 +12,12 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { CHECKPOINT_META, LABEL_ROLE, ROLE_CRITIC, ROUTE_META, faroSettings, gitSummary, guardAction, listProfiles, quickCommit, routeTask, runCheck, trustProject, verifyWorkspace } from "../shared/contracts";
+import { CHECKPOINT_META, LABEL_ROLE, ROLE_CRITIC, ROUTE_META, faroSettings, fileDiff, gitSummary, guardAction, listProfiles, quickCommit, routeTask, runCheck, trustProject, verifyWorkspace } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
 import { vendorOf } from "../shared/router";
 import { MONO, R, T, agentBucket, ago, alpha, bucketTone, modelLabel, type Colors, type Hover } from "./tokens";
 import { shareNavigation } from "./nav";
-import { Chip, DiffStat, Dot, IconButton, Label, Loading, Mark } from "./ui";
+import { Chip, DiffStat, Dot, IconButton, Label, Loading, Mark, useArm } from "./ui";
 
 /** How many changed files show before "Show all". */
 const FILES_SHOWN = 40;
@@ -101,8 +101,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const commitFast = useRpc(quickCommit);
   const setTrust = useRpc(trustProject);
   const guardAct = useRpc(guardAction);
-  /** Rewind resets tracked files to before the lead's last turn, so it takes a second tap. */
-  const [armRewind, setArmRewind] = useState(false);
+  /** Rewind resets tracked files to before the lead's last turn, so it takes a second tap (5 s). */
+  const rewindArm = useArm();
+  const readDiff = useRpc(fileDiff);
+  /** The file whose diff is open under its row, read with git on the daemon: no model, no tokens. */
+  const [openFile, setOpenFile] = useState<{ path: string; diff: string | null; cut: boolean } | null>(null);
   const settings = useSettings(faroSettings);
   const commitWith = settings.status === "ready" ? settings.values.commitWith : "fast";
   const agents = useAgents({
@@ -111,6 +114,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   });
   const lead = useAgents({ where: (a) => a.workspaceId === workspaceId && !a.background && !a.parentAgentId, orderBy: ["lastActivityAt", "desc"] })[0];
   const leadProvider = useAgent(lead ?? "", (a) => a.provider);
+  // The model too: DeepSeek through OpenCode is DeepSeek's vendor, not OpenCode's.
+  const leadModel = useAgent(lead ?? "", (a) => a.model ?? null);
   const leadKind = useAgent(lead ?? "", (a) => {
     const kind = (a.metadata as Record<string, unknown> | null | undefined)?.[ROUTE_META.kind];
     return typeof kind === "string" ? kind : null;
@@ -174,7 +179,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       type Pickable = { name: string; config: { provider: string; thinkingOptionId?: string }; metadata: Record<string, string> };
       let picked: Pickable[] = [];
       try {
-        const route = await fetchRoute({ kind: "review", avoidVendors: leadProvider ? [vendorOf(leadProvider, null)] : [], count });
+        const route = await fetchRoute({ kind: "review", avoidVendors: leadProvider ? [vendorOf(leadProvider, leadModel ?? null)] : [], count });
         picked = route.picks
           .filter((p) => p.score > -5)
           .map((p) => ({
@@ -256,12 +261,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   /** Puts tracked files back as they were before the lead's last turn; what is there now goes to a stash. */
   const rewind = async () => {
     if (!lead) return;
-    if (!armRewind) {
-      setArmRewind(true);
-      setTimeout(() => setArmRewind(false), 5_000);
+    if (!rewindArm.armed) {
+      rewindArm.arm();
       return;
     }
-    setArmRewind(false);
+    rewindArm.disarm();
     try {
       const result = await guardAct({ agentId: lead.id, action: "rewind" });
       if (result.ok) toast.show(result.message);
@@ -272,19 +276,35 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     }
   };
 
+  /** Opens a file's diff under its row, or closes it. */
+  const toggleDiff = async (path: string) => {
+    if (openFile?.path === path) {
+      setOpenFile(null);
+      return;
+    }
+    setOpenFile({ path, diff: null, cut: false });
+    try {
+      const { diff, cut } = await readDiff({ cwd, path });
+      setOpenFile((cur) => (cur?.path === path ? { path, diff, cut } : cur));
+    } catch (e) {
+      setOpenFile(null);
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   /** Commit in a short-lived fast agent that only sees the diff; the main agent when set so. */
   const commit = async () => {
     const ask = "Review the diff and commit with a conventional message. Don't push.";
     if (commitWith === "lead") return send(ask, "Sent");
     try {
       const result = await commitFast({ workspaceId, cwd, parentAgentId: lead?.id ?? null });
-      toast.show(result.message);
+      // Only a missing fast model hands the commit to the main agent; a git or permission error is
+      // reported as it is, since the main agent would hit the same wall.
+      if (result.noModel && lead) await send(ask, "No fast model free: sent to the main agent");
+      else if (result.noModel) toast.error(`${result.message} Turn Commit to the main agent in Settings.`);
+      else toast.show(result.message);
     } catch (e) {
-      if (!lead) {
-        toast.error(e instanceof Error ? e.message : String(e));
-        return;
-      }
-      await send(ask, "No fast model free: sent to the main agent");
+      toast.error(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -396,7 +416,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             <Chip
               c={c}
               icon="Undo2"
-              label={armRewind ? "Tap again to rewind" : "Rewind turn"}
+              label={rewindArm.armed ? "Tap again to rewind" : "Rewind turn"}
               busy={busyAction === "rewind"}
               disabled={!!busyAction}
               onPress={() => void guarded("rewind", rewind)}
@@ -569,34 +589,73 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             const tone = STATUS_TONE[f.status] ?? "muted";
             const color = tone === "success" ? c.statusSuccess : tone === "danger" ? c.statusDanger : tone === "warning" ? c.statusWarning : c.foregroundMuted;
             const slash = f.path.lastIndexOf("/");
+            const isOpen = openFile?.path === f.path;
             return (
-              <Pressable
-                key={f.path}
-                accessibilityRole="button"
-                accessibilityLabel={`Ask the agent to explain the changes in ${f.path}`}
-                disabled={!lead || !!busyAction}
-                onPress={() =>
-                  void guarded(`file:${f.path}`, () =>
-                    send(`Explain the changes in \`${f.path}\` and review them: what changed, why, and anything risky.`, `Asked about ${f.path.slice(slash + 1)}`),
-                  )
-                }
-                style={(st) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 8,
-                  paddingVertical: 4,
-                  paddingHorizontal: 8,
-                  borderRadius: R.control,
-                  backgroundColor: (st as Hover).hovered && lead ? c.surface2 : "transparent",
-                })}
-              >
-                <Text style={{ color, fontSize: 11, fontWeight: "700", width: 12, fontFamily: MONO }}>{f.status}</Text>
-                <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, fontFamily: MONO }}>
-                  <Text style={{ color: c.foregroundMuted }}>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</Text>
-                  <Text style={{ color: c.foreground }}>{slash >= 0 ? f.path.slice(slash + 1) : f.path}</Text>
-                </Text>
-                <DiffStat c={c} add={f.additions} del={f.deletions} size={11} />
-              </Pressable>
+              <View key={f.path}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: isOpen }}
+                  accessibilityLabel={`${isOpen ? "Hide" : "Show"} the diff of ${f.path}`}
+                  onPress={() => void toggleDiff(f.path)}
+                  style={(st) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingVertical: 4,
+                    paddingHorizontal: 8,
+                    borderRadius: R.control,
+                    backgroundColor: isOpen || (st as Hover).hovered ? c.surface2 : "transparent",
+                  })}
+                >
+                  {(st) => (
+                    <>
+                      <Text style={{ color, fontSize: 11, fontWeight: "700", width: 12, fontFamily: MONO }}>{f.status}</Text>
+                      <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, fontFamily: MONO }}>
+                        <Text style={{ color: c.foregroundMuted }}>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</Text>
+                        <Text style={{ color: c.foreground }}>{slash >= 0 ? f.path.slice(slash + 1) : f.path}</Text>
+                      </Text>
+                      {/* Asking the agent spends a turn, so it is its own small button, never the whole row. */}
+                      {lead && ((st as Hover).hovered || isOpen) ? (
+                        <IconButton
+                          c={c}
+                          icon="MessageCircleQuestion"
+                          label={`Ask the agent about ${f.path}`}
+                          size={22}
+                          onPress={() =>
+                            void guarded(`file:${f.path}`, () =>
+                              send(`Explain the changes in \`${f.path}\` and review them: what changed, why, and anything risky.`, `Asked about ${f.path.slice(slash + 1)}`),
+                            )
+                          }
+                        />
+                      ) : null}
+                      <DiffStat c={c} add={f.additions} del={f.deletions} size={11} />
+                    </>
+                  )}
+                </Pressable>
+                {isOpen ? (
+                  <View style={{ marginLeft: 8, marginTop: 4, marginBottom: 6, padding: 8, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.04) }}>
+                    {openFile.diff === null ? (
+                      <Loading c={c} />
+                    ) : (
+                      <ScrollView horizontal style={{ maxHeight: 320 }}>
+                        <Text selectable style={{ fontFamily: MONO, fontSize: 11, lineHeight: 15 }}>
+                          {openFile.diff.split("\n").map((line, i) => (
+                            <Text
+                              key={i}
+                              style={{
+                                color: line.startsWith("+") && !line.startsWith("+++") ? c.statusSuccess : line.startsWith("-") && !line.startsWith("---") ? c.statusDanger : line.startsWith("@@") ? c.accent : c.foregroundMuted,
+                              }}
+                            >
+                              {`${line}\n`}
+                            </Text>
+                          ))}
+                          {openFile.cut ? "… (cut)" : ""}
+                        </Text>
+                      </ScrollView>
+                    )}
+                  </View>
+                ) : null}
+              </View>
             );
           })
         )}

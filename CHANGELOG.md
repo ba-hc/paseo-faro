@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.6.1 — 2026-11-29
+
+Fixes from a third audit: state that survives a reload, multi-host links, a calmer Overview panel and a lighter sidebar.
+
+### Fixes
+- One-tap answers no longer stay "done" on later questions: an answer is keyed to the question's turn, not the agent.
+- The A–H shortcuts stay quiet while a dialog, sheet or Command Center is open.
+- Several hosts: Implement, Send to captain, limit-card hand-offs and guard links open the agent on its own host.
+- The panel's critic avoids the lead's real vendor (DeepSeek through OpenCode counts as DeepSeek).
+- Council seats in Home are filled exactly as the daemon fills them, models repeating when vendors run out; "Reset seats" goes away once the council shrinks past the seats you changed.
+- A council reloaded from metadata keeps its quick mode, lens pack and nonce.
+- Presets keep the council's lens pack and quick round.
+- Council follow-ups (Implement, ADR, Send to captain) and guard actions are stored on the agent, so buttons stay done after a reload and a second tap doesn't run them twice.
+- Rewind's second tap and the guard's arming time out after 5 s and can be cancelled; their timers are cleaned up.
+- **Escalate** now starts a new thread on a stronger model from another vendor, with the original task, the last answer and the current diff, and opens it.
+- Commit hands off to the main agent only when no fast model has quota; git errors are shown as they are.
+- Mission Control: the Captain's input follows the same Enter rule as Home, a prompt passed in replaces the draft, and the context meter's Restart fresh works on cards.
+- Tools → This repo clears when the chat has no folder, and Enter in its search reaches the repo rows.
+- Settings saves one change at a time, so two quick toggles no longer race; save errors show. The custom image has its own Apply button.
+
+### Calmer
+- Tapping a changed file in the Overview panel opens its diff (read with git: no model, no tokens). Asking the agent about it is a separate button.
+- Mission search filters the inbox too, counts what it shows, and says when nothing matches.
+- The sidebar filter hides groups with no match and counts what's left; a matching worktree keeps its parent row.
+- Home's send button looks off while it can't start, and still says why when pressed. Changing mode or pressing Escape closes the project list.
+
+### Lighter
+- The sidebar reads which projects are working once, not once per project, and Mission cards share one count of their threads.
+- The quota dock shares Home's cache instead of keeping its own copy.
+- The motion styles are written per Faro copy and removed with the rest of the look.
+- `home.tsx` is split into `client/home/`: council setup, project selector, presets, theme gallery and constants.
+
 ## 1.6.0 — 2026-11-29
 
 Fixes and hardening from a second audit, plus a guard that watches turns.

@@ -14,6 +14,10 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 - **Mission Control.** Agents grouped into Needs you, Working and Done, with inline replies and a Captain for orchestration.
 - **Overview panel.** Branch, changes, commits, agents, the project check, and Critic, Cross-examine, Verify, Commit and Open PR.
 - **Project check.** Faro finds the command that says "done" (`.faro/check`, package.json, Makefile, justfile, pytest, cargo, go) and gives it to every agent.
+- **Repo trust.** A repo's `.faro/check` and `.faro/config.json` are ignored until you trust them in the Overview panel; any edit asks again.
+- **Turn guard.** Quiet cards when an agent goes in circles, a delegated thread comes back blocked (Escalate starts a stronger model from another vendor), or two agents edit the same files.
+- **Rewind turn.** A silent checkpoint before each turn; one button puts tracked files back, and what was there is kept as a stash.
+- **Calm pushes.** Finishes are grouped over about 12 seconds and none arrive while you're using Paseo. Questions still push at once.
 - **Restart fresh.** The agent writes `.faro/progress.md`, then a new agent with a clean context carries on from it. Mission Control flags chats past 60% context.
 - **One-tap answers.** Lettered options at the end of an answer become buttons.
 - **Unverified.** A quiet badge when an answer claims done without a check.

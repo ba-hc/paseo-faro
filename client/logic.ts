@@ -89,6 +89,10 @@ export type PresetShape = {
   debate: boolean;
   isolate: boolean;
   planFirst: boolean;
+  /** Council lens pack; presets saved before 1.6.1 have none and mean "general". */
+  councilPack?: "general" | "security" | "architecture" | "product";
+  /** One-round council. */
+  quickCouncil?: boolean;
 };
 
 const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", council: "Council" };
@@ -99,7 +103,9 @@ export function presetName(p: PresetShape, modelName: (choice: NonNullable<Prese
   if (p.mode === "swarm") parts.push(p.arenaIds.length ? `${p.arenaIds.length} models` : "Auto");
   else if (p.mode === "council") {
     parts.push(String(p.councilSize));
-    if (p.debate) parts.push("always rebut");
+    if (p.councilPack && p.councilPack !== "general") parts.push(p.councilPack);
+    if (p.quickCouncil) parts.push("quick");
+    else if (p.debate) parts.push("always rebut");
   } else if (p.choice) parts.push((p.choice.kind === "auto" ? "Auto" : modelName(p.choice)) ?? "Auto");
   if (p.isolate && p.mode !== "swarm" && p.mode !== "council") parts.push("worktree");
   if (p.planFirst) parts.push("plan first");
@@ -115,6 +121,8 @@ export function samePreset(a: PresetShape, b: PresetShape): boolean {
     a.debate === b.debate &&
     a.isolate === b.isolate &&
     a.planFirst === b.planFirst &&
+    (a.councilPack ?? "general") === (b.councilPack ?? "general") &&
+    !!a.quickCouncil === !!b.quickCouncil &&
     a.arenaIds.join(",") === b.arenaIds.join(",") &&
     ch(a.choice) === ch(b.choice)
   );

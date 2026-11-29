@@ -11,6 +11,7 @@ import {
   COUNCIL_OPENERS,
   changedMind,
   seatLenses,
+  seatsFor,
   wrapPosition,
   type CouncilPack,
   positionOf,
@@ -215,12 +216,11 @@ export class Councils {
     if (usable.length < 2) throw new Error(routed.blocked[0] ?? "A council needs at least two available models.");
     // A weak member drags a strong one down: keep to the best tier when it has two vendors,
     // otherwise the best model takes the extra seats and the runner-up keeps one.
-    const top = usable.filter((p) => p.lane.tier === usable[0]!.lane.tier);
-    const pool = top.length >= 2 ? top : usable.slice(0, 2);
-    // Fewer vendors than seats: the lenses still differ, the models repeat.
-    const known = [...usable, ...((routed as { ranked?: Pick[] }).ranked ?? [])].filter((p) => p.score > -5);
-    // A seat the user picked in Home keeps that model while it is still available.
-    const seats: Pick[] = Array.from({ length: size }, (_, i) => known.find((p) => p.lane.key === input.seats?.[i]) ?? pool[i % pool.length]!);
+    // Fewer vendors than seats: the lenses still differ, the models repeat. A seat the user picked
+    // in Home keeps that model while it is still available. (Same rule Home previews: seatsFor.)
+    const flat = (p: Pick) => ({ key: p.lane.key, tier: p.lane.tier, score: p.score, pick: p });
+    const known = [...usable, ...((routed as { ranked?: Pick[] }).ranked ?? [])].map(flat);
+    const seats: Pick[] = seatsFor(usable.map(flat), known, size, input.seats ?? []).map((s) => s.pick);
     // Judges favour their own style even unsigned: the chair comes from a vendor no member uses,
     // else at least not seat one's.
     const memberVendors = new Set(seats.map((p) => p.lane.vendor));

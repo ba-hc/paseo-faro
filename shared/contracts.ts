@@ -106,6 +106,8 @@ export const faroSettings = defineSettings({
           debate: z.boolean().default(false),
           isolate: z.boolean().default(false),
           planFirst: z.boolean().default(false),
+          councilPack: z.enum(["general", "security", "architecture", "product"]).optional(),
+          quickCouncil: z.boolean().optional(),
         }),
       )
       .max(12)
@@ -297,7 +299,15 @@ export const CHECK_META = "faro.check.last";
 export const quickCommit = defineRpc({
   name: "faro.quick-commit",
   input: z.object({ workspaceId: z.string(), cwd: z.string(), parentAgentId: z.string().nullable().optional() }),
-  output: z.object({ agentId: z.string().nullable(), message: z.string() }),
+  /** `noModel`: no fast model had quota; only then is the main agent a sensible fallback. */
+  output: z.object({ agentId: z.string().nullable(), message: z.string(), noModel: z.boolean().optional() }),
+});
+
+/** One changed file's diff for the Overview panel, read with git; no model involved. */
+export const fileDiff = defineRpc({
+  name: "faro.file-diff",
+  input: z.object({ cwd: z.string(), path: z.string().min(1).max(1000) }),
+  output: z.object({ diff: z.string(), cut: z.boolean() }),
 });
 
 /** Text for the composer's Tools: the current diff, or the last failed check's output. */
@@ -566,6 +576,12 @@ export const guardCard = z.object({
 export const GUARD_KIND = "faro-guard";
 /** The tree before the agent's latest turn, `{ at, head, stash, cwd }`, for Rewind. */
 export const CHECKPOINT_META = "faro.checkpoint";
+/** The `at` of guard cards already acted on in this chat (newest 20), so they stay folded everywhere. */
+export const GUARD_DONE_META = "faro.guard.done";
+
+export function readGuardDone(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").slice(-20) : [];
+}
 
 /** Acts on a guard card, or rewinds the agent's last turn. */
 export const guardAction = defineRpc({
@@ -574,8 +590,11 @@ export const guardAction = defineRpc({
     agentId: z.string(),
     action: z.enum(["premise", "rethink", "escalate", "coordinate", "rewind"]),
     otherId: z.string().nullable().optional(),
+    /** The card acted on, marked done on the agent so it folds on every device. */
+    at: z.string().max(40).optional(),
   }),
-  output: z.object({ ok: z.boolean(), message: z.string() }),
+  /** `agentId`: the agent an escalation started, to open it. */
+  output: z.object({ ok: z.boolean(), message: z.string(), agentId: z.string().nullable().optional() }),
 });
 
 /** A client's window gained or lost focus; finishes don't push while one has it. */

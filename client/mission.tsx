@@ -13,7 +13,7 @@ import {
 import { copyText, Icon, Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { LABEL_ROLE, ROLE_CAPTAIN, ROLE_CRITIC, ROUTE_META, captainHome, faroDevice, listProfiles, restartAgent, routeTask } from "../shared/contracts";
 import { vendorOf } from "../shared/router";
 import {
@@ -36,6 +36,7 @@ import {
   type Hover,
 } from "./tokens";
 import { shareNavigation } from "./nav";
+import { enterSends } from "./logic";
 import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, edge, glass, liquid, useEase } from "./ui";
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
 import { asksUser, readRecap } from "../shared/recap";
@@ -49,6 +50,12 @@ const QUICK_ORDERS: ReadonlyArray<{ label: string; icon: string; text: string }>
 ];
 
 const REST_LIMIT = 12;
+
+/** Mission's search: title, project folder or provider; `q` is already lowercase. */
+export function agentMatches(a: Pick<PluginAgentSnapshot, "title" | "cwd" | "provider">, q: string): boolean {
+  if (!q) return true;
+  return `${a.title?.trim() || "Untitled"} ${folderName(a.cwd)} ${a.provider}`.toLowerCase().includes(q);
+}
 
 type Actions = {
   open: (agent: PluginAgentSnapshot) => void;
@@ -81,33 +88,32 @@ function AgentCard({
   agentRef,
   c,
   actions,
-  search,
+  threads,
   dense,
   touch,
 }: {
   agentRef: AgentRef;
   c: Colors;
   actions: Actions;
-  search: string;
+  /** Threads this agent started; counted once for the whole board, not per card. */
+  threads: number;
   dense?: boolean;
   touch?: boolean;
 }) {
   const agent = useAgent(agentRef);
-  const children = useAgents({ where: (a) => a.parentAgentId === agentRef.id && !a.background }).length;
   const [hover, setHover] = useState(false);
   const ease = useEase("transform, border-color, background-color");
   if (!agent) return null;
   const title = agent.title?.trim() || "Untitled";
   const project = folderName(agent.cwd);
-  if (search) {
-    const hay = `${title} ${project} ${agent.provider}`.toLowerCase();
-    if (!hay.includes(search.toLowerCase())) return null;
-  }
   const bucket = agentBucket(agent);
   const tone = bucketTone(bucket, c, agent.status === "error" || agent.attentionReason === "error");
   const role = agent.labels["faro/role"];
   // Past 60 % of its window, a fresh agent reading a progress file does better.
-  const heavy = bucket !== "running" && (readRecap(agent.metadata)?.context ?? 0) >= 0.6;
+  const share = readRecap(agent.metadata)?.context ?? 0;
+  const heavy = bucket !== "running" && share >= 0.6;
+  // Past 75 % the context meter offers Restart fresh itself; the hover button covers 60–75 %.
+  const meterOffers = share >= 0.75;
 
   return (
     <Pressable
@@ -148,23 +154,23 @@ function AgentCard({
         ) : (
           <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, fontVariant: ["tabular-nums"] }}>{ago(agent.lastActivityAt)}</Text>
         )}
-        <ContextMeter c={c} metadata={agent.metadata} />
-        {children > 0 ? (
+        <ContextMeter c={c} metadata={agent.metadata} agentId={agent.id} idle={bucket !== "running"} />
+        {threads > 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
             <Icon name="GitFork" size={11} color={c.foregroundMuted} />
-            <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>{children} threads</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>{threads} threads</Text>
           </View>
         ) : null}
         <WorkspaceDiff c={c} wsRef={agent.workspace} />
         <View style={{ flex: 1 }} />
-        {heavy && !(hover || touch) ? (
+        {heavy && !meterOffers && !(hover || touch) ? (
           <View accessible accessibilityLabel="Context is heavy: restart fresh">
             <Icon name="RotateCcw" size={12} color={c.statusWarning} />
           </View>
         ) : null}
         {hover || touch ? (
           <View style={{ flexDirection: "row", gap: 2 }}>
-            {heavy ? (
+            {heavy && !meterOffers ? (
               <IconButton c={c} icon="RotateCcw" label="Restart fresh" size={24} onPress={() => actions.restart(agent)} />
             ) : null}
             <IconButton c={c} icon="ShieldCheck" label="Critic" size={24} onPress={() => void actions.critic(agent)} />
@@ -184,7 +190,8 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
   const agent = useAgent(agentRef);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const answer = useAnswer(agentRef.id);
+  // The question's time ties this card to the chat's buttons: one answer, wherever it is given.
+  const answer = useAnswer(agentRef.id, readRecap(agent?.metadata)?.at);
   if (!agent) return null;
   const recap = readRecap(agent.metadata);
   // Mid-turn waits come with their own text; the recap is from the turn before.
@@ -328,13 +335,23 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const c = theme.colors;
   useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
 
-  const groups = useAgents({ where: (a) => isListed(a) && !isCaptain(a), orderBy: byActivity, groupBy: agentBucket });
+  const [search, setSearch] = useState("");
+  const q = search.trim().toLowerCase();
+  // The header counts the whole fleet; the inbox and columns show what the search matches.
+  const all = useAgents({ where: (a) => isListed(a) && !isCaptain(a), orderBy: byActivity, groupBy: agentBucket });
+  const groups = useAgents({ where: (a) => isListed(a) && !isCaptain(a) && agentMatches(a, q), orderBy: byActivity, groupBy: agentBucket });
+  // Threads per parent, one subscription for every card.
+  const childGroups = useAgents({ where: (a) => !!a.parentAgentId && !a.background, groupBy: (a) => a.parentAgentId! });
+  const childCounts = useMemo(() => new Map(childGroups.map((g) => [String(g.key), g.items.length])), [childGroups]);
   const captains = useAgents({ where: isCaptain, orderBy: byActivity });
   const captain = captains[0] ?? null;
   const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
 
-  const [search, setSearch] = useState("");
   const [draft, setDraft] = useState(params.prompt ?? "");
+  // A new prompt passed in (Command Center, a link) replaces the draft; reopening with the same one doesn't.
+  useEffect(() => {
+    if (params.prompt) setDraft(params.prompt);
+  }, [params.prompt]);
   const [fresh, setFresh] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showAllRest, setShowAllRest] = useState(false);
@@ -343,11 +360,13 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const layoutPref = device.status === "ready" ? device.values.missionLayout : "board";
   const board = layoutPref === "board" && !layout.compact;
   const setLayoutPref = (value: "board" | "list") => {
-    if (device.status === "ready") void device.save({ ...device.values, missionLayout: value }, device.revision);
+    if (device.status === "ready") void device.save({ ...device.values, missionLayout: value }, device.revision).catch(() => undefined);
   };
 
   const items = (key: Bucket) => groups.find((g) => g.key === key)?.items ?? [];
-  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const allItems = (key: Bucket) => all.find((g) => g.key === key)?.items ?? [];
+  const total = all.reduce((n, g) => n + g.items.length, 0);
+  const shown = groups.reduce((n, g) => n + g.items.length, 0);
 
   const actions: Actions = useMemo(
     () => ({
@@ -406,7 +425,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         }
       },
     }),
-    [navigation, paseo, toast, profiles.data, fetchProfiles, restart],
+    [navigation, paseo, toast, profiles.data, fetchProfiles, fetchRoute, restart],
   );
 
   async function sendToCaptain() {
@@ -474,13 +493,13 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         </Label>
         {refs.length === 0 ? (
           <View style={[liquid(c, "soft", 14), { borderRadius: 16, paddingVertical: 18, paddingHorizontal: 14, alignItems: "center" }]}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>{key === "running" ? "Nothing running." : "Nothing finished yet."}</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>{q ? "No matches." : key === "running" ? "Nothing running." : "Nothing finished yet."}</Text>
           </View>
         ) : (
           // Keyed per agent: a card that changes column fades and lifts into its new place.
           refs.map((ref, i) => (
             <Enter key={ref.key} delay={Math.min(i, 6) * 25}>
-              <AgentCard agentRef={ref} c={c} actions={actions} search={search} dense={board} touch={layout.compact} />
+              <AgentCard agentRef={ref} c={c} actions={actions} threads={childCounts.get(ref.id) ?? 0} dense={board} touch={layout.compact} />
             </Enter>
           ))
         )}
@@ -502,7 +521,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               <Text style={{ color: c.foregroundMuted, fontSize: 14, fontFamily: SANS }}>
                 {total === 0
                   ? "No active agents."
-                  : [`${total} agents`, `${items("running").length} working`, needs.length ? `${needs.length} need you` : null].filter(Boolean).join(" · ")}
+                  : [`${total} agents`, `${allItems("running").length} working`, allItems("needs").length ? `${allItems("needs").length} need you` : null].filter(Boolean).join(" · ")}
               </Text>
             </View>
             <View
@@ -577,7 +596,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                   style={{ flex: 1, minHeight: 36, maxHeight: 160, paddingVertical: 8, color: c.foreground, fontSize: 14, lineHeight: 20, fontFamily: SANS, outlineWidth: 0, borderWidth: 0 }}
                   onKeyPress={(event) => {
                     const native = event.nativeEvent as { key: string; shiftKey?: boolean };
-                    if (native.key === "Enter" && !native.shiftKey) {
+                    // Same rule as Home: Enter sends on web, a hardware Enter on iPad, never mid-IME.
+                    if (enterSends(native, Platform.OS)) {
                       event.preventDefault?.();
                       void sendToCaptain();
                     }
@@ -614,23 +634,31 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
             </Enter>
           ) : null}
 
-          {/* Board */}
-          <Enter delay={120} style={{ flexDirection: board ? "row" : "column", gap: board ? 14 : 22, alignItems: "flex-start" }}>
-            {column("running", items("running"))}
-            {column(
-              "rest",
-              restShown,
-              rest.length > REST_LIMIT && !search ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setShowAllRest((v) => !v)}
-                  style={(s) => ({ alignItems: "center", paddingVertical: 8, borderRadius: 10, opacity: (s as Hover).hovered ? 0.7 : 1 })}
-                >
-                  <Text style={{ color: c.accent, fontSize: 13, fontWeight: "500", fontFamily: SANS }}>{showAllRest ? "Show less" : `${rest.length - REST_LIMIT} more`}</Text>
-                </Pressable>
-              ) : undefined,
-            )}
-          </Enter>
+          {q && shown === 0 && total > 0 ? (
+            <View style={[liquid(c, "soft", 14), { borderRadius: 16, paddingVertical: 22, paddingHorizontal: 14, alignItems: "center", gap: 8 }]}>
+              <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600", fontFamily: SANS }}>No matching agents</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{`Nothing matches "${search.trim()}" by title, project or provider.`}</Text>
+              <Chip c={c} flat icon="X" label="Clear search" onPress={() => setSearch("")} />
+            </View>
+          ) : (
+            /* Board */
+            <Enter delay={120} style={{ flexDirection: board ? "row" : "column", gap: board ? 14 : 22, alignItems: "flex-start" }}>
+              {column("running", items("running"))}
+              {column(
+                "rest",
+                restShown,
+                rest.length > REST_LIMIT && !search ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setShowAllRest((v) => !v)}
+                    style={(s) => ({ alignItems: "center", paddingVertical: 8, borderRadius: 10, opacity: (s as Hover).hovered ? 0.7 : 1 })}
+                  >
+                    <Text style={{ color: c.accent, fontSize: 13, fontWeight: "500", fontFamily: SANS }}>{showAllRest ? "Show less" : `${rest.length - REST_LIMIT} more`}</Text>
+                  </Pressable>
+                ) : undefined,
+              )}
+            </Enter>
+          )}
 
           {profiles.isLoading ? <Loading c={c} /> : null}
         </View>

@@ -1,4 +1,5 @@
 import type { AgentRef, PluginOpenScreenInput } from "@getpaseo/plugin/client";
+import { useSyncExternalStore } from "react";
 
 /**
  * Shared client state set at contribute time or by always-mounted surfaces, so timeline cards
@@ -12,6 +13,31 @@ let open: ((input: PluginOpenScreenInput) => void) | null = null;
 const openers = new Map<string, (agentId: string, serverId?: string) => void>();
 let latestOpener: ((agentId: string, serverId?: string) => void) | null = null;
 let cards = true;
+
+/**
+ * The host this copy of Faro was loaded for. Each host gets its own copy (and its own module
+ * state), and the sidebar view, which spans hosts, gets no `host` prop: Home's header item, which
+ * does, publishes it here so the sidebar's queries share their cache keys with Home and Settings.
+ */
+let thisHost: string | null = null;
+const hostListeners = new Set<() => void>();
+
+export function setThisHost(id: string): void {
+  if (thisHost === id) return;
+  thisHost = id;
+  for (const fn of hostListeners) fn();
+}
+
+export function useThisHost(): string | null {
+  return useSyncExternalStore(
+    (fn) => {
+      hostListeners.add(fn);
+      return () => hostListeners.delete(fn);
+    },
+    () => thisHost,
+    () => thisHost,
+  );
+}
 
 export function setOpenScreen(fn: ((input: PluginOpenScreenInput) => void) | null): void {
   open = fn;

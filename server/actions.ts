@@ -123,7 +123,7 @@ export async function quickCommit(
   paseo: PaseoApi,
   values: FaroValues | null,
   input: { workspaceId: string; cwd: string; parentAgentId?: string | null },
-): Promise<{ agentId: string | null; message: string }> {
+): Promise<{ agentId: string | null; message: string; noModel?: boolean }> {
   if (!isAbsolute(input.cwd)) throw new Error("The folder must be an absolute path.");
   const summary = await gitSummary(input.cwd);
   if (!summary.isRepo) throw new Error("Not a git repo.");
@@ -131,7 +131,7 @@ export async function quickCommit(
   const material = await commitMaterial(input.cwd);
   if (!material.stat.trim() && material.untracked.length === 0) return { agentId: null, message: "Nothing to commit." };
   const pick = (await routeNow(paseo, values, { kind: "quick" })).picks[0];
-  if (!pick || pick.score <= -5) throw new Error("No fast model has quota. Turn Commit to the main agent in Settings.");
+  if (!pick || pick.score <= -5) return { agentId: null, message: "No fast model has quota.", noModel: true };
   const created = await paseo.workspaces.ref(input.workspaceId).agents.create({
     config: pickConfig(pick),
     prompt: commitPrompt(material),
@@ -141,6 +141,27 @@ export async function quickCommit(
   });
   insights.record("fastCommits");
   return { agentId: created.id, message: `Committing on ${laneLabel(pick)}.` };
+}
+
+const FILE_DIFF_MAX = 12_000;
+
+/**
+ * One changed file's diff, for a tap on its row in the Overview panel. Only paths git reports as
+ * changed are read, so the client can't ask for an arbitrary file; a new file shows its first lines.
+ */
+export async function fileDiff(cwd: string, path: string): Promise<{ diff: string; cut: boolean }> {
+  if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
+  const summary = await gitSummary(cwd);
+  const file = summary.files.find((f) => f.path === path);
+  if (!file) throw new Error("That file has no changes.");
+  let diff = (await git(cwd, ["diff", "HEAD", "-M", "--", path]).catch(() => "")).trim();
+  if (!diff) {
+    // Untracked: no diff against HEAD yet, so its content as additions.
+    const text = await readFile(join(cwd, path), "utf8").catch(() => "");
+    diff = text ? text.split(/\r?\n/).slice(0, 400).map((l) => `+${l}`).join("\n") : "(binary or empty)";
+  }
+  const clean = cleanOutput(diff);
+  return clean.length > FILE_DIFF_MAX ? { diff: clean.slice(0, FILE_DIFF_MAX), cut: true } : { diff: clean, cut: false };
 }
 
 // ── Composer attachments ───────────────────────────────────────────────────────────────────────

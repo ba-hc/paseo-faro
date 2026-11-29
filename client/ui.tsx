@@ -3,6 +3,7 @@ import { createElement, useEffect, useRef, useState, useSyncExternalStore, type 
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import { nativeShadow } from "./logic";
 import { R, SANS, T, alpha, isLight, markFor, type Colors, type Hover } from "./tokens";
+import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
 const WEB = Platform.OS === "web";
@@ -10,38 +11,8 @@ const WEB = Platform.OS === "web";
 /**
  * Loops that run forever (the breathing dot, the pixel loader) are CSS animations on web: the
  * compositor runs them, so forty working agents cost the JS thread nothing. Native keeps Animated
- * on the native driver. The rules are injected once; the elements opt in with a data attribute.
+ * on the native driver. The rules live in web.ts (ensureMotionCss); elements opt in with a data attribute.
  */
-/** The few DOM calls the motion styles need; the app's TS config has no DOM lib. */
-declare const document: {
-  getElementById(id: string): unknown;
-  createElement(tag: "style"): { id: string; textContent: string };
-  head: { appendChild(node: unknown): void };
-};
-const MOTION_ID = "faro-motion";
-const PIXEL_ORDER = [0, 1, 2, 5, 4, 3];
-const PIXEL_MS = 1100;
-
-function ensureMotionCss(): void {
-  if (!WEB || typeof document === "undefined" || document.getElementById(MOTION_ID)) return;
-  const style = document.createElement("style");
-  style.id = MOTION_ID;
-  const steps = PIXEL_ORDER.map(
-    (cell, step) => `[data-faro-px="${cell}"] { animation-delay: ${Math.round((step * PIXEL_MS) / 6 - PIXEL_MS)}ms; }`,
-  ).join("\n");
-  style.textContent = `
-@keyframes faro-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-@keyframes faro-px { 0% { opacity: 0.25; } 8.3% { opacity: 1; } 26.7% { opacity: 0.25; } 100% { opacity: 0.25; } }
-[data-faro-pulse] { animation: faro-pulse 1.5s ease-in-out infinite; will-change: opacity; }
-[data-faro-px] { opacity: 0.25; animation: faro-px ${PIXEL_MS}ms linear infinite; }
-${steps}
-@media (prefers-reduced-motion: reduce) {
-  [data-faro-pulse] { animation: none; }
-  [data-faro-px] { animation: none; opacity: 0.6; }
-}`;
-  document.head.appendChild(style);
-}
-
 /** A ref that sets one data attribute on the DOM node a View renders on web. */
 function dataAttr(name: string, value: string) {
   return (node: unknown) => {
@@ -353,6 +324,7 @@ export function IconButton({
   tone,
   filled,
   disabled,
+  dimmed,
   busy,
 }: {
   c: Colors;
@@ -363,10 +335,13 @@ export function IconButton({
   tone?: string;
   filled?: boolean;
   disabled?: boolean;
+  /** Looks unavailable but still takes the press, so it can say why it can't act yet. */
+  dimmed?: boolean;
   /** Swaps the icon for a pixel loader while an action runs. */
   busy?: boolean;
 }) {
   const ease = useEase("background-color, transform, opacity", 140);
+  const off = disabled || dimmed;
   return (
     <Pressable
       accessibilityRole="button"
@@ -379,15 +354,15 @@ export function IconButton({
         borderRadius: filled ? size / 2 : R.control,
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: filled ? (disabled ? alpha(c.foreground, 0.08) : c.accent) : (state as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
-        opacity: disabled && !filled ? 0.4 : 1,
+        backgroundColor: filled ? (off ? alpha(c.foreground, 0.08) : c.accent) : (state as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
+        opacity: off && !filled ? 0.4 : 1,
         transform: [{ scale: (state as { pressed?: boolean }).pressed && !disabled ? 0.92 : 1 }],
       }, ease]}
     >
       {busy ? (
-        <PixelLoader color={filled ? (disabled ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
+        <PixelLoader color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
       ) : (
-        <Icon name={icon} size={Math.round(size * 0.5)} color={filled ? (disabled ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} />
+        <Icon name={icon} size={Math.round(size * 0.5)} color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} />
       )}
     </Pressable>
   );
@@ -774,4 +749,32 @@ export function StatusSquare({ color, size = 7 }: { color: string; size?: number
       }}
     />
   );
+}
+
+/**
+ * A two-tap confirm for actions that are hard to undo: the first tap arms, the second acts, and an
+ * armed button disarms itself after `ms`. The timer is cleared on unmount and restarted on re-arm,
+ * so an old timeout never disarms a newer tap.
+ */
+export function useArm(ms = 5_000): { armed: boolean; arm: () => void; disarm: () => void } {
+  const [armed, setArmed] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clear = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => clear, []);
+  const arm = () => {
+    clear();
+    setArmed(true);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      setArmed(false);
+    }, ms);
+  };
+  const disarm = () => {
+    clear();
+    setArmed(false);
+  };
+  return { armed, arm, disarm };
 }

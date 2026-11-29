@@ -119,7 +119,7 @@ function ThreadCard({ item, theme }: PluginTimelineItemProps<z.output<typeof del
 
 // ── Quota limit ───────────────────────────────────────────────────────────────────────────────
 
-function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limitCard>>) {
+function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeof limitCard>>) {
   const c = theme.colors;
   const d = item.data;
   const act = useRpc(limitAction);
@@ -151,7 +151,7 @@ function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limi
       const result = await act({ agentId: d.agentId, action });
       if (action === "cancel") setAuto(false);
       toast.show(result.message);
-      if (action === "handoff" && result.agentId) openAgent(result.agentId);
+      if (action === "handoff" && result.agentId) openAgent(result.agentId, host.id);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -190,7 +190,7 @@ function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limi
             {state?.handedTo ? `${modelLabel(d.provider)} ran out of quota · handed off` : `${modelLabel(d.provider)} ran out of quota · resolved`}
           </Text>
           {state?.handedTo ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Open the agent that took over" hitSlop={6} onPress={() => openAgent(state.handedTo!)}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Open the agent that took over" hitSlop={6} onPress={() => openAgent(state.handedTo!, host.id)}>
               {(s) => (
                 <Text style={{ color: (s as Hover).hovered ? c.foreground : c.accent, fontSize: 11.5, fontWeight: "500" }}>Open</Text>
               )}

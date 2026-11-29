@@ -169,24 +169,27 @@ export function canForce(state: CouncilState): boolean {
 type CouncilVerb = "force" | "implement" | "captain" | "adr";
 
 /** The card's buttons: stop waiting while it debates, or carry the decision on once it's made. */
-function CouncilActions({ c, state, convened }: { c: Colors; state: CouncilState; convened: boolean }) {
+function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: CouncilState; convened: boolean; hostId: string }) {
   const act = useRpc(councilAction);
   const toast = useToast();
   const [busy, setBusy] = useState<CouncilVerb | null>(null);
-  const [saved, setSaved] = useState(false);
   // Each follow-up runs once: a second Implement would start a second build of the same decision.
-  const [built, setBuilt] = useState<string | null>(null);
-  const [sent, setSent] = useState(false);
+  // The daemon records them on the council, so a reload or another device sees them too; the local
+  // copy covers the moment before that metadata arrives.
+  const [local, setLocal] = useState<{ saved?: boolean; built?: string; sent?: boolean }>({});
+  const saved = local.saved || !!state.followUps?.adr;
+  const built = local.built ?? state.followUps?.built ?? null;
+  const sent = local.sent || !!state.followUps?.captain;
   const run = async (action: CouncilVerb) => {
     setBusy(action);
     try {
       const result = await act({ chairId: state.chairId, action });
       toast.show(result.message);
-      if (action === "adr") setSaved(true);
-      if (action === "captain") setSent(true);
+      if (action === "adr") setLocal((l) => ({ ...l, saved: true }));
+      if (action === "captain") setLocal((l) => ({ ...l, sent: true }));
       if (action === "implement" && result.agentId) {
-        setBuilt(result.agentId);
-        openAgent(result.agentId);
+        setLocal((l) => ({ ...l, built: result.agentId! }));
+        openAgent(result.agentId, hostId);
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -198,7 +201,7 @@ function CouncilActions({ c, state, convened }: { c: Colors; state: CouncilState
     return (
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
         {built ? (
-          <Chip c={c} icon="ArrowUpRight" label="Open build" accessibilityLabel="Open the agent building the decision" onPress={() => openAgent(built)} />
+          <Chip c={c} icon="ArrowUpRight" label="Open build" accessibilityLabel="Open the agent building the decision" onPress={() => openAgent(built, hostId)} />
         ) : (
           <Chip c={c} icon="Hammer" label="Implement" accessibilityLabel="Implement the decision in a new agent" busy={busy === "implement"} disabled={!!busy} onPress={() => void run("implement")} />
         )}
@@ -241,7 +244,7 @@ function CouncilActions({ c, state, convened }: { c: Colors; state: CouncilState
 }
 
 /** The council at a glance, in the chair's chat: the question, where the debate is, and each seat. */
-export function CouncilCard({ theme, agentId }: PluginTimelineItemProps<z.output<typeof councilCard>>) {
+export function CouncilCard({ theme, agentId, host }: PluginTimelineItemProps<z.output<typeof councilCard>>) {
   const c = theme.colors;
   const raw = useAgent(agentId, (a) => a.metadata[COUNCIL_META.state]);
   const convened = useAgent(agentId, (a) => !!(a as { parentAgentId?: string | null }).parentAgentId) ?? false;
@@ -284,7 +287,7 @@ export function CouncilCard({ theme, agentId }: PluginTimelineItemProps<z.output
           <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>{footer(state)}</Text>
         </View>
         <View style={{ backgroundColor: alpha(c.foreground, 0.025) }}>
-          <CouncilActions c={c} state={state} convened={convened} />
+          <CouncilActions c={c} state={state} convened={convened} hostId={host.id} />
         </View>
       </View>
     </Enter>
