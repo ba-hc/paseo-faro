@@ -102,22 +102,32 @@ export function openAgentRef(ref: AgentRef): boolean {
 // ── Home on a project ─────────────────────────────────────────────────────────────────────────
 
 let homeProject: string | null = null;
+const homeProjectListeners = new Set<() => void>();
 
 /**
  * The sidebar's per-project "+": opens Home with that project chosen. The id rides along as
  * `params.project` (with a fresh `n`, so a second press on the same project still lands) and is
- * also held here for Home to take once, in case it is already mounted and ignores param changes.
+ * also held here: a Home that is already mounted may not get new params, so it is told directly.
  */
 export function openHomeOnProject(projectId: string): void {
   homeProject = projectId;
+  for (const fn of homeProjectListeners) fn();
   openFaro("home", { project: projectId, n: String(Date.now()) });
 }
 
-/** The project the last "+" asked for, once: Home calls it on mount and when `params.n` changes. */
+/** The project the last "+" asked for, once: Home calls it on mount and when told. */
 export function takeHomeProject(): string | null {
   const id = homeProject;
   homeProject = null;
   return id;
+}
+
+/** Calls `fn` each time a "+" asks Home for a project. Returns the cleanup. */
+export function onHomeProject(fn: () => void): () => void {
+  homeProjectListeners.add(fn);
+  return () => {
+    homeProjectListeners.delete(fn);
+  };
 }
 
 // ── Touch ─────────────────────────────────────────────────────────────────────────────────────

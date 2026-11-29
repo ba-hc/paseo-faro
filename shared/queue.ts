@@ -20,5 +20,23 @@ export function afterTurn(q: QueueState, outcome: "completed" | "failed" | "canc
   return { next: { items: rest, paused: null }, send: first ?? null };
 }
 
-/** The metadata value for a queue: null clears it. */
-export const queueValue = (q: QueueState): QueueState | null => (q.items.length || q.paused ? q : null);
+/** `items` with the one at `from` moved to `to`; out-of-range indexes leave it as it was. */
+export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
+  if (from < 0 || from >= items.length || to < 0 || to >= items.length || from === to) return [...items];
+  const next = [...items];
+  const [it] = next.splice(from, 1);
+  next.splice(to, 0, it!);
+  return next;
+}
+
+/** The metadata value for a queue: null clears it. A `kick` tag is dropped on every daemon write. */
+export const queueValue = (q: QueueState): QueueState | null => (q.items.length || q.paused ? { items: q.items, paused: q.paused } : null);
+
+/** The value a composer writes: the queue plus a one-off tag the daemon finds its agent by. */
+export const kickedValue = (q: QueueState, kick: string): QueueState & { kick: string } => ({ items: q.items, paused: q.paused, kick });
+
+/** The tag on an agent's queue, if a composer just wrote one. */
+export function queueKick(metadata: Readonly<Record<string, unknown>> | null | undefined): string | null {
+  const raw = metadata?.[QUEUE_META] as { kick?: unknown } | null | undefined;
+  return typeof raw?.kick === "string" ? raw.kick : null;
+}

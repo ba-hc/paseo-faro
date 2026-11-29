@@ -440,8 +440,7 @@ export class Councils {
       }
     }
     if (answers.size === 0) {
-      state.stage = "failed";
-      await this.save(paseo, state);
+      await this.fail(paseo, state);
       return;
     }
     state.stage = "synthesis";
@@ -462,9 +461,15 @@ export class Councils {
         );
     } catch (error) {
       console.error("Faro: council synthesis:", error);
-      state.stage = "failed";
-      await this.save(paseo, state);
+      await this.fail(paseo, state);
     }
+  }
+
+  /** A council that ends before the chair could decide: saved as failed, and its hooks still fire. */
+  private async fail(paseo: PaseoApi, state: CouncilState): Promise<void> {
+    state.stage = "failed";
+    await this.save(paseo, state);
+    if (state.chairId) this.onSettled?.({ chairId: state.chairId, question: state.question, decided: false });
   }
 
   /**

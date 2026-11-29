@@ -4,7 +4,7 @@
  * Faro screenshots the page when a `ui` turn starts and again when it ends, and puts both in the
  * chat as one card with Approve and Reject. `{port}` in the url is the worktree's own port.
  */
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
 import { ROUTE_META, VISUAL_KIND, VISUAL_META } from "../shared/contracts";
@@ -27,6 +27,38 @@ export function captureLine(preview: PreviewConfig, out: string, port: string | 
   return { url, command: preview.capture.replace(/\{url\}/g, q(url)).replace(/\{out\}/g, q(out)) };
 }
 
+const PROBE_MS = 1500;
+const KEEP_SHOTS = 40;
+const SHOT_MAX_AGE_MS = 14 * 24 * 60 * 60_000;
+
+/**
+ * Whether anything answers at `url` within 1.5 s. Any HTTP status counts (a dev server may refuse
+ * HEAD); only a refused connection or a timeout says no. Non-http URLs are left to the capture.
+ */
+export async function answers(url: string, timeoutMs = PROBE_MS): Promise<boolean> {
+  if (!/^https?:\/\//i.test(url)) return true;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    await fetch(url, { method: "HEAD", redirect: "manual", signal: abort.signal });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Keeps the newest 40 screenshots and none older than two weeks. Exported for tests. */
+export async function pruneShots(dir: string, now = Date.now()): Promise<number> {
+  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /^[\w.-]+\.png$/.test(n));
+  const files = await Promise.all(names.map(async (n) => ({ n, at: (await stat(join(dir, n)).catch(() => null))?.mtimeMs ?? 0 })));
+  files.sort((a, b) => b.at - a.at);
+  const gone = files.filter((f, i) => i >= KEEP_SHOTS || now - f.at > SHOT_MAX_AGE_MS);
+  await Promise.all(gone.map((f) => rm(join(dir, f.n), { force: true }).catch(() => undefined)));
+  return gone.length;
+}
+
 type Pending = { id: string; before: string | null; error: string | null };
 
 export class Visual {
@@ -34,9 +66,12 @@ export class Visual {
 
   private async shoot(cwd: string, preview: PreviewConfig, file: string): Promise<{ file: string | null; error: string | null }> {
     await mkdir(join(cwd, SHOTS), { recursive: true });
+    void pruneShots(join(cwd, SHOTS)).catch((error) => console.error("Faro: visual prune:", error));
     const out = join(cwd, SHOTS, file);
     const env = portEnv(cwd);
     const { url, command } = captureLine(preview, out, env.FARO_PORT ?? null);
+    // A dev server that isn't up would hold the capture to its 90 s timeout; ask it first.
+    if (!(await answers(url))) return { file: null, error: `Nothing answers at ${url}. Start the dev server for before/after screenshots.` };
     const run = await runShell(cwd, command, { timeoutMs: CAPTURE_TIMEOUT_MS, env: { ...env, FARO_PREVIEW_URL: url, FARO_SHOT: out } });
     const made = await stat(out).then((s) => s.isFile() && s.size > 0, () => false);
     return made ? { file, error: null } : { file: null, error: run.ok ? "The capture command wrote no image." : run.output.slice(-400) || "The capture command failed." };

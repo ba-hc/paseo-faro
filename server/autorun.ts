@@ -11,6 +11,7 @@ import type { FaroValues } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
 import { nextTask, planProgress, tickTask, type PlanTask } from "../shared/plan";
 import { pickConfig, laneLabel } from "../shared/router";
+import { isSecretPath } from "./actions";
 import { checkCommand, runCheck } from "./check";
 import { routeMeta, routeNow } from "./fleet";
 import { dirtyPaths, git } from "./git";
@@ -55,6 +56,21 @@ export function autorunPrompt(plan: string, task: PlanTask, check: string, failu
     `Do only this task. Don't edit the checklist, don't commit, don't push. Run the project check (\`${check}\`) before you finish and fix what fails.`,
     ...(failure ? ["", "## The last attempt failed the check", "```", failure, "```", "Start from what is there: find why it fails before changing anything else."] : []),
   ].join("\n");
+}
+
+/** Faro's own scratch under .faro/: screenshots and Restart fresh notes. The plan and config are kept. */
+export const SCRATCH_PATHSPECS = [":(exclude).faro/shots", ":(exclude,glob).faro/progress-*.md", ":(exclude).faro/progress.md"];
+
+/**
+ * Stages a passed task's work for its commit: everything except Faro's scratch files and secrets
+ * (env files, keys, credentials), which stay in the tree for you to look at. Exported for tests.
+ */
+export async function stageTask(cwd: string): Promise<{ staged: number; held: string[] }> {
+  await git(cwd, ["add", "-A", "--", ".", ...SCRATCH_PATHSPECS]);
+  const names = (await git(cwd, ["diff", "--cached", "--name-only", "-z"])).split("\0").filter(Boolean);
+  const held = names.filter(isSecretPath);
+  if (held.length) await git(cwd, ["reset", "-q", "--", ...held]).catch((error: unknown) => console.error("Faro: autorun unstage:", error));
+  return { staged: names.length - held.length, held };
 }
 
 export class AutoRun {
@@ -157,7 +173,12 @@ export class AutoRun {
           passed = true;
           const fresh = await readFile(planPath, "utf8");
           await writeFile(planPath, tickTask(fresh, task.line), "utf8");
-          await git(cwd, ["add", "-A"]);
+          const { staged, held } = await stageTask(cwd);
+          if (held.length) this.log(cwd, `${task.text}: left out of the commit: ${held.slice(0, 5).join(", ")}${held.length > 5 ? "…" : ""}`);
+          if (!staged) {
+            this.log(cwd, `${task.text}: check passed, nothing to commit`);
+            continue;
+          }
           await git(cwd, ["commit", "-q", "-m", `Auto-Run: ${task.text}`.slice(0, 200)]).catch((error: unknown) => {
             throw new Error(`The check passed but git couldn't commit: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
           });

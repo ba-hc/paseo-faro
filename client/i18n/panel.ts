@@ -153,6 +153,7 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   // Claims and review notes
   "Claimed files": "Archivos reservados",
   "Comment on line {n}": "Comentar la línea {n}",
+  "Click a line number to leave a note. The code stays selectable.": "Pulsa un número de línea para dejar una nota. El código se puede seleccionar.",
   "What should change here?": "¿Qué debería cambiar aquí?",
   Add: "Añadir",
   "1 review note": "1 nota de revisión",

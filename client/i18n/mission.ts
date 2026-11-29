@@ -97,6 +97,7 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   "Archive {n} finished, read agents idle for over a day": "Archivar {n} agentes terminados y leídos, inactivos hace más de un día",
   "Archived “{title}”": "Archivado “{title}”",
   "Archived {n} agents": "{n} agentes archivados",
+  "Archived 1 agent": "1 agente archivado",
   "Undo archive": "Deshacer archivado",
   Undo: "Deshacer",
 

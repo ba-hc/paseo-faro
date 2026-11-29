@@ -171,7 +171,9 @@ export function reviewPrompt(pr: { number: number }, threads: readonly ReviewThr
 
 // ── Watch until green ───────────────────────────────────────────────────────────────────────────
 
-type Watch = { cwd: string; agentId: string; attempts: number; max: number; fixedSha: string | null; startedAt: string };
+type Watch = { cwd: string; agentId: string; attempts: number; max: number; fixedSha: string | null; startedAt: string; sendErrors?: number };
+/** Fix CI couldn't reach the agent this many ticks in a row: stop and say so instead of retrying forever. */
+const MAX_SEND_ERRORS = 3;
 const WATCH_KEY = "prWatch";
 const norm = (p: string) => {
   const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
@@ -256,12 +258,26 @@ export class PrWatch {
           await done(`PR #${s.pr.number} is still red`, `${w.attempts} fixes tried; ${s.checks.failed.join(", ") || "checks"} still failing. It needs you.`);
           continue;
         }
-        await this.fix(paseo, w.cwd, w.agentId, s).catch((error) => console.error("Faro: PR fix:", error));
+        // Only a fix that reached the agent spends a try; a send that failed is retried next tick.
+        const error = await this.fix(paseo, w.cwd, w.agentId, s).then(
+          () => null,
+          (e: unknown) => (e instanceof Error ? e.message : String(e)),
+        );
         const all = watches();
-        if (all[key]) {
-          all[key] = { ...all[key]!, attempts: w.attempts + 1, fixedSha: s.pr.head };
+        if (!all[key]) continue;
+        if (error === null) {
+          all[key] = { ...all[key]!, attempts: w.attempts + 1, fixedSha: s.pr.head, sendErrors: 0 };
           saveWatches(all);
+          continue;
         }
+        console.error("Faro: PR fix:", error);
+        const errors = (w.sendErrors ?? 0) + 1;
+        if (errors >= MAX_SEND_ERRORS) {
+          await done("PR watch stopped", `Fix CI couldn't reach the agent ${errors} times: ${error.slice(0, 200)}`);
+          continue;
+        }
+        all[key] = { ...all[key]!, sendErrors: errors };
+        saveWatches(all);
       }
     } finally {
       this.ticking = false;

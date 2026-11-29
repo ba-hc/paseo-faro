@@ -1,6 +1,7 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInput, View, type ViewStyle } from "react-native";
+import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
 import { CREW, MONO, R, SANS, T, alpha, isLight, markFor, seedHash, type Colors, type Hover } from "./tokens";
 import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
@@ -743,6 +744,79 @@ export function StatusSquare({ color, size = 7 }: { color: string; size?: number
         transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) }],
       }}
     />
+  );
+}
+
+/**
+ * A one-line field that sends or backs out: Enter sends, Escape cancels (web), and both have a
+ * button. For notes left in place: a review comment, a reason to reject.
+ */
+export function InlineInput({
+  c,
+  value,
+  onChange,
+  onSubmit,
+  onCancel,
+  placeholder,
+  submitLabel,
+  submitIcon = "Send",
+  busy = false,
+  optional = false,
+  maxWidth,
+}: {
+  c: Colors;
+  value: string;
+  onChange: (text: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+  placeholder: string;
+  submitLabel: string;
+  submitIcon?: string;
+  busy?: boolean;
+  /** Sending an empty field is fine (the note is extra). */
+  optional?: boolean;
+  maxWidth?: number;
+}) {
+  const t = useT();
+  const light = isLight(c.surface0);
+  const empty = !optional && !value.trim();
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center", maxWidth }}>
+      <TextInput
+        autoFocus
+        value={value}
+        onChangeText={onChange}
+        onSubmitEditing={() => {
+          if (!empty && !busy) onSubmit();
+        }}
+        onKeyPress={(e) => {
+          if (e.nativeEvent.key !== "Escape") return;
+          (e as unknown as { stopPropagation?: () => void }).stopPropagation?.();
+          onCancel();
+        }}
+        editable={!busy}
+        placeholder={placeholder}
+        placeholderTextColor={c.foregroundMuted}
+        style={{
+          flexGrow: 1,
+          flexBasis: 200,
+          minWidth: 0,
+          color: c.foreground,
+          fontSize: 12.5,
+          fontFamily: SANS,
+          paddingVertical: 7,
+          paddingHorizontal: 10,
+          borderRadius: R.control,
+          borderWidth: 0,
+          outlineWidth: 0,
+          backgroundColor: alpha(c.foreground, light ? 0.05 : 0.08),
+        }}
+      />
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        <Chip c={c} icon={submitIcon} label={submitLabel} busy={busy} disabled={empty || busy} onPress={onSubmit} />
+        <Chip c={c} label={t("Cancel")} disabled={busy} onPress={onCancel} />
+      </View>
+    </View>
   );
 }
 

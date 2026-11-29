@@ -17,12 +17,14 @@ interface FaroParam {
 }
 interface FaroNode {
   connect(to: FaroNode): void;
+  disconnect(): void;
 }
 interface FaroOsc extends FaroNode {
   type: string;
   frequency: FaroParam;
   start(t: number): void;
   stop(t: number): void;
+  onended: (() => void) | null;
 }
 interface FaroGain extends FaroNode {
   gain: FaroParam;
@@ -52,15 +54,27 @@ const CALM_MS = 12_000;
 /** State settling after mount (the store fills in): absorbed silently, never chimed. */
 const SETTLE_MS = 3_000;
 
-let ctx: FaroAudio | null = null;
+/**
+ * The app loads one copy of Faro per connected host, all in one window. They share one audio
+ * context and one clock for the last tone, so two hosts never chime twice for the same moment.
+ */
+type ChimeShared = { ctx: FaroAudio | null; lastTone: number };
+const shared = (): ChimeShared => {
+  const store = globalThis as unknown as { __faroChime?: ChimeShared };
+  return (store.__faroChime ??= { ctx: null, lastTone: 0 });
+};
+/** Two copies reacting to the same change land within this of each other: one tone. */
+const SAME_MOMENT_MS = 1_500;
+
 function audio(): FaroAudio | null {
   if (!Ctor) return null;
+  const s = shared();
   try {
-    ctx ??= new Ctor();
+    s.ctx ??= new Ctor();
   } catch {
     return null;
   }
-  return ctx;
+  return s.ctx;
 }
 
 /** Rising for "needs you", falling for "done": two short sines with a soft attack, low gain. */
@@ -81,6 +95,12 @@ function play(kind: "needs" | "done"): void {
       gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.15);
       osc.connect(gain);
       gain.connect(ac.destination);
+      // Let go of both nodes once the note has played.
+      osc.onended = () => {
+        osc.onended = null;
+        osc.disconnect();
+        gain.disconnect();
+      };
       osc.start(at);
       osc.stop(at + 0.16);
     });
@@ -121,7 +141,6 @@ export function ChimeWatcher(): null {
   const seenNeeds = useRef(new Set<string>());
   const seenDone = useRef(new Set<string>());
   const settleUntil = useRef(0);
-  const lastTone = useRef(0);
 
   // Turning it on (or mounting) starts from what is already there: nothing old chimes.
   useEffect(() => {
@@ -153,8 +172,9 @@ export function ChimeWatcher(): null {
     if (g.document?.hasFocus?.() ?? true) return;
     const values = host.status === "ready" ? host.values : null;
     if (values?.digestQuiet && isNight(values.timeZone)) return;
-    if ((values?.calmPush ?? true) && now - lastTone.current < CALM_MS) return;
-    lastTone.current = now;
+    const s = shared();
+    if (now - s.lastTone < ((values?.calmPush ?? true) ? CALM_MS : SAME_MOMENT_MS)) return;
+    s.lastTone = now;
     play(asked ? "needs" : "done");
   }, [needs, unread, on, host]);
 
