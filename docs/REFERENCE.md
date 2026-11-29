@@ -40,7 +40,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `routeReserve` | `10` | Skip a subscription when its tightest window has less than this % left. 0–50. |
 | `routeOverrides` | `{}` | A lane (`provider` or `provider/model`) pinned per task kind. Ultra lanes (Fable, Astra) need the exact `provider/model`. |
 | `routeTools` | `true` | Give agents `faro_route`, `faro_delegate`, `faro_result` and `faro_council`. |
-| `routeWorkhorses` | `["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"]` | Globs over lane keys for the models that take build, explore and quick jobs. |
+| `routeWorkhorses` | `["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"]` | Globs over lane keys for the models that take build, explore and quick jobs. `@effort` makes that workhorse always run at that effort, when the model offers it. |
 | `routeOpencode` | `"deepseek-go"` | OpenCode lanes the router may use: DeepSeek on Go only, all of Go (`go`), or Zen too (`all`, billed per use). |
 | `routeDecider` | `"off"` | Who settles the task kind when the keyword rules are unsure: rules only (`off`), or Gemini Decision 1 through OpenCode Go (`go`) or Google (`gemini`), which receive the task text. |
 | `autoResume` | `true` | When an agent hits a quota limit, send "continue" once the window resets. |

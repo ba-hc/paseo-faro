@@ -33,7 +33,7 @@ import { Arenas, startJudge } from "./server/arena";
 import { decideKind } from "./server/decider";
 import { Limits, isLimitError } from "./server/limits";
 import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeNow, routingTools } from "./server/fleet";
-import { currentLanes, isWorkhorse, usableLanes } from "./shared/router";
+import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "./shared/router";
 import { DISCIPLINE, ROLE_PROMPTS } from "./server/roles";
 import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads } from "./server/turns";
 import { doneNote, failNote, quietFinish } from "./server/done";
@@ -187,7 +187,10 @@ export default function contribute(server: PluginServerContext) {
       const fleet = await loadFleet(paseo);
       return currentLanes(usableLanes(fleet.providers, prefs))
         .filter((l) => isWorkhorse(l, prefs.workhorses))
-        .map((l) => `${l.modelLabel ?? l.model ?? l.key} (${l.providerLabel})`);
+        .map((l) => {
+          const effort = horseEffort(l, prefs.workhorses);
+          return `${l.modelLabel ?? l.model ?? l.key} (${l.providerLabel}${effort ? `, ${effort} effort` : ""})`;
+        });
     } catch {
       return [];
     }

@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.1.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.1.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -124,7 +124,7 @@ The main agent gets four tools:
 | `faro_result` | Waits for a subagent or council and returns its state and last answer. |
 | `faro_council` | Convenes a council from inside a chat. |
 
-Build, explore and quick jobs go to the **workhorses** (by default the latest Sonnet, Codex and DeepSeek Flash on OpenCode Go). Planning, UI, hard bugs and reviews stay on strong models. A review never goes to the vendor that wrote the code. Each delegated thread shows as a card in the parent's chat, with model, time and state.
+Build, explore and quick jobs go to two **workhorses** (by default the latest Sonnet, and DeepSeek Flash on OpenCode Go at `max` effort). A workhorse can keep a fixed effort; otherwise the effort follows the task kind. Planning, UI, hard bugs and reviews stay on strong models. A review never goes to the vendor that wrote the code. Each delegated thread shows as a card in the parent's chat, with model, time and state.
 
 The router ranks every provider/model/effort lane from:
 
@@ -342,7 +342,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.1.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.1.1
 ```
 
 Or from a checkout:

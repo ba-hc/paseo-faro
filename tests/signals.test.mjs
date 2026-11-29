@@ -97,3 +97,24 @@ console.log("ok: failure and question pushes");
   assert.equal(top(prefs(), { kind: "plan" }).thinking, "high");
 }
 console.log("ok: no automatic Fable");
+
+// 6. A workhorse can carry its effort: DeepSeek Flash at max for every job it takes.
+{
+  const think = (...ids) => ids.map((id) => ({ id }));
+  const fleet = R.providersFromSnapshot([
+    { provider: "claude", label: "Claude", status: "ready", models: [{ id: "claude-sonnet-5-5", label: "Sonnet 5.5", thinkingOptions: think("low", "medium", "high") }] },
+    { provider: "opencode", label: "OpenCode", status: "ready", models: [{ id: "opencode-go/deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash", thinkingOptions: think("low", "high", "max") }] },
+  ]);
+  const horses = ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"];
+  assert.deepEqual(R.splitHorse("opencode/opencode-go/deepseek-*-flash@max"), { glob: "opencode/opencode-go/deepseek-*-flash", effort: "max" });
+  assert.deepEqual(R.splitHorse("claude/claude-sonnet-*"), { glob: "claude/claude-sonnet-*", effort: null });
+  const flash = R.lanesOf(fleet).find((l) => l.provider === "opencode");
+  assert.ok(R.isWorkhorse(flash, horses), "the effort suffix doesn't break matching");
+  const prefs = { strategy: "balanced", reservePct: 10, overrides: {}, workhorses: horses };
+  const pick = (kind) => R.route(fleet, [], prefs, { kind }).ranked.find((p) => p.lane.key === flash.key);
+  for (const kind of ["explore", "quick", "build"]) assert.equal(pick(kind).thinking, "max", kind);
+  // Sonnet has no pin, so it still follows the kind; an effort the lane lacks is ignored.
+  assert.equal(R.route(fleet, [], prefs, { kind: "build" }).ranked.find((p) => p.lane.provider === "claude").thinking, "medium");
+  assert.equal(R.horseEffort(flash, ["opencode/*@xhigh"]), null);
+}
+console.log("ok: workhorse effort");

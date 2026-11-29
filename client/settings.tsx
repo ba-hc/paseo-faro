@@ -10,10 +10,10 @@ import {
   type SettingsInputHandle,
 } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { Text } from "react-native";
 import { faroSettings, sweepWorkspaces } from "../shared/contracts";
-import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
+import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
 import { useFleet } from "./fleet";
 import { FARO_THEMES } from "./themes";
 import { currentThemeKey, switchTheme } from "./web";
@@ -48,36 +48,50 @@ const READ_OPTIONS = [
 
 const RESERVE_OPTIONS = ["0", "10", "20", "30"].map((v) => ({ label: v === "0" ? "None" : `${v}%`, value: v }));
 
-const DEFAULT_HORSES = ["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"];
+const DEFAULT_HORSES = ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"];
 const HORSE_PRESETS = [
   { label: "Latest Sonnet (Claude)", value: "claude/claude-sonnet-*" },
   { label: "Latest DeepSeek Flash (OpenCode Go)", value: "opencode/opencode-go/deepseek-*-flash" },
   { label: "None", value: "" },
 ];
 
-/** Two slots for the models that take build, explore and quick jobs. */
+/** Two slots for the models that take build, explore and quick jobs, each with an optional fixed effort. */
 function Workhorses({ globs, scope, onChange }: { globs: string[]; scope: OpencodeScope; onChange: (next: string[]) => void }) {
   const fleet = useFleet();
   const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope })) : [];
   const options = [...HORSE_PRESETS, ...lanes.map((l) => ({ label: [l.providerLabel, l.modelLabel ?? l.model].filter(Boolean).join(" · "), value: l.key }))];
-  const slots = [globs[0] ?? "", globs[1] ?? ""];
+  const slots = [globs[0] ?? "", globs[1] ?? ""].map(splitHorse);
   const now = lanes.filter((l) => isWorkhorse(l, globs)).map((l) => l.modelLabel ?? l.model ?? l.key);
+  const save = (i: number, glob: string, effort: string | null) => {
+    const next = slots.map((s) => (s.glob ? `${s.glob}${s.effort ? `@${s.effort}` : ""}` : ""));
+    next[i] = glob ? `${glob}${effort ? `@${effort}` : ""}` : "";
+    onChange(next.filter(Boolean));
+  };
   return (
     <>
-      {slots.map((glob, i) => (
-        <SettingsSelect
-          key={i}
-          label={`Workhorse ${i + 1}`}
-          hint={i === 0 ? "Gets build, explore and quick jobs first." : now.length ? `Now: ${now.join(", ")}.` : "Neither is available on this host."}
-          value={options.some((o) => o.value === glob) ? glob : ""}
-          options={options}
-          onValueChange={(v) => {
-            const next = [...slots];
-            next[i] = v;
-            onChange(next.filter(Boolean));
-          }}
-        />
-      ))}
+      {slots.map((slot, i) => {
+        const efforts = [...new Set(lanes.filter((l) => isWorkhorse(l, [slot.glob])).flatMap((l) => l.thinkingOptions))];
+        return (
+          <Fragment key={i}>
+            <SettingsSelect
+              label={`Workhorse ${i + 1}`}
+              hint={i === 0 ? "Gets build, explore and quick jobs first." : now.length ? `Now: ${now.join(", ")}.` : "Neither is available on this host."}
+              value={options.some((o) => o.value === slot.glob) ? slot.glob : ""}
+              options={options}
+              onValueChange={(v) => save(i, v, slot.effort)}
+            />
+            {slot.glob && efforts.length > 0 ? (
+              <SettingsSelect
+                label={`Workhorse ${i + 1} effort`}
+                hint="Auto follows the task kind."
+                value={slot.effort && efforts.includes(slot.effort) ? slot.effort : ""}
+                options={[{ label: "Auto", value: "" }, ...efforts.map((e) => ({ label: e, value: e }))]}
+                onValueChange={(v) => save(i, slot.glob, v || null)}
+              />
+            ) : null}
+          </Fragment>
+        );
+      })}
     </>
   );
 }

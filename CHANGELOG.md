@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 — 2026-11-28
+
+- A workhorse can keep a fixed effort: `deepseek-*-flash@max` runs DeepSeek Flash at max for every job it takes. Settings has an effort picker under each workhorse; Auto still follows the task kind.
+- Default workhorses are the latest Sonnet, and DeepSeek Flash on OpenCode Go at max. Codex is no longer a default workhorse: 1.1.0 added it, but it should carry little of the bulk work.
+- The main agent's note names each workhorse's fixed effort.
+
 ## 1.1.0 — 2026-11-28
 
 ### Signals

@@ -95,7 +95,7 @@ export function prefsOf(values: FaroValues | null): RoutePrefs {
     strategy: values?.routeStrategy ?? "balanced",
     reservePct: values?.routeReserve ?? 10,
     overrides: (values?.routeOverrides ?? {}) as RoutePrefs["overrides"],
-    workhorses: values?.routeWorkhorses ?? ["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"],
+    workhorses: values?.routeWorkhorses ?? ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"],
     opencode: values?.routeOpencode ?? "deepseek-go",
   };
 }

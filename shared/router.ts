@@ -405,9 +405,30 @@ function globRe(glob: string): RegExp {
   return new RegExp(`^${glob.trim().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "i");
 }
 
+/**
+ * A workhorse entry is a glob over lane keys, optionally with the effort it always runs at:
+ * "opencode/opencode-go/deepseek-*-flash@max".
+ */
+export function splitHorse(entry: string): { glob: string; effort: string | null } {
+  const m = /^(.*\S)@([a-z]+)$/i.exec(entry.trim());
+  return m ? { glob: m[1]!, effort: m[2]!.toLowerCase() } : { glob: entry.trim(), effort: null };
+}
+
 /** Whether a lane matches one of the user's workhorse globs. */
 export function isWorkhorse(lane: Lane, globs: string[] | undefined): boolean {
-  return (globs ?? []).some((g) => g.trim() && globRe(g).test(lane.key));
+  return (globs ?? []).some((g) => {
+    const { glob } = splitHorse(g);
+    return !!glob && globRe(glob).test(lane.key);
+  });
+}
+
+/** The effort a workhorse entry pins for this lane, if the lane offers it. */
+export function horseEffort(lane: Lane, globs: string[] | undefined): string | null {
+  for (const entry of globs ?? []) {
+    const { glob, effort } = splitHorse(entry);
+    if (effort && glob && globRe(glob).test(lane.key) && lane.thinkingOptions.includes(effort)) return effort;
+  }
+  return null;
 }
 
 /** Kinds the workhorses take first; planning, UI, hard bugs and reviews stay with the premium models. */
@@ -643,7 +664,8 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
         }
       }
     }
-    return { lane, thinking: pickEffort(lane, req.kind, prefs.strategy), score: Math.round(score * 100) / 100, reasons, quota };
+    const thinking = horseEffort(lane, prefs.workhorses) ?? pickEffort(lane, req.kind, prefs.strategy);
+    return { lane, thinking, score: Math.round(score * 100) / 100, reasons, quota };
   });
 
   ranked.sort((a, b) => b.score - a.score);

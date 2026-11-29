@@ -59,8 +59,8 @@ export const faroSettings = defineSettings({
     routeOverrides: z.record(z.string(), z.string()).default({}),
     /** Give agents faro_route and faro_delegate so they can route subagents themselves. */
     routeTools: z.boolean().default(true),
-    /** Globs over lane keys for the models that carry building, exploring and quick jobs. */
-    routeWorkhorses: z.array(z.string()).default(["claude/claude-sonnet-*", "codex/*", "opencode/opencode-go/deepseek-*-flash"]),
+    /** Globs over lane keys for the models that carry building, exploring and quick jobs; "@max" pins an effort. */
+    routeWorkhorses: z.array(z.string()).default(["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"]),
     /** OpenCode lanes the router may use: DeepSeek on Go only, all of Go, or Zen too (billed per use). */
     routeOpencode: z.enum(["deepseek-go", "go", "all"]).default("deepseek-go"),
     /** Who settles the task kind when the keyword rules are unsure: Gemini Decision 1 through Go or Google, or nobody. Off by default: it sends the task text out. */
