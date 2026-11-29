@@ -43,7 +43,7 @@ import {
 import { isMarkedRead, markAgentsRead, openFaro, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { enterSends } from "./logic";
 import { useT, type Translate } from "./i18n";
-import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, Sheen, edge, glass, listGlass, liquid, useArm, useEase } from "./ui";
+import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, Sheen, edge, glass, haloGlass, listGlass, liquid, useArm, useEase } from "./ui";
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
 import { asksUser, readRecap } from "../shared/recap";
 import { WAITING_LABEL, readWaiting } from "../shared/waiting";
@@ -51,6 +51,7 @@ import { AgentTree, FoldButton, agentMatches } from "./graph";
 import { useDraft } from "./draft";
 import { Chevron, useFlash } from "./motion";
 import { setPendingArchives } from "./pending";
+import { EmptyState } from "./art";
 
 const WEB = Platform.OS === "web";
 
@@ -495,7 +496,7 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
     }
   };
   return (
-    <View style={[listGlass(c), { borderRadius: R.card, padding: 14, gap: 10 }]}>
+    <View style={[haloGlass(c, tone), { borderRadius: R.card, padding: 14, gap: 10 }]}>
       <Sheen c={c} inset={R.card} />
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <Mark seed={agent.id} size={24} />
@@ -945,10 +946,14 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         </Label>
         {tools}
         {refs.length === 0 ? (
-          <View style={[listGlass(c), { borderRadius: R.card, paddingVertical: 18, paddingHorizontal: 14, alignItems: "center" }]}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>
-              {q || (key === "rest" && filtering) ? t("No matches.") : key === "running" ? t("Nothing running.") : t("Nothing finished yet.")}
-            </Text>
+          <View style={[listGlass(c), { borderRadius: R.card }]}>
+            {q || (key === "rest" && filtering) ? (
+              <EmptyState c={c} compact art="compass" title={t("No matches.")} />
+            ) : key === "running" ? (
+              <EmptyState c={c} compact art="radar" title={t("Nothing running.")} action={{ label: t("New task"), icon: "Plus", onPress: () => openFaro("home") }} />
+            ) : (
+              <EmptyState c={c} compact art="lighthouse" title={t("Nothing finished yet.")} />
+            )}
           </View>
         ) : (
           // Keyed per agent: a card that changes column fades and lifts into its new place.
@@ -1126,10 +1131,14 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               <AgentTree c={c} q={q} count={total} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
             </Enter>
           ) : q && shown === 0 && total > 0 ? (
-            <View style={[listGlass(c), { borderRadius: R.card, paddingVertical: 22, paddingHorizontal: 14, alignItems: "center", gap: 8 }]}>
-              <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600", fontFamily: SANS }}>{t("No matching agents")}</Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{t("Nothing matches “{q}” by title, project or provider.", { q: search.trim() })}</Text>
-              <Chip c={c} flat icon="X" label={t("Clear search")} onPress={() => setSearch("")} />
+            <View style={[listGlass(c), { borderRadius: R.card }]}>
+              <EmptyState
+                c={c}
+                art="compass"
+                title={t("No matching agents")}
+                hint={t("Nothing matches “{q}” by title, project or provider.", { q: search.trim() })}
+                action={{ label: t("Clear search"), icon: "X", onPress: () => setSearch("") }}
+              />
             </View>
           ) : (
             /* Board */

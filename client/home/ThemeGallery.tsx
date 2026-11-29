@@ -15,10 +15,52 @@ const inFlight = new Set<string>();
 /** Mounted galleries, told when a painting arrives, whichever open started the read. */
 const thumbListeners = new Set<() => void>();
 
-/** Two of the theme's swatches split in one circle. */
+/** The small painting for the strip (240 × 120, a couple of KB); an older install falls back to the full one. */
+const thumbKey = (scenery: string) => `${scenery}-thumb`;
+
+/** A painting that fades in once it has decoded, instead of popping in line by line. */
+function Thumb({ uri }: { uri: string }) {
+  const [loaded, setLoaded] = useState(false);
+  const fade = useEase("opacity", 260);
+  return (
+    <Image
+      source={{ uri }}
+      accessibilityIgnoresInvertColors
+      onLoad={() => setLoaded(true)}
+      resizeMode="cover"
+      style={[{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: loaded ? 1 : 0 }, fade as object]}
+    />
+  );
+}
+
+/** "Aa" in the theme's own display face and ink, on its surface, with a dot of its accent. */
+function Sample({ theme }: { theme: FaroTheme }) {
+  const tc = theme.colors;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, height: 18, paddingHorizontal: 6, borderRadius: R.badge + 2, backgroundColor: alpha(tc.raised ?? tc.background, 0.88) }}>
+      <Text
+        style={{
+          color: tc.foreground,
+          fontSize: 11.5,
+          lineHeight: 14,
+          fontFamily: theme.display.family,
+          fontWeight: theme.display.weight,
+          fontStyle: theme.display.italic ? "italic" : "normal",
+          // The heading's tracking is set for 36–56 px; scaled to the sample's size so the letters don't touch.
+          letterSpacing: (theme.display.tracking * 11.5) / 48,
+        }}
+      >
+        Aa
+      </Text>
+      <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: tc.accent }} />
+    </View>
+  );
+}
+
+/** Two of the theme's swatches split in one circle (a circle on every theme, Pixel too). */
 function Swatch({ theme, size }: { theme: FaroTheme; size: number }) {
   return (
-    <View style={{ width: size, height: size, borderRadius: R.chip, overflow: "hidden", flexDirection: "row", transform: [{ rotate: "-45deg" }] }}>
+    <View style={{ width: size, height: size, borderRadius: size / 2, overflow: "hidden", flexDirection: "row", transform: [{ rotate: "-45deg" }] }}>
       <View style={{ flex: 1, backgroundColor: theme.swatch[0] }} />
       <View style={{ flex: 1, backgroundColor: theme.swatch[1] }} />
     </View>
@@ -34,6 +76,11 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
   const t = useT();
   const fetchScenery = useRpc(readScenery);
   const [open, setOpen] = useState(false);
+  /** The strip's width: tiles are sized from it so every row has the same tiles, the last one centred. */
+  const [stripWidth, setStripWidth] = useState(0);
+  const cols = narrow ? 4 : FARO_THEMES.length;
+  // One pixel spare: onLayout rounds, and a row that needs its exact width can wrap its last tile.
+  const tileWidth = stripWidth > cols * 20 ? Math.floor((stripWidth - 1 - 8 * (cols - 1)) / cols) : null;
   const [thumbs, setThumbs] = useState<Record<string, string | null>>(() => Object.fromEntries(thumbCache));
   const active = FARO_THEMES.find((x) => x.key === themeKey) ?? null;
   const ring = (on: boolean) => edge(on ? `0 0 0 2px ${c.surface0}, 0 0 0 3.5px ${c.accent}` : "none");
@@ -55,11 +102,14 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
   useEffect(() => {
     if (!open) return;
     for (const theme of FARO_THEMES) {
-      const key = theme.scenery;
-      if (!key || thumbCache.has(key) || inFlight.has(key)) continue;
+      if (!theme.scenery) continue;
+      const key = thumbKey(theme.scenery);
+      const full = theme.scenery;
+      if (thumbCache.has(key) || inFlight.has(key)) continue;
       inFlight.add(key);
       fetchScenery({ key })
-        .then((r) => r.dataUrl, () => null)
+        .then((r) => r.dataUrl ?? fetchScenery({ key: full }).then((f) => f.dataUrl))
+        .catch(() => null)
         .then((url) => {
           thumbCache.set(key, url);
           inFlight.delete(key);
@@ -85,7 +135,7 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
                 accessibilityState={{ selected: on }}
                 onPress={() => onPick(theme.key)}
                 hitSlop={4}
-                style={(st) => [{ borderRadius: R.chip, transform: [{ scale: (st as Hover).hovered && !on ? 1.12 : 1 }] }, ring(on)]}
+                style={(st) => [{ borderRadius: 999, transform: [{ scale: (st as Hover).hovered && !on ? 1.12 : 1 }] }, ring(on)]}
               >
                 <Swatch theme={theme} size={18} />
               </Pressable>
@@ -125,10 +175,13 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
       </View>
 
       <Collapse open={open}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 10 }}>
+        <View
+          onLayout={(e) => setStripWidth(Math.round(e.nativeEvent.layout.width))}
+          style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, paddingTop: 10 }}
+        >
           {FARO_THEMES.map((theme) => {
             const on = themeKey === theme.key;
-            const url = theme.scenery ? thumbs[theme.scenery] : null;
+            const url = theme.scenery ? thumbs[thumbKey(theme.scenery)] : null;
             return (
               <Pressable
                 key={theme.key}
@@ -137,8 +190,7 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
                 accessibilityState={{ selected: on }}
                 onPress={() => onPick(theme.key)}
                 style={(st) => [{
-                  flexGrow: 1,
-                  flexBasis: narrow ? "30%" : "12%",
+                  ...(tileWidth ? { width: tileWidth } : { flexGrow: 1, flexBasis: narrow ? "22%" : "12%" }),
                   gap: 5,
                   padding: 5,
                   borderRadius: R.control + 5,
@@ -147,12 +199,9 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
                   transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
                 } as ViewStyle, ease]}
               >
-                <View style={{ height: 52, borderRadius: R.control, overflow: "hidden", backgroundColor: theme.colors.background, alignItems: "flex-start", justifyContent: "flex-end", padding: 6 }}>
-                  {url ? (
-                    <Image source={{ uri: url }} accessibilityIgnoresInvertColors style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} resizeMode="cover" />
-                  ) : (
-                    <Swatch theme={theme} size={16} />
-                  )}
+                <View style={{ height: 52, borderRadius: R.control, overflow: "hidden", backgroundColor: theme.colors.background, alignItems: "flex-start", justifyContent: "flex-end", padding: 5 }}>
+                  {url ? <Thumb uri={url} /> : null}
+                  <Sample theme={theme} />
                 </View>
                 <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11.5, fontWeight: on ? "600" : "500", fontFamily: SANS, paddingHorizontal: 2 }}>
                   {t(theme.name)}

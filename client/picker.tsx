@@ -16,6 +16,7 @@ import {
   type ProviderInfo,
   type QuotaInfo,
 } from "../shared/router";
+import { hasVendorMark, VendorMark } from "./art";
 import { useFleet, vendorColor } from "./fleet";
 import { useT } from "./i18n";
 import { Chevron, Collapse, Fold } from "./motion";
@@ -139,7 +140,10 @@ function profileVendor(p: FaroProfile): string {
 
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 
-/** An app-icon-like tile: the vendor's initial on its colour, or a sparkle for Auto. */
+/** Below this a mark's detail blurs into a blot; the letter reads better. */
+const MARK_MIN = 24;
+
+/** An app-icon-like tile: the vendor's mark (or initial, when small) on its colour, or a sparkle for Auto. */
 export function ModelTile({ c, vendor, size = 28, auto }: { c: Colors; vendor?: string; size?: number; auto?: boolean }) {
   const radius = Math.round(size * 0.28);
   if (auto || !vendor) {
@@ -150,11 +154,18 @@ export function ModelTile({ c, vendor, size = 28, auto }: { c: Colors; vendor?: 
     );
   }
   const color = vendorColor(vendor);
+  const ink = isLight(color) ? "rgba(20, 20, 24, 0.86)" : "#FFFFFF";
+  // The vendor's mark where it stays crisp; small tiles (the composer's trigger) keep the letter.
+  const mark = size >= MARK_MIN && hasVendorMark(vendor);
   return (
     <View style={{ width: size, height: size, borderRadius: radius, backgroundColor: color, alignItems: "center", justifyContent: "center" }}>
-      <Text style={{ color: isLight(color) ? "rgba(20, 20, 24, 0.86)" : "#FFFFFF", fontSize: Math.round(size * 0.5), fontWeight: "700", fontFamily: SANS, lineHeight: Math.round(size * 0.62) }}>
-        {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
-      </Text>
+      {mark ? (
+        <VendorMark vendor={vendor} size={Math.round(size * 0.62)} color={ink} />
+      ) : (
+        <Text style={{ color: ink, fontSize: Math.round(size * 0.5), fontWeight: "700", fontFamily: SANS, lineHeight: Math.round(size * 0.62) }}>
+          {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
+        </Text>
+      )}
     </View>
   );
 }

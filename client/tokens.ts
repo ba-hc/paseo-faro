@@ -16,8 +16,46 @@ export const MONO = "ui-monospace, 'SF Mono', 'Geist Mono', 'JetBrains Mono', 'C
 /**
  * One concentric radius scale: 24 for what floats (composer, sheets, hero), 18 for cards in the
  * stream, 12 for controls inside them, 6 for badges and kbd keys. Use these, not literals.
+ * Pixel steps the corners down (6 cards, 4 controls and chips) to sit with its pixel type and
+ * scanlines; `setStepped` switches the scale and every surface reads it on its next render.
  */
-export const R = { float: 24, composer: 24, card: 18, control: 12, badge: 6, chip: 999, mark: 7 } as const;
+type Radii = { float: number; composer: number; card: number; control: number; badge: number; chip: number; mark: number };
+const ROUND: Radii = { float: 24, composer: 24, card: 18, control: 12, badge: 6, chip: 999, mark: 7 };
+const STEPPED: Radii = { float: 10, composer: 10, card: 6, control: 4, badge: 2, chip: 4, mark: 3 };
+let radii: Radii = ROUND;
+export const R: Readonly<Radii> = {
+  get float() {
+    return radii.float;
+  },
+  get composer() {
+    return radii.composer;
+  },
+  get card() {
+    return radii.card;
+  },
+  get control() {
+    return radii.control;
+  },
+  get badge() {
+    return radii.badge;
+  },
+  get chip() {
+    return radii.chip;
+  },
+  get mark() {
+    return radii.mark;
+  },
+};
+
+/** Stepped corners on (the Pixel theme) or off. True when it changed. */
+export function setStepped(on: boolean): boolean {
+  const next = on ? STEPPED : ROUND;
+  if (next === radii) return false;
+  radii = next;
+  return true;
+}
+
+export const isStepped = (): boolean => radii === STEPPED;
 
 /** Type scale: 13 base, 11 uppercase labels with tracking. */
 export const T = {
@@ -50,8 +88,29 @@ export function seedHash(seed: string): number {
   return h;
 }
 
-export function markFor(seed: string) {
-  return MARKS[seedHash(seed) % MARKS.length]!;
+/** Red, green and blue of `a` mixed into `b` at share `t` (0 = all b), as #rrggbb. */
+function mixHex(a: string, b: string, t: number): string {
+  const x = channels(a) ?? [128, 128, 128];
+  const y = channels(b) ?? [128, 128, 128];
+  return `#${y.map((v, i) => Math.round(v + (x[i]! - v) * t).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * On dark themes the pastels glare. There a mark is a deep shade of the same crew hue with pastel
+ * eyes and a faint ring of its colour, so it sits with Aurora, Brasa and Grafito instead of
+ * lighting up next to them.
+ */
+const DEEP_MARKS = CREW.map((hue, i) => ({ bg: mixHex(hue, "#141418", 0.42), fg: MARKS[i]!.bg, ring: alpha(hue, 0.4) }));
+
+let darkLook = false;
+/** The look's appearance, set where the theme is known (the sidebar); marks read it. */
+export function setDarkLook(on: boolean): void {
+  darkLook = on;
+}
+
+export function markFor(seed: string): { bg: string; fg: string; ring: string | null } {
+  const i = seedHash(seed) % MARKS.length;
+  return darkLook ? DEEP_MARKS[i]! : { ...MARKS[i]!, ring: null };
 }
 
 export function ago(iso: string | null | undefined): string {

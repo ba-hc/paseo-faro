@@ -43,7 +43,7 @@ import { editorUrl } from "./logic";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { cardsEnabled, openAgent, openAgentRef } from "./nav";
 import { R, SANS, agentBucket, ago, alpha, bucketTone, hairline, inkOn, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
-import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, listGlass, useArm, useEase, useNow } from "./ui";
+import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, haloGlass, listGlass, useArm, useEase, useNow } from "./ui";
 import { openExternal } from "./web";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -240,7 +240,7 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
             : t("Reset time unknown.");
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[listGlass(c), { gap: 10, padding: 14, borderRadius: R.card, overflow: "hidden" }]}>
+      <View style={[haloGlass(c, c.statusWarning), { gap: 10, padding: 14, borderRadius: R.card, overflow: "hidden" }]}>
         <Sheen c={c} />
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <View style={{ width: 22, height: 22, borderRadius: R.badge, backgroundColor: c.statusWarning, alignItems: "center", justifyContent: "center" }}>

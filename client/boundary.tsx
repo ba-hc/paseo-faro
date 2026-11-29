@@ -2,7 +2,8 @@ import { copyText } from "@getpaseo/plugin/client/ui";
 import { Component, createElement, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { currentLang, translate, type Translate } from "./i18n";
-import { SANS, type Hover } from "./tokens";
+import { SANS, type Colors, type Hover } from "./tokens";
+import { syncLook } from "./web";
 
 /**
  * An error in one card or screen stays in it. Old agents carry metadata from earlier versions, and
@@ -59,12 +60,18 @@ class Boundary extends Component<Props, State> {
   }
 }
 
-type Themed = { theme?: { colors?: { foregroundMuted?: string } } };
+type Themed = { theme?: { colors?: Colors } };
 
-/** `Comp` inside its own error boundary, under the same props. */
+/**
+ * `Comp` inside its own error boundary, under the same props. Every screen and card passes
+ * through here with its theme, so here the look (Pixel's corners, dark avatars) follows a theme
+ * switch before the surface draws, whichever surface the host renders first.
+ */
 export function guarded<P extends object>(name: string, Comp: ComponentType<P>): ComponentType<P> {
   function Guarded(props: P) {
-    const color = (props as Themed).theme?.colors?.foregroundMuted;
+    const colors = (props as Themed).theme?.colors;
+    if (colors?.surface0) syncLook(colors);
+    const color = colors?.foregroundMuted;
     return createElement(Boundary, { name, ...(color ? { color } : {}), children: createElement(Comp, props) });
   }
   Guarded.displayName = `Guarded(${Comp.displayName ?? Comp.name ?? name})`;

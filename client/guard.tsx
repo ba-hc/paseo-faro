@@ -7,7 +7,7 @@ import { CHECKPOINT_META, GUARD_DONE_META, guardAction, readGuardDone, type guar
 import { useT } from "./i18n";
 import { openAgent } from "./nav";
 import { MONO, R, SANS, alpha, type Colors, type Hover } from "./tokens";
-import { IconButton, PixelLoader, Sheen, edge, glass, listGlass, useArm } from "./ui";
+import { IconButton, PixelLoader, Sheen, edge, glass, haloGlass, listGlass, useArm } from "./ui";
 
 /** A dismissed card sits in the same list as acted-on ones, marked apart so it reads "dismissed". */
 const dismissMark = (at: string) => `x:${at}`;
@@ -106,10 +106,10 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
   }
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[listGlass(c), { borderRadius: R.card, padding: 12, gap: 8, overflow: "hidden" }]}>
+      <View style={[haloGlass(c, c.statusWarning), { borderRadius: R.card, padding: 12, gap: 8, overflow: "hidden" }]}>
         <Sheen c={c} />
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          {/* The amber lives in the badge: the card itself is glass like its neighbours, so it stays quiet. */}
+          {/* The amber lives in the badge and a faint halo: the card is glass like its neighbours, so it stays quiet. */}
           <View style={{ width: 22, height: 22, borderRadius: R.badge, backgroundColor: alpha(c.statusWarning, 0.16), alignItems: "center", justifyContent: "center" }}>
             <Icon name={look.icon} size={13} color={c.statusWarning} />
           </View>

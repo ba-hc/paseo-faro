@@ -15,6 +15,7 @@ import { MONO, R, SANS, agentBucket, ago, alpha, bucketTone, byActivity, folderN
 import { Chip, DiffStat, Dot, Elapsed, IconButton, Label, Mark, listGlass, useArm, useEase } from "./ui";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { useT } from "./i18n";
+import { EmptyState } from "./art";
 
 type Meta = Readonly<Record<string, unknown>> | null | undefined;
 const str = (m: Meta, k: string): string | null => (typeof m?.[k] === "string" ? (m[k] as string) : null);
@@ -316,8 +317,8 @@ export function AgentTree({ c, onOpen, q, count }: { c: Colors; onOpen: (id: str
           ))}
         </View>
       ) : (
-        <View style={[listGlass(c), { borderRadius: R.card, paddingVertical: 18, alignItems: "center" }]}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>{q ? t("No matches.") : t("No agents.")}</Text>
+        <View style={[listGlass(c), { borderRadius: R.card }]}>
+          {q ? <EmptyState c={c} compact art="compass" title={t("No matches.")} /> : <EmptyState c={c} compact art="radar" title={t("No agents.")} />}
         </View>
       )}
     </View>

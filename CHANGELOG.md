@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.8.3 — 2026-11-29
+
+Visual craft: the glass takes the theme's colour, the models show their marks, empty lists say what goes there, and what waits on you glows a little.
+
+### Surfaces
+- Glass is tinted by each theme's accent (indigo on Aurora, ember on Brasa, green on Pixel), and so are the composer and Paseo's own cards; the light line along each card's top fades out before the corners.
+- Pixel steps every corner down (cards 6, controls 4, chips 4) to sit with its pixel type.
+- On dark themes, avatars are a deep shade of their colour with pastel eyes and a faint ring, instead of glaring pastels.
+- Cards that wait on you (a Needs you card, a guard, a quota) have a soft halo in their status colour.
+- A keyboard focus ring in the accent on every button and link, never on a mouse click.
+
+### Details
+- Model tiles show each vendor's mark (Claude, OpenAI, Gemini, DeepSeek, OpenCode); small tiles keep the letter.
+- `+12 −3` gets a small bar: its length says how big the change is, green and red how much was added and removed.
+- Empty lists have a line drawing, a title and the one action that fills them: Mission's columns ("Nothing running." with New task), its search, the agent tree, the sidebar filter.
+- The theme strip loads 2 KB thumbnails instead of the paintings, fades them in, shows each theme's type ("Aa") and accent, and lines the tiles up evenly.
+
+### Not done
+- A rail joining consecutive cards of one turn: Paseo draws each plugin card in its own container, so Faro can't see its neighbours or where a turn ends.
+
 ## 1.8.2 — 2026-11-29
 
 Smoother and clearer: things open and close instead of popping, icons say what they do, hover no longer moves the layout, and the buttons the audit found missing.
