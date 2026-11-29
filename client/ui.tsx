@@ -2,7 +2,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import { nativeShadow } from "./logic";
-import { R, SANS, T, alpha, isLight, markFor, type Colors, type Hover } from "./tokens";
+import { CREW, MONO, R, SANS, T, alpha, isLight, markFor, seedHash, type Colors, type Hover } from "./tokens";
 import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
@@ -265,7 +265,7 @@ export function Segmented<K extends string>({
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={label}
-      style={{ flexDirection: "row", alignSelf: stretch ? "stretch" : "flex-start", padding: 2, gap: 2, borderRadius: 9, backgroundColor: alpha(c.foreground, light ? 0.06 : 0.1) }}
+      style={{ flexDirection: "row", alignSelf: stretch ? "stretch" : "flex-start", padding: 2, gap: 2, borderRadius: R.control, backgroundColor: alpha(c.foreground, light ? 0.06 : 0.1) }}
     >
       {options.map((o) => {
         const on = o.key === value;
@@ -281,7 +281,7 @@ export function Segmented<K extends string>({
               flexBasis: stretch ? 0 : "auto",
               height: 26,
               paddingHorizontal: stretch ? 4 : 10,
-              borderRadius: 7,
+              borderRadius: R.control - 2,
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: on ? (light ? "rgba(255, 255, 255, 0.98)" : "rgba(255, 255, 255, 0.15)") : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
@@ -426,7 +426,7 @@ export function Sheen({ c, inset = 18 }: { c: Colors; inset?: number }) {
 
 export function Card({ c, children, style, padded = true }: { c: Colors; children: ReactNode; style?: ViewStyle; padded?: boolean }) {
   return (
-    <View style={[liquid(c, "fill", 18), { borderRadius: 18, overflow: "hidden", padding: padded ? 14 : 0 }, style]}>
+    <View style={[liquid(c, "fill", 18), { borderRadius: R.card, overflow: "hidden", padding: padded ? 14 : 0 }, style]}>
       <Sheen c={c} />
       {children}
     </View>
@@ -438,8 +438,8 @@ export function DiffStat({ c, add, del, size = 12 }: { c: Colors; add: number; d
   if (!add && !del) return null;
   return (
     <View style={{ flexDirection: "row", gap: 5 }}>
-      <Text style={{ color: c.statusSuccess, fontSize: size, fontVariant: ["tabular-nums"] }}>+{add}</Text>
-      <Text style={{ color: c.statusDanger, fontSize: size, fontVariant: ["tabular-nums"] }}>−{del}</Text>
+      <Text style={{ color: c.statusSuccess, fontSize: size, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>+{add}</Text>
+      <Text style={{ color: c.statusDanger, fontSize: size, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>−{del}</Text>
     </View>
   );
 }
@@ -552,7 +552,7 @@ export function Elapsed({ since, style }: { since: string | null | undefined; st
 /** A keyboard hint like ⏎ or ⌘K. */
 export function Kbd({ c, children }: { c: Colors; children: string }) {
   return (
-    <View style={{ paddingHorizontal: 5, height: 18, minWidth: 18, borderRadius: 5, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ paddingHorizontal: 5, height: 18, minWidth: 18, borderRadius: R.badge, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center" }}>
       <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{children}</Text>
     </View>
   );
@@ -561,7 +561,6 @@ export function Kbd({ c, children }: { c: Colors; children: string }) {
 // ── Pixel glyphs: one small invader per session, like a crew roster ─────────────────────────
 
 /** Clonk-like crew colours, picked from a seed so a session keeps its colour. */
-const CREW = ["#4BCB71", "#60A5FA", "#F6C951", "#F472B6", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171"] as const;
 
 /** 5×4 pixel shapes. "1" is a lit pixel. */
 const SHAPES = [
@@ -573,11 +572,7 @@ const SHAPES = [
   ["10101", "11111", "01110", "10001"],
 ] as const;
 
-function hash(seed: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619) >>> 0;
-  return h;
-}
+const hash = seedHash;
 
 export function crewColor(seed: string): string {
   return CREW[hash(seed) % CREW.length]!;

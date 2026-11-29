@@ -13,7 +13,11 @@ export const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 
 export const DISPLAY = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI Variable Display', system-ui, sans-serif";
 export const MONO = "ui-monospace, 'SF Mono', 'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, Consolas, monospace";
 
-export const R = { composer: 20, card: 14, control: 10, chip: 999, mark: 7 } as const;
+/**
+ * One concentric radius scale: 24 for what floats (composer, sheets, hero), 18 for cards in the
+ * stream, 12 for controls inside them, 6 for badges and kbd keys. Use these, not literals.
+ */
+export const R = { float: 24, composer: 24, card: 18, control: 12, badge: 6, chip: 999, mark: 7 } as const;
 
 /** Type scale: 13 base, 11 uppercase labels with tracking. */
 export const T = {
@@ -24,20 +28,30 @@ export const T = {
   micro: 11,
 } as const;
 
-/** Pastel avatar fills, picked from a seed so an agent keeps its colour. */
+/** Crew colours shared by both avatars: a `Glyph` and a `Mark` with the same seed have the same hue. */
+export const CREW = ["#4BCB71", "#60A5FA", "#F6C951", "#F472B6", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171"] as const;
+
+/** The pastel of each crew colour, in the same order, with a dark ink of the same hue. */
 const MARKS = [
   { bg: "#B9F2CF", fg: "#0D2A1A" },
   { bg: "#BFDDFB", fg: "#0D2438" },
-  { bg: "#FFDCA8", fg: "#2E1C05" },
-  { bg: "#D9CFFF", fg: "#1B1338" },
+  { bg: "#FCEBB0", fg: "#2E2205" },
   { bg: "#FBC9DD", fg: "#361123" },
+  { bg: "#D9CFFF", fg: "#1B1338" },
+  { bg: "#FFDCA8", fg: "#2E1C05" },
   { bg: "#C8EEF0", fg: "#0B2A2C" },
+  { bg: "#FCCACA", fg: "#3A1010" },
 ] as const;
 
+/** FNV-1a: the one seed hash for avatars. Seed agents with the agent id, workspaces with their lead agent's id. */
+export function seedHash(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619) >>> 0;
+  return h;
+}
+
 export function markFor(seed: string) {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  return MARKS[hash % MARKS.length]!;
+  return MARKS[seedHash(seed) % MARKS.length]!;
 }
 
 export function ago(iso: string | null | undefined): string {
@@ -136,6 +150,12 @@ export function isLight(hex: string): boolean {
   const n = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
   return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255 > 0.5;
 }
+
+/** Ink that reads on a filled badge: near-black on light fills (amber, mint), white on dark ones. */
+export const inkOn = (bg: string): string => (isLight(bg) ? "#141418" : "#FFFFFF");
+
+/** The one divider colour between rows and inside cards. */
+export const hairline = (c: Colors): string => alpha(c.foreground, 0.07);
 
 /** Display names for the roles Faro gives agents. */
 export function roleLabel(role: string | null | undefined): string | null {

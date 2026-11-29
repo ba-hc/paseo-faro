@@ -38,21 +38,34 @@ export function enableTrust(path: string): Promise<void> {
   return loaded;
 }
 
-/** The repo's command files, as they are now; null when it has none. */
-export async function repoFiles(cwd: string): Promise<{ files: string[]; hash: string } | null> {
-  const hash = createHash("sha256");
-  const files: string[] = [];
+/** The command files the trust hash covers, with their bytes: present and at most 64 KB. */
+export async function readCommandFiles(cwd: string): Promise<Array<{ name: string; body: Buffer }>> {
+  const out: Array<{ name: string; body: Buffer }> = [];
   for (const name of TRUSTED_FILES) {
     try {
       const body = await readFile(join(cwd, name));
-      if (body.length > MAX_BYTES) continue;
-      files.push(name);
-      hash.update(`${name}\0`).update(body).update("\0");
+      if (body.length <= MAX_BYTES) out.push({ name, body });
     } catch {
       // Absent.
     }
   }
-  return files.length ? { files, hash: hash.digest("hex") } : null;
+  return out;
+}
+
+/** The trust hash of a set of command files, in TRUSTED_FILES order. */
+export function hashCommandFiles(files: ReadonlyArray<{ name: string; body: Buffer }>): string {
+  const hash = createHash("sha256");
+  for (const name of TRUSTED_FILES) {
+    const f = files.find((x) => x.name === name);
+    if (f) hash.update(`${name}\0`).update(f.body).update("\0");
+  }
+  return hash.digest("hex");
+}
+
+/** The repo's command files, as they are now; null when it has none. */
+export async function repoFiles(cwd: string): Promise<{ files: string[]; hash: string } | null> {
+  const read = await readCommandFiles(cwd);
+  return read.length ? { files: read.map((f) => f.name), hash: hashCommandFiles(read) } : null;
 }
 
 /** True when the repo has no command files, or you trusted exactly these contents. */
@@ -71,6 +84,25 @@ export async function trustRepo(cwd: string): Promise<string[]> {
   store[key(cwd)] = { hash: now.hash, at: new Date().toISOString() };
   await save();
   return now.files;
+}
+
+/**
+ * Trust the command files only while they still hash to `hash`: the contents the caller wrote or
+ * showed. Anything edited in between stays untrusted. Returns what was trusted, or null.
+ */
+export async function trustIfUnchanged(cwd: string, hash: string): Promise<string[] | null> {
+  await loaded;
+  const now = await repoFiles(cwd);
+  if (!now || now.hash !== hash) return null;
+  store[key(cwd)] = { hash: now.hash, at: new Date().toISOString() };
+  await save();
+  return now.files;
+}
+
+/** The hash you last trusted for this folder, if any. */
+export async function trustedHash(cwd: string): Promise<string | null> {
+  await loaded;
+  return store[key(cwd)]?.hash ?? null;
 }
 
 export async function forgetTrust(cwd: string): Promise<void> {

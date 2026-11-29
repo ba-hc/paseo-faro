@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.7.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.8.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -71,6 +71,8 @@ Select it in **Settings → Sidebar → View → Faro**.
 - Checkouts named after a branch (`main`, `master`, `dev`…) show the lead agent's title instead.
 - Unread finishes are bold with a dot. Working rows have a spinner.
 - The window title counts what waits on you: `(2) Paseo`.
+- **+** on a project opens Home on it. Nested worktrees hang from guide lines. While you filter, folded groups open and empty ones hide.
+- The quota dock, closed, names each square on hover and shows the lowest window once one drops under 35 %.
 
 <br clear="right">
 
@@ -82,7 +84,9 @@ Every agent on the host: **Needs you** across the top, then **Working** and **Do
 
 The third layout, **Tree**, draws who started whom, live: Captain → workers → critics, council chair → seats, judge → arena candidates. Each node shows its state, time, model, context and diff. A node with children can **archive its finished part** or **stop the whole subtree** (Paseo has no cancel, so stopping archives; it takes a second tap).
 
-On top sits the **Captain**: a long-lived orchestrator agent. It writes `.faro/plan.md`, keeps a ledger, delegates one task per agent, reviews each result and checks the whole branch at the end. Shortcuts: Status, Review done, Unblock, Plan today.
+Needs you comes first: above the Captain whenever something waits, and a card waiting on a permission or plan has an **Open to approve** button (typing a reply doesn't approve). Card actions show on touch screens, and **Archive** can be undone for 5 seconds. Done filters by project, unread or changes, lists unread first, and **Archive old done** clears what you've read. **Mark all read** clears Faro's unread marks; `Ctrl+Shift+,` opens the next unread agent.
+
+On top sits the **Captain**: a long-lived orchestrator agent; idle, it folds to one line. It writes `.faro/plan.md`, keeps a ledger, delegates one task per agent, reviews each result and checks the whole branch at the end. Shortcuts: Status, Review done, Unblock, Plan today.
 
 ### Home
 
@@ -102,6 +106,9 @@ With **Auto** on, Faro picks provider, model and effort for the task. The model 
 - **Dictate** (web and desktop): speech becomes text, sorted into Goal, Limits ("don't…") and Done when ("make sure…"). A short dictation stays as you said it.
 - **Drafts survive a reload**: Home, the Captain and inbox replies, on this device only.
 - Pasting a DOM bridge line (see Composer) turns it into a brief about that element.
+- The **wand** next to Send has Structure, Sharpen and the starters, so a prompt can be shaped before the workspace exists. Each mode has its own headline.
+- Council: tap a seat to pick its model from a list with quotas; lens packs, Quick and Always rebut sit behind one pill.
+- Presets can be renamed and deleted (×, second tap). The theme strip opens to painting thumbnails.
 
 | Arena | Council |
 |---|---|
@@ -182,14 +189,17 @@ A tab in the Explorer of every workspace:
 
 - branch, divergence, changed files with line counts, latest commits; tap a file for its diff, read with git (no model, no tokens), or use its **Ask** button to have the agent explain it;
 - the agents in the workspace and their state;
-- the project check (see below);
+- **Branch | Last turn**: everything on the branch, or only what the main agent's last turn changed (what Rewind would undo), each with its diff;
+- the project check (see below), with **Copy output**; tap a commit to copy its hash;
+- actions in two blocks: **Review** (Critic, Cross-examine) and **Ship** (Verify, Commit, Open PR), with **Rewind · 4m** apart;
 - **Critic**: one or two reviewers from other vendors read the diff;
 - **Cross-examine**: two critics from different vendors review the same changes on their own, so their blind spots differ;
-- **Verify**: Faro runs the check itself; a pass costs no tokens and only a failure goes to the agent, trimmed to the lines that matter;
+- **Verify**: Faro runs the check itself; a pass costs no tokens and only a failure goes to the agent, trimmed to the lines that matter. **Check only** runs it without verifying the agent's claim;
 - **Commit**: a fast model gets only the diff and recent commit subjects (or the main agent, if you prefer);
 - **Open PR**, which asks for the repo's full check first when `.faro/config.json` sets one;
 - **Rewind turn**: tracked files go back to how they were before the main agent's last turn, from a silent `git stash create` checkpoint; what was there is kept as a stash first;
-- a **Trust** card when the repo has a `.faro/check` or `.faro/config.json` you haven't trusted yet: Faro ignores them until you do, and asks again after any edit;
+- a **Trust** card when the repo has a `.faro/check` or `.faro/config.json` you haven't trusted yet: Faro ignores them until you do, and asks again after any edit. **Inspect files** shows what you'd trust first;
+- **Configure repo** when there's no `.faro/config.json`: a starting one with the check Faro found, trusted in the same tap, never over an existing file;
 - a **Scope drift** card when the changes touch secrets, a lone lockfile, files the plan doesn't name, or too many files for a quick task, with an "Only what I asked" steer;
 - **Review in place**: tap any line of a file's diff to leave a note. Notes collect in a bar above the files and go to the agent as **one** message, each with `file:line`, the hunk around it and your note. Unsent notes are kept on this device;
 - **Open in editor** (VS Code, Cursor, Windsurf or Zed; the open file when there is one) and **Hand back to agent**: when a turn ends Faro notes where the tree stood, so after you edit by hand the agent gets only your changes since then, told to build on them, not revert them;
@@ -218,10 +228,12 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 - **Structure** wraps your prompt in a short spec: Goal, Context, Done when, Check.
 - **Sharpen** (after poteto's `/sharpen`) asks the agent for a deeper version of the task, not a bigger one.
 - **Steer**, in a chat, puts a common course correction before your message: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong. With an empty box they come first; with a draft, Structure and Sharpen do.
-- **Yours**: save the composer text as your own template or steer, and remove it with the ×. Structure and Sharpen can be undone with **Revert prompt**.
+- **Yours**: save the composer text as your own template or steer; load it without removing it, edit it, or remove it with the × (second tap). Structure and Sharpen can be undone with **Revert prompt**.
 - **This repo**: Attach git diff, Attach last check failure, and the snippets in the repo's `.faro/config.json`.
 - **Paste element** reads a DOM bridge line from the clipboard (Settings → DOM bridge has the bookmarklet: click it on your running app, click an element, write a note) and adds the element's selector, React component, text and your note as a brief.
 - **Templates** add a work pattern: Brainstorm, Prototypes, Written plan, Run the plan, Strict TDD, Debug, Competing hypotheses, Verify first, Cold review, Progress file, Lock in the lesson, Verify script, Wrap up.
+
+Arrow keys move through the model, arena and Tools lists; Enter picks.
 
 **Queue**, next to Tools in a chat, parks up to three follow-ups while the agent works. When a turn ends without a question or a failure, the first one goes. A question, a failure or a stopped turn pauses the queue until you resume it or move the next message into the composer.
 
@@ -232,7 +244,10 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 - **Recent logs.** Settings → Insights shows Faro's last log lines on the daemon, tagged by area, without SSH.
 - **Faro discipline.** Short working rules appended to every agent: smallest change, pick the check first, prototype when an experiment can decide, fix root causes, verify before claiming, tag claims (measured) / (inferred) / (guess), end with `Next:`. On by default.
 - **Restart fresh.** A long chat writes its own progress file (`.faro/progress-<id>.md`), then a new agent with an empty context continues from it, on the same model, mode and effort, told which commit and files it started from. `/restart`, or the button on the context meter past 75 %.
-- **Run check.** The Overview panel runs the project check on the host and shows the output; a failure goes to the agent in one tap.
+- **Check only.** The Overview panel runs the project check on the host and shows the output; a failure goes to the agent in one tap.
+- **Chime.** Off by default: a soft tone when an agent asks or finishes while Paseo isn't focused. Quiet at night, at most one per 12 s with Calm pushes.
+- **Español.** Settings → Appearance → Language switches Faro's own screens and cards to Spanish. What agents write is never translated.
+- **Copy summary.** Council and Arena cards copy their result as Markdown, and show how heavy the run was.
 - **Council actions.** Decide without a stuck member, then Implement, Send to captain or Save as ADR (`docs/adr/`).
 - **Presets.** Save a Home setup (mode, models, council size, lens pack, quick round, toggles) and restore it in one tap.
 - **Pace alerts and routing log.** A push when a quota will run dry before it resets; settings list the last routing picks and why.
@@ -241,7 +256,7 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 - **Claude Code context.** Claude sessions compact at 400K tokens and cap single reads at 10K, so long sessions stay useful.
 - **Full access by default.** New agents skip permission prompts unless you picked a mode. Off in settings if you prefer prompts.
 - **Auto-archive.** Plain-folder workspaces idle for 3 days, and delegated threads quiet for 12 hours, are archived. Never worktrees, never pinned, never deleted.
-- **Next agent.** `Ctrl+Shift+.` or `/next` opens the next agent waiting on you.
+- **Next agent.** `Ctrl+Shift+.` or `/next` opens the next agent waiting on you; `Ctrl+Shift+,` the next unread one.
 - **Auto-Run.** In the Overview panel, **Auto-Run plan** works through `.faro/plan.md` with no model in the control loop: a fresh agent for each open `- [ ]` task, the project check as the gate, a commit and a ticked `[x]` for each pass. A failing task gets a new agent with the failure (2 retries by default), then the run pauses and pushes. A `[HUMAN]` line pauses it for you. It refuses to start on uncommitted changes, since it commits.
 - **Worktrees ready to run.** With `worktree` in the repo's trusted `.faro/config.json`, a new worktree gets the ignored files it lists (`.env.local`…), its own block of ten ports as `FARO_PORT` / `PORT` for every agent and terminal in it, a setup command in the background, and a teardown when it's archived.
 - **Scheduled agents.** Settings → Schedules: days, time in your zone, folder, prompt, kind. Each run gets its own worktree and a workhorse. No change: archived quietly. Changes: checked, committed on its branch, listed in the digest. Never pushed.
@@ -259,7 +274,7 @@ Seven themes. Six carry an original oil or pixel painting behind frosted glass: 
 
 ![Settings](docs/screenshots/settings.jpg)
 
-Under **Settings → Plugins → Faro**. Every option is listed in [docs/REFERENCE.md](docs/REFERENCE.md#settings).
+Under **Settings → Plugins → Faro**, in four tabs: Appearance, Agents & Alerts, Routing, Insights & Cleanup. **Export / Import** copies every setting as JSON to set up another host. Every option is listed in [docs/REFERENCE.md](docs/REFERENCE.md#settings).
 
 ---
 
@@ -461,12 +476,12 @@ Worktrees read the config of the repo they came from, so a fresh worktree doesn'
 | `/project <name>: <what to build>` | New folder with git and an agent. |
 | `/council <decision>` | Models from several vendors debate a decision. |
 | `/restart` | Save progress, continue in a fresh agent. |
-| `/next` | Open the next agent waiting (`Ctrl+Shift+.`). |
+| `/next` | Open the next agent waiting (`Ctrl+Shift+.`; next unread: `Ctrl+Shift+,`). |
 | `/digest` | Push what waits on you now. |
 | `/mission` | Open Mission Control. |
 | `/doctor` | Check the setup: CLIs, quotas, decider key, paintings, project check. |
 
-Command Center: Home, Arena, Council, New project, Mission Control, Next agent waiting, Overview, Restart fresh, Toggle light / dark, Faro settings.
+Command Center: Home, Arena, Council, New project, Mission Control, Next agent waiting, Next unread agent, Overview, Restart fresh, Toggle light / dark, Faro settings.
 
 ---
 
@@ -499,7 +514,7 @@ paseo-faro/
 ├─ index.server.ts        hooks, RPC handlers, agent tools, timers
 ├─ client/
 │  ├─ home.tsx            Home: five modes, Auto routing, recent agents
-│  ├─ home/               Home's parts: council setup, project selector, presets, theme gallery
+│  ├─ home/               Home's parts: council setup, project selector, presets, theme gallery, wand
 │  ├─ mission.tsx         Mission Control and the Captain
 │  ├─ sidebar.tsx         the Faro sidebar view and header items
 │  ├─ panel.tsx           the Overview panel: git, check, critic, commit, PR
@@ -509,6 +524,8 @@ paseo-faro/
 │  ├─ visual.tsx          the before/after card
 │  ├─ bridge.ts           DOM bridge bookmarklet, element briefs, dictation
 │  ├─ draft.ts            drafts kept on this device
+│  ├─ chime.ts            the optional chime
+│  ├─ i18n.ts, i18n/      interface language: English, Spanish per surface
 │  ├─ settings-extra.tsx  workbench settings, schedules, DOM bridge, spend
 │  ├─ timeline.tsx        chat cards: threads, plans, compaction, limits, choices, council
 │  ├─ council.tsx         the live council card
@@ -558,6 +575,8 @@ paseo-faro/
 │  ├─ schedules.ts        scheduled agents
 │  ├─ events.ts           event hooks and the webhook
 │  ├─ visual.ts           before/after screenshots
+│  ├─ lastturn.ts         "Last turn": changes since the pre-turn checkpoint
+│  ├─ repofiles.ts        Inspect files and Configure repo
 │  ├─ spend.ts            turns by project and flow, turn budget
 │  └─ shell.ts            one-line commands and the GitHub CLI
 ├─ shared/
@@ -613,6 +632,7 @@ Client rules that keep it working on phones: React Native primitives only, every
 ## Known limits
 
 - **Agent metadata after a reload.** Paseo 0.18's app caches agents without the metadata plugins store on them, so after a reload older agents can lose their recap line and choice buttons until they change again. Faro re-sends waits (permissions, plans, questions) each time the app opens, so Needs you stays right. Reported as [getpaseo/paseo#11250](https://github.com/getpaseo/paseo/issues/11250).
+- **Unread and unarchive.** Paseo 0.18's plugin API can't clear an agent's unread state or unarchive it. **Mark all read** keeps Faro's own marks on this device (Paseo's dot clears when you open the agent), and **Undo** works by waiting 5 s before archiving.
 - **Desktop toasts** need the app to have been active in the last 3 minutes; otherwise Paseo sends the push to your phone instead.
 - **Full access by default** is convenient and risky. Turn it off if your agents touch anything you can't undo.
 - Tested on Paseo 0.18.1 with Claude Code, Codex and OpenCode on Linux and Windows.

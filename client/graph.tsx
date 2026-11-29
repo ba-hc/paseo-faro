@@ -10,8 +10,9 @@ import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { COUNCIL_META, SWARM_META, archiveTree } from "../shared/contracts";
 import { readRecap } from "../shared/recap";
-import { SANS, agentBucket, ago, alpha, bucketTone, byActivity, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
-import { DiffStat, Dot, Elapsed, IconButton, Mark, liquid, useArm } from "./ui";
+import { MONO, R, SANS, agentBucket, ago, alpha, bucketTone, byActivity, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
+import { DiffStat, Dot, Elapsed, IconButton, Mark, listGlass, useArm } from "./ui";
+import { useT } from "./i18n";
 
 type Meta = Readonly<Record<string, unknown>> | null | undefined;
 const str = (m: Meta, k: string): string | null => (typeof m?.[k] === "string" ? (m[k] as string) : null);
@@ -29,6 +30,7 @@ export function treeParent(a: { id: string; parentAgentId?: string | null; metad
 type Groups = ReadonlyMap<string, readonly AgentRef[]>;
 
 function TreeNode({ c, agentRef, groups, depth, onOpen, q }: { c: Colors; agentRef: AgentRef; groups: Groups; depth: number; onOpen: (id: string, host: string) => void; q: string }) {
+  const t = useT();
   const agent = useAgent(agentRef);
   const ws = useWorkspace(agent?.workspaceId ?? "");
   const act = useRpc(archiveTree);
@@ -56,7 +58,7 @@ function TreeNode({ c, agentRef, groups, depth, onOpen, q }: { c: Colors; agentR
     setBusy(true);
     try {
       const r = await act({ rootId: agent.id, finishedOnly });
-      toast.show(`Archived ${r.archived}${r.kept ? `, kept ${r.kept} still working` : ""}`);
+      toast.show(r.kept ? t("Archived {n}, kept {kept} still working", { n: r.archived, kept: r.kept }) : t("Archived {n}", { n: r.archived }));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -67,7 +69,7 @@ function TreeNode({ c, agentRef, groups, depth, onOpen, q }: { c: Colors; agentR
     <View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Open ${agent.title ?? "agent"}`}
+        accessibilityLabel={t("Open {title}", { title: agent.title?.trim() || t("agent") })}
         onPress={() => onOpen(agent.id, agent.hostId)}
         style={(st) => ({
           flexDirection: "row",
@@ -76,32 +78,36 @@ function TreeNode({ c, agentRef, groups, depth, onOpen, q }: { c: Colors; agentR
           paddingVertical: 6,
           paddingRight: 8,
           paddingLeft: 8 + depth * 20,
-          borderRadius: 10,
+          borderRadius: R.control,
           opacity: matches ? 1 : 0.45,
           backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
         })}
       >
         {kids.length ? (
-          <IconButton c={c} icon={open ? "ChevronDown" : "ChevronRight"} label={open ? "Collapse" : "Expand"} size={20} onPress={() => setOpen((v) => !v)} />
+          <IconButton c={c} icon={open ? "ChevronDown" : "ChevronRight"} label={open ? t("Collapse") : t("Expand")} size={20} onPress={() => setOpen((v) => !v)} />
         ) : (
           <View style={{ width: 20 }} />
         )}
         <Mark seed={agent.id} size={18} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500", fontFamily: SANS }}>
-            {agent.title?.trim() || "Untitled"}
+            {agent.title?.trim() || t("Untitled")}
           </Text>
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-            {[role, modelLabel(agent.provider, agent.model), tone.label.toLowerCase(), share !== null ? `ctx ${Math.round(share * 100)}%` : null, kids.length ? `${kids.length} under` : null].filter(Boolean).join("  ·  ")}
+            {[role, modelLabel(agent.provider, agent.model), t(tone.label).toLowerCase(), share !== null ? t("ctx {pct}%", { pct: Math.round(share * 100) }) : null, kids.length ? t("{n} under", { n: kids.length }) : null].filter(Boolean).join("  ·  ")}
           </Text>
         </View>
         {showDiff ? <DiffStat c={c} add={ws!.diffStat!.additions} del={ws!.diffStat!.deletions} size={11} /> : null}
-        {running ? <Elapsed since={agent.lastActivityAt} style={{ color: c.foregroundMuted, fontSize: 11 }} /> : <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(agent.lastActivityAt)}</Text>}
+        {running ? (
+          <Elapsed since={agent.lastActivityAt} style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }} />
+        ) : (
+          <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>{ago(agent.lastActivityAt)}</Text>
+        )}
         <Dot color={bucket === "rest" ? c.border : tone.color} live={bucket === "running"} size={6} />
         {kids.length ? (
           <>
-            <IconButton c={c} icon="Archive" label="Archive the finished agents in this subtree" size={22} busy={busy} onPress={() => void group(true)} />
-            <IconButton c={c} icon={stopArm.armed ? "OctagonX" : "Square"} label={stopArm.armed ? "Tap again: archive the whole subtree, running agents too" : "Stop the subtree"} size={22} disabled={busy} onPress={() => void group(false)} />
+            <IconButton c={c} icon="Archive" label={t("Archive the finished agents in this subtree")} size={22} busy={busy} onPress={() => void group(true)} />
+            <IconButton c={c} icon={stopArm.armed ? "OctagonX" : "Square"} label={stopArm.armed ? t("Tap again: archive the whole subtree, running agents too") : t("Stop the subtree")} size={22} disabled={busy} onPress={() => void group(false)} />
           </>
         ) : null}
       </Pressable>
@@ -113,6 +119,7 @@ function TreeNode({ c, agentRef, groups, depth, onOpen, q }: { c: Colors; agentR
 }
 
 export function AgentTree({ c, onOpen, q }: { c: Colors; onOpen: (id: string, host: string) => void; q: string }) {
+  const t = useT();
   const grouped = useAgents({ where: (a) => !a.background, orderBy: byActivity, groupBy: (a) => treeParent(a as never) });
   const groups = useMemo(() => new Map(grouped.map((g) => [String(g.key), g.items])), [grouped]);
   // Judges claim their arena's candidates; an arena without a judge yet shows at the top level.
@@ -128,13 +135,13 @@ export function AgentTree({ c, onOpen, q }: { c: Colors; onOpen: (id: string, ho
   const top = [...roots, ...orphans];
   if (!top.length) {
     return (
-      <View style={[liquid(c, "soft", 14), { borderRadius: 16, paddingVertical: 18, alignItems: "center" }]}>
-        <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>No agents.</Text>
+      <View style={[listGlass(c), { borderRadius: R.card, paddingVertical: 18, alignItems: "center" }]}>
+        <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>{t("No agents.")}</Text>
       </View>
     );
   }
   return (
-    <View style={[liquid(c, "soft", 14), { borderRadius: 16, padding: 6 }]}>
+    <View style={[listGlass(c), { borderRadius: R.card, padding: 6 }]}>
       {top.map((ref) => (
         <TreeNode key={ref.key} c={c} agentRef={ref} groups={groups} depth={0} onOpen={onOpen} q={q} />
       ))}

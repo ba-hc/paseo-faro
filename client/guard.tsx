@@ -4,9 +4,10 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import { CHECKPOINT_META, GUARD_DONE_META, guardAction, readGuardDone, type guardCard } from "../shared/contracts";
+import { useT } from "./i18n";
 import { openAgent } from "./nav";
-import { alpha, type Colors, type Hover } from "./tokens";
-import { PixelLoader, edge, glass, useArm } from "./ui";
+import { MONO, R, SANS, alpha, type Colors, type Hover } from "./tokens";
+import { PixelLoader, Sheen, edge, glass, listGlass, useArm } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -25,6 +26,7 @@ const LOOK = {
 export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProps<z.output<typeof guardCard>>) {
   const c: Colors = theme.colors;
   const d = item.data;
+  const t = useT();
   const act = useRpc(guardAction);
   const toast = useToast();
   const [busy, setBusy] = useState<Action | null>(null);
@@ -76,32 +78,36 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
       <View style={[COLUMN, { paddingVertical: 2 }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 4, opacity: 0.7 }}>
           <Icon name={look.icon} size={12} color={c.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5 }}>{`${d.title}${used ? " · handled" : ""}`}</Text>
+          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{used ? t("{title} · handled", { title: d.title }) : d.title}</Text>
         </View>
       </View>
     );
   }
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={{ borderRadius: 16, padding: 12, gap: 8, backgroundColor: alpha(c.statusWarning, 0.08), ...edge(alpha(c.statusWarning, 0.28)) }}>
+      <View style={[listGlass(c), { borderRadius: R.card, padding: 12, gap: 8, overflow: "hidden" }]}>
+        <Sheen c={c} />
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Icon name={look.icon} size={14} color={c.statusWarning} />
-          <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{d.title}</Text>
+          {/* The amber lives in the badge: the card itself is glass like its neighbours, so it stays quiet. */}
+          <View style={{ width: 22, height: 22, borderRadius: R.badge, backgroundColor: alpha(c.statusWarning, 0.16), alignItems: "center", justifyContent: "center" }}>
+            <Icon name={look.icon} size={13} color={c.statusWarning} />
+          </View>
+          <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{d.title}</Text>
           {d.otherId && d.variant === "overlap" ? (
-            <Pressable accessibilityRole="link" accessibilityLabel="Open the other agent" onPress={() => openAgent(d.otherId!, host.id)}>
-              <Text style={{ color: c.accent, fontSize: 11.5 }}>Open other</Text>
+            <Pressable accessibilityRole="link" accessibilityLabel={t("Open the other agent")} onPress={() => openAgent(d.otherId!, host.id)}>
+              <Text style={{ color: c.accent, fontSize: 11.5, fontFamily: SANS }}>{t("Open other")}</Text>
             </Pressable>
           ) : null}
         </View>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 17 }}>{d.body}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>{d.body}</Text>
         {d.files.length ? (
-          <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: "monospace" }}>
+          <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: MONO }}>
             {d.files.join("  ·  ")}
           </Text>
         ) : null}
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {look.actions.map(([key, label, primary]) => {
-            const text = key === "rewind" && arming ? "Tap again to rewind" : label;
+            const text = key === "rewind" && arming ? t("Tap again to rewind") : t(label);
             return (
               <Pressable
                 key={key}
@@ -115,25 +121,25 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
                   gap: 6,
                   height: 28,
                   paddingHorizontal: 11,
-                  borderRadius: 999,
+                  borderRadius: R.chip,
                   backgroundColor: primary ? c.accent : (s as Hover).hovered ? g.fill : "transparent",
                   ...edge(primary ? null : key === "rewind" && arming ? c.statusDanger : g.edge),
                   opacity: busy && busy !== key ? 0.5 : 1,
                 })}
               >
                 {busy === key ? <PixelLoader color={primary ? c.accentForeground : c.foregroundMuted} size={2} /> : null}
-                <Text style={{ color: primary ? c.accentForeground : key === "rewind" && arming ? c.statusDanger : c.foreground, fontSize: 12, fontWeight: "500" }}>{text}</Text>
+                <Text style={{ color: primary ? c.accentForeground : key === "rewind" && arming ? c.statusDanger : c.foreground, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{text}</Text>
               </Pressable>
             );
           })}
           {arming ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Cancel rewind"
+              accessibilityLabel={t("Cancel rewind")}
               onPress={disarm}
-              style={{ height: 28, paddingHorizontal: 11, borderRadius: 999, justifyContent: "center" }}
+              style={{ height: 28, paddingHorizontal: 11, borderRadius: R.chip, justifyContent: "center" }}
             >
-              <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>Cancel</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("Cancel")}</Text>
             </Pressable>
           ) : null}
         </View>

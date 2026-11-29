@@ -159,6 +159,12 @@ export const faroDevice = defineSettings({
   schema: z.object({
     collapsed: z.array(z.string()).default([]),
     missionLayout: z.enum(["board", "list", "tree"]).default("board"),
+    /** Interface language. Agents' text is never translated. */
+    language: z.enum(["en", "es"]).default("en"),
+    /** A soft tone when an agent asks or finishes while Paseo isn't focused. Off by default. */
+    chime: z.boolean().default(false),
+    /** The Settings tab you were on. */
+    settingsTab: z.enum(["appearance", "agents", "routing", "insights"]).default("appearance"),
   }),
 });
 
@@ -292,7 +298,8 @@ export const gitSummary = defineRpc({
 /** Trust (or stop trusting) the repo's own .faro/check and .faro/config.json, as they are now. */
 export const trustProject = defineRpc({
   name: "faro.trust",
-  input: z.object({ cwd: z.string(), trust: z.boolean() }),
+  /** `hash`: the files as the trust card showed them; when they changed since, nothing is trusted. */
+  input: z.object({ cwd: z.string(), trust: z.boolean(), hash: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
   output: z.object({ files: z.array(z.string()) }),
 });
 
@@ -860,4 +867,43 @@ export const readSpend = defineRpc({
   name: "faro.spend",
   input: z.object({ days: z.number().int().min(1).max(90).optional() }),
   output: z.object({ days: z.number(), rows: z.array(spendRow) }),
+});
+
+/**
+ * The repo's .faro/check and .faro/config.json as text, exactly the files trust covers, so you can
+ * read them before tapping Trust. `hasConfig`: the folder (or a worktree's source) has a config;
+ * `check`: what "Configure repo" would write when it hasn't.
+ */
+export const trustPreview = defineRpc({
+  name: "faro.trust-preview",
+  input: z.object({ cwd: z.string() }),
+  output: z.object({
+    files: z.array(z.object({ path: z.string(), text: z.string(), cut: z.boolean() })),
+    /** The trust hash of exactly these files, for Trust to send back. Null when there are none. */
+    hash: z.string().nullable(),
+    trusted: z.boolean(),
+    hasConfig: z.boolean(),
+    check: z.string().nullable(),
+  }),
+});
+
+/** Writes a starting .faro/config.json with the detected check and trusts it. Never overwrites. */
+export const configureRepo = defineRpc({
+  name: "faro.configure-repo",
+  input: z.object({ cwd: z.string() }),
+  output: z.object({ path: z.string(), check: z.string().nullable(), trusted: z.array(z.string()) }),
+});
+
+/** Files changed since the lead's pre-turn checkpoint: what Rewind would put back. */
+export const turnChanges = defineRpc({
+  name: "faro.turn-changes",
+  input: z.object({ cwd: z.string(), agentId: z.string() }),
+  output: z.object({ at: z.string().nullable(), base: z.string().nullable(), files: z.array(gitFile), additions: z.number(), deletions: z.number() }),
+});
+
+/** One file's diff against the lead's pre-turn checkpoint. */
+export const turnFileDiff = defineRpc({
+  name: "faro.turn-file-diff",
+  input: z.object({ cwd: z.string(), agentId: z.string(), path: z.string().min(1).max(1000) }),
+  output: z.object({ diff: z.string(), cut: z.boolean() }),
 });

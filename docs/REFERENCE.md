@@ -102,6 +102,9 @@ Stored on each device (`faro-device`, scope `device`).
 |---|---|---|
 | `collapsed` | `[]` | Collapsed sidebar groups. |
 | `missionLayout` | `"board"` | Mission Control as columns (`board`), a `list`, or the agent `tree`. |
+| `language` | `"en"` | Faro's interface language: `en` or `es`. Agents' text is never translated. |
+| `chime` | `false` | A soft tone when an agent asks or finishes while Paseo isn't focused. Quiet at night with Quiet at night; at most one per 12 s with Calm pushes. |
+| `settingsTab` | `"appearance"` | The Settings tab you were on. |
 
 ---
 
@@ -182,7 +185,7 @@ Client → daemon, all under `faro.*`.
 | `faro.council` | Convene a council in a workspace; returns the chair. Takes optional `seats` (a lane key per seat), `debate`, `quick` (one round) and `pack` (`general`, `security`, `architecture`, `product`). |
 | `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. Each follow-up is recorded on the council (`followUps`), so its button stays done after a reload and a second tap answers "Already …". |
 | `faro.run-check` | Run the project check in a folder on the host: command, exit code, output tail, duration. |
-| `faro.trust` | Trust (or forget) a repo's `.faro/check` and `.faro/config.json`, by content hash. |
+| `faro.trust` | Trust (or forget) a repo's `.faro/check` and `.faro/config.json`, by content hash. With `hash` (from `faro.trust-preview`), only when the files still match what the card showed. |
 | `faro.guard-action` | On a guard card: `premise`, `rethink`, `escalate`, `coordinate`; or `rewind` the agent's last turn. Takes the card's `at`, recorded in `faro.guard.done`. `escalate` returns the new agent's id. |
 | `faro.file-diff` | One changed file's diff for the Overview panel (`git diff HEAD`, or a new file's first 400 lines), cut at 12,000 characters. Only files git reports as changed. |
 | `faro.presence` | A client's window gained or lost focus, for calm pushes. |
@@ -203,6 +206,9 @@ Client → daemon, all under `faro.*`.
 | `faro.shot`, `faro.visual-action` | A screenshot from `.faro/shots/` as a data URL; approve or reject a before/after card. |
 | `faro.claims` | Claims held in a folder. |
 | `faro.spend` | Turns and minutes by project and flow. |
+| `faro.trust-preview` | The text of exactly the `.faro` files the trust hash covers (16 KB each), for Inspect files; whether the repo has a config and the check Faro found. |
+| `faro.configure-repo` | Write a starting `.faro/config.json` (detected check, empty lists) and trust it. Refuses when the file exists or an untrusted `.faro/check` is there. |
+| `faro.turn-changes`, `faro.turn-file-diff` | Files changed since the main agent's pre-turn checkpoint, and one file's diff against it, for Last turn. The checkpoint must be a commit id for the same folder. |
 
 ---
 

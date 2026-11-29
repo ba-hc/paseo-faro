@@ -9,19 +9,32 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { autorunAction, handBack, prAction, readClaims, readPr, worktreeSetup, worktreeStatus } from "../shared/contracts";
+import { useT } from "./i18n";
 import { diffLines, editorUrl, excerptAround, reviewMessage, type ReviewNote } from "./logic";
-import { MONO, R, ago, alpha, type Colors, type Hover } from "./tokens";
-import { Chip, IconButton, Label, Loading, useArm } from "./ui";
+import { MONO, R, SANS, ago, alpha, hairline, type Colors, type Hover } from "./tokens";
+import { Chip, IconButton, Label, Loading, Sheen, listGlass, useArm } from "./ui";
 import { openExternal } from "./web";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Copies text where there is a clipboard (the web and desktop apps); false where there is none. */
+export async function copyText(text: string): Promise<boolean> {
+  const clip = (globalThis as { navigator?: { clipboard?: { writeText?: (s: string) => Promise<void> } } }).navigator?.clipboard;
+  if (!clip?.writeText) return false;
+  try {
+    await clip.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function Note({ c, tone, icon, title, children }: { c: Colors; tone: string; icon: string; title: string; children?: React.ReactNode }) {
   return (
-    <View style={{ gap: 6, padding: 10, borderRadius: R.control, backgroundColor: alpha(tone, 0.1) }}>
+    <View style={{ gap: 6, padding: 12, borderRadius: R.card, backgroundColor: alpha(tone, 0.1) }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Icon name={icon} size={14} color={tone} />
-        <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{title}</Text>
+        <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
       </View>
       {children}
     </View>
@@ -31,6 +44,7 @@ function Note({ c, tone, icon, title, children }: { c: Colors; tone: string; ico
 // ── Worktree ──
 
 export function WorktreeCard({ c, cwd, hostId }: { c: Colors; cwd: string; hostId: string }) {
+  const t = useT();
   const read = useRpc(worktreeStatus);
   const rerun = useRpc(worktreeSetup);
   const toast = useToast();
@@ -47,24 +61,31 @@ export function WorktreeCard({ c, cwd, hostId }: { c: Colors; cwd: string; hostI
   const tone = setup?.state === "failed" ? c.statusDanger : setup?.state === "running" ? c.statusWarning : c.statusSuccess;
   return (
     <View style={{ gap: 8 }}>
-      <Label c={c}>Worktree</Label>
+      <Label c={c}>{t("Worktree")}</Label>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {rec.port ? <Chip c={c} icon="Network" label={`PORT ${rec.port}`} mono accessibilityLabel={`Ports ${rec.port} to ${rec.port + 9} are this worktree's (FARO_PORT, PORT)`} /> : null}
-        {rec.copied.length ? <Chip c={c} icon="Copy" label={`${rec.copied.length} copied`} accessibilityLabel={`Copied from the source repo: ${rec.copied.join(", ")}`} /> : null}
-        {rec.missing.length ? <Chip c={c} icon="FileX" label={`${rec.missing.length} missing`} accessibilityLabel={`Not found in the source repo: ${rec.missing.join(", ")}`} /> : null}
+        {rec.port ? (
+          <Chip c={c} icon="Network" label={`PORT ${rec.port}`} mono accessibilityLabel={t("Ports {from} to {to} are this worktree's (FARO_PORT, PORT)", { from: rec.port, to: rec.port + 9 })} />
+        ) : null}
+        {rec.copied.length ? <Chip c={c} icon="Copy" label={t("{n} copied", { n: rec.copied.length })} accessibilityLabel={t("Copied from the source repo: {files}", { files: rec.copied.join(", ") })} /> : null}
+        {rec.missing.length ? <Chip c={c} icon="FileX" label={t("{n} missing", { n: rec.missing.length })} accessibilityLabel={t("Not found in the source repo: {files}", { files: rec.missing.join(", ") })} /> : null}
       </View>
       {setup ? (
-        <Note c={c} tone={tone} icon={setup.state === "failed" ? "CircleX" : setup.state === "running" ? "LoaderCircle" : "CircleCheck"} title={setup.state === "running" ? "Setting up…" : setup.state === "ok" ? `Setup done in ${Math.max(1, Math.round(setup.ms / 1000))} s` : "Setup failed"}>
+        <Note
+          c={c}
+          tone={tone}
+          icon={setup.state === "failed" ? "CircleX" : setup.state === "running" ? "LoaderCircle" : "CircleCheck"}
+          title={setup.state === "running" ? t("Setting up…") : setup.state === "ok" ? t("Setup done in {s} s", { s: Math.max(1, Math.round(setup.ms / 1000)) }) : t("Setup failed")}
+        >
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: MONO }}>
             {setup.command}
           </Text>
           <View style={{ flexDirection: "row", gap: 6 }}>
-            {setup.output ? <Chip c={c} icon="ScrollText" label={showOutput ? "Hide output" : "Output"} onPress={() => setShowOutput((v) => !v)} /> : null}
+            {setup.output ? <Chip c={c} icon="ScrollText" label={showOutput ? t("Hide output") : t("Output")} onPress={() => setShowOutput((v) => !v)} /> : null}
             {setup.state !== "running" ? (
               <Chip
                 c={c}
                 icon="RotateCcw"
-                label="Run again"
+                label={t("Run again")}
                 onPress={() =>
                   void rerun({ cwd })
                     .then((r) => {
@@ -92,6 +113,7 @@ export function WorktreeCard({ c, cwd, hostId }: { c: Colors; cwd: string; hostI
 // ── Pull request ──
 
 export function PrSection({ c, cwd, hostId, leadId, ahead }: { c: Colors; cwd: string; hostId: string; leadId: string | null; ahead: number }) {
+  const t = useT();
   const read = useRpc(readPr);
   const act = useRpc(prAction);
   const toast = useToast();
@@ -128,8 +150,8 @@ export function PrSection({ c, cwd, hostId, leadId, ahead }: { c: Colors; cwd: s
   if (!s.pr) {
     return (
       <View style={{ gap: 6 }}>
-        <Label c={c}>Pull request</Label>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{s.reason ?? "No pull request for this branch yet."}</Text>
+        <Label c={c}>{t("Pull request")}</Label>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{s.reason ?? t("No pull request for this branch yet.")}</Text>
       </View>
     );
   }
@@ -139,57 +161,89 @@ export function PrSection({ c, cwd, hostId, leadId, ahead }: { c: Colors; cwd: s
   const open = pr.state === "OPEN";
   return (
     <View style={{ gap: 8 }}>
-      <Label c={c} trailing={<IconButton c={c} icon="RefreshCw" label="Refresh the PR" size={22} onPress={() => void q.refetch()} />}>
-        Pull request
+      <Label c={c} trailing={<IconButton c={c} icon="RefreshCw" label={t("Refresh the PR")} size={22} onPress={() => void q.refetch()} />}>
+        {t("Pull request")}
       </Label>
-      <Pressable accessibilityRole="link" accessibilityLabel={`Open PR #${pr.number} on GitHub`} onPress={() => void openExternal(pr.url)} style={(st) => ({ gap: 2, padding: 8, borderRadius: R.control, backgroundColor: (st as Hover).hovered ? c.surface2 : "transparent" })}>
-        <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>
-          {`#${pr.number} ${pr.title}`}
-        </Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-          {[pr.draft ? "draft" : pr.state.toLowerCase(), pr.review ? pr.review.toLowerCase().replace(/_/g, " ") : null, pr.mergeable === "CONFLICTING" ? "conflicts" : null].filter(Boolean).join("  ·  ")}
-        </Text>
-      </Pressable>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-        <Icon name={checks.failing ? "CircleX" : checks.pending ? "LoaderCircle" : "CircleCheck"} size={13} color={tone} />
-        <Text style={{ color: c.foreground, fontSize: 12 }}>
-          {[checks.passing ? `${checks.passing} passing` : null, checks.failing ? `${checks.failing} failing` : null, checks.pending ? `${checks.pending} running` : null].filter(Boolean).join(", ") || "No checks"}
-        </Text>
-      </View>
-      {checks.failed.length ? (
-        <Text numberOfLines={2} style={{ color: c.statusDanger, fontSize: 11.5, fontFamily: MONO }}>
-          {checks.failed.slice(0, 4).join(", ")}
-        </Text>
-      ) : null}
-      {s.threads.length ? (
-        <View style={{ gap: 4 }}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{`${s.threads.length} unresolved review comment${s.threads.length === 1 ? "" : "s"}`}</Text>
-          {s.threads.slice(0, 4).map((t, i) => (
-            <Text key={i} numberOfLines={2} style={{ color: c.foreground, fontSize: 11.5 }}>
-              <Text style={{ fontFamily: MONO, color: c.foregroundMuted }}>{`${t.path}${t.line ? `:${t.line}` : ""} `}</Text>
-              {`${t.author}: ${t.body}`}
+      {/* The PR and its checks as one card; the title opens it on GitHub. */}
+      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden", padding: 4, gap: 0 }]}>
+        <Sheen c={c} />
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={t("Open PR #{n} on GitHub", { n: pr.number })}
+          onPress={() => void openExternal(pr.url)}
+          style={(st) => ({ gap: 2, padding: 8, borderRadius: R.control, backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent" })}
+        >
+          <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>
+            {`#${pr.number} ${pr.title}`}
+          </Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>
+            {[pr.draft ? t("draft") : pr.state.toLowerCase(), pr.review ? pr.review.toLowerCase().replace(/_/g, " ") : null, pr.mergeable === "CONFLICTING" ? t("conflicts") : null].filter(Boolean).join("  ·  ")}
+          </Text>
+        </Pressable>
+        <View style={{ height: 1, marginHorizontal: 8, backgroundColor: hairline(c) }} />
+        <View style={{ gap: 6, padding: 8 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <Icon name={checks.failing ? "CircleX" : checks.pending ? "LoaderCircle" : "CircleCheck"} size={13} color={tone} />
+            <Text style={{ color: c.foreground, fontSize: 12, fontFamily: SANS }}>
+              {[
+                checks.passing ? t("{n} passing", { n: checks.passing }) : null,
+                checks.failing ? t("{n} failing", { n: checks.failing }) : null,
+                checks.pending ? t("{n} running", { n: checks.pending }) : null,
+              ]
+                .filter(Boolean)
+                .join(", ") || t("No checks")}
             </Text>
-          ))}
+          </View>
+          {checks.failed.length ? (
+            <Text numberOfLines={2} style={{ color: c.statusDanger, fontSize: 11.5, fontFamily: MONO }}>
+              {checks.failed.slice(0, 4).join(", ")}
+            </Text>
+          ) : null}
+          {s.threads.length ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+                {s.threads.length === 1 ? t("1 unresolved review comment") : t("{n} unresolved review comments", { n: s.threads.length })}
+              </Text>
+              {s.threads.slice(0, 4).map((th, i) => (
+                <Text key={i} numberOfLines={2} style={{ color: c.foreground, fontSize: 11.5, fontFamily: SANS }}>
+                  <Text style={{ fontFamily: MONO, color: c.foregroundMuted }}>{`${th.path}${th.line ? `:${th.line}` : ""} `}</Text>
+                  {`${th.author}: ${th.body}`}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+          {s.watching ? (
+            <Text style={{ color: c.accent, fontSize: 11.5, fontFamily: SANS }}>{t("Watching until green · {n}/{max} fixes sent", { n: s.watching.attempts, max: s.watching.max })}</Text>
+          ) : null}
         </View>
-      ) : null}
-      {s.watching ? <Text style={{ color: c.accent, fontSize: 11.5 }}>{`Watching until green · ${s.watching.attempts}/${s.watching.max} fixes sent`}</Text> : null}
+      </View>
       {open ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {checks.failing && leadId ? <Chip c={c} icon="Wrench" label="Fix CI" busy={busy === "fix"} disabled={!!busy} onPress={() => void run("fix")} accessibilityLabel="Send the failed job's log to the agent" /> : null}
-          {s.threads.length && leadId ? <Chip c={c} icon="MessageSquareReply" label="Address review" busy={busy === "review"} disabled={!!busy} onPress={() => void run("review")} /> : null}
+          {checks.failing && leadId ? (
+            <Chip c={c} icon="Wrench" label={t("Fix CI")} busy={busy === "fix"} disabled={!!busy} onPress={() => void run("fix")} accessibilityLabel={t("Send the failed job's log to the agent")} />
+          ) : null}
+          {s.threads.length && leadId ? <Chip c={c} icon="MessageSquareReply" label={t("Address review")} busy={busy === "review"} disabled={!!busy} onPress={() => void run("review")} /> : null}
           {s.watching ? (
-            <Chip c={c} icon="EyeOff" label="Stop watching" busy={busy === "unwatch"} disabled={!!busy} onPress={() => void run("unwatch")} />
+            <Chip c={c} icon="EyeOff" label={t("Stop watching")} busy={busy === "unwatch"} disabled={!!busy} onPress={() => void run("unwatch")} />
           ) : leadId ? (
-            <Chip c={c} icon="Eye" label="Watch until green" busy={busy === "watch"} disabled={!!busy} onPress={() => void run("watch")} accessibilityLabel="Faro checks every two minutes and sends each new failure to the agent, up to the limit in Settings" />
+            <Chip
+              c={c}
+              icon="Eye"
+              label={t("Watch until green")}
+              busy={busy === "watch"}
+              disabled={!!busy}
+              onPress={() => void run("watch")}
+              accessibilityLabel={t("Faro checks every two minutes and sends each new failure to the agent, up to the limit in Settings")}
+            />
           ) : null}
           <Chip
             c={c}
             icon="GitMerge"
-            label={mergeArm.armed ? "Tap again to merge" : "Merge"}
+            label={mergeArm.armed ? t("Tap again to merge") : t("Merge")}
             busy={busy === "merge"}
             disabled={!!busy || checks.failing > 0 || checks.pending > 0 || pr.draft || pr.mergeable === "CONFLICTING"}
             onPress={() => void run("merge")}
-            accessibilityLabel="Squash-merge with the GitHub CLI"
+            accessibilityLabel={t("Squash-merge with the GitHub CLI")}
           />
         </View>
       ) : null}
@@ -200,6 +254,7 @@ export function PrSection({ c, cwd, hostId, leadId, ahead }: { c: Colors; cwd: s
 // ── Auto-Run ──
 
 export function AutoRunSection({ c, cwd, hostId, workspaceId }: { c: Colors; cwd: string; hostId: string; workspaceId: string }) {
+  const t = useT();
   const act = useRpc(autorunAction);
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -219,7 +274,7 @@ export function AutoRunSection({ c, cwd, hostId, workspaceId }: { c: Colors; cwd
     setBusy(true);
     try {
       await act({ cwd, workspaceId, action });
-      toast.show(action === "start" ? "Auto-Run started" : "Stopping after the current task");
+      toast.show(action === "start" ? t("Auto-Run started") : t("Stopping after the current task"));
       void q.refetch();
     } catch (e) {
       toast.error(errText(e));
@@ -230,38 +285,38 @@ export function AutoRunSection({ c, cwd, hostId, workspaceId }: { c: Colors; cwd
   return (
     <View style={{ gap: 8 }}>
       <Label c={c} count={plan?.total}>
-        Plan
+        {t("Plan")}
       </Label>
       {plan ? (
         <View style={{ gap: 4 }}>
-          <View style={{ height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.08), overflow: "hidden" }}>
+          <View style={{ height: 4, borderRadius: R.chip, backgroundColor: alpha(c.foreground, 0.08), overflow: "hidden" }}>
             <View style={{ width: `${Math.round((plan.done / Math.max(1, plan.total)) * 100)}%`, height: 4, backgroundColor: c.accent }} />
           </View>
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{`${plan.done} of ${plan.total} done`}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{t("{done} of {total} done", { done: plan.done, total: plan.total })}</Text>
           {plan.next ? (
-            <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 12 }}>
-              {`${plan.human ? "Waiting for you: " : "Next: "}${plan.next}`}
+            <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 12, fontFamily: SANS }}>
+              {`${plan.human ? t("Waiting for you:") : t("Next:")} ${plan.next}`}
             </Text>
           ) : null}
         </View>
       ) : null}
       {st ? (
-        <Text style={{ color: st.state === "failed" ? c.statusDanger : st.state === "paused" ? c.statusWarning : c.foregroundMuted, fontSize: 11.5 }}>
-          {`${st.message}${st.state !== "running" ? `  ·  ${ago(st.log[st.log.length - 1]?.at ?? st.startedAt)}` : ""}`}
+        <Text style={{ color: st.state === "failed" ? c.statusDanger : st.state === "paused" ? c.statusWarning : c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+          {`${st.message}${st.state !== "running" ? `  ·  ${t(ago(st.log[st.log.length - 1]?.at ?? st.startedAt))}` : ""}`}
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", gap: 6 }}>
         {running ? (
-          <Chip c={c} icon="Square" label="Stop Auto-Run" busy={busy} disabled={busy} onPress={() => void go("stop")} />
+          <Chip c={c} icon="Square" label={t("Stop Auto-Run")} busy={busy} disabled={busy} onPress={() => void go("stop")} />
         ) : plan?.next ? (
           <Chip
             c={c}
             icon="ListChecks"
-            label="Auto-Run plan"
+            label={t("Auto-Run plan")}
             busy={busy}
             disabled={busy || plan.human}
             onPress={() => void go("start")}
-            accessibilityLabel="A fresh agent per open task; Faro runs the check and commits each pass"
+            accessibilityLabel={t("A fresh agent per open task; Faro runs the check and commits each pass")}
           />
         ) : null}
       </View>
@@ -272,6 +327,7 @@ export function AutoRunSection({ c, cwd, hostId, workspaceId }: { c: Colors; cwd
 // ── Claims ──
 
 export function ClaimsSection({ c, cwd, hostId, busy }: { c: Colors; cwd: string; hostId: string; busy: boolean }) {
+  const t = useT();
   const read = useRpc(readClaims);
   const q = useQuery({ queryKey: ["faro-claims", hostId, cwd], queryFn: () => read({ cwd }), enabled: !!cwd && busy, refetchInterval: busy ? 10_000 : false });
   const list = q.data?.claims ?? [];
@@ -279,14 +335,14 @@ export function ClaimsSection({ c, cwd, hostId, busy }: { c: Colors; cwd: string
   return (
     <View style={{ gap: 4 }}>
       <Label c={c} count={list.length}>
-        Claimed files
+        {t("Claimed files")}
       </Label>
       {list.slice(0, 12).map((cl) => (
         <View key={`${cl.agentId}:${cl.path}`} style={{ flexDirection: "row", gap: 8, paddingHorizontal: 8 }}>
           <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 11.5, fontFamily: MONO }}>
             {cl.path}
           </Text>
-          <Text numberOfLines={1} style={{ maxWidth: 140, color: c.foregroundMuted, fontSize: 11 }}>
+          <Text numberOfLines={1} style={{ maxWidth: 140, color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>
             {cl.title}
           </Text>
         </View>
@@ -315,6 +371,7 @@ export function ReviewDiff({
   onAdd: (note: ReviewNote) => void;
   canReview: boolean;
 }) {
+  const t = useT();
   const lines = useMemo(() => diffLines(diff), [diff]);
   const [editing, setEditing] = useState<number | null>(null);
   const [text, setText] = useState("");
@@ -338,7 +395,7 @@ export function ReviewDiff({
               <Pressable
                 disabled={!commentable}
                 accessibilityRole={commentable ? "button" : undefined}
-                accessibilityLabel={commentable ? `Comment on line ${l.newNo ?? l.oldNo}` : undefined}
+                accessibilityLabel={commentable ? t("Comment on line {n}", { n: l.newNo ?? l.oldNo ?? "" }) : undefined}
                 onPress={() => {
                   setEditing(editing === i ? null : i);
                   setText("");
@@ -359,38 +416,39 @@ export function ReviewDiff({
                     value={text}
                     onChangeText={setText}
                     onSubmitEditing={save}
-                    placeholder="What should change here?"
+                    placeholder={t("What should change here?")}
                     placeholderTextColor={c.foregroundMuted}
-                    style={{ flex: 1, minWidth: 200, color: c.foreground, fontSize: 12, paddingVertical: 6, paddingHorizontal: 8, borderRadius: R.control, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1 }}
+                    style={{ flex: 1, minWidth: 200, color: c.foreground, fontSize: 12, fontFamily: SANS, paddingVertical: 6, paddingHorizontal: 8, borderRadius: R.control, borderWidth: 1, borderColor: hairline(c), backgroundColor: c.surface1 }}
                   />
-                  <Chip c={c} icon="Plus" label="Add" disabled={!text.trim()} onPress={save} />
+                  <Chip c={c} icon="Plus" label={t("Add")} disabled={!text.trim()} onPress={save} />
                 </View>
               ) : null}
             </View>
           );
         })}
-        {cut ? <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>… (cut)</Text> : null}
+        {cut ? <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>{`… ${t("(cut)")}`}</Text> : null}
       </ScrollView>
     </ScrollView>
   );
 }
 
 export function ReviewBar({ c, notes, onRemove, onClear, onSend, busy }: { c: Colors; notes: readonly ReviewNote[]; onRemove: (i: number) => void; onClear: () => void; onSend: () => void; busy: boolean }) {
+  const t = useT();
   if (!notes.length) return null;
   return (
-    <Note c={c} tone={c.accent} icon="MessagesSquare" title={`${notes.length} review note${notes.length === 1 ? "" : "s"}`}>
+    <Note c={c} tone={c.accent} icon="MessagesSquare" title={notes.length === 1 ? t("1 review note") : t("{n} review notes", { n: notes.length })}>
       {notes.map((n, i) => (
         <View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 11.5 }}>
+          <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 11.5, fontFamily: SANS }}>
             <Text style={{ fontFamily: MONO, color: c.foregroundMuted }}>{`${n.path.split("/").pop()}${n.line ? `:${n.line}` : ""} `}</Text>
             {n.note}
           </Text>
-          <IconButton c={c} icon="X" label="Remove this note" size={20} onPress={() => onRemove(i)} />
+          <IconButton c={c} icon="X" label={t("Remove this note")} size={20} onPress={() => onRemove(i)} />
         </View>
       ))}
       <View style={{ flexDirection: "row", gap: 6 }}>
-        <Chip c={c} icon="Send" label={`Send review (${notes.length})`} busy={busy} disabled={busy} onPress={onSend} />
-        <Chip c={c} icon="Trash2" label="Discard" disabled={busy} onPress={onClear} />
+        <Chip c={c} icon="Send" label={t("Send review ({n})", { n: notes.length })} busy={busy} disabled={busy} onPress={onSend} />
+        <Chip c={c} icon="Trash2" label={t("Discard")} disabled={busy} onPress={onClear} />
       </View>
     </Note>
   );
@@ -401,6 +459,7 @@ export { reviewMessage };
 // ── Handover ──
 
 export function HandoverRow({ c, cwd, leadId, editor, file, leadRunning }: { c: Colors; cwd: string; leadId: string | null; editor: string; file: string | null; leadRunning: boolean }) {
+  const t = useT();
   const back = useRpc(handBack);
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -413,16 +472,16 @@ export function HandoverRow({ c, cwd, leadId, editor, file, leadRunning }: { c: 
         <Chip
           c={c}
           icon="SquareArrowOutUpRight"
-          label={file ? "Open file in editor" : "Open in editor"}
+          label={file ? t("Open file in editor") : t("Open in editor")}
           onPress={() => void openExternal(url).catch((e) => toast.error(errText(e)))}
-          accessibilityLabel={`Open ${file ?? "the folder"} in ${editor}`}
+          accessibilityLabel={t("Open {target} in {editor}", { target: file ?? t("the folder"), editor })}
         />
       ) : null}
       {leadId ? (
         <Chip
           c={c}
           icon="Undo2"
-          label="Hand back to agent"
+          label={t("Hand back to agent")}
           busy={busy}
           disabled={busy || leadRunning}
           onPress={() => {
@@ -432,7 +491,7 @@ export function HandoverRow({ c, cwd, leadId, editor, file, leadRunning }: { c: 
               .catch((e) => toast.error(errText(e)))
               .finally(() => setBusy(false));
           }}
-          accessibilityLabel="Send the agent what you changed by hand since its last turn"
+          accessibilityLabel={t("Send the agent what you changed by hand since its last turn")}
         />
       ) : null}
     </View>

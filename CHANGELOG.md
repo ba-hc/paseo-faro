@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.8.0 — 2026-11-29
+
+A pass over every screen: one design system, what needs you first, fewer blind taps, and things you can copy, undo and inspect. Spanish interface.
+
+### One design system
+- One radius scale (24 floating, 18 cards, 12 controls, 6 badges), one divider colour, Faro's own type on every card, glass from one place.
+- An agent's avatar has the same colour everywhere: the sidebar seeds it with the lead agent, like Mission Control.
+- Icons on amber and green badges stay readable in light themes.
+
+### Home
+- Council options fold into one pill ("General · 2 rounds"); tapping a seat opens a list of models with their quota instead of cycling through them.
+- A headline per mode, and a wand next to Send with Structure, Sharpen and the starters before the workspace exists.
+- Presets: no empty row when there are none; rename and × on hover (always on touch), with a second tap to delete.
+- The theme gallery is one line, with painting thumbnails behind a tap.
+- The sidebar's **+** on a project opens Home on that project.
+
+### Mission Control
+- **Needs you** comes before the Captain when something waits; an idle Captain folds to "Ask the captain…". Its reply is an excerpt with Expand, no nested scroller.
+- A card waiting on a permission or plan has a real **Open to approve** button; the reply field says it doesn't approve.
+- Card actions show on touch screens, each with its own busy state; **Archive** has 5 s to Undo.
+- Done: Unread only, Has changes, per project, unread first, and **Archive old done**.
+- **Mark all read**, an unread count, and `Ctrl+Shift+,` for the next unread agent.
+
+### Sidebar and quotas
+- **+** on each project, guide lines for nested worktrees, folded groups open while filtering, "No matching threads".
+- The closed quota dock names each square and shows the lowest window under 35 % ("Quotas · 18%"); long window labels fit; the pace legend is behind "?".
+
+### Overview panel
+- Actions in two blocks, **Review** and **Ship**; Run check and Verify are one **Verify** with **Check only**; **Rewind · 4m** stands apart, in amber.
+- **Branch | Last turn**: the files the main agent's last turn changed, with their diffs: what Rewind would undo.
+- **Inspect files** on the Trust card shows the check, rules and snippets before you trust them.
+- **Configure repo** writes a starting `.faro/config.json` with the check Faro found and trusts it; it never overwrites.
+- **Copy output** on the check result; tap a commit to copy its hash; **Start agent here** in an empty workspace.
+
+### Chat cards
+- A finished plan folds to "Plan · 10/10 done".
+- Council: a compact stepper on narrow screens, "Was: …" for members who changed their mind, **Copy summary** (Markdown) and the run's weight (rounds, models, peak context). Arena gets the same, plus **Open worktree** and **Keep & archive others** per model.
+- One-tap answers show the keys ("Press A–C") and a loader on the one you chose.
+- Thread cards show the thread's summary and next step; limit cards count down live and keep the provider's message under Details.
+- A card that crashes has **Retry** and **Copy error**.
+
+### Composer and settings
+- Arrow keys move through the model, arena, seat and Tools lists.
+- Your own prompts can be loaded without removing them, edited, and deleted with a second tap.
+- Settings in four tabs (Appearance, Agents & Alerts, Routing, Insights & Cleanup); Language (English, Español); an optional **chime** when an agent asks or finishes while Paseo isn't focused (quiet at night, calm with Calm pushes); Clear for the custom image; open an agent from the routing log; logs filtered to errors and copied; worktrees archived one by one; **Export / Import** settings as JSON.
+
+### Notes
+- New RPCs: `faro.trust-preview`, `faro.configure-repo`, `faro.turn-changes`, `faro.turn-file-diff`.
+- New per-device settings: `language`, `chime`, `settingsTab`.
+- 24 test suites.
+
 ## 1.7.0 — 2026-11-29
 
 What other agent workspaces do that Faro didn't, done Faro's way: on the daemon, deterministic where it can be, and trusted per repo.

@@ -2,7 +2,8 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import type { HomeProject } from "../logic";
 import { Search } from "../picker";
-import { SANS, alpha, type Colors, type Hover } from "../tokens";
+import { useT } from "../i18n";
+import { R, SANS, alpha, type Colors, type Hover } from "../tokens";
 import { Chip, Loading } from "../ui";
 
 /**
@@ -46,11 +47,12 @@ export function ProjectSelector({
   onChoose: (projectId: string, fromList: boolean) => void;
   onNoProject: () => void;
 }) {
+  const t = useT();
   return (
     <>
       {council ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          <Chip c={c} flat icon="MessageCircle" label="No project" active={!councilInProject} onPress={onNoProject} />
+          <Chip c={c} flat icon="MessageCircle" label={t("No project")} active={!councilInProject} onPress={onNoProject} />
           {shownProjects.map((p) => (
             <Chip
               key={p.projectId}
@@ -60,11 +62,11 @@ export function ProjectSelector({
               label={p.projectDisplayName}
               active={councilInProject && p.projectId === project?.projectId}
               onPress={() => onChoose(p.projectId, false)}
-              accessibilityLabel={`Council reads ${p.projectDisplayName}`}
+              accessibilityLabel={t("Council reads {name}", { name: p.projectDisplayName })}
             />
           ))}
           {projects.length > shownProjects.length ? (
-            <Chip c={c} flat icon="FolderSearch" label={`All projects (${projects.length})`} active={showAll} onPress={onToggleAll} />
+            <Chip c={c} flat icon="FolderSearch" label={t("All projects ({count})", { count: projects.length })} active={showAll} onPress={onToggleAll} />
           ) : null}
         </ScrollView>
       ) : null}
@@ -74,7 +76,7 @@ export function ProjectSelector({
           {loading && projects.length === 0 ? (
             <Loading c={c} />
           ) : projects.length === 0 ? (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>No projects on this host.</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("No projects on this host.")}</Text>
           ) : (
             <>
               {shownProjects.map((p) => (
@@ -89,7 +91,7 @@ export function ProjectSelector({
                 />
               ))}
               {projects.length > shownProjects.length ? (
-                <Chip c={c} flat icon="FolderSearch" label={`All projects (${projects.length})`} active={showAll} onPress={onToggleAll} />
+                <Chip c={c} flat icon="FolderSearch" label={t("All projects ({count})", { count: projects.length })} active={showAll} onPress={onToggleAll} />
               ) : null}
             </>
           )}
@@ -109,7 +111,7 @@ export function ProjectSelector({
           />
           <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
             {allProjects.length === 0 ? (
-              <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 8 }}>No project matches.</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 8, fontFamily: SANS }}>{t("No project matches.")}</Text>
             ) : (
               allProjects.map((p) => {
                 const selected = p.projectId === project?.projectId && (!council || councilInProject);
@@ -118,7 +120,7 @@ export function ProjectSelector({
                     key={p.projectId}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
-                    accessibilityLabel={`Use ${p.projectDisplayName}`}
+                    accessibilityLabel={t("Use {name}", { name: p.projectDisplayName })}
                     onPress={() => onChoose(p.projectId, true)}
                     style={(st) => ({
                       flexDirection: "row",
@@ -126,7 +128,7 @@ export function ProjectSelector({
                       gap: 9,
                       paddingVertical: 7,
                       paddingHorizontal: 10,
-                      borderRadius: 10,
+                      borderRadius: R.control,
                       backgroundColor: selected ? alpha(c.accent, 0.14) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
                     })}
                   >

@@ -58,6 +58,10 @@ import {
   visualAction,
   readClaims,
   readSpend,
+  trustPreview,
+  configureRepo,
+  turnChanges,
+  turnFileDiff,
   type FaroValues,
 } from "./shared/contracts";
 import * as faro from "./server/faro";
@@ -84,7 +88,7 @@ import { saveAdr } from "./server/adr";
 import { pickConfig, laneLabel } from "./shared/router";
 import { readSceneryImage } from "./server/scenery";
 import { checkCommand, checkNote, fullCheckCommand, invalidateCheck, pendingRepoCommands, runCheck as runProjectCheck } from "./server/check";
-import { enableTrust, forgetTrust, trustRepo } from "./server/trust";
+import { enableTrust, forgetTrust, trustIfUnchanged, trustRepo } from "./server/trust";
 import { faroState } from "./server/state";
 import { capture, recentLogs } from "./server/log";
 import { Restarts } from "./server/restart";
@@ -104,6 +108,8 @@ import { Visual, readShot as loadShot, visualVerdict } from "./server/visual";
 import { Spend } from "./server/spend";
 import { RESULT_BLOCK_HELP } from "./shared/worker";
 import { nextTask, planProgress } from "./shared/plan";
+import { configureRepo as writeRepoConfig, trustPreview as readTrustPreview } from "./server/repofiles";
+import { turnChanges as readTurnChanges, turnFileDiff as readTurnFileDiff } from "./server/lastturn";
 import { readFile } from "node:fs/promises";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
@@ -269,9 +275,16 @@ export default function contribute(server: PluginServerContext) {
     );
     return { ...summary, check: check?.command ?? null, fullCheck: full, drift, untrusted };
   });
-  server.handle(trustProject, async ({ cwd, trust }) => {
+  server.handle(trustProject, async ({ cwd, trust, hash }) => {
     if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
-    const files = trust ? await trustRepo(cwd) : (await forgetTrust(cwd), []);
+    let files: string[] = [];
+    if (!trust) await forgetTrust(cwd);
+    else if (hash) {
+      // Only what the card showed: an edit since then (an agent rewriting .faro/check) isn't trusted.
+      const done = await trustIfUnchanged(cwd, hash);
+      if (!done) throw new Error("The .faro files changed since they were shown. Look at them again before trusting.");
+      files = done;
+    } else files = await trustRepo(cwd);
     invalidateCheck(cwd);
     return { files };
   });
@@ -562,6 +575,11 @@ export default function contribute(server: PluginServerContext) {
     const n = days ?? 7;
     return { days: n, rows: spend.rows(n) };
   });
+
+  server.handle(trustPreview, async ({ cwd }) => readTrustPreview(cwd));
+  server.handle(configureRepo, async ({ cwd }) => writeRepoConfig(cwd));
+  server.handle(turnChanges, async ({ cwd, agentId }, { paseo }) => readTurnChanges(paseo, agentId, cwd));
+  server.handle(turnFileDiff, async ({ cwd, agentId, path }, { paseo }) => readTurnFileDiff(paseo, agentId, cwd, path));
 
   /** Event hooks and the webhook, with the Settings webhook as fallback. */
   const fire = (e: Parameters<typeof emit>[0]) => void valuesOrNull().then((current) => emit(e, current?.webhookUrl || null));

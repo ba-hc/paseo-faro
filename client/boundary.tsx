@@ -1,13 +1,40 @@
-import { Component, createElement, type ComponentType, type ErrorInfo, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { copyText } from "@getpaseo/plugin/client/ui";
+import { Component, createElement, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
+import { Pressable, Text, View } from "react-native";
+import { currentLang, translate, type Translate } from "./i18n";
+import { SANS, type Hover } from "./tokens";
 
 /**
  * An error in one card or screen stays in it. Old agents carry metadata from earlier versions, and
  * one unexpected shape used to take the whole chat or sidebar down with it; now that surface shows
- * a one-line note and the rest keeps working.
+ * a one-line note, a Retry that redraws it, and the rest keeps working.
  */
 type Props = { name: string; color?: string; children: ReactNode };
 type State = { error: Error | null };
+
+/** No hooks here: the fallback must draw even when settings are what broke. */
+const fallbackT: Translate = (en, vars) => translate(currentLang(), en, vars);
+
+function Fallback({ name, color, error, onRetry }: { name: string; color: string; error: Error; onRetry: () => void }) {
+  const t = fallbackT;
+  const [copied, setCopied] = useState(false);
+  const link = (label: string, onPress: () => void) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={6} onPress={onPress}>
+      {(s) => <Text style={{ color, fontSize: 12, fontWeight: "600", fontFamily: SANS, textDecorationLine: (s as Hover).hovered ? "underline" : "none" }}>{label}</Text>}
+    </Pressable>
+  );
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 4, paddingVertical: 6, paddingHorizontal: 10 }} accessibilityRole="alert">
+      <Text style={{ color, fontSize: 12, fontFamily: SANS, flexShrink: 1 }}>{t("Faro couldn't draw this {name}. The rest still works.", { name: t(name) })}</Text>
+      {link(t("Retry"), onRetry)}
+      {link(copied ? t("Copied") : t("Copy error"), () => {
+        void copyText(`Faro: ${name}: ${error.message}\n${error.stack ?? ""}`.trim())
+          .then(() => setCopied(true))
+          .catch(() => undefined);
+      })}
+    </View>
+  );
+}
 
 class Boundary extends Component<Props, State> {
   state: State = { error: null };
@@ -22,11 +49,13 @@ class Boundary extends Component<Props, State> {
 
   render(): ReactNode {
     if (!this.state.error) return this.props.children;
-    return (
-      <View style={{ paddingVertical: 6, paddingHorizontal: 10 }} accessibilityRole="alert">
-        <Text style={{ color: this.props.color ?? "#8a8f98", fontSize: 12 }}>{`Faro couldn't draw this ${this.props.name}. The rest still works.`}</Text>
-      </View>
-    );
+    return createElement(Fallback, {
+      name: this.props.name,
+      color: this.props.color ?? "#8a8f98",
+      error: this.state.error,
+      // A newer snapshot often fixes it (metadata caught up), so redraw before giving up on the card.
+      onRetry: () => this.setState({ error: null }),
+    });
   }
 }
 

@@ -1,87 +1,146 @@
-import { Pressable, Text, View } from "react-native";
-import { FARO_THEMES, type FaroThemeKey } from "../themes";
-import { R, type Colors, type Hover } from "../tokens";
-import { Enter, Label, edge } from "../ui";
+import { useRpc } from "@getpaseo/plugin/client";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useState } from "react";
+import { Image, Pressable, Text, View } from "react-native";
+import { readScenery } from "../../shared/contracts";
+import { useT } from "../i18n";
+import { FARO_THEMES, type FaroTheme, type FaroThemeKey } from "../themes";
+import { R, SANS, alpha, type Colors, type Hover } from "../tokens";
+import { Enter, edge, glass } from "../ui";
 
-/** Home's theme picker: one tile per Faro theme, with its swatches and tagline. */
-export function ThemeGallery({
-  c,
-  narrow,
-  themeKey,
-  onPick,
-  glassFill,
-  glassSoft,
-}: {
-  c: Colors;
-  narrow: boolean;
-  themeKey: FaroThemeKey | null;
-  onPick: (key: FaroThemeKey) => void;
-  /** Tile fills, hovered and resting, matching Home's glass. */
-  glassFill: string;
-  glassSoft: string;
-}) {
+/** Paintings already read this session, so reopening the strip doesn't fetch them again. */
+const thumbCache = new Map<string, string | null>();
+const inFlight = new Set<string>();
+/** Mounted galleries, told when a painting arrives, whichever open started the read. */
+const thumbListeners = new Set<() => void>();
+
+/** Two of the theme's swatches split in one circle. */
+function Swatch({ theme, size }: { theme: FaroTheme; size: number }) {
   return (
-    <Enter delay={200} style={{ gap: 8, marginTop: 8 }}>
-      <Label c={c}>Theme</Label>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {FARO_THEMES.map((t) => {
-          const active = themeKey === t.key;
-          return (
-            <Pressable
-              key={t.key}
-              accessibilityRole="button"
-              accessibilityLabel={`${t.name} theme`}
-              accessibilityState={{ selected: active }}
-              onPress={() => onPick(t.key)}
-              style={(st) => ({
-                flexGrow: 1,
-                flexBasis: narrow ? "46%" : "22%",
-                gap: 8,
-                padding: 10,
-                borderRadius: R.card,
-                ...edge(active ? `0 0 0 2px ${c.accent}` : "none"),
-                backgroundColor: (st as Hover).hovered ? glassFill : glassSoft,
-              })}
-            >
-              <View
-                style={{
-                  height: 46,
-                  borderRadius: 10,
-                  backgroundColor: t.colors.background,
-                  overflow: "hidden",
-                  flexDirection: "row",
-                  alignItems: "flex-end",
-                  padding: 7,
-                  gap: 4,
-                }}
+    <View style={{ width: size, height: size, borderRadius: R.chip, overflow: "hidden", flexDirection: "row", transform: [{ rotate: "-45deg" }] }}>
+      <View style={{ flex: 1, backgroundColor: theme.swatch[0] }} />
+      <View style={{ flex: 1, backgroundColor: theme.swatch[1] }} />
+    </View>
+  );
+}
+
+/**
+ * Home's theme picker, one line by default: "Theme · <name>" and a circle per theme. Expanding it
+ * shows each theme's painting as a small thumbnail (read only then, from the daemon).
+ */
+export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narrow: boolean; themeKey: FaroThemeKey | null; onPick: (key: FaroThemeKey) => void }) {
+  const t = useT();
+  const fetchScenery = useRpc(readScenery);
+  const [open, setOpen] = useState(false);
+  const [thumbs, setThumbs] = useState<Record<string, string | null>>(() => Object.fromEntries(thumbCache));
+  const active = FARO_THEMES.find((x) => x.key === themeKey) ?? null;
+  const ring = (on: boolean) => edge(on ? `0 0 0 2px ${c.surface0}, 0 0 0 3.5px ${c.accent}` : "none");
+
+  useEffect(() => {
+    const sync = () => setThumbs(Object.fromEntries(thumbCache));
+    thumbListeners.add(sync);
+    return () => {
+      thumbListeners.delete(sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    for (const theme of FARO_THEMES) {
+      const key = theme.scenery;
+      if (!key || thumbCache.has(key) || inFlight.has(key)) continue;
+      inFlight.add(key);
+      fetchScenery({ key })
+        .then((r) => r.dataUrl, () => null)
+        .then((url) => {
+          thumbCache.set(key, url);
+          inFlight.delete(key);
+          for (const notify of thumbListeners) notify();
+        });
+    }
+  }, [open, fetchScenery]);
+
+  return (
+    <Enter delay={200} style={{ gap: 10, marginTop: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingHorizontal: 2 }}>
+        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
+          {active ? t("Theme · {name}", { name: t(active.name) }) : t("Theme")}
+        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+          {FARO_THEMES.map((theme) => {
+            const on = themeKey === theme.key;
+            return (
+              <Pressable
+                key={theme.key}
+                accessibilityRole="button"
+                accessibilityLabel={t("{name} theme", { name: t(theme.name) })}
+                accessibilityState={{ selected: on }}
+                onPress={() => onPick(theme.key)}
+                hitSlop={4}
+                style={(st) => [{ borderRadius: R.chip, transform: [{ scale: (st as Hover).hovered && !on ? 1.12 : 1 }] }, ring(on)]}
               >
-                {t.swatch.map((color, i) => (
-                  <View
-                    key={color}
-                    style={{
-                      width: 16 + i * 2,
-                      height: 16 + i * 2,
-                      borderRadius: 999,
-                      backgroundColor: color,
-                      marginLeft: i === 0 ? 0 : -8,
-                      borderWidth: 2,
-                      borderColor: t.colors.background,
-                    }}
-                  />
-                ))}
-                <View style={{ flex: 1 }} />
-                <View style={{ width: 18, height: 6, borderRadius: 3, backgroundColor: t.colors.accent ?? t.colors.foreground }} />
-              </View>
-              <View>
-                <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{t.name}</Text>
-                <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                  {t.tagline}
-                </Text>
-              </View>
-            </Pressable>
-          );
-        })}
+                <Swatch theme={theme} size={18} />
+              </Pressable>
+            );
+          })}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={open ? t("Hide the paintings") : t("Show the paintings")}
+          accessibilityState={{ expanded: open }}
+          onPress={() => setOpen((v) => !v)}
+          style={(st) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 4,
+            height: 26,
+            paddingHorizontal: 9,
+            borderRadius: R.chip,
+            backgroundColor: (st as Hover).hovered || open ? alpha(c.foreground, 0.07) : "transparent",
+          })}
+        >
+          <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{t("Paintings")}</Text>
+          <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={c.foregroundMuted} />
+        </Pressable>
       </View>
+
+      {open ? (
+        <Enter style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {FARO_THEMES.map((theme) => {
+            const on = themeKey === theme.key;
+            const url = theme.scenery ? thumbs[theme.scenery] : null;
+            return (
+              <Pressable
+                key={theme.key}
+                accessibilityRole="button"
+                accessibilityLabel={t("{name} theme: {tagline}", { name: t(theme.name), tagline: t(theme.tagline) })}
+                accessibilityState={{ selected: on }}
+                onPress={() => onPick(theme.key)}
+                style={(st) => ({
+                  flexGrow: 1,
+                  flexBasis: narrow ? "30%" : "12%",
+                  gap: 5,
+                  padding: 5,
+                  borderRadius: R.control + 5,
+                  backgroundColor: (st as Hover).hovered ? glass(c).fill : glass(c).soft,
+                  ...edge(on ? `0 0 0 2px ${c.accent}` : "none"),
+                })}
+              >
+                <View style={{ height: 52, borderRadius: R.control, overflow: "hidden", backgroundColor: theme.colors.background, alignItems: "flex-start", justifyContent: "flex-end", padding: 6 }}>
+                  {url ? (
+                    <Image source={{ uri: url }} accessibilityIgnoresInvertColors style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} resizeMode="cover" />
+                  ) : (
+                    <Swatch theme={theme} size={16} />
+                  )}
+                </View>
+                <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11.5, fontWeight: on ? "600" : "500", fontFamily: SANS, paddingHorizontal: 2 }}>
+                  {t(theme.name)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </Enter>
+      ) : null}
     </Enter>
   );
 }
