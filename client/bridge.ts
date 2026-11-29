@@ -8,21 +8,35 @@ export const ELEMENT_TAG = "FARO-ELEMENT ";
 
 /**
  * The bookmarklet. Click it on your dev page, hover, click an element, type a note: a
- * `FARO-ELEMENT {...}` line goes to the clipboard. Esc cancels. Nothing leaves the page.
+ * `FARO-ELEMENT {...}` line goes to the clipboard. A label by the box names the React component
+ * and the tag; the wheel or ArrowUp/ArrowDown moves to the parent or back to the child (off an
+ * inner SVG path, say), Enter picks with the keyboard, Esc cancels. Nothing leaves the page.
+ * The injected code is plain ES5: every line ends in `;` or `}` because the newlines are dropped.
  */
 export function bookmarklet(): string {
   const src = `(function(){
 if(window.__faroPick)return;window.__faroPick=1;
 var box=document.createElement('div');
 box.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #7c5cff;background:rgba(124,92,255,.12);border-radius:3px;transition:all .05s';
-document.body.appendChild(box);
+var lab=document.createElement('div');
+lab.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;max-width:60vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:5px;background:#7c5cff;color:#fff;font:600 11px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;box-shadow:0 2px 8px rgba(0,0,0,.25)';
+document.body.appendChild(box);document.body.appendChild(lab);
+var cur=null,hover=null,trail=[],raf=0,next=null,spin=0;
 function sel(el){var parts=[];while(el&&el.nodeType===1&&parts.length<6){var s=el.tagName.toLowerCase();if(el.id){parts.unshift(s+'#'+el.id);break;}var t=el.getAttribute('data-testid');if(t){parts.unshift(s+'[data-testid="'+t+'"]');break;}var cls=(el.className&&typeof el.className==='string')?el.className.trim().split(/\\s+/).filter(function(c){return c&&c.length<30;}).slice(0,2):[];if(cls.length)s+='.'+cls.join('.');var p=el.parentElement;if(p){var same=[].filter.call(p.children,function(x){return x.tagName===el.tagName;});if(same.length>1)s+=':nth-of-type('+(same.indexOf(el)+1)+')';}parts.unshift(s);el=p;}return parts.join(' > ');}
 function comp(el){for(var k in el){if(k.indexOf('__reactFiber$')===0||k.indexOf('__reactInternalInstance$')===0){var f=el[k],names=[];while(f&&names.length<3){var ty=f.type;if(ty&&typeof ty!=='string'){var n=ty.displayName||ty.name;if(n&&names.indexOf(n)<0)names.push(n);}f=f.return;}return names.join(' < ');}}return '';}
-function move(e){var r=e.target.getBoundingClientRect();box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';}
-function done(){document.removeEventListener('mousemove',move,true);document.removeEventListener('click',pick,true);document.removeEventListener('keydown',key,true);box.remove();window.__faroPick=0;}
-function key(e){if(e.key==='Escape'){e.preventDefault();done();}}
-function pick(e){e.preventDefault();e.stopPropagation();var el=e.target;done();var note=prompt('Faro: what should change here?','')||'';var data={url:location.href,selector:sel(el),component:comp(el),text:(el.innerText||'').trim().slice(0,160),size:Math.round(el.getBoundingClientRect().width)+'x'+Math.round(el.getBoundingClientRect().height),note:note};var line='${ELEMENT_TAG}'+JSON.stringify(data);if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(line).then(function(){},function(){prompt('Copy this into Faro:',line);});}else prompt('Copy this into Faro:',line);}
-document.addEventListener('mousemove',move,true);document.addEventListener('click',pick,true);document.addEventListener('keydown',key,true);
+function draw(){if(!cur)return;var r=cur.getBoundingClientRect();box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';var c=comp(cur).split(' < ')[0];lab.textContent=(c?c+' \\u00b7 ':'')+cur.tagName.toLowerCase()+'   \\u2191\\u2193';var w=lab.offsetWidth,h=lab.offsetHeight,top=r.top-h-4;if(top<2)top=Math.min(r.bottom+4,window.innerHeight-h-2);lab.style.left=Math.max(2,Math.min(r.left,window.innerWidth-w-2))+'px';lab.style.top=Math.max(2,top)+'px';}
+function set(el){if(!el||el===document.documentElement)return;cur=el;draw();}
+function frame(){raf=0;if(next&&next!==hover&&next!==document.documentElement){hover=next;trail=[];spin=0;cur=next;}draw();}
+function move(e){next=e.target;if(!raf)raf=requestAnimationFrame(frame);}
+function up(){if(cur&&cur.parentElement&&cur.parentElement!==document.documentElement){trail.push(cur);set(cur.parentElement);}}
+function down(){var k=trail.pop();if(k)set(k);else if(cur&&cur.firstElementChild)set(cur.firstElementChild);}
+function wheel(e){e.preventDefault();e.stopPropagation();spin+=e.deltaMode===1?e.deltaY*40:e.deltaY;if(spin<=-40){spin=0;up();}else if(spin>=40){spin=0;down();}}
+function scroll(){if(!raf)raf=requestAnimationFrame(frame);}
+function done(){document.removeEventListener('mousemove',move,true);document.removeEventListener('click',pick,true);document.removeEventListener('keydown',key,true);document.removeEventListener('wheel',wheel,true);window.removeEventListener('scroll',scroll,true);if(raf)cancelAnimationFrame(raf);box.remove();lab.remove();window.__faroPick=0;}
+function key(e){if(e.key==='Escape'){e.preventDefault();done();}else if(e.key==='ArrowUp'){e.preventDefault();up();}else if(e.key==='ArrowDown'){e.preventDefault();down();}else if(e.key==='Enter'&&cur){e.preventDefault();take(cur);}}
+function pick(e){e.preventDefault();e.stopPropagation();take(hover&&cur&&e.target===hover?cur:e.target);}
+function take(el){done();var note=prompt('Faro: what should change here?','')||'';var data={url:location.href,selector:sel(el),component:comp(el),text:(el.innerText||'').trim().slice(0,160),size:Math.round(el.getBoundingClientRect().width)+'x'+Math.round(el.getBoundingClientRect().height),note:note};var line='${ELEMENT_TAG}'+JSON.stringify(data);if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(line).then(function(){},function(){prompt('Copy this into Faro:',line);});}else prompt('Copy this into Faro:',line);}
+document.addEventListener('mousemove',move,true);document.addEventListener('click',pick,true);document.addEventListener('keydown',key,true);document.addEventListener('wheel',wheel,{capture:true,passive:false});window.addEventListener('scroll',scroll,true);
 })();`;
   return `javascript:${encodeURIComponent(src.replace(/\n/g, ""))}`;
 }

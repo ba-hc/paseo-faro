@@ -1,13 +1,14 @@
 import { useComposer, useRpc, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Action, Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { CWD_META, attachContext, faroSettings, projectTools } from "../shared/contracts";
 import { guarded } from "./boundary";
 import { useT } from "./i18n";
+import { Collapse, useTooltip } from "./motion";
 import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches, useArmedKey, useHighlight } from "./picker";
 import { R, SANS, alpha, type Colors, type Hover } from "./tokens";
-import { Chip } from "./ui";
+import { Chip, useEase } from "./ui";
 import { QueueItem } from "./queue";
 import { elementPrompt, parseElement } from "./bridge";
 
@@ -163,18 +164,25 @@ const ICONS: Record<string, string> = {
   candor: "MessageSquareWarning",
 };
 
-/** A small icon action at the end of a row; its press doesn't reach the row. */
-function RowAction({ c, icon, label, onPress, tone, text }: { c: Colors; icon: string; label: string; onPress: () => void; tone?: string; text?: string }) {
+/**
+ * A small action on a row, an icon or a labelled pill; its press doesn't reach the row. An icon
+ * alone gets a tooltip (`tip`, else its label).
+ */
+function RowAction({ c, icon, label, onPress, tone, text, tip, active }: { c: Colors; icon: string; label: string; onPress: () => void; tone?: string; text?: string; tip?: string; active?: boolean }) {
+  const tipProps = useTooltip(c, text ? null : (tip ?? label));
+  const ease = useEase("background-color, transform", 120);
   return (
     <Pressable
+      {...tipProps}
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={active === undefined ? undefined : { expanded: active }}
       hitSlop={6}
       onPress={(e) => {
         e.stopPropagation?.();
         onPress();
       }}
-      style={(st) => ({
+      style={(st) => [{
         flexDirection: "row",
         alignItems: "center",
         gap: 4,
@@ -183,8 +191,13 @@ function RowAction({ c, icon, label, onPress, tone, text }: { c: Colors; icon: s
         paddingHorizontal: text ? 8 : 0,
         justifyContent: "center",
         borderRadius: R.chip,
-        backgroundColor: text ? alpha(tone ?? c.foreground, 0.12) : (st as Hover).hovered ? alpha(c.foreground, 0.08) : "transparent",
-      })}
+        backgroundColor: text
+          ? alpha(tone ?? c.foreground, (st as Hover).hovered ? 0.18 : 0.1)
+          : active || (st as Hover).hovered
+            ? alpha(c.foreground, 0.08)
+            : "transparent",
+        transform: [{ scale: (st as Hover).pressed ? 0.94 : 1 }],
+      } as ViewStyle, ease]}
     >
       <Icon name={icon} size={13} color={tone ?? c.foregroundMuted} />
       {text ? <Text style={{ color: tone ?? c.foreground, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{text}</Text> : null}
@@ -240,8 +253,10 @@ function Tools({ theme }: PluginComposerItemProps) {
   // The prompt before the last Structure or Sharpen, kept while the composer still shows the result.
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
   const canRevert = !!undo && composer.prompt === undo.after;
-  // One of your prompts open for editing, and the one whose remove waits for a second tap.
+  // One of your prompts open for editing, the one whose actions are unfolded, and the one whose
+  // remove waits for a second tap.
   const [editing, setEditing] = useState<string | null>(null);
+  const [menu, setMenu] = useState<string | null>(null);
   const removing = useArmedKey();
   // The repo this chat works in, stamped on the agent by the daemon (the composer has no cwd).
   const stamped = composer.agent?.metadata?.[CWD_META];
@@ -290,6 +305,7 @@ function Tools({ theme }: PluginComposerItemProps) {
     setOpen(false);
     setQuery("");
     setEditing(null);
+    setMenu(null);
     removing.arm(null);
   };
   const focus = () =>
@@ -454,26 +470,45 @@ function Tools({ theme }: PluginComposerItemProps) {
         }}
       />
     ) : (
-      <Row
-        key={x.id}
-        c={c}
-        check={false}
-        tile={<GlyphTile c={c} icon={x.steer ? "CornerUpLeft" : "Bookmark"} />}
-        title={x.label}
-        detail={removing.armed === x.id ? t("Tap remove again to delete it") : x.steer ? t("Your steer") : t("Your template")}
-        selected={false}
-        highlighted={lit === `own:${x.id}`}
-        label={t(x.steer ? "Steer: {label}" : "Template: {label}", { label: x.label })}
-        onPress={() => insert(x, x.steer)}
-        trailing={
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-            <RowAction c={c} icon="CornerDownLeft" label={t("Load {label} into the composer, replacing the draft", { label: x.label })} onPress={() => load(x)} />
+      <View key={x.id}>
+        <Row
+          c={c}
+          check={false}
+          tile={<GlyphTile c={c} icon={x.steer ? "CornerUpLeft" : "Bookmark"} />}
+          title={x.label}
+          detail={removing.armed === x.id ? t("Tap remove again to delete it") : x.steer ? t("Your steer") : t("Your template")}
+          selected={false}
+          highlighted={lit === `own:${x.id}`}
+          label={t(x.steer ? "Steer: {label}" : "Template: {label}", { label: x.label })}
+          onPress={() => insert(x, x.steer)}
+          trailing={
+            <RowAction
+              c={c}
+              icon="Ellipsis"
+              label={t("More actions for {label}", { label: x.label })}
+              tip={t("Replace draft, edit or remove")}
+              active={menu === x.id}
+              onPress={() => {
+                removing.arm(null);
+                setMenu((m) => (m === x.id ? null : x.id));
+              }}
+            />
+          }
+        />
+        {/* The rarer actions, folded under the row with their names spelled out. */}
+        <Collapse open={menu === x.id}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 47, paddingRight: 8, paddingBottom: 8 }}>
+            {!empty ? (
+              <RowAction c={c} icon="Replace" text={t("Replace draft")} label={t("Load {label} into the composer, replacing the draft", { label: x.label })} onPress={() => load(x)} />
+            ) : null}
             <RowAction
               c={c}
               icon="Pencil"
+              text={t("Edit")}
               label={t("Edit {label}", { label: x.label })}
               onPress={() => {
                 removing.arm(null);
+                setMenu(null);
                 setEditing(x.id);
               }}
             />
@@ -486,16 +521,17 @@ function Tools({ theme }: PluginComposerItemProps) {
                 label={t("Confirm: remove {label}", { label: x.label })}
                 onPress={() => {
                   removing.arm(null);
+                  setMenu(null);
                   saveMine(mine.filter((m) => m.id !== x.id));
                   toast.show(t('Removed "{label}".', { label: x.label }));
                 }}
               />
             ) : (
-              <RowAction c={c} icon="X" label={t("Remove {label}", { label: x.label })} onPress={() => removing.arm(x.id)} />
+              <RowAction c={c} icon="X" text={t("Remove")} label={t("Remove {label}", { label: x.label })} onPress={() => removing.arm(x.id)} />
             )}
           </View>
-        }
-      />
+        </Collapse>
+      </View>
     ),
   );
   const saveRows = saveOptions.map(({ steer }) => (

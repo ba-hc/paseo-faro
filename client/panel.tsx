@@ -11,7 +11,7 @@ import {
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import {
   CHECKPOINT_META,
   LABEL_ROLE,
@@ -37,9 +37,10 @@ import { failureExcerpt } from "../shared/clean";
 import { vendorOf } from "../shared/router";
 import { useT } from "./i18n";
 import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, hairline, inkOn, modelLabel, type Colors, type Hover } from "./tokens";
-import { shareNavigation } from "./nav";
-import { Chip, DiffStat, Dot, IconButton, Label, Loading, Mark, PixelLoader, Segmented, useArm } from "./ui";
-import { AutoRunSection, ClaimsSection, HandoverRow, PrSection, ReviewBar, ReviewDiff, WorktreeCard, copyText, reviewMessage } from "./workbench";
+import { Chevron, Collapse, Fold, useFlash } from "./motion";
+import { shareNavigation, useCoarsePointer } from "./nav";
+import { Chip, DiffStat, Dot, IconButton, Label, Loading, Mark, PixelLoader, Segmented, useArm, useEase } from "./ui";
+import { AutoRunSection, ClaimsSection, HandoverRow, PrSection, ReviewBar, ReviewDiff, TintCard, WorktreeCard, copyText, reviewMessage } from "./workbench";
 import type { ReviewNote } from "./logic";
 import { readDraft, writeDraft } from "./draft";
 
@@ -149,14 +150,69 @@ function CautionChip({
 /** A tinted card for notices in the panel: check results, trust, scope drift. */
 function Notice({ c, tone, icon, title, trailing, children }: { c: Colors; tone: string; icon: string; title: string; trailing?: ReactNode; children?: ReactNode }) {
   return (
-    <View style={{ gap: 8, padding: 12, borderRadius: R.card, backgroundColor: alpha(tone, 0.1) }}>
+    <TintCard c={c} tone={tone} gap={8}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Icon name={icon} size={14} color={tone} />
         <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
         {trailing}
       </View>
       {children}
-    </View>
+    </TintCard>
+  );
+}
+
+/** Keeps showing the last value while a Collapse folds shut, so a closing diff never empties first. */
+function Held<V>({ value, children }: { value: V | null; children: (value: V) => ReactNode }) {
+  const last = useRef(value);
+  if (value !== null) last.current = value;
+  return last.current === null ? null : <>{children(last.current)}</>;
+}
+
+/** A commit: a tap copies its hash, and its time turns into a green check for a moment to say so. */
+function CommitRow({ c, commit, onCopy }: { c: Colors; commit: { hash: string; subject: string; relative: string }; onCopy: (text: string) => Promise<boolean> }) {
+  const t = useT();
+  const [copied, flash] = useFlash();
+  const fade = useEase("opacity", 120);
+  const press = useEase("transform, background-color", 140);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={copied ? t("Copied") : t("Copy {hash}: {subject}", { hash: commit.hash, subject: commit.subject })}
+      onPress={() =>
+        void onCopy(commit.hash).then((ok) => {
+          if (ok) flash();
+        })
+      }
+      style={(st) => [{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 4,
+        paddingHorizontal: 8,
+        borderRadius: R.control,
+        backgroundColor: (st as Hover).hovered ? c.surface2 : "transparent",
+        transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+      } as ViewStyle, press]}
+    >
+      {(st) => {
+        const icon = copied || !!(st as Hover).hovered;
+        return (
+          <>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: MONO }}>{commit.hash}</Text>
+            <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontFamily: SANS }}>
+              {commit.subject}
+            </Text>
+            {/* The time keeps its place; the icon fades in over it, so the subject never shifts. */}
+            <View style={{ minWidth: 14, alignItems: "flex-end", justifyContent: "center" }}>
+              <Text style={[{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS, opacity: icon ? 0 : 1 }, fade]}>{commit.relative.replace(" ago", "")}</Text>
+              <View pointerEvents="none" style={[{ position: "absolute", top: 0, bottom: 0, right: 0, justifyContent: "center", opacity: icon ? 1 : 0 }, fade]}>
+                <Icon name={copied ? "Check" : "Copy"} size={12} color={copied ? c.statusSuccess : c.foregroundMuted} />
+              </View>
+            </View>
+          </>
+        );
+      }}
+    </Pressable>
   );
 }
 
@@ -214,6 +270,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const [allFiles, setAllFiles] = useState(false);
   const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean } | null>(null);
   const [showOutput, setShowOutput] = useState(false);
+  const [outputCopied, flashOutput] = useFlash();
+  /** No hover to rely on: the file rows' own buttons stay visible. */
+  const touch = useCoarsePointer();
+  const fade = useEase("opacity", 120);
+  const press = useEase("transform, background-color", 140);
   const toast = useToast();
   const ws = useWorkspace(workspaceId);
   const git = useRpc(gitSummary);
@@ -337,9 +398,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     }
   };
 
-  const copy = async (text: string, done: string) => {
-    if (await copyText(text)) toast.show(done);
-    else toast.error(t("Couldn't copy on this device"));
+  /** Copies, or says why it couldn't; a copy that worked shows where it happened, not in a toast. */
+  const copy = async (text: string): Promise<boolean> => {
+    if (await copyText(text)) return true;
+    toast.error(t("Couldn't copy on this device"));
+    return false;
   };
 
   /**
@@ -511,7 +574,9 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const data = summary.data;
   const turnView = view === "turn" && hasCheckpoint;
   const listed: GitFile[] = turnView ? turn.data?.files ?? [] : data?.files ?? [];
-  const files = useMemo(() => (allFiles ? listed : listed.slice(0, FILES_SHOWN)), [listed, allFiles]);
+  // The first rows always; the rest fold open under them with "Show all".
+  const files = useMemo(() => listed.slice(0, FILES_SHOWN), [listed]);
+  const moreFiles = useMemo(() => listed.slice(FILES_SHOWN), [listed]);
   // Nothing to commit, and nothing to push either: Commit and Open PR have nothing to work on.
   const clean = !!data?.isRepo && data.files.length === 0;
   const nothingToShip = clean && (data?.ahead ?? 0) === 0;
@@ -553,7 +618,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             accessibilityState={{ expanded: isOpen }}
             accessibilityLabel={isOpen ? t("Hide the diff of {path}", { path: f.path }) : t("Show the diff of {path}", { path: f.path })}
             onPress={() => void toggleDiff(f.path, from)}
-            style={(st) => ({
+            style={(st) => [{
               flexDirection: "row",
               alignItems: "center",
               gap: 8,
@@ -561,52 +626,66 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               paddingHorizontal: 8,
               borderRadius: R.control,
               backgroundColor: isOpen || (st as Hover).hovered ? c.surface2 : "transparent",
-            })}
+              transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+            } as ViewStyle, press]}
           >
-            {(st) => (
-              <>
-                <Text style={{ color, fontSize: 11, fontWeight: "700", width: 12, fontFamily: MONO }}>{f.status}</Text>
-                <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, fontFamily: MONO }}>
-                  <Text style={{ color: c.foregroundMuted, fontFamily: MONO }}>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</Text>
-                  <Text style={{ color: c.foreground, fontFamily: MONO }}>{slash >= 0 ? f.path.slice(slash + 1) : f.path}</Text>
-                </Text>
-                {/* Asking the agent spends a turn, so it is its own small button, never the whole row. */}
-                {lead && ((st as Hover).hovered || isOpen) ? (
-                  <IconButton
-                    c={c}
-                    icon="MessageCircleQuestion"
-                    label={t("Ask the agent about {path}", { path: f.path })}
-                    size={22}
-                    onPress={() =>
-                      void guarded(`file:${f.path}`, () =>
-                        send(`Explain the changes in \`${f.path}\` and review them: what changed, why, and anything risky.`, t("Asked about {file}", { file: f.path.slice(slash + 1) })),
-                      )
-                    }
-                  />
-                ) : null}
-                <DiffStat c={c} add={f.additions} del={f.deletions} size={11} />
-              </>
-            )}
+            {(st) => {
+              const ask = touch || isOpen || !!(st as Hover).hovered;
+              return (
+                <>
+                  <Text style={{ color, fontSize: 11, fontWeight: "700", width: 12, fontFamily: MONO }}>{f.status}</Text>
+                  <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, fontFamily: MONO }}>
+                    <Text style={{ color: c.foregroundMuted, fontFamily: MONO }}>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</Text>
+                    <Text style={{ color: c.foreground, fontFamily: MONO }}>{slash >= 0 ? f.path.slice(slash + 1) : f.path}</Text>
+                  </Text>
+                  {/* Asking the agent spends a turn, so it is its own small button, never the whole row. It is
+                      always laid out (the negative margin keeps the row's height) and fades in on hover. */}
+                  {lead ? (
+                    <View pointerEvents={ask ? "auto" : "none"} style={[{ marginVertical: -4, opacity: ask ? 1 : 0 }, fade]}>
+                      <IconButton
+                        c={c}
+                        icon="MessageCircleQuestion"
+                        label={t("Ask the agent about {path}", { path: f.path })}
+                        size={22}
+                        onPress={() =>
+                          void guarded(`file:${f.path}`, () =>
+                            send(`Explain the changes in \`${f.path}\` and review them: what changed, why, and anything risky.`, t("Asked about {file}", { file: f.path.slice(slash + 1) })),
+                          )
+                        }
+                      />
+                    </View>
+                  ) : null}
+                  <DiffStat c={c} add={f.additions} del={f.deletions} size={11} />
+                </>
+              );
+            }}
           </Pressable>
-          {isOpen ? (
-            <View style={{ marginLeft: 8, marginTop: 4, marginBottom: 6, padding: 8, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.04) }}>
-              {openFile.diff === null ? (
-                <Loading c={c} />
-              ) : (
-                // Tap a line number to leave a note; the notes go to the agent together.
-                <ReviewDiff
-                  c={c}
-                  path={openFile.path}
-                  diff={openFile.diff}
-                  cut={openFile.cut}
-                  notes={notes}
-                  canReview={!!lead}
-                  onAdd={(n) => setNotes((cur) => [...cur, n].slice(0, 50))}
-                  onRemove={(n) => setNotes((cur) => cur.filter((x) => x !== n))}
-                />
+          <Collapse open={isOpen}>
+            <Held value={isOpen ? openFile : null}>
+              {(open) => (
+                <View style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 6 }}>
+                  <View style={{ padding: 8, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.04) }}>
+                    {open.diff === null ? (
+                      <Loading c={c} />
+                    ) : (
+                      // Tap a line number to leave a note; the notes go to the agent together.
+                      <ReviewDiff
+                        c={c}
+                        path={open.path}
+                        diff={open.diff}
+                        cut={open.cut}
+                        notes={notes}
+                        canReview={!!lead}
+                        onAdd={(n) => setNotes((cur) => [...cur, n].slice(0, 50))}
+                        onRemove={(n) => setNotes((cur) => cur.filter((x) => x !== n))}
+                        onEdit={(n, next) => setNotes((cur) => cur.map((x) => (x === n ? next : x)))}
+                      />
+                    )}
+                  </View>
+                </View>
               )}
-            </View>
-          ) : null}
+            </Held>
+          </Collapse>
         </View>
       );
     });
@@ -739,18 +818,29 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             trailing={
               <>
                 <TextAction c={c} label={showOutput ? t("Hide output") : t("Output")} onPress={() => setShowOutput((v) => !v)} />
-                <IconButton c={c} icon="Copy" label={t("Copy output")} size={22} onPress={() => void copy(checkRun.output, t("Output copied"))} />
+                <IconButton
+                  c={c}
+                  icon={outputCopied ? "Check" : "Copy"}
+                  tone={outputCopied ? c.statusSuccess : undefined}
+                  label={outputCopied ? t("Copied") : t("Copy output")}
+                  size={22}
+                  onPress={() =>
+                    void copy(checkRun.output).then((ok) => {
+                      if (ok) flashOutput();
+                    })
+                  }
+                />
                 <IconButton c={c} icon="X" label={t("Dismiss")} size={22} onPress={() => setCheckRun(null)} />
               </>
             }
           >
-            {showOutput ? (
+            <Fold open={showOutput} gap={8}>
               <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
                 <Text selectable style={{ color: c.foreground, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
                   {checkRun.output}
                 </Text>
               </ScrollView>
-            ) : null}
+            </Fold>
             {!checkRun.ok && checkRun.command && lead ? (
               <View style={{ flexDirection: "row" }}>
                 <Chip
@@ -822,32 +912,38 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             accessibilityRole="button"
             accessibilityState={{ expanded: inspect }}
             onPress={() => setInspect((v) => !v)}
-            style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", paddingVertical: 2, opacity: (st as Hover).hovered ? 0.7 : 1 })}
+            style={(st) => [{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              alignSelf: "flex-start",
+              paddingVertical: 2,
+              opacity: (st as Hover).hovered ? 0.7 : 1,
+              transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+            } as ViewStyle, press]}
           >
-            <Icon name={inspect ? "ChevronDown" : "ChevronRight"} size={13} color={c.accent} />
+            <Chevron open={inspect} color={c.accent} size={13} from={-90} to={0} />
             <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{inspect ? t("Hide files") : t("Inspect files")}</Text>
           </Pressable>
-          {inspect ? (
-            repo.isLoading ? (
+          <Fold open={inspect} gap={8}>
+            {repo.isLoading ? (
               <Loading c={c} />
             ) : !repo.data?.files.length ? (
               <Text style={muted}>{t("No files to show.")}</Text>
             ) : (
-              <View style={{ gap: 8 }}>
-                {repo.data.files.map((f) => (
-                  <View key={f.path} style={{ gap: 4 }}>
-                    <Text style={{ color: c.foregroundMuted, fontSize: 11, fontWeight: "600", fontFamily: MONO }}>{f.path}</Text>
-                    <ScrollView style={{ maxHeight: 220, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.05) }} contentContainerStyle={{ padding: 8 }} nestedScrollEnabled>
-                      <Text selectable style={{ color: c.foreground, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
-                        {f.text}
-                        {f.cut ? `\n… ${t("(cut)")}` : ""}
-                      </Text>
-                    </ScrollView>
-                  </View>
-                ))}
-              </View>
-            )
-          ) : null}
+              repo.data.files.map((f) => (
+                <View key={f.path} style={{ gap: 4 }}>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 11, fontWeight: "600", fontFamily: MONO }}>{f.path}</Text>
+                  <ScrollView style={{ maxHeight: 220, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.05) }} contentContainerStyle={{ padding: 8 }} nestedScrollEnabled>
+                    <Text selectable style={{ color: c.foreground, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
+                      {f.text}
+                      {f.cut ? `\n… ${t("(cut)")}` : ""}
+                    </Text>
+                  </ScrollView>
+                </View>
+              ))
+            )}
+          </Fold>
           <View style={{ flexDirection: "row" }}>
             <Chip
               c={c}
@@ -902,7 +998,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       ) : null}
 
       {cwd ? <WorktreeCard c={c} cwd={cwd} hostId={host.id} /> : null}
-      {cwd && data?.isRepo ? <PrSection c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} /> : null}
+      {cwd && data?.isRepo ? <PrSection c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} editor={editor} /> : null}
       {cwd && data?.isRepo ? <AutoRunSection c={c} cwd={cwd} hostId={host.id} workspaceId={workspaceId} /> : null}
 
       {/* Agents */}
@@ -986,7 +1082,14 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               <Text style={muted}>{t("Nothing changed since the last turn began.")}</Text>
             </View>
           ) : (
-            fileRows(files, "turn")
+            <>
+              {fileRows(files, "turn")}
+              {moreFiles.length ? (
+                <Fold open={allFiles} gap={4}>
+                  {fileRows(moreFiles, "turn")}
+                </Fold>
+              ) : null}
+            </>
           )
         ) : summary.isLoading ? (
           <Loading c={c} />
@@ -998,10 +1101,17 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             <Text style={muted}>{t("Clean.")}</Text>
           </View>
         ) : (
-          fileRows(files, "branch")
+          <>
+            {fileRows(files, "branch")}
+            {moreFiles.length ? (
+              <Fold open={allFiles} gap={4}>
+                {fileRows(moreFiles, "branch")}
+              </Fold>
+            ) : null}
+          </>
         )}
         {listed.length > FILES_SHOWN ? (
-          <Pressable accessibilityRole="button" onPress={() => setAllFiles((v) => !v)} style={{ paddingLeft: 8, paddingVertical: 4 }}>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: allFiles }} onPress={() => setAllFiles((v) => !v)} style={{ paddingLeft: 8, paddingVertical: 4 }}>
             <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{allFiles ? t("Show fewer") : t("Show all ({n})", { n: listed.length })}</Text>
           </Pressable>
         ) : null}
@@ -1017,35 +1127,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         <View style={{ gap: 4 }}>
           <Label c={c}>{t("Commits")}</Label>
           {data.commits.map((commit) => (
-            <Pressable
-              key={commit.hash}
-              accessibilityRole="button"
-              accessibilityLabel={t("Copy {hash}: {subject}", { hash: commit.hash, subject: commit.subject })}
-              onPress={() => void copy(commit.hash, t("Copied {hash}", { hash: commit.hash }))}
-              style={(st) => ({
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 8,
-                paddingVertical: 4,
-                paddingHorizontal: 8,
-                borderRadius: R.control,
-                backgroundColor: (st as Hover).hovered ? c.surface2 : "transparent",
-              })}
-            >
-              {(st) => (
-                <>
-                  <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: MONO }}>{commit.hash}</Text>
-                  <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontFamily: SANS }}>
-                    {commit.subject}
-                  </Text>
-                  {(st as Hover).hovered ? (
-                    <Icon name="Copy" size={12} color={c.foregroundMuted} />
-                  ) : (
-                    <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{commit.relative.replace(" ago", "")}</Text>
-                  )}
-                </>
-              )}
-            </Pressable>
+            <CommitRow key={commit.hash} c={c} commit={commit} onCopy={copy} />
           ))}
         </View>
       ) : null}

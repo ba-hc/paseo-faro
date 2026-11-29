@@ -1,10 +1,11 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import type { HomeProject } from "../logic";
 import { Search } from "../picker";
+import { Fold } from "../motion";
 import { useT } from "../i18n";
 import { R, SANS, alpha, type Colors, type Hover } from "../tokens";
-import { Chip, Loading } from "../ui";
+import { Chip, Loading, useEase } from "../ui";
 
 /**
  * Which project a launch uses: the recent ones as chips (plus "No project" for a council), and
@@ -48,6 +49,7 @@ export function ProjectSelector({
   onNoProject: () => void;
 }) {
   const t = useT();
+  const ease = useEase("background-color, transform", 120);
   return (
     <>
       {council ? (
@@ -98,7 +100,8 @@ export function ProjectSelector({
         </ScrollView>
       ) : null}
 
-      {showAll && (needsProject || council) ? (
+      {/* The composer's gap is 10: the list folds open below the chips with it. */}
+      <Fold open={showAll && (needsProject || council)} gap={10}>
         <View style={{ gap: 4 }}>
           <Search
             c={c}
@@ -122,7 +125,7 @@ export function ProjectSelector({
                     accessibilityState={{ selected }}
                     accessibilityLabel={t("Use {name}", { name: p.projectDisplayName })}
                     onPress={() => onChoose(p.projectId, true)}
-                    style={(st) => ({
+                    style={(st) => [{
                       flexDirection: "row",
                       alignItems: "center",
                       gap: 9,
@@ -130,7 +133,8 @@ export function ProjectSelector({
                       paddingHorizontal: 10,
                       borderRadius: R.control,
                       backgroundColor: selected ? alpha(c.accent, 0.14) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-                    })}
+                      transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+                    } as ViewStyle, ease]}
                   >
                     <Icon name="Folder" size={13} color={selected ? c.accent : c.foregroundMuted} />
                     <View style={{ flex: 1, minWidth: 0 }}>
@@ -147,7 +151,7 @@ export function ProjectSelector({
             )}
           </ScrollView>
         </View>
-      ) : null}
+      </Fold>
     </>
   );
 }

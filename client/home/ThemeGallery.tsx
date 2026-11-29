@@ -1,12 +1,13 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Image, Pressable, Text, View } from "react-native";
+import { Image, Pressable, Text, View, type ViewStyle } from "react-native";
 import { readScenery } from "../../shared/contracts";
 import { useT } from "../i18n";
+import { Chevron, Collapse } from "../motion";
 import { FARO_THEMES, type FaroTheme, type FaroThemeKey } from "../themes";
-import { R, SANS, alpha, type Colors, type Hover } from "../tokens";
-import { Enter, edge, glass } from "../ui";
+import { R, SANS, alpha, isLight, type Colors, type Hover } from "../tokens";
+import { Enter, Segmented, edge, glass, useEase } from "../ui";
+import { toggledTheme } from "../web";
 
 /** Paintings already read this session, so reopening the strip doesn't fetch them again. */
 const thumbCache = new Map<string, string | null>();
@@ -25,8 +26,9 @@ function Swatch({ theme, size }: { theme: FaroTheme; size: number }) {
 }
 
 /**
- * Home's theme picker, one line by default: "Theme · <name>" and a circle per theme. Expanding it
- * shows each theme's painting as a small thumbnail (read only then, from the daemon).
+ * Home's theme picker, one line by default: "Theme · <name>", a circle per theme and a light or
+ * dark switch. Expanding it shows each theme's painting as a small thumbnail (read only then, from
+ * the daemon).
  */
 export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narrow: boolean; themeKey: FaroThemeKey | null; onPick: (key: FaroThemeKey) => void }) {
   const t = useT();
@@ -35,6 +37,12 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
   const [thumbs, setThumbs] = useState<Record<string, string | null>>(() => Object.fromEntries(thumbCache));
   const active = FARO_THEMES.find((x) => x.key === themeKey) ?? null;
   const ring = (on: boolean) => edge(on ? `0 0 0 2px ${c.surface0}, 0 0 0 3.5px ${c.accent}` : "none");
+  const ease = useEase("background-color, transform", 140);
+  const appearance = active?.appearance ?? (isLight(c.surface0) ? "light" : "dark");
+  // toggledTheme() flips within the Faro family; from another app theme, go to the pair directly.
+  const flip = (to: "light" | "dark") => {
+    if (to !== appearance) onPick(themeKey ? toggledTheme() : to === "light" ? "atardecer" : "aurora");
+  };
 
   useEffect(() => {
     const sync = () => setThumbs(Object.fromEntries(thumbCache));
@@ -61,7 +69,7 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
   }, [open, fetchScenery]);
 
   return (
-    <Enter delay={200} style={{ gap: 10, marginTop: 8 }}>
+    <Enter delay={200} style={{ marginTop: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingHorizontal: 2 }}>
         <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
           {active ? t("Theme · {name}", { name: t(active.name) }) : t("Theme")}
@@ -84,12 +92,23 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
             );
           })}
         </View>
+        <Segmented
+          c={c}
+          stretch={false}
+          label={t("Appearance")}
+          options={[
+            { key: "light", label: t("Light") },
+            { key: "dark", label: t("Dark") },
+          ]}
+          value={appearance}
+          onChange={flip}
+        />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={open ? t("Hide the paintings") : t("Show the paintings")}
           accessibilityState={{ expanded: open }}
           onPress={() => setOpen((v) => !v)}
-          style={(st) => ({
+          style={(st) => [{
             flexDirection: "row",
             alignItems: "center",
             gap: 4,
@@ -97,15 +116,16 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
             paddingHorizontal: 9,
             borderRadius: R.chip,
             backgroundColor: (st as Hover).hovered || open ? alpha(c.foreground, 0.07) : "transparent",
-          })}
+            transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+          } as ViewStyle, ease]}
         >
           <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{t("Paintings")}</Text>
-          <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={c.foregroundMuted} />
+          <Chevron open={open} color={c.foregroundMuted} size={12} />
         </Pressable>
       </View>
 
-      {open ? (
-        <Enter style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      <Collapse open={open}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 10 }}>
           {FARO_THEMES.map((theme) => {
             const on = themeKey === theme.key;
             const url = theme.scenery ? thumbs[theme.scenery] : null;
@@ -116,7 +136,7 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
                 accessibilityLabel={t("{name} theme: {tagline}", { name: t(theme.name), tagline: t(theme.tagline) })}
                 accessibilityState={{ selected: on }}
                 onPress={() => onPick(theme.key)}
-                style={(st) => ({
+                style={(st) => [{
                   flexGrow: 1,
                   flexBasis: narrow ? "30%" : "12%",
                   gap: 5,
@@ -124,7 +144,8 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
                   borderRadius: R.control + 5,
                   backgroundColor: (st as Hover).hovered ? glass(c).fill : glass(c).soft,
                   ...edge(on ? `0 0 0 2px ${c.accent}` : "none"),
-                })}
+                  transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+                } as ViewStyle, ease]}
               >
                 <View style={{ height: 52, borderRadius: R.control, overflow: "hidden", backgroundColor: theme.colors.background, alignItems: "flex-start", justifyContent: "flex-end", padding: 6 }}>
                   {url ? (
@@ -139,8 +160,8 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
               </Pressable>
             );
           })}
-        </Enter>
-      ) : null}
+        </View>
+      </Collapse>
     </Enter>
   );
 }

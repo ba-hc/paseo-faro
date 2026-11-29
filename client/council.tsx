@@ -3,11 +3,12 @@ import { Icon, Markdown, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useState } from "react";
 import { Animated, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
-import { COUNCIL_META, councilAction, type councilCard, type councilStep } from "../shared/contracts";
+import { COUNCIL_META, COUNCIL_RETRY_META, councilAction, type councilCard, type councilStep } from "../shared/contracts";
 import { readCouncil, shifted, type CouncilMember, type CouncilRound, type CouncilStage, type CouncilState } from "../shared/council";
 import { readRecap } from "../shared/recap";
 import { vendorColor } from "./fleet";
 import { useT, type Translate } from "./i18n";
+import { Chevron, Collapse, useFlash } from "./motion";
 import { openAgent, openAgentRef } from "./nav";
 import { R, SANS, T, agentBucket, alpha, hairline, type Colors, type Hover } from "./tokens";
 import { Chip, Dot, Elapsed, Enter, Glyph, PixelLoader, Sheen, glideFill, listGlass, useEase, useGlide } from "./ui";
@@ -78,7 +79,26 @@ function Confidence({ c, value }: { c: Colors; value: number }) {
   );
 }
 
+/** A seat's lens name ("Skeptic"), in the interface language; the part after the colon is its brief. */
+function lensName(lens: string, t: Translate): string {
+  return t(lens.split(":")[0]!.trim());
+}
+
 /** "B · stance" when the round carries a lettered vote, else the stance alone. */
+/** The daemon's answer to a council button, in the interface's language (some carry a path or a model). */
+function actionMessage(message: string, t: Translate): string {
+  let m = /^Already saved as (.+)\.$/.exec(message);
+  if (m) return t("Already saved as {path}.", { path: m[1]! });
+  m = /^Saved (.+)\.$/.exec(message);
+  if (m) return t("Saved {path}.", { path: m[1]! });
+  m = /^Building on (.+)\.$/.exec(message);
+  if (m) return t("Building on {lane}.", { lane: m[1]! });
+  if (message === "The chair decides without one member.") return t(message);
+  m = /^The chair decides without (\d+) members\.$/.exec(message);
+  if (m) return t("The chair decides without {n} members.", { n: m[1]! });
+  return t(message);
+}
+
 function sideText(r: CouncilRound): string {
   const stance = r.stance?.trim() ?? "";
   return r.vote && /^[A-H]$/.test(r.vote) ? `${r.vote} · ${stance}` : stance;
@@ -87,11 +107,12 @@ function sideText(r: CouncilRound): string {
 function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMember; stage: CouncilStage; first: boolean }) {
   const t = useT();
   const agent = useAgent(member.id);
-  const ease = useEase("background-color");
+  const ease = useEase("background-color, transform");
   const running = !!agent && agentBucket(agent) === "running";
   const latest = member.rounds[1] ?? member.rounds[0] ?? null;
   const failed = !!latest?.failed && !running;
-  const [lens, why] = member.lens.split(":");
+  const lens = lensName(member.lens, t);
+  const why = member.lens.split(":")[1];
   const moved = shifted(member);
   // What it held before it moved: the badge alone says it changed, not from what.
   const before = moved ? member.rounds[0] : undefined;
@@ -115,6 +136,7 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
               borderTopWidth: first ? 0 : 1,
               borderTopColor: hairline(c),
               backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.035) : "transparent",
+              transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
             },
             ease,
           ]}
@@ -173,6 +195,10 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
               </View>
             ) : null}
           </View>
+          {/* Says the row opens that member's chat; kept (transparent) when it can't, so rows line up. */}
+          <View style={{ alignSelf: "center" }}>
+            <Icon name="ChevronRight" size={13} color={agent ? alpha(c.foregroundMuted, (st as Hover).hovered ? 1 : 0.7) : "transparent"} />
+          </View>
         </View>
       )}
     </Pressable>
@@ -219,7 +245,7 @@ const sideKey = (r: CouncilRound) => (r.vote && /^[A-H]$/.test(r.vote) ? r.vote 
  * lives in its reply, not in this state, so the count is Faro's own, like the tally it sends.
  */
 export function councilSummary(state: CouncilState, t: Translate): string {
-  const seat = (m: CouncilMember) => `${m.lens.split(":")[0]} (${m.lane})`;
+  const seat = (m: CouncilMember) => `${lensName(m.lens, t)} (${m.lane})`;
   const conf = (r: CouncilRound) => (r.confidence != null ? ` (${r.confidence}%)` : "");
   const voters = state.members.flatMap((m) => {
     const r = finalRound(m);
@@ -290,31 +316,49 @@ function roundsOf(state: CouncilState): number {
   return Math.max(1, ...state.members.map((m) => m.rounds.length));
 }
 
-type CouncilVerb = "force" | "implement" | "captain" | "adr";
+type CouncilVerb = "force" | "implement" | "captain" | "adr" | "retry";
+
+/** Where a copy button was, for a moment after it worked: a green check instead of a toast. */
+function CopiedPill({ c }: { c: Colors }) {
+  const t = useT();
+  return (
+    <View
+      accessibilityLiveRegion="polite"
+      accessibilityLabel={t("Copied")}
+      style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 12, borderRadius: R.chip, backgroundColor: alpha(c.statusSuccess, 0.14) }}
+    >
+      <Icon name="Check" size={13} color={c.statusSuccess} />
+      <Text style={{ color: c.statusSuccess, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{t("Copied")}</Text>
+    </View>
+  );
+}
 
 /** The card's buttons: stop waiting while it debates, or carry the decision on once it's made. */
-function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: CouncilState; convened: boolean; hostId: string }) {
+function CouncilActions({ c, state, convened, hostId, retried }: { c: Colors; state: CouncilState; convened: boolean; hostId: string; retried: string | null }) {
   const t = useT();
   const act = useRpc(councilAction);
   const toast = useToast();
   const [busy, setBusy] = useState<CouncilVerb | null>(null);
+  const [copied, flashCopied] = useFlash();
   // Each follow-up runs once: a second Implement would start a second build of the same decision.
   // The daemon records them on the council, so a reload or another device sees them too; the local
   // copy covers the moment before that metadata arrives.
-  const [local, setLocal] = useState<{ saved?: boolean; built?: string; sent?: boolean }>({});
+  const [local, setLocal] = useState<{ saved?: boolean; built?: string; sent?: boolean; again?: string }>({});
   const saved = local.saved || !!state.followUps?.adr;
   const built = local.built ?? state.followUps?.built ?? null;
   const sent = local.sent || !!state.followUps?.captain;
+  const again = local.again ?? retried;
   const run = async (action: CouncilVerb) => {
     setBusy(action);
     try {
       const result = await act({ chairId: state.chairId, action });
-      toast.show(result.message);
+      toast.show(actionMessage(result.message, t));
       if (action === "adr") setLocal((l) => ({ ...l, saved: true }));
       if (action === "captain") setLocal((l) => ({ ...l, sent: true }));
-      if (action === "implement" && result.agentId) {
-        setLocal((l) => ({ ...l, built: result.agentId! }));
-        openAgent(result.agentId, hostId);
+      if ((action === "implement" || action === "retry") && result.agentId) {
+        const id = result.agentId;
+        setLocal((l) => (action === "implement" ? { ...l, built: id } : { ...l, again: id }));
+        openAgent(id, hostId);
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -322,7 +366,9 @@ function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: Coun
       setBusy(null);
     }
   };
-  const copy = state.members.some((m) => finalRound(m)) ? (
+  const copy = !state.members.some((m) => finalRound(m)) ? null : copied ? (
+    <CopiedPill c={c} />
+  ) : (
     <Chip
       c={c}
       icon="Copy"
@@ -330,11 +376,31 @@ function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: Coun
       accessibilityLabel={t("Copy the question, votes and dissent as Markdown")}
       onPress={() =>
         void copyText(councilSummary(state, t))
-          .then(() => toast.show(t("Summary copied")))
+          .then(flashCopied)
           .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
       }
     />
-  ) : null;
+  );
+  if (state.stage === "failed") {
+    return (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
+        {again ? (
+          <Chip c={c} icon="ArrowUpRight" label={t("Open new council")} accessibilityLabel={t("Open the council convened again")} onPress={() => openAgent(again, hostId)} />
+        ) : (
+          <Chip
+            c={c}
+            icon="RotateCcw"
+            label={t("Retry")}
+            accessibilityLabel={t("Convene the council again: same question, models and lenses")}
+            busy={busy === "retry"}
+            disabled={!!busy}
+            onPress={() => void run("retry")}
+          />
+        )}
+        {copy}
+      </View>
+    );
+  }
   if (state.stage === "done") {
     return (
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
@@ -392,10 +458,18 @@ export function CouncilCard({ theme, agentId, host }: PluginTimelineItemProps<z.
   const t = useT();
   const raw = useAgent(agentId, (a) => a.metadata[COUNCIL_META.state]);
   const convened = useAgent(agentId, (a) => !!(a as { parentAgentId?: string | null }).parentAgentId) ?? false;
+  // The council this one was convened again as, once Retry ran (here or on another device).
+  const retried = useAgent(agentId, (a) => {
+    const v = a.metadata[COUNCIL_RETRY_META];
+    return typeof v === "string" ? v : null;
+  });
   const state = readCouncil({ [COUNCIL_META.state]: raw });
   if (!state) return null;
   const live = state.stage !== "done" && state.stage !== "failed";
   const models = new Set([...state.members.map((m) => m.lane), state.chair]).size;
+  // Who has answered the round under way; members that failed it don't count.
+  const round = state.stage === "positions" ? 0 : state.stage === "rebuttals" ? 1 : -1;
+  const answered = round < 0 ? 0 : state.members.filter((m) => m.rounds[round] && !m.rounds[round]!.failed).length;
   return (
     <Enter style={{ ...COLUMN, paddingVertical: 8 }}>
       <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
@@ -409,6 +483,11 @@ export function CouncilCard({ theme, agentId, host }: PluginTimelineItemProps<z.
               {t("Council · {n} members", { n: state.members.length })}
             </Text>
             <View style={{ flex: 1 }} />
+            {round >= 0 ? (
+              <Text numberOfLines={1} style={{ color: answered ? c.foreground : c.foregroundMuted, fontSize: T.micro, fontWeight: "600", fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
+                {t("{n}/{total} answered", { n: answered, total: state.members.length })}
+              </Text>
+            ) : null}
             <Effort c={c} ids={[...state.members.map((m) => m.id), state.chairId]} rounds={roundsOf(state)} models={models} />
             {live ? (
               <Elapsed since={state.startedAt} style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }} />
@@ -433,7 +512,7 @@ export function CouncilCard({ theme, agentId, host }: PluginTimelineItemProps<z.
           <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{footer(state, t)}</Text>
         </View>
         <View style={{ backgroundColor: alpha(c.foreground, 0.025) }}>
-          <CouncilActions c={c} state={state} convened={convened} hostId={host.id} />
+          <CouncilActions c={c} state={state} convened={convened} hostId={host.id} retried={retried ?? null} />
         </View>
       </View>
     </Enter>
@@ -454,7 +533,7 @@ export function CouncilStepLine({ item, theme }: PluginTimelineItemProps<z.outpu
   const meta = STEP_TEXT[item.data.step];
   const label = t(meta.label);
   return (
-    <View style={{ ...COLUMN, paddingVertical: 6, gap: 8 }}>
+    <View style={{ ...COLUMN, paddingVertical: 6 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
@@ -466,19 +545,20 @@ export function CouncilStepLine({ item, theme }: PluginTimelineItemProps<z.outpu
             <View style={{ flex: 1, height: 1, backgroundColor: hairline(c) }} />
             <Icon name={meta.icon} size={12} color={c.foregroundMuted} />
             <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{label}</Text>
-            <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={c.foregroundMuted} />
+            <Chevron open={open} color={c.foregroundMuted} size={12} />
             <View style={{ flex: 1, height: 1, backgroundColor: hairline(c) }} />
           </View>
         )}
       </Pressable>
-      {open ? (
-        <Enter>
+      {/* The gap lives inside the fold, so closing leaves no step behind. */}
+      <Collapse open={open}>
+        <View style={{ paddingTop: 8 }}>
           <View style={[listGlass(c), { borderRadius: R.card, padding: 14, overflow: "hidden" }]}>
             <Sheen c={c} />
             <Markdown>{item.data.text}</Markdown>
           </View>
-        </Enter>
-      ) : null}
+        </View>
+      </Collapse>
     </View>
   );
 }

@@ -45,7 +45,6 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   "Hide output": "Ocultar salida",
   Output: "Salida",
   "Copy output": "Copiar salida",
-  "Output copied": "Salida copiada",
   Dismiss: "Descartar",
   "Send failure to agent": "Enviar fallo al agente",
   "Sent to the agent": "Enviado al agente",
@@ -101,11 +100,9 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   // Commits
   Commits: "Commits",
   "Copy {hash}: {subject}": "Copiar {hash}: {subject}",
-  "Copied {hash}": "{hash} copiado",
 
   // Worktree
   Worktree: "Worktree",
-  "Ports {from} to {to} are this worktree's (FARO_PORT, PORT)": "Los puertos {from} a {to} son de este worktree (FARO_PORT, PORT)",
   "{n} copied": "{n} copiados",
   "{n} missing": "{n} faltan",
   "Copied from the source repo: {files}": "Copiados del repo de origen: {files}",
@@ -169,4 +166,16 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   "the folder": "la carpeta",
   "Hand back to agent": "Devolver al agente",
   "Send the agent what you changed by hand since its last turn": "Envía al agente lo que cambiaste a mano desde su último turno",
+
+  // 1.8.2
+  "Open localhost:{port} on this device (a remote host's server isn't there). Ports {from} to {to} are this worktree's (FARO_PORT, PORT)": "Abrir localhost:{port} en este equipo (el servidor de un host remoto no está aquí). Los puertos {from} a {to} son de este worktree (FARO_PORT, PORT)",
+  "Copied from the source repo": "Copiados del repo de origen",
+  "Not found in the source repo": "No están en el repo de origen",
+  "Run log": "Registro de la ejecución",
+  "Open running agent": "Abrir el agente en marcha",
+  "Open agent": "Abrir agente",
+  "Edit this note": "Editar esta nota",
+  "Add note": "Añadir nota",
+  "A note for the agent (optional)": "Una nota para el agente (opcional)",
+  "Hand back": "Devolver",
 };

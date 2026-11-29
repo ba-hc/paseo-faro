@@ -1,17 +1,18 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import type { RoutePickOut } from "../../shared/contracts";
 import { COUNCIL_PACKS, COUNCIL_PACK_KEYS, type CouncilPack } from "../../shared/council";
 import { useT } from "../i18n";
+import { Chevron, Fold } from "../motion";
 import { ModelTile, Quota, Row, Search, effortLabel, matches, panelStyle, useHighlight } from "../picker";
 import { R, SANS, alpha, isLight, type Colors, type Hover } from "../tokens";
-import { Chip, Enter, LinkButton, Loading, useEase } from "../ui";
+import { Chip, LinkButton, Loading, useEase } from "../ui";
 
 /** A compact pill in the council row: a seat, or the summary of the round options. */
 function Pill({ c, open, onPress, label, children }: { c: Colors; open: boolean; onPress: () => void; label: string; children: ReactNode }) {
   const light = isLight(c.surface0);
-  const ease = useEase("background-color", 140);
+  const ease = useEase("background-color, transform", 140);
   return (
     <Pressable
       accessibilityRole="button"
@@ -28,10 +29,11 @@ function Pill({ c, open, onPress, label, children }: { c: Colors; open: boolean;
         paddingRight: 9,
         borderRadius: R.chip,
         backgroundColor: alpha(c.foreground, open || (st as Hover).hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07),
+        transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
       } as ViewStyle, ease]}
     >
       {children}
-      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={c.foregroundMuted} />
+      <Chevron open={open} color={c.foregroundMuted} size={12} />
     </Pressable>
   );
 }
@@ -61,7 +63,7 @@ function SeatPanel({
   const { hi, move } = useHighlight(nav.length, q, showAuto && nav.length > 1 ? 1 : 0);
   const lit = hi === null ? null : (nav[hi] ?? null);
   return (
-    <Enter style={panelStyle(c)}>
+    <View style={panelStyle(c)}>
       {pool.length > 7 ? (
         <Search
           c={c}
@@ -107,7 +109,7 @@ function SeatPanel({
       })}
       {nav.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, fontFamily: SANS }}>{t("No match.")}</Text> : null}
       </ScrollView>
-    </Enter>
+    </View>
   );
 }
 
@@ -165,6 +167,10 @@ export function CouncilSetup({
   const rounds = quickCouncil ? t("1 round") : forceDebate ? t("2 rounds, always rebut") : t("2 rounds");
   const summary = [t(pack.label), rounds, seatsChanged ? t("seats picked") : null].filter(Boolean).join(" · ");
   const seatOpen = typeof open === "number" && open < seatPicks.length ? open : null;
+  // The seat whose list shows, kept while the list folds away after a pick.
+  const lastSeat = useRef(0);
+  if (seatOpen !== null) lastSeat.current = seatOpen;
+  const seat = lastSeat.current;
   return (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -190,22 +196,22 @@ export function CouncilSetup({
         {loading ? <Loading c={c} /> : null}
       </View>
 
-      {seatOpen !== null ? (
+      <Fold open={seatOpen !== null} gap={6}>
         <SeatPanel
           c={c}
-          seat={seatOpen}
-          current={seatPicks[seatOpen]?.key}
-          overridden={overridden(seatOpen)}
+          seat={seat}
+          current={seatPicks[seat]?.key}
+          overridden={overridden(seat)}
           pool={pool}
           onPick={(key) => {
-            onPickSeat(seatOpen, key);
+            onPickSeat(seat, key);
             onOpen(null);
           }}
         />
-      ) : null}
+      </Fold>
 
-      {open === "options" && seatPicks.length >= 2 ? (
-        <Enter style={{ ...panelStyle(c), gap: 8, paddingHorizontal: 10 }}>
+      <Fold open={open === "options" && seatPicks.length >= 2} gap={6}>
+        <View style={{ ...panelStyle(c), gap: 8, paddingHorizontal: 10 }}>
           <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
             {t("Lenses: {lenses}, rotated across seats.", {
               lenses: pack.lenses
@@ -242,8 +248,8 @@ export function CouncilSetup({
             ) : null}
             {seatsChanged ? <LinkButton c={c} label={t("Reset seats")} onPress={onResetSeats} /> : null}
           </View>
-        </Enter>
-      ) : null}
+        </View>
+      </Fold>
 
       {route && route.picks.length < 2 ? (
         <Text style={{ color: c.statusWarning, fontSize: 11.5, paddingHorizontal: 4, fontFamily: SANS }}>

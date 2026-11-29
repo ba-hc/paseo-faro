@@ -2,7 +2,7 @@ import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspaces, type
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
 import {
   LABEL_ROLE,
   ROLE_SWARM,
@@ -21,11 +21,12 @@ import { seatsFor, type CouncilPack } from "../shared/council";
 import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
 import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
+import { Fold } from "./motion";
 import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
-import { R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, hairline, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
-import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Mark, Segmented, Sheen, edge, glass, liquid, useEase } from "./ui";
+import { MONO, R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, hairline, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
+import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Mark, Segmented, Sheen, edge, glass, liquid, useEase, useReducedMotion } from "./ui";
 import { onHomeProject, openFaro, shareNavigation, takeHomeProject } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
 import { ProjectSelector } from "./home/ProjectSelector";
@@ -33,7 +34,7 @@ import { CouncilSetup } from "./home/CouncilSetup";
 import { MAX_PRESETS, PresetBar } from "./home/PresetBar";
 import { ThemeGallery } from "./home/ThemeGallery";
 import { COUNCIL_STARTERS, HEADLINES, MODES, PLAN_FIRST, STARTERS, type Mode } from "./home/constants";
-import { WandPanel } from "./home/Wand";
+import { HOME_PROMPT_ID, WandPanel } from "./home/Wand";
 import { shapePrompt, type Shape } from "./composer";
 import { useT } from "./i18n";
 import { useDraft } from "./draft";
@@ -43,6 +44,11 @@ const ISSUE_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\S*$/;
 
 /** A stable empty list, so the merged projects memo holds while the list loads. */
 const NO_PROJECTS: never[] = [];
+
+/** Each half of the headline's crossfade when the mode changes. */
+const HEADLINE_FADE_MS = 130;
+/** A draft this long, or on several lines (pasted, dictated), gets a Clear button. */
+const LONG_DRAFT = 80;
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -90,6 +96,7 @@ function routedAgent(pick: RoutePickOut, kind: string) {
 function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colors; first: boolean; onOpen: (id: string, host: string) => void }) {
   const agent = useAgent(agentRef);
   const t = useT();
+  const ease = useEase("background-color, transform", 120);
   if (!agent) return null;
   const bucket = agentBucket(agent);
   const tone = bucketTone(bucket, c, agent.status === "error");
@@ -100,7 +107,7 @@ function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colo
         accessibilityRole="button"
         accessibilityLabel={t("Open {title}", { title: agent.title ?? t("thread") })}
         onPress={() => onOpen(agent.id, agent.hostId)}
-        style={(s) => ({
+        style={(s) => [{
           flexDirection: "row",
           alignItems: "center",
           gap: 11,
@@ -108,7 +115,8 @@ function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colo
           paddingVertical: 9,
           paddingHorizontal: 14,
           backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.04) : "transparent",
-        })}
+          transform: [{ scale: (s as Hover).pressed ? 0.985 : 1 }],
+        } as ViewStyle, ease]}
       >
         <Mark seed={agent.id} size={22} />
         <View style={{ flex: 1, minWidth: 0 }}>
@@ -150,10 +158,33 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   // Over a painting or a custom image the headline can land on a busy patch: give it a soft
   // glass capsule so it always reads. Plain and colour-field backdrops don't need one.
   const busyBackdrop = settings.status === "ready" && (settings.values.backdrop === "painting" || !!settings.values.wallpaperPath.trim());
-  const tabEase = useEase("background-color, box-shadow", 200);
+  const tabEase = useEase("background-color, box-shadow, transform", 200);
+  const slide = useEase("left, width", 220);
+  const headlineEase = useEase("opacity", HEADLINE_FADE_MS);
+  const reduce = useReducedMotion();
 
   const modeOf = (value: string | undefined): Mode | null => (["chat", "project", "new", "swarm", "council"] as const).find((m) => m === value) ?? null;
   const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "chat");
+  // Web: one raised pill slides behind the mode tabs to the active one, placed from each tab's
+  // layout. Until the tabs are measured (and on native) the active tab raises itself.
+  const [tabBoxes, setTabBoxes] = useState<Partial<Record<Mode, { x: number; w: number }>>>({});
+  const tabBox = Platform.OS === "web" ? tabBoxes[mode] : undefined;
+  // The headline fades out, changes and fades back in when the mode changes.
+  const [shownMode, setShownMode] = useState<Mode>(mode);
+  const [swapping, setSwapping] = useState(false);
+  useEffect(() => {
+    if (mode === shownMode) {
+      setSwapping(false);
+      return;
+    }
+    if (Platform.OS !== "web" || reduce) {
+      setShownMode(mode);
+      return;
+    }
+    setSwapping(true);
+    const id = setTimeout(() => setShownMode(mode), HEADLINE_FADE_MS);
+    return () => clearTimeout(id);
+  }, [mode, shownMode, reduce]);
   const [name, setName] = useState(params.name ?? "");
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
   const [prompt, setPromptRaw] = useDraft("home", params.prompt ?? "");
@@ -195,7 +226,18 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   );
   /** Set once to land the cursor on a starter's first placeholder; cleared on the next move. */
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
-  const [showAllProjects, setShowAllProjects] = useState(false);
+  const inputRef = useRef<NativeTextInput | null>(null);
+  /**
+   * Home's one open panel: the model list, the wand (Structure, Sharpen, starters), the full project
+   * list, or the council row's panel (a seat's model list by its index, or the round options).
+   * Opening one closes the others, and one Escape closes whichever is open.
+   */
+  const [panel, setPanel] = useState<"model" | "wand" | "projects" | "options" | number | null>(null);
+  const togglePanel = (what: "model" | "wand" | "projects") => setPanel((p) => (p === what ? null : what));
+  const picking = panel === "model";
+  const wandOpen = panel === "wand";
+  const showAllProjects = panel === "projects";
+  const councilOpen = typeof panel === "number" || panel === "options" ? panel : null;
   const [projectQuery, setProjectQuery] = useState("");
   const [triedSubmit, setTriedSubmit] = useState(false);
   /** Council: a lane key per seat the user changed by tapping it; unset seats follow the router. */
@@ -206,11 +248,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [projectId, setProjectId] = useState<string | null>(null);
   const [isolate, setIsolate] = useState(false);
   const [planFirst, setPlanFirst] = useState(false);
-  const [picking, setPicking] = useState(false);
-  /** The wand's panel (Structure, Sharpen, starters), and the prompt before its last change while it still shows. */
-  const [wandOpen, setWandOpen] = useState(false);
-  /** The council row's panel: a seat's model list or the round options. One panel open in Home at a time. */
-  const [councilOpen, setCouncilOpen] = useState<number | "options" | null>(null);
+  /** The prompt before the wand's (or Clear's) last change, while the composer still shows the result. */
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [themeKey, setThemeKey] = useState<FaroThemeKey | null>(() => currentThemeKey());
@@ -219,54 +257,33 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [councilSize, setCouncilSize] = useState(3);
   const [councilPack, setCouncilPack] = useState<CouncilPack>("general");
   const [quickCouncil, setQuickCouncil] = useState(false);
-  // Escape closes an open model or arena panel and puts focus back on the button that opened it.
+  // Escape closes the open panel; closing the model or arena list puts focus back on its button.
   const triggerRef = useRef<{ focus?: () => void } | null>(null);
-  // Escape also closes the project list (once its search is empty: the search's own Escape clears it first).
+  // The project list waits for an empty search: the search's own Escape clears it first.
   useEffect(() => {
-    if ((!picking && !showAllProjects && !wandOpen && councilOpen === null) || Platform.OS !== "web" || typeof window === "undefined") return;
+    if (panel === null || Platform.OS !== "web" || typeof window === "undefined") return;
     const onKey = (e: { key: string }) => {
       if (e.key !== "Escape") return;
-      if (councilOpen !== null) {
-        setCouncilOpen(null);
-        return;
-      }
-      if (wandOpen) {
-        setWandOpen(false);
-        return;
-      }
-      if (picking) {
-        setPicking(false);
-        triggerRef.current?.focus?.();
-        return;
-      }
-      if (!projectQuery.trim()) setShowAllProjects(false);
+      if (panel === "projects" && projectQuery.trim()) return;
+      setPanel(null);
+      if (panel === "model") triggerRef.current?.focus?.();
+      if (panel === "projects") setProjectQuery("");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [picking, showAllProjects, projectQuery, wandOpen, councilOpen]);
+  }, [panel, projectQuery]);
   const [councilInProject, setCouncilInProject] = useState(false);
   // Paseo's compact flag only knows the window; a side pane can be narrow on a wide screen.
   const [width, setWidth] = useState<number | null>(null);
   const narrow = layout.compact || (width !== null && width < 640);
   const convene = useRpc(startCouncil);
 
-  /** Changing mode closes the open picker and project list, so the layout doesn't jump under them. */
+  /** Changing mode closes the open panel, so the layout doesn't jump under it. */
   const setMode = (next: Mode) => {
     setModeState(next);
-    setPicking(false);
-    setWandOpen(false);
-    setCouncilOpen(null);
-    setShowAllProjects(false);
+    setPanel(null);
     setProjectQuery("");
     setTriedSubmit(false);
-  };
-  /** Opening one of Home's panels closes the others, so they never stack under the composer. */
-  const openCouncilPanel = (what: number | "options" | null) => {
-    setCouncilOpen(what);
-    if (what === null) return;
-    setPicking(false);
-    setWandOpen(false);
-    setShowAllProjects(false);
   };
 
   // ── Presets: the launch setup, saved with the host's settings ──
@@ -303,8 +320,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     void settings.save({ ...settings.values, presets: next }, settings.revision).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
   };
   const savePreset = () => {
-    const name = presetName(currentPreset, (ch) =>
-      ch.kind === "profile" ? (profiles.data?.profiles.find((x) => x.id === ch.id)?.name ?? null) : ch.key ? modelLabel(ch.key) : null,
+    const name = presetName(
+      currentPreset,
+      (ch) => (ch.kind === "profile" ? (profiles.data?.profiles.find((x) => x.id === ch.id)?.name ?? null) : ch.key ? modelLabel(ch.key) : null),
+      t,
     );
     savePresets([...presets, { id: `p${Date.now().toString(36)}`, name, ...currentPreset }]);
     toast.show(t('Saved "{label}".', { label: name }));
@@ -451,16 +470,34 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     }
     setUndo({ before: prompt, after: out.next });
     setPromptRaw(out.next);
-    setWandOpen(false);
+    setPanel(null);
     toast.show(t(id === "sharpen" ? "Sharpened. The wand's Revert undoes it." : "Structured. The wand's Revert undoes it."));
   };
   const applyStarter = (st: { text: string }) => {
+    // A starter is a form you fill in, so it comes in the interface's language.
+    const text = t(st.text);
     // A starter over a draft replaces it; Revert in the wand brings the draft back.
-    if (prompt.trim()) setUndo({ before: prompt, after: st.text });
-    setPrompt(st.text);
+    if (prompt.trim()) setUndo({ before: prompt, after: text });
+    setPrompt(text);
     // Land on the first <placeholder>, selected, so typing replaces it.
-    setSelection(firstPlaceholder(st.text) ?? undefined);
-    setWandOpen(false);
+    setSelection(firstPlaceholder(text) ?? undefined);
+    setPanel(null);
+  };
+  /** Your templates from the composer's Tools sheet (steers need a running chat). */
+  const yours = settings.status === "ready" ? settings.values.snippets.filter((x) => !x.steer) : [];
+  /** One of your saved prompts: the whole prompt when it's empty, else added after the draft, as in a chat. */
+  const applySnippet = (sn: { text: string }) => {
+    const draft = prompt.trimEnd();
+    const next = draft ? `${draft}\n\n${sn.text}` : sn.text;
+    if (draft) setUndo({ before: prompt, after: next });
+    setPromptRaw(next);
+    setPanel(null);
+  };
+  /** Clear for a long draft (pasted, dictated); the wand's Revert brings it back. */
+  const clearPrompt = () => {
+    setUndo({ before: prompt, after: "" });
+    setPromptRaw("");
+    inputRef.current?.focus();
   };
 
   async function submit() {
@@ -491,6 +528,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         setSeatOverrides({});
         toast.show(t("Council started with {count} members.", { count: members.length }));
         setPrompt("");
+        setUndo(null);
         navigation?.openAgent({ agentId: chairId, serverId: host.id });
         return;
       }
@@ -546,6 +584,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         const short = created.length < lanes.length ? ` ${t("{count} couldn't start.", { count: lanes.length - created.length })}` : "";
         toast.show(`${t("Arena started: {count} models.", { count: created.length })}${short}${judged && created.length >= 2 ? ` ${t("A judge will compare them.")}` : ""}`);
         setPrompt("");
+        setUndo(null);
         if (created[0]) navigation?.openWorkspace({ workspaceId: created[0] });
         return;
       }
@@ -613,6 +652,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         fontSize: 15,
         lineHeight: 23,
         minHeight: narrow ? 64 : 84,
+        // Room for the Clear button, kept even without it so the text never reflows when it shows.
+        paddingRight: 28,
         textAlignVertical: "top" as const,
         outlineWidth: 0,
         borderWidth: 0,
@@ -633,7 +674,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           : council
             ? t("The decision, with context…")
             : t("Task for {project}…", { project: project?.projectDisplayName ?? t("the project") });
-  const headline = HEADLINES[mode];
+  const headline = HEADLINES[shownMode];
 
   const pathHint =
     mode === "new" && slug
@@ -662,23 +703,25 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               <Mark seed="faro" size={20} bg={c.accent} fg={c.accentForeground} />
               <Text style={{ color: c.foregroundMuted, fontSize: 14, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>{t(greeting())}</Text>
             </View>
-            <Text
-              style={{
-                color: c.foreground,
-                fontFamily: display.family,
-                fontStyle: display.italic ? "italic" : "normal",
-                fontWeight: display.weight,
-                fontSize: narrow ? 36 : 56,
-                lineHeight: narrow ? 42 : 62,
-                letterSpacing: display.tracking,
-                textAlign: "center",
-                textShadowColor: heroShadow,
-                textShadowRadius: 18,
-              }}
-            >
-              {t(headline.title)}
-            </Text>
-            <Text style={{ color: c.foregroundMuted, fontSize: narrow ? 13 : 14, lineHeight: 20, textAlign: "center", fontFamily: SANS, maxWidth: 460 }}>{t(headline.subtitle)}</Text>
+            <View style={[{ alignItems: "center", gap: 6, opacity: swapping ? 0 : 1 }, headlineEase]}>
+              <Text
+                style={{
+                  color: c.foreground,
+                  fontFamily: display.family,
+                  fontStyle: display.italic ? "italic" : "normal",
+                  fontWeight: display.weight,
+                  fontSize: narrow ? 36 : 56,
+                  lineHeight: narrow ? 42 : 62,
+                  letterSpacing: display.tracking,
+                  textAlign: "center",
+                  textShadowColor: heroShadow,
+                  textShadowRadius: 18,
+                }}
+              >
+                {t(headline.title)}
+              </Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: narrow ? 13 : 14, lineHeight: 20, textAlign: "center", fontFamily: SANS, maxWidth: 460 }}>{t(headline.subtitle)}</Text>
+            </View>
             {working + waiting > 0 ? (
               <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
                 {waiting > 0 ? <Chip c={c} dot={c.statusWarning} label={t("{count} need you", { count: waiting })} onPress={() => openFaro("mission")} /> : null}
@@ -690,8 +733,15 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           {/* Mode tabs: one glass capsule, active mode raised */}
           <Enter delay={40} style={{ alignItems: "center" }}>
             <View style={[liquid(c, "soft", 20), { flexDirection: "row", justifyContent: "center", gap: 2, padding: 3, borderRadius: R.chip }]}>
+            {tabBox ? (
+              <View
+                pointerEvents="none"
+                style={[{ position: "absolute", top: 3, bottom: 3, left: tabBox.x, width: tabBox.w, borderRadius: R.chip, backgroundColor: g.fill, ...edge(g.edge) } as ViewStyle, slide]}
+              />
+            ) : null}
             {MODES.map((m) => {
               const active = mode === m.key;
+              const raised = active && !tabBox;
               return (
                 <Pressable
                   key={m.key}
@@ -699,6 +749,14 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   accessibilityLabel={`${t(m.label)}: ${t(m.hint)}`}
                   accessibilityState={{ selected: active }}
                   onPress={() => setMode(m.key)}
+                  onLayout={
+                    Platform.OS === "web"
+                      ? (e) => {
+                          const { x, width } = e.nativeEvent.layout;
+                          setTabBoxes((b) => (b[m.key]?.x === x && b[m.key]?.w === width ? b : { ...b, [m.key]: { x, w: width } }));
+                        }
+                      : undefined
+                  }
                   style={(st) => [
                     {
                       flexDirection: "row",
@@ -707,10 +765,11 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       height: 30,
                       paddingHorizontal: narrow ? 11 : 13,
                       borderRadius: R.chip,
-                      backgroundColor: active ? g.fill : (st as Hover).hovered ? g.soft : "transparent",
+                      backgroundColor: raised ? g.fill : !active && (st as Hover).hovered ? g.soft : "transparent",
                       borderWidth: 0,
-                      ...edge(active ? g.edge : "none"),
-                    },
+                      ...edge(raised ? g.edge : "none"),
+                      transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+                    } as ViewStyle,
                     tabEase,
                   ]}
                 >
@@ -722,20 +781,19 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
             </View>
           </Enter>
 
-          {/* Presets: saved setups, one tap to restore; hover for rename and remove */}
-          {settings.status === "ready" ? (
-            <PresetBar
-              c={c}
-              touch={touch}
-              presets={presets}
-              current={currentPreset}
-              canSave={canSavePreset}
-              onApply={applyPreset}
-              onRemove={removePreset}
-              onRename={renamePreset}
-              onSave={savePreset}
-            />
-          ) : null}
+          {/* Presets: saved setups, one tap to restore; hover for rename and remove. The row keeps
+              its height while empty (or loading), so the composer never jumps when it fills. */}
+          <PresetBar
+            c={c}
+            touch={touch}
+            presets={presets}
+            current={currentPreset}
+            canSave={canSavePreset}
+            onApply={applyPreset}
+            onRemove={removePreset}
+            onRename={renamePreset}
+            onSave={savePreset}
+          />
 
           {/* Composer */}
           <Enter delay={80}>
@@ -774,49 +832,56 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 showAll={showAllProjects}
                 query={projectQuery}
                 onQuery={setProjectQuery}
-                onToggleAll={() => {
-                  setCouncilOpen(null);
-                  setShowAllProjects((v) => !v);
-                }}
+                onToggleAll={() => togglePanel("projects")}
                 onNoProject={() => setCouncilInProject(false)}
                 onChoose={(id, fromList) => {
                   setProjectId(id);
                   if (council) setCouncilInProject(true);
                   if (fromList) {
-                    setShowAllProjects(false);
+                    setPanel(null);
                     setProjectQuery("");
                   }
                 }}
               />
 
-              <TextInput
-                value={prompt}
-                onChangeText={setPrompt}
-                multiline
-                autoFocus
-                placeholder={placeholder}
-                placeholderTextColor={c.foregroundMuted}
-                accessibilityLabel={t("Task")}
-                style={s.input}
-                selection={selection}
-                onSelectionChange={() => {
-                  if (selection) setSelection(undefined);
-                }}
-                onKeyPress={(event) => {
-                  const native = event.nativeEvent as { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
-                  // Web only: on a phone Enter adds a line and the button sends; IME composition is left alone.
-                  if (enterSends(native, Platform.OS)) {
-                    event.preventDefault?.();
-                    void submit();
-                  }
-                }}
-              />
+              <View>
+                <TextInput
+                  ref={inputRef}
+                  nativeID={HOME_PROMPT_ID}
+                  value={prompt}
+                  onChangeText={setPrompt}
+                  multiline
+                  autoFocus
+                  placeholder={placeholder}
+                  placeholderTextColor={c.foregroundMuted}
+                  accessibilityLabel={t("Task")}
+                  style={s.input}
+                  selection={selection}
+                  onSelectionChange={() => {
+                    if (selection) setSelection(undefined);
+                  }}
+                  onKeyPress={(event) => {
+                    const native = event.nativeEvent as { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
+                    // Web only: on a phone Enter adds a line and the button sends; IME composition is left alone.
+                    if (enterSends(native, Platform.OS)) {
+                      event.preventDefault?.();
+                      void submit();
+                    }
+                  }}
+                />
+                {/* Over the text's top-right corner, in room the input keeps free: nothing moves when it shows. */}
+                {prompt.length > LONG_DRAFT || prompt.includes("\n") ? (
+                  <View style={{ position: "absolute", top: -3, right: -8 }}>
+                    <IconButton c={c} icon="X" label={t("Clear")} size={26} onPress={clearPrompt} />
+                  </View>
+                ) : null}
+              </View>
 
               {council ? (
                 <CouncilSetup
                   c={c}
                   open={councilOpen}
-                  onOpen={openCouncilPanel}
+                  onOpen={setPanel}
                   seats={seatPicks}
                   size={councilSize}
                   overridden={(i) => !!seatOverrides[i]}
@@ -869,11 +934,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       focusRef={triggerRef}
                       c={c}
                       open={picking}
-                      onPress={() => {
-                        setWandOpen(false);
-                        setCouncilOpen(null);
-                        setPicking((v) => !v);
-                      }}
+                      onPress={() => togglePanel("model")}
                       tile={<ModelTile c={c} auto={arenaAuto} vendor={arenaAuto ? undefined : "other"} size={20} />}
                       title={arenaAuto ? t("Auto") : t(arenaPicks.length === 1 ? "{count} model" : "{count} models", { count: arenaPicks.length })}
                       detail={arenaAuto ? t("{count} models", { count: route.picks.length || 3 }) : arenaPicks.map((p) => p.name).join(", ")}
@@ -884,11 +945,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       focusRef={triggerRef}
                       c={c}
                       open={picking}
-                      onPress={() => {
-                        setWandOpen(false);
-                        setCouncilOpen(null);
-                        setPicking((v) => !v);
-                      }}
+                      onPress={() => togglePanel("model")}
                       tile={<ModelTile c={c} auto={!trigger.vendor} vendor={trigger.vendor ?? undefined} size={20} />}
                       title={t(trigger.title)}
                       detail={trigger.detail ? t(trigger.detail) : null}
@@ -964,6 +1021,17 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       }}
                     />
                   ) : null}
+                  {/* Where it runs, quietly after the controls; it wraps under them when the row is full. */}
+                  <View
+                    accessible
+                    accessibilityLabel={pathHint}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 30, flexShrink: 1, minWidth: 0, maxWidth: "100%", paddingHorizontal: 4 }}
+                  >
+                    <Icon name={needsProject || mode === "new" || (council && councilInProject) ? "FolderOpen" : "Server"} size={11} color={c.foregroundMuted} />
+                    <Text numberOfLines={1} ellipsizeMode="head" style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: T.micro, fontFamily: MONO }}>
+                      {pathHint}
+                    </Text>
+                  </View>
                 </View>
                 {blocker && (triedSubmit || prompt.trim()) && !busy ? (
                   <Text numberOfLines={1} accessibilityLiveRegion="polite" style={{ color: triedSubmit ? c.statusWarning : c.foregroundMuted, fontSize: 11.5, alignSelf: "center", fontFamily: SANS }}>
@@ -976,11 +1044,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   label={wandOpen ? t("Close the wand") : t("Refine the prompt: Structure, Sharpen, starters")}
                   tone={wandOpen || canRevert ? c.accent : undefined}
                   size={32}
-                  onPress={() => {
-                    setPicking(false);
-                    setCouncilOpen(null);
-                    setWandOpen((v) => !v);
-                  }}
+                  onPress={() => togglePanel("wand")}
                 />
                 <IconButton
                   c={c}
@@ -996,42 +1060,48 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 />
               </View>
 
-              {wandOpen ? (
+              {/* The composer's gap is 10: each panel folds open below the toolbar with it. */}
+              <Fold open={wandOpen} gap={10}>
                 <WandPanel
                   c={c}
+                  active={wandOpen}
                   empty={!prompt.trim()}
                   canRevert={canRevert}
                   starters={council ? COUNCIL_STARTERS : STARTERS}
+                  yours={yours}
                   onShape={shape}
                   onRevert={() => {
                     if (undo) setPromptRaw(undo.before);
                     setUndo(null);
-                    setWandOpen(false);
+                    setPanel(null);
                   }}
                   onStarter={applyStarter}
+                  onSnippet={applySnippet}
                 />
-              ) : picking && mode === "swarm" ? (
+              </Fold>
+              <Fold open={picking && mode === "swarm"} gap={10}>
                 <ArenaPanel c={c} ids={arenaIds} onChange={setArenaIds} profiles={list} models={models} route={route} />
-              ) : picking && !council ? (
+              </Fold>
+              <Fold open={picking && !council && mode !== "swarm"} gap={10}>
                 <ModelPanel
                   c={c}
                   choice={current}
                   onChoose={(next, done) => {
                     setChoice(next);
-                    if (done) setPicking(false);
+                    if (done) setPanel(null);
                   }}
                   profiles={list}
                   models={models}
                   route={route}
+                  refreshing={models.refreshing || routing.isFetching}
+                  onRefresh={() => {
+                    void models
+                      .refresh()
+                      .then(() => routing.refetch())
+                      .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
+                  }}
                 />
-              ) : null}
-            </View>
-
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 12, paddingTop: 10 }}>
-              <Icon name={needsProject || mode === "new" || (council && councilInProject) ? "FolderOpen" : "Server"} size={12} color={c.foregroundMuted} />
-              <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
-                {pathHint}
-              </Text>
+              </Fold>
             </View>
           </Enter>
 

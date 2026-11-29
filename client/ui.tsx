@@ -4,6 +4,7 @@ import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInp
 import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
 import { CREW, MONO, R, SANS, T, alpha, isLight, markFor, seedHash, type Colors, type Hover } from "./tokens";
+import { useTooltip } from "./motion";
 import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
@@ -262,14 +263,29 @@ export function Segmented<K extends string>({
 }) {
   const light = isLight(c.surface0);
   const ease = useEase("background-color, box-shadow", 180);
+  const reduce = useReducedMotion();
+  // Web: one raised thumb that slides to the chosen segment. It appears once the segments have
+  // been measured; until then (and on native) the chosen segment raises itself.
+  const [boxes, setBoxes] = useState<Record<string, { x: number; w: number }>>({});
+  const box = WEB && value !== null ? boxes[value] : undefined;
+  const raised = light ? "rgba(255, 255, 255, 0.98)" : "rgba(255, 255, 255, 0.15)";
+  const raisedEdge = light ? "0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04)" : "0 1px 3px rgba(0, 0, 0, 0.4)";
+  const slide = reduce ? null : ({ transitionProperty: "left, width", transitionDuration: "220ms", transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)" } as unknown as ViewStyle);
   return (
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={label}
       style={{ flexDirection: "row", alignSelf: stretch ? "stretch" : "flex-start", padding: 2, gap: 2, borderRadius: R.control, backgroundColor: alpha(c.foreground, light ? 0.06 : 0.1) }}
     >
+      {box ? (
+        <View
+          pointerEvents="none"
+          style={[{ position: "absolute", top: 2, bottom: 2, left: box.x, width: box.w, borderRadius: R.control - 2, backgroundColor: raised, ...edge(raisedEdge) } as ViewStyle, slide]}
+        />
+      ) : null}
       {options.map((o) => {
         const on = o.key === value;
+        const own = on && !box;
         return (
           <Pressable
             key={o.key}
@@ -277,6 +293,14 @@ export function Segmented<K extends string>({
             accessibilityLabel={o.label}
             accessibilityState={{ checked: on }}
             onPress={() => onChange(o.key)}
+            onLayout={
+              WEB
+                ? (e) => {
+                    const { x, width } = e.nativeEvent.layout;
+                    setBoxes((b) => (b[o.key]?.x === x && b[o.key]?.w === width ? b : { ...b, [o.key]: { x, w: width } }));
+                  }
+                : undefined
+            }
             style={(st) => [{
               flexGrow: stretch ? 1 : 0,
               flexBasis: stretch ? 0 : "auto",
@@ -285,8 +309,8 @@ export function Segmented<K extends string>({
               borderRadius: R.control - 2,
               alignItems: "center",
               justifyContent: "center",
-              backgroundColor: on ? (light ? "rgba(255, 255, 255, 0.98)" : "rgba(255, 255, 255, 0.15)") : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-              ...edge(on ? (light ? "0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04)" : "0 1px 3px rgba(0, 0, 0, 0.4)") : "none"),
+              backgroundColor: own ? raised : !on && (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+              ...edge(own ? raisedEdge : "none"),
             } as ViewStyle, ease]}
           >
             <Text numberOfLines={1} style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: on ? "600" : "500", fontFamily: SANS }}>
@@ -327,6 +351,8 @@ export function IconButton({
   disabled,
   dimmed,
   busy,
+  tip,
+  shortcut,
 }: {
   c: Colors;
   icon: string;
@@ -340,11 +366,17 @@ export function IconButton({
   dimmed?: boolean;
   /** Swaps the icon for a pixel loader while an action runs. */
   busy?: boolean;
+  /** The hover tooltip; the label by default, null for none. */
+  tip?: string | null;
+  /** A keyboard shortcut shown in the tooltip, like "⌘⇧.". */
+  shortcut?: string;
 }) {
   const ease = useEase("background-color, transform, opacity", 140);
   const off = disabled || dimmed;
+  const tipProps = useTooltip(c, tip === undefined ? label : tip, shortcut);
   return (
     <Pressable
+      {...tipProps}
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={disabled}

@@ -380,4 +380,38 @@ export const ES_HOME: Readonly<Record<string, string>> = {
   "The last turn was stopped.": "El último turno se detuvo.",
   "It asked you something.": "Te preguntó algo.",
   "Listening… speak, then press Stop.": "Escuchando… habla y luego pulsa Detener.",
+
+  // 1.8.2
+  // Preset names (presetName)
+  "New project": "Proyecto nuevo",
+  quick: "rápido",
+  "always rebut": "siempre réplica",
+  worktree: "worktree",
+  "plan first": "plan primero",
+  security: "seguridad",
+  architecture: "arquitectura",
+  product: "producto",
+  "Keep {name}": "Conservar {name}",
+  // Model picker, theme row
+  "Refresh models": "Actualizar modelos",
+  "Read the providers and their quotas again": "Volver a leer los proveedores y sus cuotas",
+  Light: "Claro",
+  Dark: "Oscuro",
+  // Starters: forms you fill in, so they come in the interface's language
+  "Bug: <symptom>.\n\nReproduce it, find the root cause, fix it with the smallest change and add a test that fails without the fix.":
+    "Bug: <síntoma>.\n\nReprodúcelo, encuentra la causa raíz, arréglalo con el cambio más pequeño y añade un test que falle sin el arreglo.",
+  "I want <feature>.\n\nWrite a short plan (files, steps, risks) and wait for my OK. Then build and verify it.":
+    "Quiero <funcionalidad>.\n\nEscribe un plan breve (archivos, pasos, riesgos) y espera mi OK. Luego constrúyelo y verifícalo.",
+  "Review this repo: architecture, debt, likely bugs, security. Top 10 findings with file:line.":
+    "Revisa este repo: arquitectura, deuda, bugs probables, seguridad. Los 10 hallazgos principales con archivo:línea.",
+  "Cover the untested paths in <module> with useful tests and leave the suite green.":
+    "Cubre las rutas sin tests de <módulo> con tests útiles y deja la suite en verde.",
+  "Improve <screen>: hierarchy, spacing, type, empty and loading states. Keep the design system.":
+    "Mejora <pantalla>: jerarquía, espaciado, tipografía, estados vacíos y de carga. Respeta el sistema de diseño.",
+  "Which architecture for <system>?\n\nContext: <team, scale, deadline>. Options: <A>, <B>.":
+    "¿Qué arquitectura para <sistema>?\n\nContexto: <equipo, escala, plazo>. Opciones: <A>, <B>.",
+  "Build <piece> or use <service or library>?\n\nConstraints: <cost, GDPR, upkeep>.":
+    "¿Construir <pieza> o usar <servicio o librería>?\n\nRestricciones: <coste, RGPD, mantenimiento>.",
+  "<module> is hard to change. Refactor in steps or rewrite?\n\nWhat hurts: <symptoms>.":
+    "<módulo> es difícil de cambiar. ¿Refactorizar por pasos o reescribir?\n\nQué duele: <síntomas>.",
 };

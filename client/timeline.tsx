@@ -40,9 +40,10 @@ import { councilStepOf } from "../shared/council";
 import { untilLabel, vendorColor } from "./fleet";
 import { useT, type Translate } from "./i18n";
 import { editorUrl } from "./logic";
+import { Chevron, Collapse, useFlash } from "./motion";
 import { cardsEnabled, openAgent, openAgentRef } from "./nav";
-import { R, SANS, agentBucket, ago, bucketTone, hairline, inkOn, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
-import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, listGlass, useArm, useNow } from "./ui";
+import { R, SANS, agentBucket, ago, alpha, bucketTone, hairline, inkOn, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
+import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, listGlass, useArm, useEase, useNow } from "./ui";
 import { openExternal } from "./web";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -259,20 +260,23 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
         </View>
         {/* The provider's own words tell a session limit from exhausted credits; folded, they don't shout. */}
         {d.message.trim() ? (
-          <View style={{ gap: 6 }}>
+          <View>
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} accessibilityLabel={details ? t("Hide details") : t("Details")} hitSlop={6} onPress={() => setDetails((v) => !v)} style={{ alignSelf: "flex-start" }}>
               {(s) => (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 4, opacity: (s as Hover).hovered ? 1 : 0.8 }}>
                   <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>{details ? t("Hide details") : t("Details")}</Text>
-                  <Icon name={details ? "ChevronUp" : "ChevronDown"} size={12} color={c.foregroundMuted} />
+                  <Chevron open={details} color={c.foregroundMuted} size={12} />
                 </View>
               )}
             </Pressable>
-            {details ? (
-              <Text selectable style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS, paddingTop: 6, borderTopWidth: 1, borderTopColor: hairline(c) }}>
-                {d.message.trim()}
-              </Text>
-            ) : null}
+            {/* The gap sits inside the fold, so closing leaves nothing behind. */}
+            <Collapse open={details}>
+              <View style={{ paddingTop: 6 }}>
+                <Text selectable style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS, paddingTop: 6, borderTopWidth: 1, borderTopColor: hairline(c) }}>
+                  {d.message.trim()}
+                </Text>
+              </View>
+            </Collapse>
           </View>
         ) : null}
       </View>
@@ -288,78 +292,71 @@ function PlanCard({ item, theme }: PluginTimelineItemProps<z.output<typeof planC
   const items = item.data.items;
   const done = items.filter((i) => i.status === "completed").length;
   const finished = items.length > 0 && done === items.length;
-  // A finished plan folds to one row: ten struck-through steps push the answer off screen.
+  // A finished plan folds to its header: ten struck-through steps push the answer off screen.
   const [open, setOpen] = useState(false);
-  if (finished && !open) {
-    return (
-      <View style={[COLUMN, { paddingVertical: 4 }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: false }}
-          accessibilityLabel={t("Plan, all {total} steps done. Show steps", { total: items.length })}
-          onPress={() => setOpen(true)}
-          style={(s) => [
-            listGlass(c),
-            { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 12, borderRadius: R.card },
-            (s as Hover).hovered ? { backgroundColor: glass(c).fill } : null,
-          ]}
-        >
-          <Icon name="CircleCheck" size={14} color={c.statusSuccess} />
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
-            {t("Plan · {done}/{total} done", { done, total: items.length })}
-          </Text>
-          <Text style={{ color: c.accent, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{t("Show")}</Text>
-        </Pressable>
-      </View>
-    );
-  }
+  const ease = useEase("background-color", 120);
+  const header = (hovered: boolean) => (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <Icon name={finished ? "CircleCheck" : "ListChecks"} size={14} color={finished ? c.statusSuccess : c.foregroundMuted} />
+      <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", flex: 1, fontFamily: SANS }}>{t("Plan")}</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${done}/${items.length}`}</Text>
+      {finished ? <Chevron open={open} color={hovered ? c.foreground : c.foregroundMuted} size={13} /> : null}
+    </View>
+  );
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden", padding: 12, gap: 10 }]}>
+      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
         <Sheen c={c} />
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Icon name="ListChecks" size={14} color={c.foregroundMuted} />
-          <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", flex: 1, fontFamily: SANS }}>{t("Plan")}</Text>
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${done}/${items.length}`}</Text>
-          {finished ? (
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: true }} accessibilityLabel={t("Hide steps")} hitSlop={6} onPress={() => setOpen(false)}>
-              {(s) => <Text style={{ color: (s as Hover).hovered ? c.foreground : c.accent, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>{t("Hide")}</Text>}
-            </Pressable>
-          ) : null}
-        </View>
-        <Progress c={c} value={items.length ? done / items.length : 0} color={finished ? c.statusSuccess : c.accent} />
-        <View style={{ gap: 6 }}>
-          {items.map((entry, i) => {
-            const isDone = entry.status === "completed";
-            const active = entry.status === "in_progress";
-            return (
-              <View key={`${i}:${entry.text}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 9 }}>
-                <View style={{ width: 16, height: 18, alignItems: "center", justifyContent: "center" }}>
-                  {isDone ? (
-                    <Icon name="CircleCheck" size={14} color={c.statusSuccess} />
-                  ) : active ? (
-                    <Dot color={c.accent} live size={6} />
-                  ) : (
-                    <View style={{ width: 12, height: 12, borderRadius: 6, borderWidth: 1.5, borderColor: c.border }} />
-                  )}
-                </View>
-                <Text
-                  style={{
-                    flex: 1,
-                    color: isDone ? c.foregroundMuted : c.foreground,
-                    fontSize: 13,
-                    lineHeight: 18,
-                    fontWeight: active ? "600" : "400",
-                    fontFamily: SANS,
-                    textDecorationLine: isDone ? "line-through" : "none",
-                  }}
-                >
-                  {entry.text}
-                </Text>
-              </View>
-            );
-          })}
-        </View>
+        {finished ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: open }}
+            accessibilityLabel={open ? t("Hide steps") : t("Plan, all {total} steps done. Show steps", { total: items.length })}
+            onPress={() => setOpen((v) => !v)}
+            style={(s) => [{ padding: 12, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.03) : "transparent" }, ease]}
+          >
+            {(s) => header(!!(s as Hover).hovered)}
+          </Pressable>
+        ) : (
+          <View style={{ padding: 12 }}>{header(false)}</View>
+        )}
+        <Collapse open={!finished || open}>
+          <View style={{ paddingHorizontal: 12, paddingBottom: 12, gap: 10 }}>
+            <Progress c={c} value={items.length ? done / items.length : 0} color={finished ? c.statusSuccess : c.accent} />
+            <View style={{ gap: 6 }}>
+              {items.map((entry, i) => {
+                const isDone = entry.status === "completed";
+                const active = entry.status === "in_progress";
+                return (
+                  <View key={`${i}:${entry.text}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 9 }}>
+                    <View style={{ width: 16, height: 18, alignItems: "center", justifyContent: "center" }}>
+                      {isDone ? (
+                        <Icon name="CircleCheck" size={14} color={c.statusSuccess} />
+                      ) : active ? (
+                        <Dot color={c.accent} live size={6} />
+                      ) : (
+                        <View style={{ width: 12, height: 12, borderRadius: 6, borderWidth: 1.5, borderColor: c.border }} />
+                      )}
+                    </View>
+                    <Text
+                      style={{
+                        flex: 1,
+                        color: isDone ? c.foregroundMuted : c.foreground,
+                        fontSize: 13,
+                        lineHeight: 18,
+                        fontWeight: active ? "600" : "400",
+                        fontFamily: SANS,
+                        textDecorationLine: isDone ? "line-through" : "none",
+                      }}
+                    >
+                      {entry.text}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        </Collapse>
       </View>
     </View>
   );
@@ -505,6 +502,7 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
     const r = readRecap(a.metadata);
     return r?.next ?? r?.gist ?? null;
   });
+  const [copied, flashCopied] = useFlash();
   const [facts, setFacts] = useState<Record<string, ArenaFacts | null>>({});
   const onFacts = useCallback((id: string, f: ArenaFacts | null) => setFacts((m) => (JSON.stringify(m[id]) === JSON.stringify(f) ? m : { ...m, [id]: f })), []);
   /** "Keep" archives the rest, so it asks twice, like Rewind; the timer disarms it after 5 s. */
@@ -560,12 +558,13 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
           <View style={{ flexDirection: "row", paddingHorizontal: 12, paddingVertical: 9, borderTopWidth: 1, borderTopColor: hairline(c) }}>
             <ArenaLink
               c={c}
-              icon="Copy"
-              label={t("Copy summary")}
-              accessibilityLabel={t("Copy the arena result as Markdown")}
+              icon={copied ? "Check" : "Copy"}
+              label={copied ? t("Copied") : t("Copy summary")}
+              tone={copied ? c.statusSuccess : undefined}
+              accessibilityLabel={copied ? t("Copied") : t("Copy the arena result as Markdown")}
               onPress={() =>
                 void copyText(arenaSummary(t, title, rows, verdict ?? null))
-                  .then(() => toast.show(t("Summary copied")))
+                  .then(flashCopied)
                   .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
               }
             />

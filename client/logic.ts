@@ -97,18 +97,29 @@ export type PresetShape = {
 
 const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", council: "Council" };
 
-/** A short name for a preset: "Arena · 3 models", "Council · 4 · always rebut", "Project · Opus · plan first". */
-export function presetName(p: PresetShape, modelName: (choice: NonNullable<PresetShape["choice"]>) => string | null): string {
-  const parts = [MODE_NAME[p.mode]];
-  if (p.mode === "swarm") parts.push(p.arenaIds.length ? `${p.arenaIds.length} models` : "Auto");
+/** English with its `{name}` placeholders filled: presetName's translation when none is passed. */
+const plain = (en: string, vars?: Readonly<Record<string, string | number>>): string =>
+  vars ? en.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : en;
+
+/**
+ * A short name for a preset: "Arena · 3 models", "Council · 4 · always rebut", "Project · Opus · plan first".
+ * `tr` is the interface's translate (useT), so a preset is named in the language it was saved in.
+ */
+export function presetName(
+  p: PresetShape,
+  modelName: (choice: NonNullable<PresetShape["choice"]>) => string | null,
+  tr: (en: string, vars?: Readonly<Record<string, string | number>>) => string = plain,
+): string {
+  const parts = [tr(MODE_NAME[p.mode])];
+  if (p.mode === "swarm") parts.push(p.arenaIds.length ? tr("{count} models", { count: p.arenaIds.length }) : tr("Auto"));
   else if (p.mode === "council") {
     parts.push(String(p.councilSize));
-    if (p.councilPack && p.councilPack !== "general") parts.push(p.councilPack);
-    if (p.quickCouncil) parts.push("quick");
-    else if (p.debate) parts.push("always rebut");
-  } else if (p.choice) parts.push((p.choice.kind === "auto" ? "Auto" : modelName(p.choice)) ?? "Auto");
-  if (p.isolate && p.mode !== "swarm" && p.mode !== "council") parts.push("worktree");
-  if (p.planFirst) parts.push("plan first");
+    if (p.councilPack && p.councilPack !== "general") parts.push(tr(p.councilPack));
+    if (p.quickCouncil) parts.push(tr("quick"));
+    else if (p.debate) parts.push(tr("always rebut"));
+  } else if (p.choice) parts.push((p.choice.kind === "auto" ? tr("Auto") : modelName(p.choice)) ?? tr("Auto"));
+  if (p.isolate && p.mode !== "swarm" && p.mode !== "council") parts.push(tr("worktree"));
+  if (p.planFirst) parts.push(tr("plan first"));
   return parts.join(" · ").slice(0, 60);
 }
 

@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.8.2 — 2026-11-29
+
+Smoother and clearer: things open and close instead of popping, icons say what they do, hover no longer moves the layout, and the buttons the audit found missing.
+
+### Motion
+- Panels, details and lists fold open and closed (height and fade) instead of appearing at once; chevrons turn instead of swapping icons.
+- Segmented controls and Home's mode tabs slide their pill to the choice; the headline crossfades.
+- Changing the painting crossfades the old one out.
+- Copy buttons (captain reply, check output, commits, council and arena summaries) turn into a green check in place of a toast; so does **Mark all read**.
+- Archive's Undo bar empties a thin line over its 5 seconds.
+
+### Tooltips and steady layout
+- Icon-only buttons show a tooltip after a short hover, with the shortcut where there is one (quota squares, the review gutter, composer tools).
+- Hover actions keep their room and fade in (agent cards, presets, option buttons, panel rows, sidebar group headers), so nothing shifts or reflows; touch screens still show them. Sidebar groups fold open and closed.
+- Sidebar and Home counts leave out agents waiting on Undo.
+
+### New buttons
+- Mission Control: **New task** in the header; the Captain's reply folds back, fades at the cut and has its own collapse button; **Open workspace** on each agent card; an answered inbox option shows that it was sent.
+- Agent tree: guide lines and elbows, **Expand all** / **Collapse all**, a search that keeps matches with their parents and hides the rest, and a red **Archive subtree?** on the second tap.
+- Before/after: Side by side, a Slider you drag, or After only; click an image for full size.
+- Council: "{n}/{total} answered" while it thinks, translated lenses and replies, and **Retry** on a failed council (same question, lenses and models; once).
+- Guard cards: **Dismiss** for a false alarm, remembered after a reload.
+- Overview panel: **Open running agent** (and **Open agent** on a paused run), a **Run log**, PORT opens localhost, the copied and missing files list, Cancel next to an armed Merge, "Show all" past four checks or comments, review comments open in your editor, and an optional note on Hand back. Review diffs show old and new line numbers, and notes can be edited.
+- Home: one panel open at a time and one Escape to close it; the path sits in the composer's toolbar; a Clear button on long drafts; the wand lists your saved prompts and works with the arrow keys; **Refresh models** when none show; a Light / Dark switch next to the themes; presets keep their row and show Cancel when armed.
+- The element picker bookmarklet names the component under the pointer, and the wheel or arrow keys move to the parent or back.
+
+### Spanish
+- Roles, ages ("now", "yesterday"), preset names, starters, lenses and every new string.
+
 ## 1.8.1 — 2026-11-29
 
 Fixes from the post-1.8.0 audit, each checked against the code first, and a lighter web layer.
