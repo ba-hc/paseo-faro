@@ -84,6 +84,8 @@ console.log("logic: all passed");
   assert.deepEqual(projectFromKey(key, null), { projectId: "p1", projectRootPath: "/home/u/serafin", projectKind: "git", projectDisplayName: "serafin" });
   assert.equal(projectFromKey(key, "Serafin").projectDisplayName, "Serafin");
   assert.equal(projectFromKey("not json", "x"), null);
+  const winKey = JSON.stringify(["p2", String.raw`C:\Users\u\Work\app`, "git"]);
+  assert.equal(projectFromKey(winKey, null).projectDisplayName, "app", "Windows paths split on backslashes");
   const listed = [{ projectId: "p1", projectDisplayName: "One", projectRootPath: "/a" }];
   const merged = mergeProjects(listed, [{ projectId: "p1", projectDisplayName: "Dup", projectRootPath: "/a" }, { projectId: "p2", projectDisplayName: "Two", projectRootPath: "/b" }]);
   assert.deepEqual(merged.map((p) => p.projectDisplayName), ["One", "Two"]);

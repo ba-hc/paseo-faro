@@ -64,6 +64,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const check = useRpc(runCheck);
   /** The action in flight, so a double click can't start it twice. */
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const [allFiles, setAllFiles] = useState(false);
   const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean } | null>(null);
   const [showOutput, setShowOutput] = useState(false);
@@ -175,17 +176,21 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   };
 
   /** The project's check on the daemon: no model, no tokens. A failure can go to the agent. */
-  const runLocally = () =>
-    guarded("run", async () => {
-      try {
-        const result = await check({ cwd });
-        setCheckRun(result);
-        setShowOutput(!result.ok);
-        if (result.ok) toast.show(`Check passed in ${Math.max(1, Math.round(result.ms / 1000))} s`);
-      } catch (e) {
-        toast.error(e instanceof Error ? e.message : String(e));
-      }
-    });
+  // Tracked on its own: a check can take minutes, and the agent actions stay usable meanwhile.
+  const runLocally = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const result = await check({ cwd });
+      setCheckRun(result);
+      setShowOutput(!result.ok);
+      if (result.ok) toast.show(`Check passed in ${Math.max(1, Math.round(result.ms / 1000))} s`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const data = summary.data;
   const files = useMemo(() => (allFiles ? data?.files ?? [] : data?.files.slice(0, FILES_SHOWN) ?? []), [data, allFiles]);
@@ -237,8 +242,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               c={c}
               icon="Play"
               label="Run check"
-              busy={busyAction === "run"}
-              disabled={!!busyAction}
+              busy={checking}
+              disabled={checking}
               onPress={() => void runLocally()}
               accessibilityLabel={`Run ${data.check} here, without an agent`}
             />

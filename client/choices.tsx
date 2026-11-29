@@ -152,13 +152,16 @@ export function useAnswer(agentId: string, at?: string) {
   const [sending, setSending] = useState(false);
   const [done, setDone] = useState(() => !!at && answered.has(`${agentId}:${at}`));
   const pick = async (choice: Choice) => {
-    if (sending || done) return;
+    const key = at ? `${agentId}:${at}` : null;
+    // Claimed before the send: the same chat shown twice can't answer the question twice.
+    if (sending || done || (key && answered.has(key))) return;
+    if (key) answered.add(key);
     setSending(true);
     try {
       await paseo.agents.ref(agentId).send(answerFor(choice));
-      if (at) answered.add(`${agentId}:${at}`);
       setDone(true);
     } catch (e) {
+      if (key) answered.delete(key);
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
@@ -195,11 +198,14 @@ export function ChoicesCard({ item, theme, agentId }: PluginTimelineItemProps<z.
   // The latest handlers, so the key listener never answers through a stale closure.
   const handlers = useRef({ pick, note, choices: item.data.choices, sending });
   handlers.current = { pick, note, choices: item.data.choices, sending };
+  // Shortcuts belong to one question only: with two chats open on questions, a letter would
+  // otherwise answer both. While more than one is live, the keys stay off and the buttons work.
+  const sole = useSoleLive(active ? `${agentId}:${item.data.at}` : null);
 
   // A–H answers while nothing has focus; Shift+letter answers with a note.
   useEffect(() => {
     const doc = (globalThis as { document?: { addEventListener: (t: string, f: (e: KeyEv) => void) => void; removeEventListener: (t: string, f: (e: KeyEv) => void) => void } }).document;
-    if (!WEB || !active || !doc) return;
+    if (!WEB || !active || !sole || !doc) return;
     const onKey = (e: KeyEv) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || typing()) return;
       const h = handlers.current;
@@ -212,14 +218,39 @@ export function ChoicesCard({ item, theme, agentId }: PluginTimelineItemProps<z.
     };
     doc.addEventListener("keydown", onKey);
     return () => doc.removeEventListener("keydown", onKey);
-  }, [active]);
+  }, [active, sole]);
 
   if (!active) return null;
   return (
     <View style={[COLUMN, { paddingTop: 2, paddingBottom: 8 }]}>
-      <ChoiceChips c={c} choices={item.data.choices} onPick={(x) => void pick(x)} onNote={note} disabled={sending} keys />
+      <ChoiceChips c={c} choices={item.data.choices} onPick={(x) => void pick(x)} onNote={note} disabled={sending} keys={sole} />
     </View>
   );
+}
+
+/** Questions with live option buttons on screen right now, so shortcuts know if they're alone. */
+const liveCards = new Set<string>();
+const liveListeners = new Set<() => void>();
+const announce = () => {
+  for (const fn of liveListeners) fn();
+};
+
+/** Registers `key` while it is non-null; true while it is the only live question. */
+function useSoleLive(key: string | null): boolean {
+  const [count, setCount] = useState(liveCards.size);
+  useEffect(() => {
+    const sync = () => setCount(liveCards.size);
+    liveListeners.add(sync);
+    if (key) {
+      liveCards.add(key);
+      announce();
+    } else sync();
+    return () => {
+      liveListeners.delete(sync);
+      if (key && liveCards.delete(key)) announce();
+    };
+  }, [key]);
+  return !!key && count === 1 && liveCards.has(key);
 }
 
 /** The agent's last word: its "Next:" line, else the gist of its answer. */

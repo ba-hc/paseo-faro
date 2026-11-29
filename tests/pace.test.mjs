@@ -26,4 +26,9 @@ assert.equal(paceAlerts([q(30, 4, "error")], now).length, 0, "only live sources"
 const watch = new PaceWatch();
 assert.equal(watch.pending([q(30, 4)], now).length, 1);
 assert.equal(watch.pending([q(25, 4)], now + 600_000).length, 0, "once per reset");
+// A source that reports "resets in N s" drifts by seconds on every read: still the same window.
+assert.equal(watch.pending([q(25, 4 + 7 / 3600)], now + 1_200_000).length, 0, "reset drift isn't a new window");
+// After that window resets, the next one may alert again.
+const later = now + 5 * 3600_000 + 60_000;
+assert.equal(watch.pending([q(30, 9)], later).length, 1, "next window alerts");
 console.log("ok: pace alerts");

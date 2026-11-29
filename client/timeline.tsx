@@ -14,6 +14,8 @@ import {
   DELEGATION_KIND,
   HANDOFF_TO_META,
   LIMIT_KIND,
+  LIMIT_OPEN_META,
+  readHandoff,
   PLAN_KIND,
   choicesCard,
   compactionCard,
@@ -122,18 +124,23 @@ function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limi
   const [auto, setAuto] = useState(d.autoResume);
   const g = glass(c);
   const until = untilLabel(d.resetsAt);
-  // Settled once the agent works again, ran after the card, or handed off to another model.
+  // Settled once the agent works again, a later turn cleared this card's open mark, or this very
+  // limit was handed off. Faro's own metadata writes never count: they move lastActivityAt too.
   const state = useAgent(
     d.agentId,
-    (a) => ({
-      running: a.status === "running",
-      handedTo: typeof a.metadata[HANDOFF_TO_META] === "string" ? (a.metadata[HANDOFF_TO_META] as string) : null,
-      last: a.lastActivityAt,
-    }),
-    (x, y) => x === y || (!!x && !!y && x.running === y.running && x.handedTo === y.handedTo && x.last === y.last),
+    (a) => {
+      const handoff = readHandoff(a.metadata[HANDOFF_TO_META]);
+      const open = a.metadata[LIMIT_OPEN_META];
+      return {
+        running: a.status === "running",
+        // Cards from before the open mark carry no `at`: any handoff settles them.
+        handedTo: handoff && (!d.at || handoff.limitAt === d.at) ? handoff.to : null,
+        open: typeof open === "string" ? open : null,
+      };
+    },
+    (x, y) => x === y || (!!x && !!y && x.running === y.running && x.handedTo === y.handedTo && x.open === y.open),
   );
-  const ranSince = !!d.at && !!state && Date.parse(state.last) - Date.parse(d.at) > 30_000;
-  const resolved = !!state && (state.running || !!state.handedTo || ranSince);
+  const resolved = !!state && (state.running || !!state.handedTo || (!!d.at && state.open !== d.at));
   const run = async (action: "handoff" | "resume" | "cancel") => {
     setBusy(action);
     try {

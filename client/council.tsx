@@ -174,13 +174,20 @@ function CouncilActions({ c, state, convened }: { c: Colors; state: CouncilState
   const toast = useToast();
   const [busy, setBusy] = useState<CouncilVerb | null>(null);
   const [saved, setSaved] = useState(false);
+  // Each follow-up runs once: a second Implement would start a second build of the same decision.
+  const [built, setBuilt] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
   const run = async (action: CouncilVerb) => {
     setBusy(action);
     try {
       const result = await act({ chairId: state.chairId, action });
       toast.show(result.message);
       if (action === "adr") setSaved(true);
-      if (action === "implement" && result.agentId) openAgent(result.agentId);
+      if (action === "captain") setSent(true);
+      if (action === "implement" && result.agentId) {
+        setBuilt(result.agentId);
+        openAgent(result.agentId);
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -190,9 +197,20 @@ function CouncilActions({ c, state, convened }: { c: Colors; state: CouncilState
   if (state.stage === "done") {
     return (
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
-        <Chip c={c} icon="Hammer" label="Implement" accessibilityLabel="Implement the decision in a new agent" busy={busy === "implement"} disabled={!!busy} onPress={() => void run("implement")} />
+        {built ? (
+          <Chip c={c} icon="ArrowUpRight" label="Open build" accessibilityLabel="Open the agent building the decision" onPress={() => openAgent(built)} />
+        ) : (
+          <Chip c={c} icon="Hammer" label="Implement" accessibilityLabel="Implement the decision in a new agent" busy={busy === "implement"} disabled={!!busy} onPress={() => void run("implement")} />
+        )}
         {convened ? (
-          <Chip c={c} icon="Send" label="Send to captain" busy={busy === "captain"} disabled={!!busy} onPress={() => void run("captain")} />
+          <Chip
+            c={c}
+            icon={sent ? "Check" : "Send"}
+            label={sent ? "Sent to captain" : "Send to captain"}
+            busy={busy === "captain"}
+            disabled={!!busy || sent}
+            onPress={() => void run("captain")}
+          />
         ) : null}
         <Chip
           c={c}

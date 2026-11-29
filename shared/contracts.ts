@@ -371,8 +371,20 @@ export const limitCard = z.object({
 export const LIMIT_KIND = "faro-limit";
 /** A pending auto-resume, `{ resumeAt }`, so a daemon restart can re-arm it. */
 export const LIMIT_META = "faro.limit";
-/** The agent a quota handoff continued on, set on the agent that ran out. */
+/**
+ * The `at` of the limit card still waiting on the user, set on the agent that ran out. The next turn
+ * clears it, so the card folds only once the agent really runs again.
+ */
+export const LIMIT_OPEN_META = "faro.limit.open";
+/** A quota handoff, `{ to, limitAt }`: the agent that took over and the limit card it answered. */
 export const HANDOFF_TO_META = "faro.handoff.to";
+
+/** Reads a handoff mark: `to` is the agent that took over, `limitAt` the card it answered. */
+export function readHandoff(value: unknown): { to: string; limitAt: string | null } | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as { to?: unknown; limitAt?: unknown };
+  return typeof v.to === "string" ? { to: v.to, limitAt: typeof v.limitAt === "string" ? v.limitAt : null } : null;
+}
 
 /** Acts on a limit card: hand the work to another vendor, resume now, or stop the auto-resume. */
 export const limitAction = defineRpc({

@@ -203,7 +203,7 @@ export function projectFromKey(key: string, title: string | null): HomeProject |
   try {
     const [projectId, projectRootPath, projectKind] = JSON.parse(key) as [string, string, string];
     if (typeof projectId !== "string" || typeof projectRootPath !== "string") return null;
-    return { projectId, projectRootPath, projectKind, projectDisplayName: title || projectRootPath.split(/[\/]/).filter(Boolean).pop() || projectRootPath };
+    return { projectId, projectRootPath, projectKind, projectDisplayName: title || projectRootPath.split(/[\\/]/).filter(Boolean).pop() || projectRootPath };
   } catch {
     return null;
   }

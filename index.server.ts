@@ -378,9 +378,11 @@ export default function contribute(server: PluginServerContext) {
     const all = [...arena.candidates.values()];
     const total = all.filter((c) => c.state !== "archived").length;
     const errors = all.filter((c) => c.state === "failed").length;
+    // Every candidate archived: the user dropped the arena, nothing to judge or announce.
+    if (total === 0) return;
     let judge: { agentId: string } | null = null;
-    // A judge needs at least two attempts to compare.
-    if (current?.autoJudge && total - errors >= 1 && total >= 2) {
+    // A judge needs at least two finished attempts to compare.
+    if (current?.autoJudge && total - errors >= 2) {
       try {
         judge = await startJudge(paseo, arena, current);
         if (judge) {
@@ -448,8 +450,8 @@ export default function contribute(server: PluginServerContext) {
 
   removers.push(
     server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
-      // A new turn (by hand or by the timer) makes a pending auto-resume moot.
-      limits.cancel(agent.id, paseo);
+      // A new turn (by hand or by the timer) makes a pending auto-resume moot and settles its card.
+      limits.turnStarted(paseo, agent);
       // and answers the question the last turn ended on.
       void closeQuestion(paseo, agent).catch((error) => console.error("Faro: recap:", error));
       const parent = parentOf.get(agent.id);

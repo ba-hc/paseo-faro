@@ -1,5 +1,5 @@
 import type { PaseoApi } from "./paseo";
-import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND, LIMIT_META, ROUTE_META, type FaroValues } from "../shared/contracts";
+import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND, LIMIT_META, LIMIT_OPEN_META, ROUTE_META, type FaroValues } from "../shared/contracts";
 import { KIND_LABEL, classify, healthByProvider, laneLabel, pickConfig, subscriptionOf, vendorOf, type TaskKind } from "../shared/router";
 import { DELEGATED_BY, readFleet, routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
@@ -160,6 +160,11 @@ export class Limits {
     // With Usage Auto Resume on the host, it sends the "continue"; Faro only offers the hand-off.
     const auto = !!values?.autoResume && !!resetsAt && !resumedBy;
     const at = new Date().toISOString();
+    // Marked open before the card lands, so the card never reads as settled in between.
+    await paseo.agents
+      .ref(agent.id)
+      .setMetadata({ [LIMIT_OPEN_META]: at })
+      .catch((error: unknown) => console.error("Faro: limit mark:", error));
     try {
       await paseo.agents.ref(agent.id).timeline.append({
         type: "plugin",
@@ -271,6 +276,19 @@ export class Limits {
     return had;
   }
 
+  /**
+   * A new turn started: any pending auto-resume is moot, and an open limit card is settled. The
+   * open mark is only written back when there is one, so ordinary turns cost no metadata write.
+   */
+  turnStarted(paseo: PaseoApi, agent: { id: string; metadata?: Record<string, unknown> | null }): void {
+    this.cancel(agent.id, paseo);
+    if (typeof agent.metadata?.[LIMIT_OPEN_META] !== "string") return;
+    void paseo.agents
+      .ref(agent.id)
+      .setMetadata({ [LIMIT_OPEN_META]: null })
+      .catch(() => undefined);
+  }
+
   scheduled(agentId: string): boolean {
     return this.timers.has(agentId);
   }
@@ -312,7 +330,11 @@ export class Limits {
       : await paseo.agents.create({ ...options, cwd: agent.cwd });
     const lane = laneLabel(pick);
     const handle = paseo.agents.ref(agent.id);
-    await handle.setMetadata({ [HANDOFF_TO_META]: child.id }).catch(() => undefined);
+    // The handoff answers the card still open; that card folds and links here, later ones don't.
+    const open = agent.metadata[LIMIT_OPEN_META];
+    await handle
+      .setMetadata({ [HANDOFF_TO_META]: { to: child.id, limitAt: typeof open === "string" ? open : null }, [LIMIT_OPEN_META]: null })
+      .catch(() => undefined);
     try {
       await handle.timeline.append({
         type: "plugin",

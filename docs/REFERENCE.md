@@ -218,7 +218,8 @@ Plugin timeline items Faro appends and draws.
 | `faro.restart`, `faro.restart.from`, `faro.handoff.from` | Restarted agents | Where they came from. |
 | `faro.restart.file` | Restarted agents | The progress file the successor keeps writing to. |
 | `faro.limit` | Agents waiting on a quota reset | `{ resumeAt }`, so a daemon restart re-arms the auto-resume. |
-| `faro.handoff.to` | Agents handed off after a limit | The agent that took over; the limit card links to it. |
+| `faro.limit.open` | Agents that ran out of quota | The `at` of the limit card still waiting; the next turn clears it and the card folds. |
+| `faro.handoff.to` | Agents handed off after a limit | `{ to, limitAt }`: the agent that took over and the limit card it answered, which links to it. |
 | `faro.council.from` | Agents started from a council decision | The chair. |
 
 ---
