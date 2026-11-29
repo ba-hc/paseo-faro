@@ -57,6 +57,19 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `bypassByDefault` | `true` | New agents without an explicit mode start in full access (Claude `bypassPermissions`, Codex `full-access`, OpenCode `build`). |
 | `claudeCompactAt` | `400` | Claude Code compacts at this many thousand tokens. `0` keeps its default. |
 | `claudeReadCap` | `10` | Largest single Read for Claude Code, in thousands of tokens. `0` keeps its default (25). |
+| `verifyResults` | `true` | Check a subagent's `faro-result` block against git and the project check before the parent reads it. |
+| `turnBudget` | `0` | One push when an agent passes this many turns (`0` = off). |
+
+### Workbench
+
+| Key | Default | Meaning |
+|---|---|---|
+| `autorunRetries` | `2` | Auto-Run: new agents per plan task after the first fails the check. 0–5. |
+| `prWatchMax` | `3` | Watch until green: CI fixes before Faro stops and pushes. 1–5. |
+| `editor` | `"vscode"` | Open in editor: `vscode`, `cursor`, `windsurf`, `zed` or `none`. |
+| `visualChecks` | `true` | Before/after screenshots of UI turns when the repo has a `preview` config. |
+| `webhookUrl` | `""` | POSTed a JSON note on finishes, failed checks, council and arena results and quota limits; a repo's own `hooks.webhook` wins. |
+| `schedules` | `[]` | Up to 20 `{ id, name, cwd, prompt, days (0 = Sunday), time "HH:MM", kind, enabled }`. |
 
 ### Workspaces
 
@@ -88,13 +101,13 @@ Stored on each device (`faro-device`, scope `device`).
 | Key | Default | Meaning |
 |---|---|---|
 | `collapsed` | `[]` | Collapsed sidebar groups. |
-| `missionLayout` | `"board"` | Mission Control as columns (`board`) or a `list`. |
+| `missionLayout` | `"board"` | Mission Control as columns (`board`), a `list`, or the agent `tree`. |
 
 ---
 
 ## Agent tools
 
-Given to every interactive, top-level agent when `routeTools` is on. Subagents, council members and other workers don't get them, so delegation never nests. They reach the agent through Paseo's MCP injection (`daemon.mcp.injectIntoAgents`).
+Given to every interactive, top-level agent when `routeTools` is on. Subagents, council members and other workers don't get them, so delegation never nests. `faro_claim` and `faro_board` also go to delegated subagents. They reach the agent through Paseo's MCP injection (`daemon.mcp.injectIntoAgents`).
 
 | Tool | Input | Returns |
 |---|---|---|
@@ -102,6 +115,10 @@ Given to every interactive, top-level agent when `routeTools` is on. Subagents, 
 | `faro_delegate` | `task` (a self-contained brief), `title?`, `kind?`, `model?` (one word, only with a reason), `avoid?` (vendors), `attempt?` (3+ escalates a tier), `wait?`, `wait_seconds?` (10–1500, default 600) | The subagent's id at once, or with `wait` its state and last answer. |
 | `faro_result` | `agent`, `wait_seconds?` (0–1500, default 300) | State and last answer of a subagent or council. On timeout, call again. |
 | `faro_council` | `question`, `members?` (2–4, default 3), `wait?`, `wait_seconds?` (30–1800, default 900) | The chair's id, or with `wait` the decision. |
+| `faro_claim` | `files` (1–50 paths; a folder ends in `/`), `release?` | What was claimed, and who holds the rest. Advisory; released when a subagent's turn ends, on archive, or after 2 h. |
+| `faro_board` | — | Every claim in the folder, with its holder and age. |
+
+Delegated agents are asked to end with a `faro-result` block: `{"status", "files", "check", "checkPassed", "blockers"}`. With `verifyResults` on, `faro_delegate` (with `wait`) and `faro_result` prepend `Faro verified: <status> (it said …)` and notes: `UNVERIFIED` when there is no block, or DONE with no change for writing kinds (build, debug, ui, quick); `DONE_WITH_CONCERNS` when Faro's own run of the check fails; files listed but unchanged, or changed but unlisted. `structuredContent.verified` carries the status.
 
 Each tool returns its report both as text and inside `structuredContent.report`, because some clients show the model only the structured part.
 
@@ -132,11 +149,14 @@ Limits from Paseo: a repeated key is dropped for 60 s; bursts of 10, then one ev
 
 | Hook | What Faro does |
 |---|---|
-| `agent.create.before` | New agents start in full access unless a mode was picked on purpose. |
+| `agent.create.before` | New agents start in full access unless a mode was picked on purpose; agents in a worktree with ports get `FARO_PORT`, `PORT`, `FARO_PORT_END`, `FARO_WORKTREE`. |
+| `worktree.create.after` | Copies `worktree.copyFiles`, allocates a block of ten ports, starts `worktree.setup` in the background (from the source repo's trusted config). |
+| `workspace.archive.after` | Runs `worktree.teardown` (in the source repo if the checkout is gone), frees the ports. |
+| `terminal.create.before` | Terminals in a worktree with ports get the same port variables. |
 | `agent.open.before` | Appends role prompts (Captain, Critic, Judge, arena candidate), Faro's discipline and the project check; sets Claude Code's compaction and read limits; adds the agent tools. |
 | `agent.create.after` | Tracks arena candidates, council members and delegated threads; adds the thread card to the parent's chat. |
-| `agent.turn.before` | A new turn cancels a pending auto-resume. |
-| `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push; clears the wait mark. |
+| `agent.turn.before` | A new turn cancels a pending auto-resume; starts the turn clock; takes the "before" screenshot of a UI turn. |
+| `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push; clears the wait mark. Since 1.7: turn-end snapshot for Hand back, the follow-up queue, the "after" screenshot, scheduled-run settling, claim release for subagents, spend and turn budget, event hooks. |
 | `agent.permission.before` | "Needs you" push; marks the agent as waiting (`faro.waiting`). |
 | `agent.permission.after` | Clears the wait mark once nothing else is pending. |
 | `agent.archive.after` | Forgets the agent's arena, council and resume state. |
@@ -170,6 +190,19 @@ Client → daemon, all under `faro.*`.
 | `faro.digest` | Send the digest now, even when nothing changed. |
 | `faro.restart` | Restart fresh: write progress, continue in a new agent. |
 | `faro.scenery` | A theme's painting as a data URL. |
+| `faro.worktree-status` | What Faro did for this worktree: ports, copied and missing files, the setup run. |
+| `faro.worktree-setup` | Run the worktree's setup again. |
+| `faro.pr` | The branch's PR through `gh`: checks, unresolved review threads, watch state. |
+| `faro.pr-action` | `fix` (failed log to the agent), `review` (threads to the agent), `watch` / `unwatch`, `merge` (squash). |
+| `faro.autorun` | `start`, `stop` or `status` of Auto-Run, with plan progress. |
+| `faro.handback` | Send the agent your edits since its last turn. |
+| `faro.issue` | A GitHub issue as a brief, with a suggested task kind. |
+| `faro.queue` | Read or change an agent's follow-up queue. |
+| `faro.archive-tree` | Archive an agent and everything under it, or only the finished part. |
+| `faro.schedule-run` | Run a schedule now. |
+| `faro.shot`, `faro.visual-action` | A screenshot from `.faro/shots/` as a data URL; approve or reject a before/after card. |
+| `faro.claims` | Claims held in a folder. |
+| `faro.spend` | Turns and minutes by project and flow. |
 
 ---
 
@@ -184,7 +217,7 @@ Client → daemon, all under `faro.*`.
 | Sidebar view | `faro` | Needs you, pinned, projects. |
 | Workspace panel | `overview` | The Overview panel, in the Explorer. |
 | Settings screen | `faro` | All settings above. |
-| Composer items | `model`, `tools` | The chat's model pill (web and desktop) and the Tools sheet. See below. |
+| Composer items | `model`, `tools`, `queue` | The chat's model pill (web and desktop), the Tools sheet and the follow-up queue. See below. |
 | Timeline renderers | see [Chat cards](#chat-cards) | |
 | Timeline transformers | `council-step`, `plan`, `compaction` | Council round messages folded to one line; plans and compactions drawn as cards. |
 | Themes | 7 | `Faro Sunset`, `Lavender`, `Matcha`, `Aurora`, `Ember`, `Pixel`, `Graphite`. |
@@ -209,6 +242,7 @@ Plugin timeline items Faro appends and draws.
 | `faro-council-step` | A message Faro sent in a council round, folded into one line. |
 | `faro-arena` | In the judge's chat: every arena candidate with its model, diff and state. |
 | `faro-guard` | A loop (three red turns on the same files), a stuck thread (BLOCKED, concerns, two failures) or two agents editing the same files, with a button each. |
+| `faro-visual` | Before and after screenshots of a UI turn, with Approve and Reject. |
 
 ---
 
@@ -232,6 +266,11 @@ Plugin timeline items Faro appends and draws.
 | `faro.council` → `followUps` | Council chairs | `{ built?, adr?, captain? }`: what Implement, Save as ADR and Send to captain already did (agent ids, ADR path). |
 | `faro.guard.done` | Agents with guard cards | The `at` of the last 20 guard cards acted on, so a card stays answered after a reload. |
 | `faro.escalatedFrom` | Agents started by Escalate | The thread that came back blocked or failed. |
+| `faro.turnEnd` | Agents in a git repo | `{ sha, at, untracked }`: the tree when the last turn ended, for Hand back to agent. |
+| `faro.queue` | Agents with queued follow-ups | `{ items, paused }`. |
+| `faro.autorun` | Auto-Run agents | The folder of the run. |
+| `faro.schedule`, `faro.schedule.result` | Scheduled agents | The schedule, its base commit and workspace; then commits, dirty files and the check verdict. |
+| `faro.visual` | Agents with before/after cards | The verdict per card. |
 | `faro.checkpoint` | Top-level agents in a git repo | `{ at, head, stash, cwd }`: the tree before the latest turn, for Rewind turn. `stash` is a dangling `git stash create` commit, or null when the tree was clean. |
 
 ---
@@ -247,6 +286,8 @@ All inside the project, under `.faro/`. Add it to `.gitignore` if you don't want
 | `.faro/progress-<id>.md` | Restart fresh | What the old agent learned, for the new one. One file per agent; a successor keeps writing to the file it inherited. |
 | `docs/adr/NNNN-title.md` | Council → Save as ADR | The council's question, decision and seats, numbered after the ADRs already there. |
 | `.faro/check` | You (optional) | The command that says "done", if Faro can't find it. |
+| `.faro/plan.md` ticks | Auto-Run | `- [ ]` becomes `- [x]` in the commit for each task that passed. |
+| `.faro/shots/*.png` | Before/after | Screenshots of UI turns. |
 
 ---
 

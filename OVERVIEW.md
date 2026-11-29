@@ -11,7 +11,7 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 - **Council.** 2–4 models from different vendors debate a decision. They answer alone, rebut each other's unsigned positions, and a fresh chair decides with the dissent visible. The rebuttal is skipped when everyone agrees at 80% or more.
 - **Notifications.** When an agent finishes, a push carries its summary, its question with the options, or its next step, and says when a claim wasn't checked. Questions and permissions push too. Threads, council seats and arena runs send one push when the group ends. Every few hours a digest lists what waits on you and what finished, only when that changed and never at night. `/digest` sends one now.
 - **Sidebar.** Needs you on top with what each agent waits on, then pinned, then projects. Unread finishes are bold with a dot. Checkouts named after a branch show the agent's title. The window title counts what waits on you.
-- **Mission Control.** Agents grouped into Needs you, Working and Done, with inline replies and a Captain for orchestration.
+- **Mission Control.** Agents grouped into Needs you, Working and Done, or as a live tree, with inline replies and a Captain for orchestration.
 - **Overview panel.** Branch, changes, commits, agents, the project check, and Critic, Cross-examine, Verify, Commit and Open PR.
 - **Project check.** Faro finds the command that says "done" (`.faro/check`, package.json, Makefile, justfile, pytest, cargo, go) and gives it to every agent.
 - **Repo trust.** A repo's `.faro/check` and `.faro/config.json` are ignored until you trust them in the Overview panel; any edit asks again.
@@ -21,7 +21,13 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 - **Restart fresh.** The agent writes `.faro/progress.md`, then a new agent with a clean context carries on from it. Mission Control flags chats past 60% context.
 - **One-tap answers.** Lettered options at the end of an answer become buttons.
 - **Unverified.** A quiet badge when an answer claims done without a check.
-- **Composer.** In chats, Faro's model pill with effort. Tools holds Structure, Sharpen (poteto's `/sharpen`), the steers and the templates.
+- **Composer.** In chats, Faro's model pill with effort. Tools holds Structure, Sharpen (poteto's `/sharpen`), the steers, the templates and Paste element. Queue parks up to three follow-ups for when the turn ends well.
+- **Review in place.** Tap diff lines in the Overview panel to leave notes; they go to the agent as one review. Open in editor, then Hand back to agent with only your edits.
+- **Pull request and CI.** Checks and review threads through the GitHub CLI; Fix CI, Address review, Watch until green and Merge in the panel.
+- **Auto-Run.** `.faro/plan.md` task by task: a fresh agent each, the check as the gate, a commit per pass, a pause at `[HUMAN]` lines or repeated failures.
+- **Checked subagents.** Subagents end with a typed result; Faro checks it against git and the check, and claims files so parallel agents don't collide.
+- **Worktrees ready to run.** Copied `.env` files, ten ports of their own, setup and teardown, from the repo's `.faro/config.json`.
+- **Agent tree, schedules, hooks.** A live tree in Mission Control with subtree actions; recurring agents that report through the digest; commands and a webhook on Faro's events; GitHub issue intake, dictation and before/after screenshots.
 - **Look.** Seven themes, six with an original painting, liquid glass on desktop, quiet motion. Reduced motion stops all of it.
 
 ## Behaviour

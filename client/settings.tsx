@@ -20,6 +20,7 @@ import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLa
 import { useFleet } from "./fleet";
 import { FARO_THEMES } from "./themes";
 import { currentThemeKey, switchTheme } from "./web";
+import { DomBridgeSettings, ScheduleSettings, SpendRows, WorkbenchSettings } from "./settings-extra";
 
 const DIGEST_OPTIONS = [
   { label: "Off", value: "0" },
@@ -506,6 +507,9 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
         </SettingsCard>
       </SettingsSection>
 
+      <WorkbenchSettings values={values} patch={patch} />
+      <ScheduleSettings values={values} patch={patch} />
+
       <SettingsSection title="Routing">
         <SettingsCard>
           <SettingsSwitch
@@ -602,6 +606,7 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
       <SettingsSection title="Insights">
         <SettingsCard>
           <Insights />
+          <SpendRows />
           <Doctor />
           <RecentLogs />
         </SettingsCard>
@@ -668,6 +673,8 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
           <WorktreeGC />
         </SettingsCard>
       </SettingsSection>
+
+      <DomBridgeSettings />
 
       <SettingsSection title="Folders">
         <SettingsCard>

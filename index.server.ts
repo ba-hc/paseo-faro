@@ -44,6 +44,20 @@ import {
   startCouncil,
   sweepWorkspaces,
   wallpaperKey,
+  worktreeStatus,
+  worktreeSetup,
+  readPr,
+  prAction,
+  autorunAction,
+  handBack,
+  readIssue,
+  queueAction,
+  archiveTree,
+  runSchedule,
+  readShot,
+  visualAction,
+  readClaims,
+  readSpend,
   type FaroValues,
 } from "./shared/contracts";
 import * as faro from "./server/faro";
@@ -76,6 +90,21 @@ import { capture, recentLogs } from "./server/log";
 import { Restarts } from "./server/restart";
 import { Waits } from "./server/waiting";
 import { PaceWatch } from "./server/pace";
+import { Bootstrap, portEnv } from "./server/bootstrap";
+import { PrWatch, mergePr, prStatus, reviewPrompt } from "./server/pr";
+import { AutoRun, AUTORUN_META } from "./server/autorun";
+import { Claims, claimTools } from "./server/claims";
+import { handBack as sendHandBack, recordTurnEnd, snapshotTree } from "./server/handback";
+import { readIssue as fetchIssue } from "./server/intake";
+import { onQueueTurn, queueAct } from "./server/queue";
+import { archiveTree as archiveSubtree } from "./server/tree";
+import { Schedules, SCHEDULE_META } from "./server/schedules";
+import { emit } from "./server/events";
+import { Visual, readShot as loadShot, visualVerdict } from "./server/visual";
+import { Spend } from "./server/spend";
+import { RESULT_BLOCK_HELP } from "./shared/worker";
+import { nextTask, planProgress } from "./shared/plan";
+import { readFile } from "node:fs/promises";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -98,6 +127,7 @@ function mainNote(workhorses: string[]): string {
     "- Reviews: `kind: review` goes to another vendor.",
     "- For a hard decision with defensible options, `faro_council` has several vendors debate it. It's costly.",
     "- Set `model` only with a reason. Do trivial things yourself.",
+    "- Other agents may share this folder: `faro_claim` the files you will edit first, and check `faro_board` when unsure.",
   ].join(NEWLINE);
 }
 
@@ -106,8 +136,10 @@ const WORKER_NOTE = [
   "## Faro subagent",
   "The main agent delegated this to you. Do it yourself, without delegating or asking. If something is ambiguous, pick the sensible option and note it.",
   "Verify with real commands and quote the output. Nothing irreversible, no push.",
-  "End with: Status (DONE, DONE_WITH_CONCERNS, NEEDS_CONTEXT or BLOCKED), files changed, check run and result, risks.",
+  "Before editing, `faro_claim` the files you will change; if another agent holds one, work around it or say so.",
   "For searches, answer in under 300 words with paths and line numbers, no code dumps.",
+  "Say what you changed, the check you ran with its result, and risks.",
+  RESULT_BLOCK_HELP,
 ].join(NEWLINE);
 
 const DIGEST_TICK_MS = 10 * 60_000;
@@ -252,7 +284,11 @@ export default function contribute(server: PluginServerContext) {
     }
     return run;
   });
-  server.handle(verifyWorkspace, async ({ cwd, agentId }, { paseo }) => actions.verify(paseo, cwd, agentId ?? null));
+  server.handle(verifyWorkspace, async ({ cwd, agentId }, { paseo }) => {
+    const result = await actions.verify(paseo, cwd, agentId ?? null);
+    if (result.command && !result.ok) fire({ event: "onVerifyFail", cwd, title: `${result.command} fails`, detail: result.output.slice(-600), agentId: agentId ?? null, ok: false });
+    return result;
+  });
   server.handle(quickCommit, async (input, { paseo }) => actions.quickCommit(paseo, await valuesOrNull(), input));
   server.handle(attachContext, async ({ cwd, what }) => actions.attach(cwd, what));
   server.handle(fileDiff, async ({ cwd, path }) => actions.fileDiff(cwd, path));
@@ -433,17 +469,157 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(restartAgent, async ({ agentId }, { paseo }) => restarts.request(paseo, agentId, await valuesOrNull()));
 
+  // ── 1.7.0: worktree bootstrap, PR loop, Auto-Run, claims, handback, intake, queue, schedules ──
+  const pushTo = async (title: string, body: string, key: string, agentId: string | null) => {
+    await notify({ title, body, key: key.slice(0, 128), ...(agentId ? { open: { type: "agent" as const, agentId } } : {}) });
+  };
+  const bootstrap = new Bootstrap((rec) => {
+    if (rec.setup?.state === "failed") void pushTo("Worktree setup failed", `${rec.setup.command} in ${rec.path.split(/[\\/]/).pop()}`, `setup:${rec.path}`, null);
+  });
+  server.handle(worktreeStatus, async ({ cwd }) => {
+    const rec = bootstrap.status(cwd);
+    return { record: rec ? { path: rec.path, source: rec.source, branch: rec.branch, port: rec.port, copied: rec.copied, missing: rec.missing, setup: rec.setup, createdAt: rec.createdAt } : null };
+  });
+  server.handle(worktreeSetup, async ({ cwd }) => {
+    const rec = bootstrap.status(cwd);
+    if (!rec) throw new Error("Faro didn't set up this worktree.");
+    const job = bootstrap.runSetup(rec.path);
+    if (!job) throw new Error("This worktree has no setup command.");
+    return { message: "Setup started." };
+  });
+
+  const prWatch = new PrWatch(async ({ title, body, key, agentId }) => {
+    if ((await valuesOrNull())?.notifyNeedsYou === false) return;
+    await pushTo(title, body, key, agentId);
+  });
+  server.handle(readPr, async ({ cwd }) => prStatus(cwd));
+  server.handle(prAction, async ({ cwd, agentId, action }, { paseo }) => {
+    lastPaseo = paseo;
+    if (action === "merge") return { message: await mergePr(cwd) };
+    if (action === "unwatch") return { message: prWatch.unwatch(cwd) ? "Stopped watching." : "Wasn't watching." };
+    if (!agentId) throw new Error("No agent here to send it to.");
+    if (action === "fix") return { message: await prWatch.fix(paseo, cwd, agentId) };
+    if (action === "review") {
+      const s = await prStatus(cwd);
+      if (!s.pr) return { message: s.reason ?? "No pull request for this branch." };
+      if (!s.threads.length) return { message: "No unresolved review comments." };
+      await paseo.agents.ref(agentId).send(reviewPrompt(s.pr, s.threads));
+      return { message: `Sent ${s.threads.length} review comment${s.threads.length === 1 ? "" : "s"}.` };
+    }
+    const max = (await valuesOrNull())?.prWatchMax ?? 3;
+    prWatch.watch(cwd, agentId, max);
+    void prWatch.tick(paseo).catch((error) => console.error("Faro: PR watch:", error));
+    return { message: `Watching: up to ${max} fixes, then a push.` };
+  });
+
+  const autorun = new AutoRun(async ({ title, body, key, agentId }) => {
+    await pushTo(title, body, key, agentId);
+  });
+  void faroState.loaded.then(() => autorun.recover());
+  server.handle(autorunAction, async ({ cwd, workspaceId, action }, { paseo }) => {
+    if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
+    if (action === "start") {
+      if (!workspaceId) throw new Error("Auto-Run needs a workspace.");
+      const current = await valuesOrNull();
+      await autorun.start(paseo, current, cwd, workspaceId, current?.autorunRetries ?? 2);
+    } else if (action === "stop") autorun.stop(cwd);
+    const raw = await readFile(join(cwd, ".faro", "plan.md"), "utf8").catch(() => null);
+    const task = raw ? nextTask(raw) : null;
+    const progress = raw ? planProgress(raw) : null;
+    return {
+      state: autorun.status(cwd),
+      plan: progress && progress.total ? { done: progress.done, total: progress.total, next: task?.text ?? null, human: !!task?.human } : null,
+    };
+  });
+
+  const claims = new Claims();
+  const claimToolset = claimTools(claims);
+  server.handle(readClaims, async ({ cwd }) => ({ claims: claims.board(cwd) }));
+
+  server.handle(handBack, async ({ agentId, note }, { paseo }) => sendHandBack(paseo, agentId, note));
+  server.handle(readIssue, async ({ url, cwd }) => {
+    const issue = await fetchIssue(url, cwd);
+    return { number: issue.number, url: issue.url, title: issue.title, labels: issue.labels, kind: issue.kind, prompt: issue.prompt };
+  });
+  server.handle(queueAction, async (input, { paseo }) => queueAct(paseo, input));
+  server.handle(archiveTree, async ({ rootId, finishedOnly }, { paseo }) => archiveSubtree(paseo, rootId, finishedOnly));
+
+  const schedules = new Schedules();
+  server.handle(runSchedule, async ({ id }, { paseo }) => {
+    const current = await valuesOrNull();
+    const s = current?.schedules.find((x) => x.id === id);
+    if (!s) throw new Error("No such schedule.");
+    const run = await schedules.run(paseo, current, s);
+    return { message: `Started on ${run.lane}.`, agentId: run.agentId };
+  });
+
+  const visual = new Visual();
+  server.handle(readShot, async ({ cwd, file }) => ({ dataUrl: await loadShot(cwd, file) }));
+  server.handle(visualAction, async ({ agentId, id, verdict, note }, { paseo }) => ({ message: await visualVerdict(paseo, agentId, id, verdict, note) }));
+
+  const spend = new Spend();
+  server.handle(readSpend, async ({ days }) => {
+    const n = days ?? 7;
+    return { days: n, rows: spend.rows(n) };
+  });
+
+  /** Event hooks and the webhook, with the Settings webhook as fallback. */
+  const fire = (e: Parameters<typeof emit>[0]) => void valuesOrNull().then((current) => emit(e, current?.webhookUrl || null));
+  councils.onSettled = ({ chairId, question, decided }) => {
+    const paseo = lastPaseo;
+    void (async () => {
+      const handle = paseo?.agents.ref(chairId);
+      await handle?.refresh();
+      const cwd = handle?.current()?.cwd ?? "";
+      fire({ event: "onCouncilDone", cwd, title: decided ? "The council decided" : "The council couldn't decide", detail: question.slice(0, 300), agentId: chairId, ok: decided });
+    })().catch(() => undefined);
+  };
+
+  // Schedules every minute; the PR watch every other minute.
+  let minute = 0;
+  const minuteTimer = setInterval(() => {
+    const paseo = lastPaseo;
+    if (!paseo) return;
+    minute++;
+    void valuesOrNull()
+      .then((current) => schedules.tick(paseo, current))
+      .catch((error) => console.error("Faro: schedules:", error));
+    if (minute % 2 === 0) void prWatch.tick(paseo).catch((error) => console.error("Faro: PR watch:", error));
+  }, 60_000);
+
   const removers: Array<() => void> = [];
 
   // ── New agents start in full access unless a mode was picked on purpose ──
   removers.push(
     server.addHook("agent.create.before", async ({ request }) => {
-      if (!(await valuesOrNull())?.bypassByDefault) return request;
+      // A worktree with its own ports: the agent's processes see them from the start.
+      const ports = portEnv(String(request.config.cwd ?? ""));
+      const withPorts = Object.keys(ports).length ? { ...request, env: { ...(request.env ?? {}), ...ports } } : request;
+      if (!(await valuesOrNull())?.bypassByDefault) return withPorts;
       const provider = String(request.config.provider).split("/")[0] ?? "";
       const bypass = BYPASS_MODES[provider];
       const current = request.config.modeId;
-      if (!bypass || (current && !(provider === "claude" && current === "default"))) return request;
-      return { ...request, config: { ...request.config, modeId: bypass } };
+      if (!bypass || (current && !(provider === "claude" && current === "default"))) return withPorts;
+      return { ...withPorts, config: { ...request.config, modeId: bypass } };
+    }),
+  );
+
+  // ── Worktrees: copy ignored files, give ports, run setup; teardown on archive ──
+  removers.push(
+    server.addHook("worktree.create.after", async ({ worktree }) => {
+      await bootstrap.created(worktree).catch((error) => console.error("Faro: worktree setup:", error));
+    }),
+  );
+  removers.push(
+    server.addHook("workspace.archive.after", async ({ workspace }) => {
+      void bootstrap.archived(workspace.cwd).catch((error) => console.error("Faro: worktree teardown:", error));
+    }),
+  );
+  removers.push(
+    server.addHook("terminal.create.before", async ({ request }) => {
+      const ports = portEnv(request.cwd);
+      if (!Object.keys(ports).length) return undefined;
+      return { ...request, env: { ...ports, ...request.env } };
     }),
   );
 
@@ -474,19 +650,22 @@ export default function contribute(server: PluginServerContext) {
       const repo = current && !plainChat ? await projectConfig(request.cwd).catch(() => null) : null;
       if (repo?.rules.length) extra.push(rulesNote(repo.rules));
       // Claude Code's context budget: compact earlier and cap single reads (helpers too).
-      const env = (await claudeProviders(paseo)).has(request.provider) ? claudeEnv(settings) : {};
+      const env = { ...((await claudeProviders(paseo)).has(request.provider) ? claudeEnv(settings) : {}), ...portEnv(request.cwd) };
       const withEnv = Object.keys(env).length > 0;
       const delegated = typeof request.metadata?.[DELEGATED_BY] === "string";
       const worker = delegated || (!!role && WORKER_ROLES.has(role));
       if (current?.routeTools && delegated) extra.push(WORKER_NOTE);
       const withTools = !!current?.routeTools && !worker && !plainChat;
       if (withTools) extra.push(mainNote(await workhorseNames(paseo, current)));
+      // Claims for everyone who edits in a project: the lead and its subagents alike.
+      const withClaims = !!current?.routeTools && !plainChat && (withTools || delegated);
       if (extra.length === 0 && !withEnv) return undefined;
+      const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : [])];
       return {
         ...request,
         ...(withEnv ? { env: { ...request.env, ...env } } : {}),
         appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...extra],
-        ...(withTools ? { tools: [...request.tools.filter((t) => !t.name.startsWith("faro_")), ...tools] } : {}),
+        ...(faroTools.length ? { tools: [...request.tools.filter((t) => !t.name.startsWith("faro_")), ...faroTools] } : {}),
       };
     }),
   );
@@ -505,6 +684,7 @@ export default function contribute(server: PluginServerContext) {
     const errors = all.filter((c) => c.state === "failed").length;
     // Every candidate archived: the user dropped the arena, nothing to judge or announce.
     if (total === 0) return;
+    fire({ event: "onArenaDone", cwd: arena.root ?? "", title: `Arena "${arena.title}" finished`, detail: `${total - errors} of ${total} finished.`, ok: errors === 0 });
     let judge: { agentId: string } | null = null;
     // A judge needs at least two finished attempts to compare.
     if (current?.autoJudge && total - errors >= 2) {
@@ -554,6 +734,12 @@ export default function contribute(server: PluginServerContext) {
     server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
       arenas.track(agent);
       stampCwd(paseo, agent);
+      // A subagent's claim is checked against what it changed, not what was already dirty.
+      if (typeof agent.metadata?.[DELEGATED_BY] === "string" && agent.cwd) {
+        void snapshotTree(agent.cwd)
+          .then((snap) => (snap ? paseo.agents.ref(agent.id).setMetadata({ "faro.startTree": snap }) : undefined))
+          .catch((error) => console.error("Faro: start snapshot:", error));
+      }
       if (!agent.parentAgentId || agent.background) return;
       // Council members are drawn by the council card, not as loose threads.
       if (typeof agent.metadata?.[COUNCIL_META.id] === "string") return;
@@ -591,6 +777,10 @@ export default function contribute(server: PluginServerContext) {
       void closeQuestion(paseo, agent).catch((error) => console.error("Faro: recap:", error));
       const parent = parentOf.get(agent.id);
       if (parent) threads.get(parent)?.set(agent.id, "running");
+      spend.turnStarted(agent.id);
+      void valuesOrNull()
+        .then((current) => visual.before(agent, current?.visualChecks !== false))
+        .catch((error) => console.error("Faro: visual:", error));
       // A silent checkpoint of the tree, so this turn can be rewound.
       await guards.before(paseo, agent, await valuesOrNull()).catch((error) => console.error("Faro: checkpoint:", error));
     }),
@@ -610,6 +800,14 @@ export default function contribute(server: PluginServerContext) {
             const entries = await turnEntries(paseo, agent.id, turnId);
             void guards.after(paseo, agent, outcome, entries, current).catch((error) => console.error("Faro: guard:", error));
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
+            if (!agent.background) {
+              // Hand back works with the main agent; threads don't need a snapshot every turn.
+              if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
+              void onQueueTurn(paseo, agent, "completed", asksUser(recap)).catch((error) => console.error("Faro: queue:", error));
+              void visual.after(paseo, agent).catch((error) => console.error("Faro: visual:", error));
+              if (!quietFinish(agent)) fire({ event: "onTurnAfter", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} finished`, detail: recap?.gist ?? undefined, agentId: agent.id, ok: true });
+            }
+            if (agent.metadata?.[SCHEDULE_META]) void schedules.settle(paseo, agent).catch((error) => console.error("Faro: schedule:", error));
             if (!current?.notifyDone || quietFinish(agent)) return;
             // A question needs you now; a plain finish can wait for the morning digest.
             const asks = asksUser(recap);
@@ -630,10 +828,27 @@ export default function contribute(server: PluginServerContext) {
           .then((current) => guards.after(paseo, agent, outcome, null, current))
           .catch((error) => console.error("Faro: guard:", error));
       }
+      if (outcome.kind !== "completed" && !agent.background) {
+        void onQueueTurn(paseo, agent, outcome.kind, false).catch((error) => console.error("Faro: queue:", error));
+        visual.forget(agent.id);
+      }
+      // A subagent's work ends with its turn: its claims go back.
+      if (typeof agent.metadata?.[DELEGATED_BY] === "string" && agent.cwd) claims.release(agent.id, agent.cwd);
+      if (!agent.background) {
+        const turns = spend.turnEnded(agent);
+        void valuesOrNull()
+          .then(async (current) => {
+            const budget = current?.turnBudget ?? 0;
+            if (!spend.overBudget(agent.id, turns, budget) || agent.metadata?.[AUTORUN_META]) return;
+            await pushTo(`${agent.title ?? "An agent"} passed ${budget} turns`, "Worth a look: a restart fresh or a narrower brief usually costs less than more turns.", `budget:${agent.id}`, agent.id);
+          })
+          .catch((error) => console.error("Faro: budget:", error));
+      }
       void valuesOrNull().then((current) => councils.onTurn(paseo, agent, turnId, outcome, current));
       // Cheap when nothing is pending: it only looks at an in-memory map and the agent's metadata.
       void restarts.onTurn(paseo, agent, outcome.kind === "completed").catch((error) => console.error("Faro: restart:", error));
       if (outcome.kind === "failed" && !agent.background && isLimitError(outcome.error.message)) {
+        fire({ event: "onLimit", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} hit a quota limit`, detail: outcome.error.message.slice(0, 300), agentId: agent.id, ok: false });
         void valuesOrNull()
           .then((current) => limits.onLimit(paseo, agent, outcome.error.message, current, typeof agent.metadata?.[SWARM_META.id] === "string"))
           .catch((error) => console.error("Faro: limit:", error));
@@ -718,6 +933,9 @@ export default function contribute(server: PluginServerContext) {
       councils.forget(agent.id);
       restarts.forget(agent.id);
       guards.forget(agent.id);
+      claims.release(agent.id);
+      spend.forget(agent.id);
+      visual.forget(agent.id);
       for (const siblings of threads.values()) siblings.delete(agent.id);
     }),
   );
@@ -726,6 +944,7 @@ export default function contribute(server: PluginServerContext) {
     releaseLogs();
     unsubscribeSettings();
     clearInterval(digestTimer);
+    clearInterval(minuteTimer);
     calm.dispose();
     limits.dispose();
     for (const remove of removers) remove();

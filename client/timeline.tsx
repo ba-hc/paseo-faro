@@ -4,6 +4,8 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { z } from "zod";
+import { VisualCard } from "./visual";
+import { VISUAL_KIND, visualCard } from "../shared/contracts";
 import {
   ARENA_KIND,
   SWARM_META,
@@ -376,6 +378,7 @@ export function addTimeline(client: PluginClientContext): Array<() => void> {
     client.addTimelineRenderer({ kind: ARENA_KIND, version: 1, schema: arenaCard, Component: guarded("arena card", ArenaCard) }),
     client.addTimelineRenderer({ kind: COUNCIL_STEP_KIND, version: 1, schema: councilStep, Component: guarded("council step", CouncilStepLine) }),
     client.addTimelineRenderer({ kind: GUARD_KIND, version: 1, schema: guardCard, Component: guarded("guard card", GuardCard) }),
+    client.addTimelineRenderer({ kind: VISUAL_KIND, version: 1, schema: visualCard, Component: guarded("before/after card", VisualCard) }),
     client.addTimelineTransformer({
       id: "council-step",
       query: { itemType: "user_message" },

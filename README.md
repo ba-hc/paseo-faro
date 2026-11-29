@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.6.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.7.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -80,6 +80,8 @@ Select it in **Settings → Sidebar → View → Faro**.
 
 Every agent on the host: **Needs you** across the top, then **Working** and **Done** side by side, or all as a list. Needs you cards say what the agent waits on (Plan approval, Question, Permission or Failed) and take a reply inline. Threads sit under the agent that started them. Cards show the model, the next step, thread count and context use; chats past 60% context get a "restart fresh" hint. Search filters by title, project or provider.
 
+The third layout, **Tree**, draws who started whom, live: Captain → workers → critics, council chair → seats, judge → arena candidates. Each node shows its state, time, model, context and diff. A node with children can **archive its finished part** or **stop the whole subtree** (Paseo has no cancel, so stopping archives; it takes a second tap).
+
 On top sits the **Captain**: a long-lived orchestrator agent. It writes `.faro/plan.md`, keeps a ledger, delegates one task per agent, reviews each result and checks the whole branch at the end. Shortcuts: Status, Review done, Unblock, Plan today.
 
 ### Home
@@ -95,6 +97,11 @@ One composer, five modes.
 | **Council** | 2–4 models from different vendors debate a decision. |
 
 With **Auto** on, Faro picks provider, model and effort for the task. The model pill shows its pick; open it to see why, or to choose a profile or any current model and its effort, Low to Max. Arena takes Auto or 2–4 models of your choice. **Plan first** starts the agent in plan mode. Starters: Fix a bug, Feature, Review repo, Write tests, Polish UI. Below, the recent agents.
+
+- **Issue intake.** Paste a GitHub issue URL and press **Import issue**: Faro reads it with the GitHub CLI on the host (title, body without template comments, the latest comments, labels) and writes a clean brief. The labels suggest the mode (a bug routes as debug work) while the brief is unchanged.
+- **Dictate** (web and desktop): speech becomes text, sorted into Goal, Limits ("don't…") and Done when ("make sure…"). A short dictation stays as you said it.
+- **Drafts survive a reload**: Home, the Captain and inbox replies, on this device only.
+- Pasting a DOM bridge line (see Composer) turns it into a brief about that element.
 
 | Arena | Council |
 |---|---|
@@ -124,6 +131,11 @@ The main agent gets four tools:
 | `faro_delegate` | Starts a subagent in the same workspace on the model Faro picks. Returns at once, or waits and returns the answer. |
 | `faro_result` | Waits for a subagent or council and returns its state and last answer. |
 | `faro_council` | Convenes a council from inside a chat. |
+| `faro_claim` / `faro_board` | Claim the files you'll edit before editing; see who holds what. Subagents get these too. |
+
+**Typed, checked results.** Subagents end with a small `faro-result` JSON block (status, files, check, whether it passed, blockers). Before the main agent reads the answer, the daemon checks it against git and, for writing work that says DONE, runs the project check itself. "DONE" with no file changed becomes **UNVERIFIED**; a failing check turns it into **DONE_WITH_CONCERNS**; files it lists that git doesn't show, or changes it didn't list, are noted. The verdict is the first line `faro_result` returns.
+
+**File claims.** Parallel agents in one folder claim files or folders (`src/api/`) before editing. A claim another agent holds comes back as a conflict with who holds it. Claims are advisory, in memory, released when a subagent's turn ends, when an agent is archived, or after two hours. The Overview panel lists them while agents work.
 
 Build, explore and quick jobs go to two **workhorses** (by default the latest Sonnet, and DeepSeek Flash on OpenCode Go at `max` effort). A workhorse can keep a fixed effort; otherwise the effort follows the task kind. Planning, UI, hard bugs and reviews stay on strong models. A review never goes to the vendor that wrote the code. Each delegated thread shows as a card in the parent's chat, with model, time and state.
 
@@ -178,7 +190,16 @@ A tab in the Explorer of every workspace:
 - **Open PR**, which asks for the repo's full check first when `.faro/config.json` sets one;
 - **Rewind turn**: tracked files go back to how they were before the main agent's last turn, from a silent `git stash create` checkpoint; what was there is kept as a stash first;
 - a **Trust** card when the repo has a `.faro/check` or `.faro/config.json` you haven't trusted yet: Faro ignores them until you do, and asks again after any edit;
-- a **Scope drift** card when the changes touch secrets, a lone lockfile, files the plan doesn't name, or too many files for a quick task, with an "Only what I asked" steer.
+- a **Scope drift** card when the changes touch secrets, a lone lockfile, files the plan doesn't name, or too many files for a quick task, with an "Only what I asked" steer;
+- **Review in place**: tap any line of a file's diff to leave a note. Notes collect in a bar above the files and go to the agent as **one** message, each with `file:line`, the hunk around it and your note. Unsent notes are kept on this device;
+- **Open in editor** (VS Code, Cursor, Windsurf or Zed; the open file when there is one) and **Hand back to agent**: when a turn ends Faro notes where the tree stood, so after you edit by hand the agent gets only your changes since then, told to build on them, not revert them;
+- **Pull request** (GitHub CLI on the host, no OAuth of Faro's own): checks passing, failing and running, unresolved review comments, and:
+  - **Fix CI** sends the failed job's log, trimmed to the lines that matter, to the agent;
+  - **Address review** sends the unresolved threads;
+  - **Watch until green** checks every two minutes and sends each new failure, up to 3 fixes (Settings), then pushes when it's green or stuck;
+  - **Merge** squash-merges, with a second tap, only when nothing fails;
+- **Plan** and **Auto-Run** for `.faro/plan.md` (see below);
+- **Worktree**: the ports, copied files and setup run Faro gave a new worktree, with the setup output and Run again.
 
 <br clear="right">
 
@@ -199,7 +220,10 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 - **Steer**, in a chat, puts a common course correction before your message: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong. With an empty box they come first; with a draft, Structure and Sharpen do.
 - **Yours**: save the composer text as your own template or steer, and remove it with the ×. Structure and Sharpen can be undone with **Revert prompt**.
 - **This repo**: Attach git diff, Attach last check failure, and the snippets in the repo's `.faro/config.json`.
+- **Paste element** reads a DOM bridge line from the clipboard (Settings → DOM bridge has the bookmarklet: click it on your running app, click an element, write a note) and adds the element's selector, React component, text and your note as a brief.
 - **Templates** add a work pattern: Brainstorm, Prototypes, Written plan, Run the plan, Strict TDD, Debug, Competing hypotheses, Verify first, Cold review, Progress file, Lock in the lesson, Verify script, Wrap up.
+
+**Queue**, next to Tools in a chat, parks up to three follow-ups while the agent works. When a turn ends without a question or a failure, the first one goes. A question, a failure or a stopped turn pauses the queue until you resume it or move the next message into the composer.
 
 ### Smaller things
 
@@ -218,6 +242,12 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 - **Full access by default.** New agents skip permission prompts unless you picked a mode. Off in settings if you prefer prompts.
 - **Auto-archive.** Plain-folder workspaces idle for 3 days, and delegated threads quiet for 12 hours, are archived. Never worktrees, never pinned, never deleted.
 - **Next agent.** `Ctrl+Shift+.` or `/next` opens the next agent waiting on you.
+- **Auto-Run.** In the Overview panel, **Auto-Run plan** works through `.faro/plan.md` with no model in the control loop: a fresh agent for each open `- [ ]` task, the project check as the gate, a commit and a ticked `[x]` for each pass. A failing task gets a new agent with the failure (2 retries by default), then the run pauses and pushes. A `[HUMAN]` line pauses it for you. It refuses to start on uncommitted changes, since it commits.
+- **Worktrees ready to run.** With `worktree` in the repo's trusted `.faro/config.json`, a new worktree gets the ignored files it lists (`.env.local`…), its own block of ten ports as `FARO_PORT` / `PORT` for every agent and terminal in it, a setup command in the background, and a teardown when it's archived.
+- **Scheduled agents.** Settings → Schedules: days, time in your zone, folder, prompt, kind. Each run gets its own worktree and a workhorse. No change: archived quietly. Changes: checked, committed on its branch, listed in the digest. Never pushed.
+- **Event hooks.** `.faro/config.json` can run a command on `onTurnAfter`, `onVerifyFail`, `onCouncilDone`, `onArenaDone` and `onLimit` (with `FARO_EVENT` and friends in the environment), and post a JSON note to a webhook; Discord webhooks work as they are. Settings has a webhook for every repo.
+- **Before / after.** With `preview` in `.faro/config.json`, UI turns get a screenshot when they start and when they end, shown in the chat as one card with Approve and Reject (which sends your note back).
+- **Where the turns go.** Settings → Insights splits agent turns and minutes by project and flow (chat, captain, delegated, critic, council, arena, Auto-Run, schedule). A soft **turn budget** pushes once when an agent passes it.
 
 ### Themes
 
@@ -407,7 +437,18 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 | Commit with | fast model | Or the main agent. |
 | Restart fresh writes | the agent | Or a fast model, from the last messages and the diff. |
 
-Per repo, once you trust it in the Overview panel, `.faro/config.json` can set `check`, `fullCheck`, `rules` (added to every agent's instructions), `route` (`overrides`, `workhorses`) and `snippets` for Tools. Every field is optional; a malformed file is ignored.
+Per repo, once you trust it in the Overview panel, `.faro/config.json` can set `check`, `fullCheck`, `rules` (added to every agent's instructions), `route` (`overrides`, `workhorses`), `snippets` for Tools, and since 1.7 `worktree`, `hooks` and `preview`. Every field is optional; a malformed file is ignored.
+
+```json
+{
+  "check": "pnpm test",
+  "worktree": { "copyFiles": [".env.local"], "setup": "pnpm install", "teardown": "docker compose down", "ports": true },
+  "hooks": { "onVerifyFail": "notify-send \"Faro\" \"$FARO_TITLE\"", "webhook": "https://discord.com/api/webhooks/…" },
+  "preview": { "url": "http://localhost:{port}/", "capture": "npx playwright screenshot {url} {out}" }
+}
+```
+
+Worktrees read the config of the repo they came from, so a fresh worktree doesn't need trusting again. Copied paths must stay inside the repo; commands follow the same one-line rule as the check.
 
 ---
 
@@ -462,6 +503,13 @@ paseo-faro/
 │  ├─ mission.tsx         Mission Control and the Captain
 │  ├─ sidebar.tsx         the Faro sidebar view and header items
 │  ├─ panel.tsx           the Overview panel: git, check, critic, commit, PR
+│  ├─ workbench.tsx       panel sections: worktree, pull request, Auto-Run, claims, review diff, handover
+│  ├─ graph.tsx           Mission Control's agent tree
+│  ├─ queue.tsx           the composer's follow-up queue
+│  ├─ visual.tsx          the before/after card
+│  ├─ bridge.ts           DOM bridge bookmarklet, element briefs, dictation
+│  ├─ draft.ts            drafts kept on this device
+│  ├─ settings-extra.tsx  workbench settings, schedules, DOM bridge, spend
 │  ├─ timeline.tsx        chat cards: threads, plans, compaction, limits, choices, council
 │  ├─ council.tsx         the live council card
 │  ├─ choices.tsx         one-tap answer buttons
@@ -498,13 +546,29 @@ paseo-faro/
 │  ├─ faro.ts             profiles, folders, auto-archive
 │  ├─ waiting.ts          mirrors pending permissions, plans and questions
 │  ├─ paseo.ts            the Paseo API type
-│  └─ scenery.ts          serves the theme paintings
+│  ├─ scenery.ts          serves the theme paintings
+│  ├─ bootstrap.ts        worktree copy files, ports, setup and teardown
+│  ├─ pr.ts               pull request, checks, review threads, Fix CI, watch, merge (gh)
+│  ├─ autorun.ts          Auto-Run of .faro/plan.md
+│  ├─ claims.ts           file claims and their agent tools
+│  ├─ handback.ts         turn-end snapshots and Hand back to agent
+│  ├─ intake.ts           GitHub issue intake
+│  ├─ queue.ts            the follow-up queue
+│  ├─ tree.ts             archive a subtree of agents
+│  ├─ schedules.ts        scheduled agents
+│  ├─ events.ts           event hooks and the webhook
+│  ├─ visual.ts           before/after screenshots
+│  ├─ spend.ts            turns by project and flow, turn budget
+│  └─ shell.ts            one-line commands and the GitHub CLI
 ├─ shared/
 │  ├─ contracts.ts        settings schema, RPC contracts, card schemas
 │  ├─ router.ts           the model router (pure)
 │  ├─ recap.ts            reads an answer: gist, Next, choices, unverified
 │  ├─ redact.ts           masks secrets before text leaves the machine
 │  ├─ council.ts          council state shape
+│  ├─ plan.ts             .faro/plan.md as a checklist
+│  ├─ worker.ts           subagent result blocks and their verification
+│  ├─ queue.ts            the follow-up queue's shape
 │  └─ waiting.ts          what an agent waits on
 ├─ assets/wallpapers/     the six paintings
 ├─ tests/                 node --test suites, no framework
@@ -520,7 +584,7 @@ About 18,000 lines of TypeScript, plus 2,000 lines of tests. No runtime dependen
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 21 suites with node --test, against the TypeScript sources
+npm test             # 23 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:
@@ -540,6 +604,8 @@ Client rules that keep it working on phones: React Native primitives only, every
 - By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the start of an **unclear** task goes to it so it can name the task kind: at most ~800 characters of prose, with code blocks dropped and keys, tokens and credentials masked first.
 - Repo trust (`~/.paseo/faro-trust.json`), the digest's last send (`~/.paseo/faro-state.json`) and checkpoints (dangling git objects in your repo) stay local.
 - Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
+- The pull request, CI and issue features call the GitHub CLI (`gh`) on the host, with its own login. The webhook, when you set one, gets a short JSON note (event, title, a line of detail, folder) and nothing else.
+- Drafts and unsent review notes live in this device's local storage; screenshots go to the repo's `.faro/shots/`.
 - No telemetry and no accounts. **Insights** are counters kept on your machine (`~/.paseo/faro-insights.json`) and never sent. The optional decision model is Faro's only network call of its own.
 
 ---
@@ -557,7 +623,7 @@ Client rules that keep it working on phones: React Native primitives only, every
 
 - [Paseo](https://paseo.sh) for the app and the plugin API.
 - Working patterns from [Superpowers](https://github.com/obra/superpowers), poteto's pstack and `/sharpen`, Karpathy's notes on working with LLMs, and Anthropic's writing on long-running agent harnesses.
-- Ideas borrowed from other agent workspaces: Capy, Orca, T3 Code and Factory Droid.
+- Ideas borrowed from other agent workspaces: Capy, Orca, T3 Code, Factory Droid, Conductor, Emdash, Nimbalyst, Warp and Cursor's agents.
 - The paintings were generated for Faro.
 
 ## License

@@ -11,6 +11,7 @@ import {
   faroSettings,
   listProfiles,
   prepareFolder,
+  readIssue,
   routeTask,
   startCouncil,
   type FaroProfile,
@@ -32,6 +33,10 @@ import { CouncilSetup } from "./home/CouncilSetup";
 import { MAX_PRESETS, PresetBar } from "./home/PresetBar";
 import { ThemeGallery } from "./home/ThemeGallery";
 import { COUNCIL_STARTERS, MODES, PLAN_FIRST, STARTERS, type Mode } from "./home/constants";
+import { useDraft } from "./draft";
+import { ELEMENT_TAG, elementPrompt, parseElement, speechRecognizer, structureDictation } from "./bridge";
+
+const ISSUE_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\S*$/;
 
 /** A stable empty list, so the merged projects memo holds while the list loads. */
 const NO_PROJECTS: never[] = [];
@@ -147,7 +152,26 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const modeOf = (value: string | undefined): Mode | null => (["chat", "project", "new", "swarm", "council"] as const).find((m) => m === value) ?? null;
   const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "chat");
   const [name, setName] = useState(params.name ?? "");
-  const [prompt, setPrompt] = useState(params.prompt ?? "");
+  // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
+  const [prompt, setPromptRaw] = useDraft("home", params.prompt ?? "");
+  /** A pasted DOM-bridge line becomes a brief about that element. */
+  const setPrompt = (next: string) => {
+    if (next.includes(ELEMENT_TAG)) {
+      const el = parseElement(next);
+      if (el) {
+        const before = next.slice(0, next.indexOf(ELEMENT_TAG)).trimEnd();
+        setPromptRaw(before ? `${before}\n\n${elementPrompt(el)}` : elementPrompt(el));
+        return;
+      }
+    }
+    setPromptRaw(next);
+  };
+  /** An imported issue's brief and the mode it suggests; the mode applies while the brief is unchanged. */
+  const [intake, setIntake] = useState<{ prompt: string; kind: "plan" | "build" | "debug" | "review" | "ui" | "explore" | "quick"; number: number } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const fetchIssue = useRpc(readIssue);
+  const recognizer = useMemo(() => (Platform.OS === "web" ? speechRecognizer() : null), []);
+  const [listening, setListening] = useState(false);
   /** Set once to land the cursor on a starter's first placeholder; cleared on the next move. */
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [showAllProjects, setShowAllProjects] = useState(false);
@@ -442,7 +466,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       let launch: { config: { provider: string; thinkingOptionId?: string; modeId?: string }; metadata?: Record<string, string> };
       if (auto) {
         // Route at launch so the pick reflects quota right now.
-        const fresh = await fetchRoute({ text: prompt.trim().slice(0, 8000) });
+        const fresh = await fetchRoute({ text: prompt.trim().slice(0, 8000), ...(intake && intake.prompt === prompt ? { kind: intake.kind } : {}) });
         const pick = fresh.picks[0];
         if (!pick) throw new Error(fresh.blocked[0] ?? "No provider available.");
         launch = routedAgent(pick, fresh.kind);
@@ -754,6 +778,67 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     <Chip c={c} flat icon="GitBranch" label="Worktree" active={isolate} onPress={() => setIsolate((v) => !v)} accessibilityLabel="Use a worktree" />
                   ) : null}
                   {!council ? <Chip c={c} flat icon="ListChecks" label="Plan first" active={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
+                  {ISSUE_URL.test(prompt.trim()) ? (
+                    <Chip
+                      c={c}
+                      flat
+                      icon="CircleDot"
+                      label="Import issue"
+                      busy={importing}
+                      disabled={importing}
+                      accessibilityLabel="Read the issue with the GitHub CLI and turn it into a brief"
+                      onPress={() => {
+                        setImporting(true);
+                        void fetchIssue({ url: prompt.trim(), ...(project ? { cwd: project.projectRootPath } : {}) })
+                          .then((r) => {
+                            setPromptRaw(r.prompt);
+                            setIntake({ prompt: r.prompt, kind: r.kind, number: r.number });
+                            toast.show(`Issue #${r.number} imported · suggested mode: ${r.kind}`);
+                          })
+                          .catch((e) => toast.error(e instanceof Error ? e.message : String(e)))
+                          .finally(() => setImporting(false));
+                      }}
+                    />
+                  ) : intake && intake.prompt === prompt ? (
+                    <Chip c={c} flat icon="CircleDot" label={`#${intake.number} · ${intake.kind}`} active accessibilityLabel={`Routed as ${intake.kind} work, as the issue suggests`} />
+                  ) : null}
+                  {recognizer ? (
+                    <Chip
+                      c={c}
+                      flat
+                      icon={listening ? "MicOff" : "Mic"}
+                      label={listening ? "Stop" : "Dictate"}
+                      active={listening}
+                      accessibilityLabel={listening ? "Stop dictation" : "Dictate the task; Faro sorts it into goal, limits and done-when"}
+                      onPress={() => {
+                        if (listening) {
+                          recognizer.stop();
+                          return;
+                        }
+                        let heard = "";
+                        recognizer.onresult = (e) => {
+                          for (let i = e.resultIndex; i < e.results.length; i++) {
+                            const r = e.results[i]!;
+                            if (r.isFinal) heard += ` ${r[0]?.transcript ?? ""}`;
+                          }
+                        };
+                        recognizer.onerror = (e) => {
+                          if (e.error && e.error !== "no-speech" && e.error !== "aborted") toast.error(`Dictation: ${e.error}`);
+                        };
+                        recognizer.onend = () => {
+                          setListening(false);
+                          const shaped = structureDictation(heard);
+                          if (shaped) setPromptRaw((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${shaped}` : shaped));
+                        };
+                        try {
+                          recognizer.start();
+                          setListening(true);
+                        } catch (e) {
+                          toast.error(e instanceof Error ? e.message : String(e));
+                        }
+                      }}
+                    />
+                  ) : null}
                 </View>
                 {blocker && (triedSubmit || prompt.trim()) && !busy ? (
                   <Text numberOfLines={1} accessibilityLiveRegion="polite" style={{ color: triedSubmit ? c.statusWarning : c.foregroundMuted, fontSize: 11.5, alignSelf: "center", fontFamily: SANS }}>

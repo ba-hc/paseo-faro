@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.7.0 — 2026-11-29
+
+What other agent workspaces do that Faro didn't, done Faro's way: on the daemon, deterministic where it can be, and trusted per repo.
+
+### Worktrees ready to run
+- `.faro/config.json` → `worktree`: `copyFiles` (ignored files like `.env.local`, never over a file the checkout has), `setup` in the background, `teardown` on archive, and `ports: true` for a block of ten ports per worktree as `FARO_PORT` / `PORT` in every agent and terminal there. Worktrees read the source repo's trusted config. The Overview panel shows the ports, copied files and setup output, with Run again.
+
+### Review and handover
+- **Review in place**: tap diff lines in the Overview panel to leave notes; **Send review** sends them as one message with `file:line`, the hunk and the note. Unsent notes are kept on the device.
+- **Open in editor** (VS Code, Cursor, Windsurf, Zed) and **Hand back to agent**: Faro snapshots the tree when a turn ends and sends only your edits since then.
+
+### Pull request and CI
+- The Overview panel reads the branch's PR with the GitHub CLI: checks, unresolved review threads. **Fix CI** sends the failed job's log, trimmed; **Address review** sends the threads; **Watch until green** sends each new failure (up to 3, configurable) and pushes when green or stuck; **Merge** squash-merges with a second tap.
+
+### Plans and subagents
+- **Auto-Run** of `.faro/plan.md`: a fresh agent per open task, the project check as the gate, commit and tick on a pass, retries with the failure, a pause at `[HUMAN]` lines.
+- **Typed subagent results**: subagents end with a `faro-result` block; the daemon checks it against git and the check, and reports `UNVERIFIED` or `DONE_WITH_CONCERNS` when the claim doesn't hold.
+- **File claims**: `faro_claim` / `faro_board` for the main agent and its subagents; released when a subagent's turn ends.
+
+### Mission Control and Home
+- **Agent tree**: Captain → workers → critics, council chair → seats, judge → candidates, live, with Archive finished and Stop subtree.
+- **GitHub issue intake**: paste the URL, Import issue, and the labels suggest the mode.
+- **Dictation** into Goal / Limits / Done when; **drafts** kept across reloads for Home, the Captain and inbox replies.
+
+### Automation
+- **Scheduled agents** in Settings: own worktree, a workhorse, the check; silent when nothing changed, in the digest when something did.
+- **Event hooks** (`onTurnAfter`, `onVerifyFail`, `onCouncilDone`, `onArenaDone`, `onLimit`) and a webhook, per repo or in Settings.
+- **Follow-up queue** in the composer: up to three messages, sent when a turn ends well, paused on a question or failure.
+- **Before/after** screenshots of UI turns with a `preview` config, as a chat card with Approve and Reject.
+- **DOM bridge**: a bookmarklet copies an element's selector, React component and your note; Paste element (Tools) or Home turns it into a brief.
+- **Spend**: turns and minutes by project and flow in Settings → Insights, and a soft per-agent turn budget.
+
+### Notes
+- New daemon state in `~/.paseo/faro-state.json`: worktree records, PR watches, Auto-Run, schedules' last runs, spend.
+- 23 test suites.
+
 ## 1.6.1 — 2026-11-29
 
 Fixes from a third audit: state that survives a reload, multi-host links, a calmer Overview panel and a lighter sidebar.

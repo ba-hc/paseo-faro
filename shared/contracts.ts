@@ -112,6 +112,36 @@ export const faroSettings = defineSettings({
       )
       .max(12)
       .default([]),
+    /** Check what a subagent claims (its faro-result block) against git and the project check before its parent reads it. */
+    verifyResults: z.boolean().default(true),
+    /** Auto-Run: new attempts per task after the first fails the check. */
+    autorunRetries: z.number().int().min(0).max(5).default(2),
+    /** Watch until green: fixes Faro sends before it gives up and pushes. */
+    prWatchMax: z.number().int().min(1).max(5).default(3),
+    /** "Open in editor" in the Overview panel. */
+    editor: z.enum(["vscode", "cursor", "windsurf", "zed", "none"]).default("vscode"),
+    /** POSTed a small JSON note on turn ends, failed checks, council and arena results and quota limits. Empty = off. */
+    webhookUrl: z.string().default(""),
+    /** Screenshot UI turns before and after when the repo's config has a preview command. */
+    visualChecks: z.boolean().default(true),
+    /** One push when an agent passes this many turns on one task (0 = off). */
+    turnBudget: z.number().int().min(0).max(200).default(0),
+    /** Recurring agents: each run opens a worktree, works, checks, and only reports through the digest. */
+    schedules: z
+      .array(
+        z.object({
+          id: z.string(),
+          name: z.string().max(60),
+          cwd: z.string().max(500),
+          prompt: z.string().max(4000),
+          days: z.array(z.number().int().min(0).max(6)).max(7).default([1, 2, 3, 4, 5]),
+          time: z.string().regex(/^\d{2}:\d{2}$/).default("08:00"),
+          kind: z.enum(["build", "explore", "review", "debug", "quick"]).default("build"),
+          enabled: z.boolean().default(true),
+        }),
+      )
+      .max(20)
+      .default([]),
     /** The user's own prompts, saved from the composer's Tools sheet. `steer` ones go before the draft. */
     snippets: z
       .array(z.object({ id: z.string(), label: z.string().max(60), text: z.string().max(4000), steer: z.boolean().default(false) }))
@@ -128,7 +158,7 @@ export const faroDevice = defineSettings({
   version: 1,
   schema: z.object({
     collapsed: z.array(z.string()).default([]),
-    missionLayout: z.enum(["board", "list"]).default("board"),
+    missionLayout: z.enum(["board", "list", "tree"]).default("board"),
   }),
 });
 
@@ -666,4 +696,168 @@ export const readScenery = defineRpc({
   name: "faro.scenery",
   input: z.object({ key: z.string().regex(/^[a-z0-9-]+$/) }),
   output: z.object({ dataUrl: z.string().nullable() }),
+});
+
+// ── 1.7.0: worktrees, PR loop, Auto-Run, handback, intake, queue, tree, schedules, visual QA, spend ──
+
+export const setupState = z.object({ command: z.string(), state: z.enum(["running", "ok", "failed"]), output: z.string(), at: z.string(), ms: z.number() });
+export const worktreeRecord = z.object({
+  path: z.string(),
+  source: z.string(),
+  branch: z.string(),
+  port: z.number().nullable(),
+  copied: z.array(z.string()),
+  missing: z.array(z.string()),
+  setup: setupState.nullable(),
+  createdAt: z.string(),
+});
+
+/** What Faro did when this worktree was created: copied files, its ports, the setup run. */
+export const worktreeStatus = defineRpc({
+  name: "faro.worktree-status",
+  input: z.object({ cwd: z.string() }),
+  output: z.object({ record: worktreeRecord.nullable() }),
+});
+
+/** Runs the worktree's setup command again. */
+export const worktreeSetup = defineRpc({
+  name: "faro.worktree-setup",
+  input: z.object({ cwd: z.string() }),
+  output: z.object({ message: z.string() }),
+});
+
+export const prState = z.object({
+  available: z.boolean(),
+  reason: z.string().nullable(),
+  pr: z
+    .object({
+      number: z.number(),
+      url: z.string(),
+      title: z.string(),
+      state: z.string(),
+      draft: z.boolean(),
+      mergeable: z.string(),
+      review: z.string().nullable(),
+      branch: z.string(),
+      head: z.string(),
+    })
+    .nullable(),
+  checks: z.object({ passing: z.number(), failing: z.number(), pending: z.number(), failed: z.array(z.string()) }),
+  threads: z.array(z.object({ path: z.string(), line: z.number().nullable(), author: z.string(), body: z.string() })),
+  watching: z.object({ attempts: z.number(), max: z.number() }).nullable(),
+});
+
+/** The branch's pull request through the GitHub CLI: checks and unresolved review threads. */
+export const readPr = defineRpc({
+  name: "faro.pr",
+  input: z.object({ cwd: z.string() }),
+  output: prState,
+});
+
+/** `fix`: failed CI log to the agent. `review`: unresolved threads to the agent. `watch`: fix until green. `merge`: squash. */
+export const prAction = defineRpc({
+  name: "faro.pr-action",
+  input: z.object({ cwd: z.string(), agentId: z.string().nullable().optional(), action: z.enum(["fix", "review", "watch", "unwatch", "merge"]) }),
+  output: z.object({ message: z.string() }),
+});
+
+export const autorunState = z.object({
+  cwd: z.string(),
+  workspaceId: z.string(),
+  state: z.enum(["running", "paused", "done", "stopped", "failed"]),
+  task: z.string().nullable(),
+  agentId: z.string().nullable(),
+  attempt: z.number(),
+  done: z.number(),
+  total: z.number(),
+  message: z.string(),
+  log: z.array(z.object({ at: z.string(), text: z.string() })),
+  startedAt: z.string(),
+});
+
+/** Auto-Run of .faro/plan.md: a fresh agent per open task, the check as the gate, a commit per pass. */
+export const autorunAction = defineRpc({
+  name: "faro.autorun",
+  input: z.object({ cwd: z.string(), workspaceId: z.string().optional(), action: z.enum(["start", "stop", "status"]) }),
+  output: z.object({
+    state: autorunState.nullable(),
+    plan: z.object({ done: z.number(), total: z.number(), next: z.string().nullable(), human: z.boolean() }).nullable(),
+  }),
+});
+
+/** Where the tree stood when the agent's last turn ended, so edits made by hand since can be handed back. */
+export const TURN_END_META = "faro.turnEnd";
+/** The tree when a delegated agent was created, so its result is checked against its own changes only. */
+export const START_TREE_META = "faro.startTree";
+
+/** Hand back to agent: what you edited by hand since its last turn, as one message. */
+export const handBack = defineRpc({
+  name: "faro.handback",
+  input: z.object({ agentId: z.string(), note: z.string().max(2000).optional() }),
+  output: z.object({ message: z.string(), files: z.number() }),
+});
+
+/** A GitHub issue read with the GitHub CLI and turned into a clean brief. */
+export const readIssue = defineRpc({
+  name: "faro.issue",
+  input: z.object({ url: z.string().min(8).max(500), cwd: z.string().optional() }),
+  output: z.object({ number: z.number(), url: z.string(), title: z.string(), labels: z.array(z.string()), kind: taskKind, prompt: z.string() }),
+});
+
+/** Messages waiting for the agent's turn to end green. */
+export const QUEUE_META = "faro.queue";
+export const queueState = z.object({ items: z.array(z.string()), paused: z.string().nullable() });
+export const queueAction = defineRpc({
+  name: "faro.queue",
+  input: z.object({
+    agentId: z.string(),
+    action: z.enum(["add", "remove", "clear", "resume", "read"]),
+    text: z.string().max(8000).optional(),
+    index: z.number().int().min(0).optional(),
+  }),
+  output: queueState,
+});
+
+/** Archives an agent and the agents under it: all of them, or only the finished ones. */
+export const archiveTree = defineRpc({
+  name: "faro.archive-tree",
+  input: z.object({ rootId: z.string(), finishedOnly: z.boolean() }),
+  output: z.object({ archived: z.number(), kept: z.number() }),
+});
+
+/** Runs a scheduled agent now instead of at its time. */
+export const runSchedule = defineRpc({
+  name: "faro.schedule-run",
+  input: z.object({ id: z.string() }),
+  output: z.object({ message: z.string(), agentId: z.string().nullable() }),
+});
+
+/** Before/after screenshots of a UI turn, with approve and reject. */
+export const VISUAL_KIND = "faro-visual";
+export const visualCard = z.object({ id: z.string(), url: z.string(), cwd: z.string(), before: z.string().nullable(), after: z.string().nullable(), error: z.string().nullable() });
+export const VISUAL_META = "faro.visual";
+export const readShot = defineRpc({
+  name: "faro.shot",
+  input: z.object({ cwd: z.string(), file: z.string().regex(/^[\w.-]+\.png$/) }),
+  output: z.object({ dataUrl: z.string().nullable() }),
+});
+export const visualAction = defineRpc({
+  name: "faro.visual-action",
+  input: z.object({ agentId: z.string(), id: z.string(), verdict: z.enum(["approve", "reject"]), note: z.string().max(2000).optional() }),
+  output: z.object({ message: z.string() }),
+});
+
+/** Claims agents hold in a folder, for the Overview panel. */
+export const readClaims = defineRpc({
+  name: "faro.claims",
+  input: z.object({ cwd: z.string() }),
+  output: z.object({ claims: z.array(z.object({ path: z.string(), agentId: z.string(), title: z.string(), at: z.number() })) }),
+});
+
+/** Agent turns and minutes by project and flow: where the subscriptions go. */
+export const spendRow = z.object({ project: z.string(), flow: z.string(), turns: z.number(), minutes: z.number() });
+export const readSpend = defineRpc({
+  name: "faro.spend",
+  input: z.object({ days: z.number().int().min(1).max(90).optional() }),
+  output: z.object({ days: z.number(), rows: z.array(spendRow) }),
 });

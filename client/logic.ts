@@ -216,3 +216,66 @@ export function projectFromKey(key: string, title: string | null): HomeProject |
     return null;
   }
 }
+
+// ── 1.7.0: batched diff review, editor links ──
+
+export type DiffLine = { text: string; kind: "add" | "del" | "ctx" | "hunk" | "meta"; oldNo: number | null; newNo: number | null; hunk: number };
+
+/** A unified diff split into lines with their numbers on each side. */
+export function diffLines(diff: string): DiffLine[] {
+  const out: DiffLine[] = [];
+  let oldNo = 0;
+  let newNo = 0;
+  let hunk = -1;
+  for (const text of diff.split("\n")) {
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (h) {
+      oldNo = Number(h[1]);
+      newNo = Number(h[2]);
+      hunk++;
+      out.push({ text, kind: "hunk", oldNo: null, newNo: null, hunk });
+    } else if (hunk < 0 || text.startsWith("+++") || text.startsWith("---") || text.startsWith("\\")) {
+      out.push({ text, kind: "meta", oldNo: null, newNo: null, hunk });
+    } else if (text.startsWith("+")) {
+      out.push({ text, kind: "add", oldNo: null, newNo: newNo++, hunk });
+    } else if (text.startsWith("-")) {
+      out.push({ text, kind: "del", oldNo: oldNo++, newNo: null, hunk });
+    } else {
+      out.push({ text, kind: "ctx", oldNo: oldNo++, newNo: newNo++, hunk });
+    }
+  }
+  return out;
+}
+
+export type ReviewNote = { path: string; line: number | null; side: "new" | "old"; excerpt: string; note: string };
+
+/** A few lines around `index`, inside its hunk: what the reviewer was looking at. */
+export function excerptAround(lines: readonly DiffLine[], index: number, radius = 3): string {
+  const at = lines[index];
+  if (!at) return "";
+  const from = Math.max(0, index - radius);
+  return lines
+    .slice(from, index + radius + 1)
+    .filter((l) => l.hunk === at.hunk && l.kind !== "hunk" && l.kind !== "meta")
+    .map((l) => l.text)
+    .join("\n");
+}
+
+/** Every note as one structured message: file:line, the hunk, and what to do. */
+export function reviewMessage(notes: readonly ReviewNote[]): string {
+  const parts = ["Review of your changes. Address every note, then run the check and say what you changed for each.", ""];
+  notes.forEach((n, i) => {
+    const where = n.line === null ? n.path : `${n.path}:${n.line}${n.side === "old" ? " (removed line)" : ""}`;
+    parts.push(`### ${i + 1}. ${where}`, "```diff", n.excerpt, "```", n.note.trim(), "");
+  });
+  return parts.join("\n").trimEnd();
+}
+
+/** An editor URL that opens a file at a line, or null. */
+export function editorUrl(scheme: string, path: string, line?: number | null): string | null {
+  if (scheme === "none" || !path) return null;
+  const abs = path.replace(/\\/g, "/");
+  const lead = abs.startsWith("/") ? "" : "/";
+  if (scheme === "zed") return `zed://file${lead}${encodeURI(abs)}${line ? `:${line}` : ""}`;
+  return `${scheme}://file${lead}${encodeURI(abs)}${line ? `:${line}` : ""}`;
+}
