@@ -10,6 +10,15 @@ export const MODES: ReadonlyArray<{ key: Mode; label: string; icon: string; hint
   { key: "council", label: "Council", icon: "Scale", hint: "Several models debate a decision" },
 ];
 
+/** Home's headline and subtitle per mode: a council decides and a chat asks, they don't build. */
+export const HEADLINES: Readonly<Record<Mode, { title: string; subtitle: string }>> = {
+  chat: { title: "What's on your mind?", subtitle: "Ask, think out loud, no project needed." },
+  project: { title: "What are we building?", subtitle: "One agent, in a project you already have." },
+  new: { title: "What should we start?", subtitle: "A fresh folder with git, and an agent to set it up." },
+  swarm: { title: "Who does it best?", subtitle: "Several models take the same task, each in its own worktree." },
+  council: { title: "What should we decide?", subtitle: "Several models weigh it, rebut each other, and a chair sums up." },
+};
+
 export const COUNCIL_STARTERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
   {
     label: "Architecture",

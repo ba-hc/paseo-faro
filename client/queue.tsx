@@ -8,11 +8,14 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { QUEUE_META } from "../shared/contracts";
 import { QUEUE_MAX, queueValue, readQueue, type QueueState } from "../shared/queue";
+import { useT } from "./i18n";
+import { SANS } from "./tokens";
 import { GlyphTile, Row, SHEET, Section } from "./picker";
 
 export function QueueItem({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
   const toast = useToast();
+  const t = useT();
   const c = theme.colors;
   const [open, setOpen] = useState(false);
   if (composer.context !== "agent") return null;
@@ -28,15 +31,15 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
   };
   const add = async () => {
     if (!draft || q.items.length >= QUEUE_MAX) return;
-    await save({ ...q, items: [...q.items, draft] }, `Queued (${q.items.length + 1}/${QUEUE_MAX}). It goes when this turn ends well.`);
+    await save({ ...q, items: [...q.items, draft] }, t("Queued ({n}/{max}). It goes when this turn ends well.", { n: q.items.length + 1, max: QUEUE_MAX }));
     composer.setPrompt("");
     setOpen(false);
   };
-  const title = q.paused ? "Queue paused" : q.items.length ? `Queue · ${q.items.length}` : "Queue";
+  const title = q.paused ? t("Queue paused") : q.items.length ? t("Queue · {n}", { n: q.items.length }) : t("Queue");
   return (
     <>
       <Action title={title} icon={q.paused ? "CirclePause" : "ListPlus"} onPress={() => setOpen(true)} />
-      <Modal title="Follow-up queue" open={open} onOpenChange={setOpen}>
+      <Modal title={t("Follow-up queue")} open={open} onOpenChange={setOpen}>
         <Modal.Content contentContainerStyle={SHEET}>
           <View style={{ paddingBottom: 2 }}>
             <Section c={c} title="Add">
@@ -45,15 +48,15 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
                 check={false}
                 dim={!draft || q.items.length >= QUEUE_MAX}
                 tile={<GlyphTile c={c} icon="ListPlus" />}
-                title="Queue this draft"
-                detail={!draft ? "Write the follow-up first" : q.items.length >= QUEUE_MAX ? `The queue holds ${QUEUE_MAX}` : "Sent after the current turn, if it ends well"}
+                title={t("Queue this draft")}
+                detail={!draft ? t("Write the follow-up first") : q.items.length >= QUEUE_MAX ? t("The queue holds {max}", { max: QUEUE_MAX }) : t("Sent after the current turn, if it ends well")}
                 selected={false}
-                label="Queue this draft"
+                label={t("Queue this draft")}
                 onPress={() => void add()}
               />
             </Section>
             {q.items.length ? (
-              <Section c={c} title={q.paused ? `Paused: ${q.paused}` : "Waiting"}>
+              <Section c={c} title={q.paused ? t("Paused: {why}", { why: q.paused }) : "Waiting"}>
                 {q.items.map((text, i) => (
                   <Row
                     key={i}
@@ -61,9 +64,9 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
                     check={false}
                     tile={<GlyphTile c={c} icon="X" />}
                     title={text.split("\n")[0]!.slice(0, 80)}
-                    detail={i === 0 ? "Next · tap to remove" : "Tap to remove"}
+                    detail={i === 0 ? t("Next · tap to remove") : t("Tap to remove")}
                     selected={false}
-                    label={`Remove queued message ${i + 1}`}
+                    label={t("Remove queued message {n}", { n: i + 1 })}
                     onPress={() => void save({ ...q, items: q.items.filter((_, j) => j !== i) })}
                   />
                 ))}
@@ -72,21 +75,21 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
                     c={c}
                     check={false}
                     tile={<GlyphTile c={c} icon="Play" />}
-                    title="Resume"
-                    detail="The next one goes when a turn ends well"
+                    title={t("Resume")}
+                    detail={t("The next one goes when a turn ends well")}
                     selected={false}
-                    label="Resume the queue"
-                    onPress={() => void save({ ...q, paused: null }, "Resumed")}
+                    label={t("Resume the queue")}
+                    onPress={() => void save({ ...q, paused: null }, t("Resumed"))}
                   />
                 ) : null}
                 <Row
                   c={c}
                   check={false}
                   tile={<GlyphTile c={c} icon="CornerDownLeft" />}
-                  title="Put the next one in the composer"
-                  detail="Send it yourself now"
+                  title={t("Put the next one in the composer")}
+                  detail={t("Send it yourself now")}
                   selected={false}
-                  label="Move the next queued message into the composer"
+                  label={t("Move the next queued message into the composer")}
                   onPress={() => {
                     const [first, ...rest] = q.items;
                     composer.setPrompt(first ?? "");
@@ -94,11 +97,11 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
                     setOpen(false);
                   }}
                 />
-                <Row c={c} check={false} tile={<GlyphTile c={c} icon="Trash2" />} title="Clear the queue" detail="" selected={false} label="Clear the queue" onPress={() => void save({ items: [], paused: null }, "Queue cleared")} />
+                <Row c={c} check={false} tile={<GlyphTile c={c} icon="Trash2" />} title={t("Clear the queue")} detail="" selected={false} label={t("Clear the queue")} onPress={() => void save({ items: [], paused: null }, t("Queue cleared"))} />
               </Section>
             ) : (
-              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10 }}>
-                Nothing queued. Write the next step while the agent works and queue it here.
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10, fontFamily: SANS }}>
+                {t("Nothing queued. Write the next step while the agent works and queue it here.")}
               </Text>
             )}
           </View>

@@ -4,7 +4,7 @@ import { addComposerItems } from "./client/composer";
 import { guarded } from "./client/boundary";
 import { HomeScreen } from "./client/home";
 import { MissionScreen } from "./client/mission";
-import { NextScreen } from "./client/next";
+import { NextScreen, installUnreadShortcut } from "./client/next";
 import { setOpenScreen } from "./client/nav";
 import { OverviewPanel } from "./client/panel";
 import { SettingsScreen } from "./client/settings";
@@ -17,6 +17,7 @@ export default function contribute(client: PluginClientContext) {
   if (!applyPresetOnce()) applyFontOnce();
   setOpenScreen((input) => client.openScreen(input));
   const openNext = () => client.openScreen({ screenId: "next", params: { n: String(Date.now()) } });
+  const openUnread = () => client.openScreen({ screenId: "next", params: { unread: "1", n: String(Date.now()) } });
 
   const removers: Array<() => void> = [
     ...addFaroThemes(client),
@@ -32,6 +33,7 @@ export default function contribute(client: PluginClientContext) {
     client.addScreen({ id: "mission", title: "Mission Control", Component: guarded("Mission Control", MissionScreen) }),
     client.addScreen({ id: "next", title: "Next", Component: guarded("screen", NextScreen) }),
     installNextShortcut(openNext),
+    installUnreadShortcut(openUnread),
     client.addSidebarHeaderItem({ id: "home", title: "Home", Component: HomeItem }),
     client.addSidebarHeaderItem({ id: "mission", title: "Mission Control", Component: MissionItem }),
     client.addSidebarView({
@@ -91,6 +93,14 @@ export default function contribute(client: PluginClientContext) {
       keywords: ["next", "waiting", "question", "permission", "inbox", "siguiente"],
       context: "global",
       onSelect: () => openNext(),
+    }),
+    client.addCommandCenterItem({
+      id: "next-unread",
+      title: "Next unread agent",
+      icon: "MailOpen",
+      keywords: ["next", "unread", "finished", "done", "review", "no leído", "siguiente"],
+      context: "global",
+      onSelect: () => openUnread(),
     }),
     client.addCommandCenterItem({
       id: "overview",
@@ -178,7 +188,7 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addSlashCommand({
       name: "next",
-      description: "Open the next agent waiting (Ctrl+Shift+.)",
+      description: "Open the next agent waiting (Ctrl+Shift+.; unread: Ctrl+Shift+,)",
       argumentHint: "",
       context: "workspace",
       onSubmit: () => openNext(),

@@ -98,3 +98,111 @@ export function openAgentRef(ref: AgentRef): boolean {
   }
   return openAgent(ref.id, ref.hostId);
 }
+
+// ── Home on a project ─────────────────────────────────────────────────────────────────────────
+
+let homeProject: string | null = null;
+
+/**
+ * The sidebar's per-project "+": opens Home with that project chosen. The id rides along as
+ * `params.project` (with a fresh `n`, so a second press on the same project still lands) and is
+ * also held here for Home to take once, in case it is already mounted and ignores param changes.
+ */
+export function openHomeOnProject(projectId: string): void {
+  homeProject = projectId;
+  openFaro("home", { project: projectId, n: String(Date.now()) });
+}
+
+/** The project the last "+" asked for, once: Home calls it on mount and when `params.n` changes. */
+export function takeHomeProject(): string | null {
+  const id = homeProject;
+  homeProject = null;
+  return id;
+}
+
+// ── Touch ─────────────────────────────────────────────────────────────────────────────────────
+
+type MediaQuery = { matches: boolean; addEventListener?(type: "change", fn: () => void): void; removeEventListener?(type: "change", fn: () => void): void };
+const coarseQuery = (): MediaQuery | null => {
+  const mm = (globalThis as { matchMedia?: (q: string) => MediaQuery }).matchMedia;
+  return typeof mm === "function" ? mm.call(globalThis, "(any-pointer: coarse)") : null;
+};
+
+/**
+ * True where hover can't be relied on: native, and any web device with a touch pointer (an iPad,
+ * a touchscreen laptop). Hover-only controls stay visible there.
+ */
+export function useCoarsePointer(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      const q = coarseQuery();
+      q?.addEventListener?.("change", fn);
+      return () => q?.removeEventListener?.("change", fn);
+    },
+    () => coarseQuery()?.matches ?? true,
+    () => true,
+  );
+}
+
+// ── Read marks ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The plugin SDK can't clear Paseo's unread state (only opening an agent does), so "Mark all read"
+ * keeps its own marks: agent id → the activity time it was read at. New activity makes it unread
+ * again. Kept per device in localStorage and on `globalThis`, so every host's copy agrees.
+ */
+type ReadStore = { marks: Map<string, string>; listeners: Set<() => void>; version: number };
+const READ_KEY = "faro.read.v1";
+const READ_LIMIT = 500;
+type Storage = { getItem(k: string): string | null; setItem(k: string, v: string): void };
+const storage = (): Storage | null => (globalThis as { localStorage?: Storage }).localStorage ?? null;
+
+function readStore(): ReadStore {
+  const g = globalThis as unknown as { __faroRead?: ReadStore };
+  if (g.__faroRead) return g.__faroRead;
+  const marks = new Map<string, string>();
+  try {
+    const raw = JSON.parse(storage()?.getItem(READ_KEY) ?? "[]") as unknown;
+    if (Array.isArray(raw)) for (const e of raw) if (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string") marks.set(e[0], e[1]);
+  } catch {
+    // Unreadable or blocked storage: start empty.
+  }
+  return (g.__faroRead = { marks, listeners: new Set(), version: 0 });
+}
+
+export function markAgentsRead(agents: ReadonlyArray<{ id: string; lastActivityAt: string }>): void {
+  if (!agents.length) return;
+  const s = readStore();
+  for (const a of agents) {
+    s.marks.delete(a.id);
+    s.marks.set(a.id, a.lastActivityAt);
+  }
+  // Oldest marks go first; they belong to agents long since read or archived.
+  while (s.marks.size > READ_LIMIT) s.marks.delete(s.marks.keys().next().value!);
+  try {
+    storage()?.setItem(READ_KEY, JSON.stringify([...s.marks]));
+  } catch {
+    // Kept in memory for this session.
+  }
+  s.version++;
+  for (const fn of s.listeners) fn();
+}
+
+/** Marked read since its last activity. */
+export function isMarkedRead(agent: { id: string; lastActivityAt: string }): boolean {
+  const at = readStore().marks.get(agent.id);
+  return !!at && at >= agent.lastActivityAt;
+}
+
+/** Re-renders when marks change; read `isMarkedRead` during render after calling it. */
+export function useReadMarks(): number {
+  return useSyncExternalStore(
+    (fn) => {
+      const s = readStore();
+      s.listeners.add(fn);
+      return () => s.listeners.delete(fn);
+    },
+    () => readStore().version,
+    () => readStore().version,
+  );
+}

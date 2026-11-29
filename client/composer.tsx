@@ -1,10 +1,13 @@
 import { useComposer, useRpc, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
-import { Action, Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
+import { Action, Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CWD_META, attachContext, faroSettings, projectTools } from "../shared/contracts";
 import { guarded } from "./boundary";
-import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches } from "./picker";
+import { useT } from "./i18n";
+import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches, useArmedKey, useHighlight } from "./picker";
+import { R, SANS, alpha, type Colors, type Hover } from "./tokens";
+import { Chip } from "./ui";
 import { QueueItem } from "./queue";
 import { elementPrompt, parseElement } from "./bridge";
 
@@ -104,7 +107,7 @@ const STEERS: ReadonlyArray<Snippet> = [
 ];
 
 /** poteto's /sharpen: a deeper version of the task, not a bigger one. */
-const SHARPEN_HEAD = "I want a deeper version of this task, not a bigger one.";
+export const SHARPEN_HEAD = "I want a deeper version of this task, not a bigger one.";
 
 export function sharpened(prompt: string): string {
   return [
@@ -121,7 +124,21 @@ export function sharpened(prompt: string): string {
   ].join("\n");
 }
 
-const structured = (prompt: string) => ["## Goal", prompt, "", "## Context", "- ", "", "## Done when", "- ", "", "## Check", "- "].join("\n");
+export const structured = (prompt: string) => ["## Goal", prompt, "", "## Context", "- ", "", "## Done when", "- ", "", "## Check", "- "].join("\n");
+
+export type Shape = "structure" | "sharpen";
+
+/**
+ * Structure or Sharpen applied to a prompt: the new text, or why not (empty, or already done).
+ * Shared by the Tools sheet and Home's wand, so both refine the same way. The reasons are English.
+ */
+export function shapePrompt(id: Shape, raw: string): { next: string } | { why: string } {
+  const prompt = raw.trim();
+  if (!prompt) return { why: id === "sharpen" ? "Write the task first, then sharpen it." : "Write the goal first, then structure it." };
+  const done = id === "structure" ? prompt.startsWith("## Goal") : prompt.startsWith(SHARPEN_HEAD);
+  if (done) return { why: id === "sharpen" ? "Already sharpened." : "Already structured." };
+  return { next: id === "structure" ? structured(prompt) : sharpened(prompt) };
+}
 
 const ICONS: Record<string, string> = {
   brainstorm: "Lightbulb",
@@ -146,6 +163,63 @@ const ICONS: Record<string, string> = {
   candor: "MessageSquareWarning",
 };
 
+/** A small icon action at the end of a row; its press doesn't reach the row. */
+function RowAction({ c, icon, label, onPress, tone, text }: { c: Colors; icon: string; label: string; onPress: () => void; tone?: string; text?: string }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={6}
+      onPress={(e) => {
+        e.stopPropagation?.();
+        onPress();
+      }}
+      style={(st) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        height: 24,
+        minWidth: 24,
+        paddingHorizontal: text ? 8 : 0,
+        justifyContent: "center",
+        borderRadius: R.chip,
+        backgroundColor: text ? alpha(tone ?? c.foreground, 0.12) : (st as Hover).hovered ? alpha(c.foreground, 0.08) : "transparent",
+      })}
+    >
+      <Icon name={icon} size={13} color={tone ?? c.foregroundMuted} />
+      {text ? <Text style={{ color: tone ?? c.foreground, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{text}</Text> : null}
+    </Pressable>
+  );
+}
+
+/** Inline editor for one of your prompts: its label and its text. */
+function SnippetEditor({ c, label, text, onSave, onCancel }: { c: Colors; label: string; text: string; onSave: (label: string, text: string) => void; onCancel: () => void }) {
+  const t = useT();
+  const [name, setName] = useState(label);
+  const [body, setBody] = useState(text);
+  const field = { color: c.foreground, fontSize: 13, fontFamily: SANS, outlineWidth: 0, borderWidth: 0, borderRadius: R.control, paddingHorizontal: 10, backgroundColor: alpha(c.foreground, 0.06) };
+  const ok = !!name.trim() && !!body.trim();
+  return (
+    <View style={{ gap: 6, padding: 8, borderRadius: R.control, backgroundColor: alpha(c.accent, 0.06) }}>
+      <TextInput value={name} onChangeText={setName} maxLength={60} placeholder={t("Label")} placeholderTextColor={c.foregroundMuted} accessibilityLabel={t("Label")} style={{ ...field, height: 32, fontWeight: "600" }} />
+      <TextInput
+        value={body}
+        onChangeText={setBody}
+        multiline
+        maxLength={4000}
+        placeholder={t("Prompt text")}
+        placeholderTextColor={c.foregroundMuted}
+        accessibilityLabel={t("Prompt text")}
+        style={{ ...field, minHeight: 96, paddingVertical: 8, textAlignVertical: "top" }}
+      />
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+        <Chip c={c} flat label={t("Cancel")} onPress={onCancel} />
+        <Chip c={c} flat active icon="Check" label={t("Save")} disabled={!ok} onPress={() => onSave(name.trim().slice(0, 60), body.trim().slice(0, 4000))} />
+      </View>
+    </View>
+  );
+}
+
 /**
  * One control for everything Faro adds to a prompt: Structure, Sharpen, the templates and, in a
  * running chat, the steers. An icon in the toolbar keeps room for the model picker; Paseo moves
@@ -154,6 +228,7 @@ const ICONS: Record<string, string> = {
 function Tools({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
   const toast = useToast();
+  const t = useT();
   const c = theme.colors;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -165,6 +240,9 @@ function Tools({ theme }: PluginComposerItemProps) {
   // The prompt before the last Structure or Sharpen, kept while the composer still shows the result.
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
   const canRevert = !!undo && composer.prompt === undo.after;
+  // One of your prompts open for editing, and the one whose remove waits for a second tap.
+  const [editing, setEditing] = useState<string | null>(null);
+  const removing = useArmedKey();
   // The repo this chat works in, stamped on the agent by the daemon (the composer has no cwd).
   const stamped = composer.agent?.metadata?.[CWD_META];
   const cwd = typeof stamped === "string" ? stamped : "";
@@ -211,27 +289,23 @@ function Tools({ theme }: PluginComposerItemProps) {
   const close = () => {
     setOpen(false);
     setQuery("");
+    setEditing(null);
+    removing.arm(null);
   };
   const focus = () =>
     composer.focus().catch(() => {
       // The sheet may still be closing; the prompt is set either way.
     });
-  const shape = (id: "structure" | "sharpen") => {
-    const prompt = composer.prompt.trim();
-    if (!prompt) {
-      toast.show(id === "sharpen" ? "Write the task first, then sharpen it." : "Write the goal first, then structure it.");
+  const shape = (id: Shape) => {
+    const out = shapePrompt(id, composer.prompt);
+    if ("why" in out) {
+      toast.show(t(out.why));
       return;
     }
-    const done = id === "structure" ? prompt.startsWith("## Goal") : prompt.startsWith(SHARPEN_HEAD);
-    if (done) {
-      toast.show(id === "sharpen" ? "Already sharpened." : "Already structured.");
-      return;
-    }
-    const next = id === "structure" ? structured(prompt) : sharpened(prompt);
-    setUndo({ before: composer.prompt, after: next });
-    composer.setPrompt(next);
+    setUndo({ before: composer.prompt, after: out.next });
+    composer.setPrompt(out.next);
     close();
-    toast.show(`${id === "sharpen" ? "Sharpened" : "Structured"}. Tools → Revert prompt undoes it.`);
+    toast.show(t(id === "sharpen" ? "Sharpened. Tools → Revert prompt undoes it." : "Structured. Tools → Revert prompt undoes it."));
     void focus();
   };
   const revert = () => {
@@ -247,6 +321,12 @@ function Tools({ theme }: PluginComposerItemProps) {
     close();
     void focus();
   };
+  /** One of your prompts in place of the draft, to adjust before sending; the saved one stays. */
+  const load = (snippet: { text: string }) => {
+    composer.setPrompt(snippet.text);
+    close();
+    void focus();
+  };
   const saveMine = (next: typeof mine) => {
     if (settings.status !== "ready") return;
     void settings.save({ ...settings.values, snippets: next }, settings.revision).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
@@ -255,13 +335,13 @@ function Tools({ theme }: PluginComposerItemProps) {
     const text = composer.prompt.trim();
     if (!text) return;
     if (mine.length >= 40) {
-      toast.error("You have 40 saved prompts. Remove one first.");
+      toast.error(t("You have 40 saved prompts. Remove one first."));
       return;
     }
     const first = text.split("\n").find((l) => l.trim())!.replace(/^#+\s*/, "").trim();
     const label = first.length > 48 ? `${first.slice(0, 47)}…` : first;
     saveMine([...mine, { id: `u${Date.now().toString(36)}`, label, text: text.slice(0, 4000), steer }]);
-    toast.show(`Saved "${label}" to your ${steer ? "steers" : "templates"}.`);
+    toast.show(t(steer ? 'Saved "{label}" to your steers.' : 'Saved "{label}" to your templates.', { label }));
     close();
   };
 
@@ -272,7 +352,7 @@ function Tools({ theme }: PluginComposerItemProps) {
       const text = clip?.readText ? await clip.readText() : "";
       const el = parseElement(text);
       if (!el) {
-        toast.show("No picked element on the clipboard. Use the Faro bookmarklet on your page first (Settings → Faro → DOM bridge).");
+        toast.show(t("No picked element on the clipboard. Use the Faro bookmarklet on your page first (Settings → Faro → DOM bridge)."));
         return;
       }
       const current = composer.prompt.trimEnd();
@@ -283,110 +363,155 @@ function Tools({ theme }: PluginComposerItemProps) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
   };
+  // Labels match in English and in the interface language.
+  const found = (...parts: string[]) => matches(q, ...parts, ...parts.map((p) => t(p)));
   const tools = [
     { id: "structure" as const, label: "Structure", description: "Goal, context, done when, check", icon: "ListChecks" },
     { id: "sharpen" as const, label: "Sharpen", description: "A deeper version of the task", icon: "Sparkles" },
     { id: "element" as const, label: "Paste element", description: "From the DOM bridge bookmarklet", icon: "MousePointerClick" },
-  ].filter((t) => matches(q, t.label, t.description));
-  const steers = steering ? STEERS.filter((t) => matches(q, t.label, t.description)) : [];
-  const templates = TEMPLATES.filter((t) => matches(q, t.label, t.description));
-  const own = mine.filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
-  const repoSnippets = (cwd ? (repo.data?.snippets ?? []) : []).filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
+  ].filter((x) => found(x.label, x.description));
+  const steers = steering ? STEERS.filter((x) => found(x.label, x.description)) : [];
+  const templates = TEMPLATES.filter((x) => found(x.label, x.description));
+  const own = mine.filter((x) => (steering || !x.steer) && matches(q, x.label, x.text));
+  const repoSnippets = (cwd ? (repo.data?.snippets ?? []) : []).filter((x) => (steering || !x.steer) && matches(q, x.label, x.text));
   const attachRows = cwd
     ? [
-        { id: "diff" as const, label: "Attach git diff", description: repo.data ? `${repo.data.changed} changed files` : "The working tree's changes", icon: "GitCompare", off: repo.data?.changed === 0 },
-        { id: "failure" as const, label: "Attach last check failure", description: repo.data?.lastFailure ? "The lines that matter" : "No failed check yet", icon: "CircleX", off: !repo.data?.lastFailure },
-      ].filter((t) => matches(q, t.label, t.description))
+        { id: "diff" as const, label: "Attach git diff", description: repo.data ? t("{count} changed files", { count: repo.data.changed }) : t("The working tree's changes"), icon: "GitCompare", off: repo.data?.changed === 0 },
+        { id: "failure" as const, label: "Attach last check failure", description: repo.data?.lastFailure ? t("The lines that matter") : t("No failed check yet"), icon: "CircleX", off: !repo.data?.lastFailure },
+      ].filter((x) => found(x.label) || matches(q, x.description))
     : [];
+  const saveOptions = !empty && !q ? [{ steer: false }, ...(steering ? [{ steer: true }] : [])] : [];
+
+  // The keyboard's rows in the order the sheet shows them. Typing lands on the first one that can act.
+  const nav: Array<{ key: string; run: () => void; ready: boolean }> = [];
+  const shapeNav = () => {
+    if (canRevert) nav.push({ key: "revert", run: revert, ready: false });
+    for (const x of tools) nav.push({ key: `tool:${x.id}`, run: () => (x.id === "element" ? void pasteElement() : shape(x.id)), ready: x.id === "element" || !empty });
+  };
+  const steerNav = () => steers.forEach((x) => nav.push({ key: `steer:${x.id}`, run: () => insert(x, true), ready: true }));
+  if (steering && empty) {
+    steerNav();
+    shapeNav();
+  } else {
+    shapeNav();
+    steerNav();
+  }
+  attachRows.forEach((x) => nav.push({ key: `attach:${x.id}`, run: () => void attach(x.id), ready: !x.off }));
+  repoSnippets.forEach((x, i) => nav.push({ key: `repo:${i}`, run: () => insert(x, x.steer), ready: true }));
+  own.forEach((x) => editing !== x.id && nav.push({ key: `own:${x.id}`, run: () => insert(x, x.steer), ready: true }));
+  templates.forEach((x) => nav.push({ key: `tpl:${x.id}`, run: () => insert(x, false), ready: true }));
+  saveOptions.forEach((x) => nav.push({ key: `keep:${x.steer}`, run: () => keep(x.steer), ready: false }));
+  const firstReady = nav.findIndex((x) => x.ready);
+  const { hi, move } = useHighlight(nav.length, q, Math.max(0, firstReady));
+  const lit = hi === null ? null : (nav[hi]?.key ?? null);
+
   const repoSection =
     attachRows.length + repoSnippets.length > 0 ? (
       <Section key="repo" c={c} title="This repo">
-        {attachRows.map((t) => (
+        {attachRows.map((x) => (
           <Row
-            key={t.id}
+            key={x.id}
             c={c}
             check={false}
-            dim={t.off || attaching === t.id}
-            tile={<GlyphTile c={c} icon={t.icon} />}
-            title={t.label}
-            detail={attaching === t.id ? "Reading…" : t.description}
+            dim={x.off || attaching === x.id}
+            tile={<GlyphTile c={c} icon={x.icon} />}
+            title={t(x.label)}
+            detail={attaching === x.id ? t("Reading…") : x.description}
             selected={false}
-            label={t.label}
-            onPress={() => void attach(t.id)}
+            highlighted={lit === `attach:${x.id}`}
+            label={t(x.label)}
+            onPress={() => void attach(x.id)}
           />
         ))}
-        {repoSnippets.map((t, i) => (
+        {repoSnippets.map((x, i) => (
           <Row
             key={`repo-${i}`}
             c={c}
             check={false}
-            tile={<GlyphTile c={c} icon={t.steer ? "CornerUpLeft" : "FileCode"} />}
-            title={t.label}
-            detail={t.steer ? "Repo steer" : "From .faro/config.json"}
+            tile={<GlyphTile c={c} icon={x.steer ? "CornerUpLeft" : "FileCode"} />}
+            title={x.label}
+            detail={x.steer ? t("Repo steer") : t("From .faro/config.json")}
             selected={false}
-            label={`Repo ${t.steer ? "steer" : "template"}: ${t.label}`}
-            onPress={() => insert(t, t.steer)}
+            highlighted={lit === `repo:${i}`}
+            label={t(x.steer ? "Repo steer: {label}" : "Repo template: {label}", { label: x.label })}
+            onPress={() => insert(x, x.steer)}
           />
         ))}
       </Section>
     ) : null;
-  const ownRows = own.map((t) => (
+  const ownRows = own.map((x) =>
+    editing === x.id ? (
+      <SnippetEditor
+        key={x.id}
+        c={c}
+        label={x.label}
+        text={x.text}
+        onCancel={() => setEditing(null)}
+        onSave={(label, text) => {
+          saveMine(mine.map((m) => (m.id === x.id ? { ...m, label, text } : m)));
+          setEditing(null);
+          toast.show(t('Saved "{label}".', { label }));
+        }}
+      />
+    ) : (
+      <Row
+        key={x.id}
+        c={c}
+        check={false}
+        tile={<GlyphTile c={c} icon={x.steer ? "CornerUpLeft" : "Bookmark"} />}
+        title={x.label}
+        detail={removing.armed === x.id ? t("Tap remove again to delete it") : x.steer ? t("Your steer") : t("Your template")}
+        selected={false}
+        highlighted={lit === `own:${x.id}`}
+        label={t(x.steer ? "Steer: {label}" : "Template: {label}", { label: x.label })}
+        onPress={() => insert(x, x.steer)}
+        trailing={
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+            <RowAction c={c} icon="CornerDownLeft" label={t("Load {label} into the composer, replacing the draft", { label: x.label })} onPress={() => load(x)} />
+            <RowAction
+              c={c}
+              icon="Pencil"
+              label={t("Edit {label}", { label: x.label })}
+              onPress={() => {
+                removing.arm(null);
+                setEditing(x.id);
+              }}
+            />
+            {removing.armed === x.id ? (
+              <RowAction
+                c={c}
+                icon="Trash2"
+                text={t("Remove")}
+                tone={c.statusDanger}
+                label={t("Confirm: remove {label}", { label: x.label })}
+                onPress={() => {
+                  removing.arm(null);
+                  saveMine(mine.filter((m) => m.id !== x.id));
+                  toast.show(t('Removed "{label}".', { label: x.label }));
+                }}
+              />
+            ) : (
+              <RowAction c={c} icon="X" label={t("Remove {label}", { label: x.label })} onPress={() => removing.arm(x.id)} />
+            )}
+          </View>
+        }
+      />
+    ),
+  );
+  const saveRows = saveOptions.map(({ steer }) => (
     <Row
-      key={t.id}
+      key={`save-${steer}`}
       c={c}
       check={false}
-      tile={<GlyphTile c={c} icon={t.steer ? "CornerUpLeft" : "Bookmark"} />}
-      title={t.label}
-      detail={t.steer ? "Your steer" : "Your template"}
+      tile={<GlyphTile c={c} icon="BookmarkPlus" />}
+      title={t(steer ? "Save prompt as steer" : "Save prompt as template")}
+      detail={t(steer ? "Put before a draft, in running chats" : "Added after a draft")}
       selected={false}
-      label={`${t.steer ? "Steer" : "Template"}: ${t.label}`}
-      onPress={() => insert(t, t.steer)}
-      trailing={
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Remove ${t.label}`}
-          hitSlop={8}
-          onPress={(e) => {
-            e.stopPropagation?.();
-            saveMine(mine.filter((x) => x.id !== t.id));
-          }}
-        >
-          <Icon name="X" size={13} color={c.foregroundMuted} />
-        </Pressable>
-      }
+      highlighted={lit === `keep:${steer}`}
+      label={t(steer ? "Save prompt as steer" : "Save prompt as template")}
+      onPress={() => keep(steer)}
     />
   ));
-  const saveRows =
-    !empty && !q
-      ? [
-          <Row
-            key="save-template"
-            c={c}
-            check={false}
-            tile={<GlyphTile c={c} icon="BookmarkPlus" />}
-            title="Save prompt as template"
-            detail="Added after a draft"
-            selected={false}
-            label="Save prompt as template"
-            onPress={() => keep(false)}
-          />,
-          ...(steering
-            ? [
-                <Row
-                  key="save-steer"
-                  c={c}
-                  check={false}
-                  tile={<GlyphTile c={c} icon="BookmarkPlus" />}
-                  title="Save prompt as steer"
-                  detail="Put before a draft, in running chats"
-                  selected={false}
-                  label="Save prompt as steer"
-                  onPress={() => keep(true)}
-                />,
-              ]
-            : []),
-        ]
-      : [];
   const shapeSection =
     tools.length > 0 || canRevert ? (
       <Section key="shape" c={c} title="Shape the prompt">
@@ -395,25 +520,27 @@ function Tools({ theme }: PluginComposerItemProps) {
             c={c}
             check={false}
             tile={<GlyphTile c={c} icon="Undo2" />}
-            title="Revert prompt"
-            detail="Back to what you wrote"
+            title={t("Revert prompt")}
+            detail={t("Back to what you wrote")}
             selected={false}
-            label="Revert prompt"
+            highlighted={lit === "revert"}
+            label={t("Revert prompt")}
             onPress={revert}
           />
         ) : null}
-        {tools.map((t) => (
+        {tools.map((x) => (
           <Row
-            key={t.id}
+            key={x.id}
             c={c}
             check={false}
-            dim={empty && t.id !== "element"}
-            tile={<GlyphTile c={c} icon={t.icon} />}
-            title={t.label}
-            detail={empty && t.id !== "element" ? "Write the task first" : t.description}
+            dim={empty && x.id !== "element"}
+            tile={<GlyphTile c={c} icon={x.icon} />}
+            title={t(x.label)}
+            detail={empty && x.id !== "element" ? t("Write the task first") : t(x.description)}
             selected={false}
-            label={t.label}
-            onPress={() => (t.id === "element" ? void pasteElement() : shape(t.id))}
+            highlighted={lit === `tool:${x.id}`}
+            label={t(x.label)}
+            onPress={() => (x.id === "element" ? void pasteElement() : shape(x.id))}
           />
         ))}
       </Section>
@@ -423,41 +550,35 @@ function Tools({ theme }: PluginComposerItemProps) {
   // most often a redirect, so steers lead; once there's a draft, shaping it comes first.
   const ordered = steering && empty ? [steerSection, shapeSection] : [shapeSection, steerSection];
   function rows(list: ReadonlyArray<Snippet>, steer: boolean) {
-    return list.map((t) => (
+    return list.map((x) => (
       <Row
-        key={t.id}
+        key={x.id}
         c={c}
         check={false}
-        tile={<GlyphTile c={c} icon={ICONS[t.id] ?? "Wand2"} />}
-        title={t.label}
-        detail={t.description}
+        tile={<GlyphTile c={c} icon={ICONS[x.id] ?? "Wand2"} />}
+        title={t(x.label)}
+        detail={t(x.description)}
         selected={false}
-        label={`${steer ? "Steer" : "Template"}: ${t.label}`}
-        onPress={() => insert(t, steer)}
+        highlighted={lit === `${steer ? "steer" : "tpl"}:${x.id}`}
+        label={t(steer ? "Steer: {label}" : "Template: {label}", { label: t(x.label) })}
+        onPress={() => insert(x, steer)}
       />
     ));
   }
 
   return (
     <>
-      <Action title="Tools" icon="Wand2" onPress={() => setOpen(true)} />
-      <Modal title="Tools" open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
+      <Action title={t("Tools")} icon="Wand2" onPress={() => setOpen(true)} />
+      <Modal title={t("Tools")} open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
         <Modal.Content contentContainerStyle={SHEET}>
           <Search
             c={c}
             value={query}
             onChange={setQuery}
             placeholder="Search tools"
+            onMove={move}
             onSubmit={() => {
-              const tool = tools[0];
-              if (tool?.id === "element") void pasteElement();
-              else if (tool && !empty) shape(tool.id);
-              else if (steers[0]) insert(steers[0], true);
-              // Then "This repo", in the order its rows show.
-              else if (attachRows.find((t) => !t.off)) void attach(attachRows.find((t) => !t.off)!.id);
-              else if (repoSnippets[0]) insert(repoSnippets[0], repoSnippets[0].steer);
-              else if (own[0]) insert(own[0], own[0].steer);
-              else if (templates[0]) insert(templates[0], false);
+              if (hi !== null) nav[hi]?.run();
             }}
           />
           <View style={{ paddingBottom: 2 }}>
@@ -467,7 +588,7 @@ function Tools({ theme }: PluginComposerItemProps) {
             {templates.length > 0 ? <Section c={c} title="Templates">{rows(templates, false)}</Section> : null}
             {saveRows.length > 0 ? <Section c={c} title="Keep">{saveRows}</Section> : null}
             {tools.length + steers.length + templates.length + own.length + attachRows.length + repoSnippets.length === 0 && !canRevert ? (
-              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10 }}>No match.</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10, fontFamily: SANS }}>{t("No match.")}</Text>
             ) : null}
           </View>
         </Modal.Content>

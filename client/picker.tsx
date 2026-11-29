@@ -17,7 +17,8 @@ import {
   type QuotaInfo,
 } from "../shared/router";
 import { useFleet, vendorColor } from "./fleet";
-import { SANS, alpha, isLight, modelLabel, type Colors, type Hover } from "./tokens";
+import { useT } from "./i18n";
+import { R, SANS, alpha, hairline, isLight, modelLabel, type Colors, type Hover } from "./tokens";
 import { Enter, PixelLoader, Segmented, useEase } from "./ui";
 import { holdNativePicker } from "./web";
 
@@ -154,10 +155,39 @@ export function GlyphTile({ c, icon, size = 28 }: { c: Colors; icon: string; siz
   );
 }
 
-function Quota({ c, left }: { c: Colors; left: number | null }) {
+export function Quota({ c, left }: { c: Colors; left: number | null }) {
   if (left == null) return null;
   const tone = left < 0.15 ? c.statusDanger : left < 0.35 ? c.statusWarning : c.foregroundMuted;
-  return <Text style={{ color: tone, fontSize: 12, fontVariant: ["tabular-nums"] }}>{`${Math.round(left * 100)}%`}</Text>;
+  return <Text style={{ color: tone, fontSize: 12, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${Math.round(left * 100)}%`}</Text>;
+}
+
+/**
+ * ArrowUp/ArrowDown move a highlight through `count` rows. Each time the filter `q` changes it
+ * lands on row `first` (nothing while the query is empty), so Enter picks what the highlight shows.
+ */
+export function useHighlight(count: number, q: string, first = 0): { hi: number | null; move: (d: 1 | -1) => void } {
+  const [hi, setHi] = useState<number | null>(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => setHi(q ? first : null), [q]);
+  const move = (d: 1 | -1) => {
+    if (!count) return;
+    setHi((h) => {
+      const at = h === null ? (d > 0 ? -1 : count) : Math.min(h, count - 1);
+      return (at + d + count) % count;
+    });
+  };
+  return { hi: hi === null || count === 0 ? null : Math.min(hi, count - 1), move };
+}
+
+/** A soft confirm for removing one of many: the first tap arms a key for a few seconds, a second tap confirms. */
+export function useArmedKey(ms = 4_000): { armed: string | null; arm: (key: string | null) => void } {
+  const [armed, setArmed] = useState<string | null>(null);
+  useEffect(() => {
+    if (!armed) return;
+    const id = setTimeout(() => setArmed(null), ms);
+    return () => clearTimeout(id);
+  }, [armed, ms]);
+  return { armed, arm: setArmed };
 }
 
 function Check({ c, on, multi }: { c: Colors; on: boolean; multi: boolean }) {
@@ -167,7 +197,7 @@ function Check({ c, on, multi }: { c: Colors; on: boolean; multi: boolean }) {
       style={{
         width: 20,
         height: 20,
-        borderRadius: 10,
+        borderRadius: R.chip,
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: on ? c.accent : "transparent",
@@ -192,6 +222,7 @@ export function Row({
   check = true,
   label,
   onPress,
+  highlighted = false,
 }: {
   c: Colors;
   tile: ReactNode;
@@ -205,10 +236,18 @@ export function Row({
   check?: boolean;
   label: string;
   onPress: () => void;
+  /** The keyboard highlight (useHighlight): what Enter picks. */
+  highlighted?: boolean;
 }) {
   const ease = useEase("background-color", 120);
+  const ref = useRef<unknown>(null);
+  // Arrowing through a list that scrolls keeps the highlighted row in view.
+  useEffect(() => {
+    if (highlighted && Platform.OS === "web") (ref.current as { scrollIntoView?: (o: object) => void } | null)?.scrollIntoView?.({ block: "nearest" });
+  }, [highlighted]);
   return (
     <Pressable
+      ref={ref as never}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected }}
@@ -220,9 +259,15 @@ export function Row({
         minHeight: 48,
         paddingVertical: 7,
         paddingHorizontal: 8,
-        borderRadius: 12,
+        borderRadius: R.control,
         opacity: dim ? 0.45 : 1,
-        backgroundColor: (st as Hover).pressed ? alpha(c.foreground, 0.08) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+        backgroundColor: (st as Hover).pressed
+          ? alpha(c.foreground, 0.08)
+          : highlighted
+            ? alpha(c.accent, 0.13)
+            : (st as Hover).hovered
+              ? alpha(c.foreground, 0.05)
+              : "transparent",
       } as ViewStyle, ease]}
     >
       {tile}
@@ -242,10 +287,12 @@ export function Row({
   );
 }
 
+/** `title` is English (or a name) and is translated here. */
 export function Section({ c, title, children }: { c: Colors; title: string; children: ReactNode }) {
+  const t = useT();
   return (
     <View>
-      <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600", paddingHorizontal: 10, paddingTop: 10, paddingBottom: 3, fontFamily: SANS }}>{title}</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600", paddingHorizontal: 10, paddingTop: 10, paddingBottom: 3, fontFamily: SANS }}>{t(title)}</Text>
       {children}
     </View>
   );
@@ -257,37 +304,51 @@ export function Search({
   onChange,
   placeholder = "Search models",
   onSubmit,
+  onMove,
 }: {
   c: Colors;
   value: string;
   onChange: (v: string) => void;
+  /** English; translated here. */
   placeholder?: string;
-  /** Enter: usually picks the first match. */
+  /** Enter: picks the highlighted row (the first match while typing). */
   onSubmit?: () => void;
+  /** ArrowUp/ArrowDown move the list's highlight; with it, Enter also works on an empty query. */
+  onMove?: (d: 1 | -1) => void;
 }) {
+  const t = useT();
+  const hint = t(placeholder);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 10, borderRadius: 10, backgroundColor: alpha(c.foreground, isLight(c.surface0) ? 0.05 : 0.08), marginHorizontal: 2, marginBottom: 2 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 10, borderRadius: R.control, backgroundColor: alpha(c.foreground, isLight(c.surface0) ? 0.05 : 0.08), marginHorizontal: 2, marginBottom: 2 }}>
       <Icon name="Search" size={14} color={c.foregroundMuted} />
       <TextInput
         value={value}
         onChangeText={onChange}
-        placeholder={placeholder}
+        placeholder={hint}
         placeholderTextColor={c.foregroundMuted}
-        accessibilityLabel={placeholder}
+        accessibilityLabel={hint}
         autoFocus={Platform.OS === "web"}
         returnKeyType={onSubmit ? "go" : "search"}
-        onSubmitEditing={onSubmit && value.trim() ? onSubmit : undefined}
+        onSubmitEditing={onSubmit && (value.trim() || onMove) ? onSubmit : undefined}
+        // Picking in a multi-select list keeps the field focused, so the arrows keep working.
+        blurOnSubmit={onMove ? false : undefined}
+        submitBehavior={onMove ? "submit" : undefined}
         onKeyPress={(e) => {
+          const key = e.nativeEvent.key;
+          const ev = e as unknown as { preventDefault?: () => void; stopPropagation?: () => void };
           // Escape clears the query first; a second Escape reaches the sheet and closes it.
-          if (e.nativeEvent.key === "Escape" && value) {
-            (e as unknown as { preventDefault?: () => void; stopPropagation?: () => void }).stopPropagation?.();
+          if (key === "Escape" && value) {
+            ev.stopPropagation?.();
             onChange("");
+          } else if (onMove && (key === "ArrowDown" || key === "ArrowUp")) {
+            ev.preventDefault?.();
+            onMove(key === "ArrowDown" ? 1 : -1);
           }
         }}
         style={{ flex: 1, color: c.foreground, fontSize: 13, fontFamily: SANS, outlineWidth: 0, borderWidth: 0, paddingVertical: 0 }}
       />
       {value ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="Clear search" hitSlop={8} onPress={() => onChange("")}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("Clear search")} hitSlop={8} onPress={() => onChange("")}>
           {(s) => <Icon name="X" size={13} color={(s as Hover).hovered ? c.foreground : c.foregroundMuted} />}
         </Pressable>
       ) : null}
@@ -342,7 +403,7 @@ export function ModelTrigger({
         maxWidth: "100%",
         paddingLeft: 6,
         paddingRight: 10,
-        borderRadius: 999,
+        borderRadius: R.chip,
         backgroundColor: alpha(c.foreground, open || (st as Hover).hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07),
       } as ViewStyle, ease]}
     >
@@ -390,9 +451,9 @@ function List({ bare, children }: { bare: boolean; children: ReactNode }) {
   );
 }
 
-const panelStyle = (c: Colors): ViewStyle => ({
+export const panelStyle = (c: Colors): ViewStyle => ({
   borderTopWidth: 1,
-  borderTopColor: alpha(c.foreground, 0.07),
+  borderTopColor: hairline(c),
   marginHorizontal: -6,
   paddingTop: 8,
 });
@@ -423,18 +484,29 @@ export function ModelPanel({
   /** The models section's title. */
   title?: string;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const shownProfiles = profiles.filter((p) => matches(q, p.name, p.provider));
-  const shownModels = models.options.filter((o) => matches(q, o.name, o.maker, o.lane.key));
+  const shownModels = models.loading ? [] : models.options.filter((o) => matches(q, o.name, o.maker, o.lane.key));
   const pick = route?.pick ?? null;
   const autoDetail = !route
     ? null
     : route.loading && !pick
-      ? "Picking…"
+      ? t("Picking…")
       : pick
-        ? [pickName(pick), pick.thinking ? effortLabel(pick.thinking) : null, pick.reasons[0]].filter(Boolean).join(" · ")
-        : (route.blocked[0] ?? "Nothing available");
+        ? [pickName(pick), pick.thinking ? t(effortLabel(pick.thinking)) : null, pick.reasons[0]].filter(Boolean).join(" · ")
+        : (route.blocked[0] ?? t("Nothing available"));
+  const showAuto = !!route && matches(q, "auto");
+  // The keyboard's rows, in the order they show: Auto, profiles, models.
+  const nav: Array<{ key: string; pick: () => void }> = [
+    ...(showAuto ? [{ key: "auto", pick: () => onChoose({ kind: "auto" }, true) }] : []),
+    ...shownProfiles.map((p) => ({ key: `profile:${p.id}`, pick: () => onChoose({ kind: "profile", id: p.id }, true) })),
+    ...shownModels.map((o) => ({ key: `lane:${o.lane.key}`, pick: () => onChoose({ kind: "lane", key: o.lane.key, effort: o.effort }, true) })),
+  ];
+  // Typing lands on the first profile or model, as Enter always did; Auto only when nothing else matches.
+  const { hi, move } = useHighlight(nav.length, q, showAuto && nav.length > 1 ? 1 : 0);
+  const lit = hi === null ? null : (nav[hi]?.key ?? null);
   return (
     <Enter style={bare ? { paddingTop: 2 } : panelStyle(c)}>
       {profiles.length + models.options.length > 7 ? (
@@ -442,24 +514,22 @@ export function ModelPanel({
           c={c}
           value={query}
           onChange={setQuery}
+          onMove={move}
           onSubmit={() => {
-            const p = shownProfiles[0];
-            const o = shownModels[0];
-            if (p) onChoose({ kind: "profile", id: p.id }, true);
-            else if (o) onChoose({ kind: "lane", key: o.lane.key, effort: o.effort }, true);
-            else if (route && matches(q, "auto")) onChoose({ kind: "auto" }, true);
+            if (hi !== null) nav[hi]?.pick();
           }}
         />
       ) : null}
       <List bare={bare}>
-        {route && matches(q, "auto") ? (
+        {showAuto ? (
           <Row
             c={c}
             tile={<ModelTile c={c} auto />}
-            title="Auto"
+            title={t("Auto")}
             detail={autoDetail}
             selected={choice.kind === "auto"}
-            label={`Auto: Faro picks by task and quota${pick ? `, now ${pickName(pick)}` : ""}`}
+            highlighted={lit === "auto"}
+            label={pick ? t("Auto: Faro picks by task and quota, now {model}", { model: pickName(pick) }) : t("Auto: Faro picks by task and quota")}
             onPress={() => onChoose({ kind: "auto" }, true)}
           />
         ) : null}
@@ -471,9 +541,10 @@ export function ModelPanel({
                 c={c}
                 tile={<ModelTile c={c} vendor={profileVendor(p)} />}
                 title={p.name}
-                detail={[modelLabel(p.provider), p.thinkingOptionId ? effortLabel(p.thinkingOptionId) : null].filter(Boolean).join(" · ")}
+                detail={[modelLabel(p.provider), p.thinkingOptionId ? t(effortLabel(p.thinkingOptionId)) : null].filter(Boolean).join(" · ")}
                 selected={choice.kind === "profile" && choice.id === p.id}
-                label={`Use profile ${p.name}`}
+                highlighted={lit === `profile:${p.id}`}
+                label={t("Use profile {name}", { name: p.name })}
                 onPress={() => onChoose({ kind: "profile", id: p.id }, true)}
               />
             ))}
@@ -485,30 +556,32 @@ export function ModelPanel({
               <PixelLoader color={c.foregroundMuted} size={2.5} />
             </View>
           ) : shownModels.length === 0 ? (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8 }}>{q ? "No match." : "No models on this host."}</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, fontFamily: SANS }}>{q ? t("No match.") : t("No models on this host.")}</Text>
           ) : (
             shownModels.map((o) => {
               const on = choice.kind === "lane" && choice.key === o.lane.key;
               const effort = on && choice.kind === "lane" ? choice.effort : o.effort;
               const efforts = o.lane.thinkingOptions;
+              const left = o.left != null ? t(", {pct}% left", { pct: Math.round(o.left * 100) }) : "";
               return (
                 <View key={o.lane.key}>
                   <Row
                     c={c}
                     tile={<ModelTile c={c} vendor={o.lane.vendor} />}
                     title={o.name}
-                    detail={[o.maker, o.horse ? "Workhorse" : null, o.extra ? "Extra credits" : null].filter(Boolean).join(" · ")}
+                    detail={[o.maker, o.horse ? t("Workhorse") : null, o.extra ? t("Extra credits") : null].filter(Boolean).join(" · ")}
                     trailing={<Quota c={c} left={o.left} />}
                     selected={on}
-                    label={`Use ${o.name} on ${o.maker}${o.left != null ? `, ${Math.round(o.left * 100)}% left` : ""}${o.extra ? ", bills extra credits" : ""}`}
+                    highlighted={lit === `lane:${o.lane.key}`}
+                    label={`${t("Use {model} on {maker}", { model: o.name, maker: o.maker })}${left}${o.extra ? t(", bills extra credits") : ""}`}
                     onPress={() => onChoose({ kind: "lane", key: o.lane.key, effort }, efforts.length < 2)}
                   />
                   {on && efforts.length >= 2 ? (
                     <Enter style={{ paddingHorizontal: 8, paddingBottom: 8, paddingTop: 2 }}>
                       <Segmented
                         c={c}
-                        label={`${o.name} effort`}
-                        options={efforts.map((id) => ({ key: id, label: effortShort(id) }))}
+                        label={t("{model} effort", { model: o.name })}
+                        options={efforts.map((id) => ({ key: id, label: t(effortShort(id)) }))}
                         value={effort}
                         onChange={(id) => onChoose({ kind: "lane", key: o.lane.key, effort: id }, true)}
                       />
@@ -520,7 +593,7 @@ export function ModelPanel({
           )}
         </Section>
       </List>
-      {note ? <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingTop: 8, fontFamily: SANS }}>{note}</Text> : null}
+      {note ? <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingTop: 8, fontFamily: SANS }}>{t(note)}</Text> : null}
     </Enter>
   );
 }
@@ -543,6 +616,7 @@ function isAlias(alias: string, model: string | null): boolean {
 export function ChatModel({ theme, host }: PluginComposerItemProps) {
   const composer = useComposer();
   const toast = useToast();
+  const t = useT();
   const c = theme.colors;
   const models = useModels(host.id);
   const [open, setOpen] = useState(false);
@@ -566,7 +640,7 @@ export function ChatModel({ theme, host }: PluginComposerItemProps) {
   // An older model the chat already runs on keeps its row at the top.
   const options = current && !base.some((o) => o.lane.key === current.lane.key) ? [current, ...base] : base;
   const vendor = current?.lane.vendor ?? (a.provider ? vendorOf(a.provider, a.model) : null);
-  const title = current?.name ?? (a.model ? modelLabel(a.provider ?? "", a.model) : "Default model");
+  const title = current?.name ?? (a.model ? modelLabel(a.provider ?? "", a.model) : t("Default model"));
   const others = locked && models.options.some((o) => o.lane.provider !== a.provider);
 
   const choose = async (next: ModelChoice, done: boolean) => {
@@ -599,10 +673,10 @@ export function ChatModel({ theme, host }: PluginComposerItemProps) {
         tile={<ModelTile c={c} vendor={vendor ?? undefined} size={20} />}
         title={title}
         titleMax={116}
-        detail={a.thinking ? effortShort(a.thinking) : null}
-        label={`Model: ${title}${a.thinking ? `, ${effortLabel(a.thinking)}` : ""}. Change`}
+        detail={a.thinking ? t(effortShort(a.thinking)) : null}
+        label={t("Model: {model}. Change", { model: a.thinking ? `${title}, ${t(effortLabel(a.thinking))}` : title })}
       />
-      <Modal title="Model" open={open} onOpenChange={setOpen}>
+      <Modal title={t("Model")} open={open} onOpenChange={setOpen}>
         <Modal.Content contentContainerStyle={SHEET}>
           <ModelPanel
             c={c}
@@ -637,11 +711,18 @@ export function ArenaPanel({
   models: { loading: boolean; options: ModelOption[] };
   route: RouteState;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const full = ids.length >= ARENA_MAX;
   const toggle = (id: string) => onChange(ids.includes(id) ? ids.filter((x) => x !== id) : full ? ids : [...ids, id]);
-  const autoDetail = route.loading && route.picks.length === 0 ? "Picking…" : route.picks.map(pickName).join(", ") || (route.blocked[0] ?? "Nothing available");
+  const autoDetail = route.loading && route.picks.length === 0 ? t("Picking…") : route.picks.map(pickName).join(", ") || (route.blocked[0] ?? t("Nothing available"));
+  const shownProfiles = profiles.filter((p) => matches(q, p.name, p.provider));
+  const shownModels = models.loading ? [] : models.options.filter((o) => matches(q, o.name, o.maker, o.lane.key));
+  // The keyboard's rows, in the order they show. Auto always shows; typing lands on the first match after it.
+  const nav = ["auto", ...shownProfiles.map((p) => `profile:${p.id}`), ...shownModels.map((o) => `lane:${o.lane.key}`)];
+  const { hi, move } = useHighlight(nav.length, q, nav.length > 1 ? 1 : 0);
+  const lit = hi === null ? null : (nav[hi] ?? null);
   return (
     <Enter style={panelStyle(c)}>
       {profiles.length + models.options.length > 7 ? (
@@ -649,12 +730,13 @@ export function ArenaPanel({
           c={c}
           value={query}
           onChange={setQuery}
+          onMove={move}
           onSubmit={() => {
-            const p = profiles.find((x) => matches(q, x.name, x.provider));
-            const o = models.options.find((x) => matches(q, x.name, x.maker, x.lane.key));
-            const id = p ? `profile:${p.id}` : o ? `lane:${o.lane.key}` : null;
-            if (id) toggle(id);
-            setQuery("");
+            const id = hi === null ? null : nav[hi];
+            if (id === "auto") onChange([]);
+            else if (id) toggle(id);
+            // A typed search starts over after each pick; arrowing through the full list keeps its place.
+            if (q) setQuery("");
           }}
         />
       ) : null}
@@ -662,35 +744,35 @@ export function ArenaPanel({
         <Row
           c={c}
           tile={<ModelTile c={c} auto />}
-          title="Auto"
+          title={t("Auto")}
           detail={autoDetail}
           selected={ids.length === 0}
+          highlighted={lit === "auto"}
           multi
-          label={`Auto: Faro picks ${route.picks.length} models from different vendors`}
+          label={t("Auto: Faro picks {count} models from different vendors", { count: route.picks.length })}
           onPress={() => onChange([])}
         />
-        {profiles.filter((p) => matches(q, p.name, p.provider)).length > 0 ? (
+        {shownProfiles.length > 0 ? (
           <Section c={c} title="Profiles">
-            {profiles
-              .filter((p) => matches(q, p.name, p.provider))
-              .map((p) => {
-                const id = `profile:${p.id}`;
-                const on = ids.includes(id);
-                return (
-                  <Row
-                    key={id}
-                    c={c}
-                    tile={<ModelTile c={c} vendor={profileVendor(p)} />}
-                    title={p.name}
-                    detail={modelLabel(p.provider)}
-                    selected={on}
-                    multi
-                    dim={full && !on}
-                    label={`${on ? "Remove" : "Add"} profile ${p.name}`}
-                    onPress={() => toggle(id)}
-                  />
-                );
-              })}
+            {shownProfiles.map((p) => {
+              const id = `profile:${p.id}`;
+              const on = ids.includes(id);
+              return (
+                <Row
+                  key={id}
+                  c={c}
+                  tile={<ModelTile c={c} vendor={profileVendor(p)} />}
+                  title={p.name}
+                  detail={modelLabel(p.provider)}
+                  selected={on}
+                  highlighted={lit === id}
+                  multi
+                  dim={full && !on}
+                  label={on ? t("Remove profile {name}", { name: p.name }) : t("Add profile {name}", { name: p.name })}
+                  onPress={() => toggle(id)}
+                />
+              );
+            })}
           </Section>
         ) : null}
         <Section c={c} title="Models">
@@ -699,32 +781,31 @@ export function ArenaPanel({
               <PixelLoader color={c.foregroundMuted} size={2.5} />
             </View>
           ) : (
-            models.options
-              .filter((o) => matches(q, o.name, o.maker, o.lane.key))
-              .map((o) => {
-                const id = `lane:${o.lane.key}`;
-                const on = ids.includes(id);
-                return (
-                  <Row
-                    key={id}
-                    c={c}
-                    tile={<ModelTile c={c} vendor={o.lane.vendor} />}
-                    title={o.name}
-                    detail={[o.maker, o.effort ? effortLabel(o.effort) : null, o.extra ? "Extra credits" : null].filter(Boolean).join(" · ")}
-                    trailing={<Quota c={c} left={o.left} />}
-                    selected={on}
-                    multi
-                    dim={full && !on}
-                    label={`${on ? "Remove" : "Add"} ${o.name} on ${o.maker}`}
-                    onPress={() => toggle(id)}
-                  />
-                );
-              })
+            shownModels.map((o) => {
+              const id = `lane:${o.lane.key}`;
+              const on = ids.includes(id);
+              return (
+                <Row
+                  key={id}
+                  c={c}
+                  tile={<ModelTile c={c} vendor={o.lane.vendor} />}
+                  title={o.name}
+                  detail={[o.maker, o.effort ? t(effortLabel(o.effort)) : null, o.extra ? t("Extra credits") : null].filter(Boolean).join(" · ")}
+                  trailing={<Quota c={c} left={o.left} />}
+                  selected={on}
+                  highlighted={lit === id}
+                  multi
+                  dim={full && !on}
+                  label={on ? t("Remove {model} on {maker}", { model: o.name, maker: o.maker }) : t("Add {model} on {maker}", { model: o.name, maker: o.maker })}
+                  onPress={() => toggle(id)}
+                />
+              );
+            })
           )}
         </Section>
       </ScrollView>
       <Text style={{ color: ids.length === 1 ? c.statusWarning : c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, fontFamily: SANS }}>
-        {ids.length === 0 ? "Or pick 2 to 4 yourself." : ids.length === 1 ? "Pick at least one more." : `${ids.length} of ${ARENA_MAX} picked.`}
+        {ids.length === 0 ? t("Or pick 2 to 4 yourself.") : ids.length === 1 ? t("Pick at least one more.") : t("{count} of {max} picked.", { count: ids.length, max: ARENA_MAX })}
       </Text>
     </Enter>
   );

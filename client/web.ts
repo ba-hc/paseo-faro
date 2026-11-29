@@ -451,6 +451,7 @@ html, body {
 }
 ::selection { background: ${alpha(c.accent, 0.22)}; }
 
+/* Radii follow tokens.ts R: 24 floating (composer, command center), 18 cards and bubbles, 12 controls, 6 badges. */
 /* ── Composer: a glass pill with a hairline edge ── */
 [data-testid="message-input-root"] {
   border-radius: 24px !important;
@@ -473,7 +474,7 @@ html, body {
 [data-testid="user-message"]:hover [data-testid="user-message-timestamp"],
 [data-testid="user-message"]:hover [data-testid="user-message-trailing-row"] { opacity: 1; }
 [data-testid="assistant-message"] { letter-spacing: -0.011em; }
-[data-testid="assistant-message"] pre { border-radius: 14px !important; box-shadow: 0 0 0 1px ${line}; }
+[data-testid="assistant-message"] pre { border-radius: 12px !important; box-shadow: 0 0 0 1px ${line}; }
 [data-testid="assistant-message"] h1, [data-testid="assistant-message"] h2, [data-testid="assistant-message"] h3 { letter-spacing: -0.022em; font-weight: 600 !important; }
 
 /* ── Prose: a reading rhythm, semibold instead of bold, code in the text colour ── */
@@ -518,7 +519,7 @@ html, body {
 
 /* ── Cards in the stream: glass with a hairline edge ── */
 [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="permission-request-question"], [data-testid="turn-changes-card"] {
-  border-radius: 16px !important;
+  border-radius: 18px !important;
   border-color: transparent !important;
   background-color: ${cardBg} !important;
   background-image: ${sheen};
@@ -529,12 +530,12 @@ html, body {
 
 /* ── Chrome ── */
 [data-testid="floating-header"] { -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); }
-[data-testid="workspace-tabs-row"] [role="tab"], [data-testid="workspace-tabs-row"] [role="button"] { border-radius: 10px !important; }
+[data-testid="workspace-tabs-row"] [role="tab"], [data-testid="workspace-tabs-row"] [role="button"] { border-radius: 12px !important; }
 [data-testid="sidebar-nav-scroll"] [role="button"], [data-testid="sidebar-pinned-list"] [role="button"],
-[data-testid="sidebar-project-list"] [role="button"], [data-testid="sidebar-status-list-scroll"] [role="button"] { border-radius: 10px !important; }
+[data-testid="sidebar-project-list"] [role="button"], [data-testid="sidebar-status-list-scroll"] [role="button"] { border-radius: 12px !important; }
 
 [data-testid="command-center-panel"] {
-  border-radius: 20px !important;
+  border-radius: 24px !important;
   border-color: transparent !important;
   background-color: ${composerBg} !important;
   background-image: ${sheen};
@@ -616,8 +617,8 @@ function refreshBubble(): void {
     document.head.appendChild(el);
   }
   el.textContent = `${scoped} {
-  border-radius: 20px !important;
-  border-top-right-radius: 20px !important;
+  border-radius: 18px !important;
+  border-top-right-radius: 18px !important;
   padding: 9px 15px !important;
   box-shadow: none !important;
   -webkit-backdrop-filter: blur(12px);
@@ -706,7 +707,7 @@ html, body { background: ${config.canvas} url("${image}") center / cover no-repe
 [${GLASS}="clear"] { background-color: transparent !important; }
 [${GLASS}="bubble"] {
   background-color: ${config.light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.075)"} !important;
-  border-radius: 19px !important;
+  border-radius: 18px !important;
   box-shadow: ${config.light ? "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px rgba(22, 26, 34, 0.07), 0 6px 18px -10px rgba(0, 0, 0, 0.28)" : "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.09)"} !important;
   -webkit-backdrop-filter: blur(14px) saturate(1.4);
   backdrop-filter: blur(14px) saturate(1.4);

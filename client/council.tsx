@@ -1,13 +1,15 @@
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { Icon, Markdown, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useState } from "react";
 import { Animated, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import { COUNCIL_META, councilAction, type councilCard, type councilStep } from "../shared/contracts";
-import { readCouncil, shifted, type CouncilMember, type CouncilStage, type CouncilState } from "../shared/council";
+import { readCouncil, shifted, type CouncilMember, type CouncilRound, type CouncilStage, type CouncilState } from "../shared/council";
+import { readRecap } from "../shared/recap";
 import { vendorColor } from "./fleet";
+import { useT, type Translate } from "./i18n";
 import { openAgent, openAgentRef } from "./nav";
-import { SANS, T, agentBucket, alpha, type Colors, type Hover } from "./tokens";
+import { R, SANS, T, agentBucket, alpha, hairline, type Colors, type Hover } from "./tokens";
 import { Chip, Dot, Elapsed, Enter, Glyph, PixelLoader, Sheen, glideFill, listGlass, useEase, useGlide } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -19,27 +21,43 @@ const STEPS: ReadonlyArray<{ key: CouncilStage; label: string }> = [
   { key: "done", label: "Decided" },
 ];
 
+/** Narrower than this, the stepper keeps only the current label: four squeezed labels read as none. */
+const STEPPER_FULL = 380;
+
 function stepIndex(stage: CouncilStage): number {
   return stage === "failed" ? 2 : Math.max(0, STEPS.findIndex((s) => s.key === stage));
 }
 
 /** Four dots joined by lines that fill as the council moves on. */
 function Stepper({ c, stage, unanimous }: { c: Colors; stage: CouncilStage; unanimous?: boolean }) {
+  const t = useT();
+  const [width, setWidth] = useState(0);
+  const compact = width > 0 && width < STEPPER_FULL;
   const at = stepIndex(stage);
   const failed = stage === "failed";
+  const label = (s: (typeof STEPS)[number]) => (unanimous && s.key === "rebuttals" ? t("No rebuttal") : t(s.label));
   return (
-    <View accessibilityRole="progressbar" accessibilityLabel={`Stage: ${failed ? "unfinished" : STEPS[at]!.label}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+    <View
+      accessibilityRole="progressbar"
+      accessibilityLabel={t("Stage: {stage}", { stage: failed ? t("unfinished") : label(STEPS[at]!) })}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+    >
       {STEPS.map((s, i) => {
         const done = i < at || stage === "done";
         const current = i === at && stage !== "done";
         const tone = failed && current ? c.statusDanger : done ? c.accent : current ? c.foreground : alpha(c.foreground, 0.25);
+        // Compact: the step you are on keeps its word ("Decided" once done), the rest are dots.
+        const named = !compact || i === at;
         return (
           <View key={s.key} style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
-            {i > 0 ? <View style={{ width: 14, height: 1.5, borderRadius: 1, backgroundColor: i <= at ? alpha(c.accent, 0.6) : alpha(c.foreground, 0.12) }} /> : null}
+            {i > 0 ? <View style={{ width: compact ? 8 : 14, height: 1.5, borderRadius: 1, backgroundColor: i <= at ? alpha(c.accent, 0.6) : alpha(c.foreground, 0.12) }} /> : null}
             {current && !failed ? <Dot color={c.accent} live size={6} /> : <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone, margin: 3 }} />}
-            <Text numberOfLines={1} style={{ color: current || done ? c.foreground : c.foregroundMuted, fontSize: 11.5, fontWeight: current ? "600" : "500", fontFamily: SANS }}>
-              {unanimous && s.key === "rebuttals" ? "No rebuttal" : s.label}
-            </Text>
+            {named ? (
+              <Text numberOfLines={1} style={{ color: current || done ? c.foreground : c.foregroundMuted, fontSize: 11.5, fontWeight: current ? "600" : "500", fontFamily: SANS }}>
+                {label(s)}
+              </Text>
+            ) : null}
           </View>
         );
       })}
@@ -48,18 +66,26 @@ function Stepper({ c, stage, unanimous }: { c: Colors; stage: CouncilStage; unan
 }
 
 function Confidence({ c, value }: { c: Colors; value: number }) {
+  const t = useT();
   const fill = useGlide(value / 100);
   return (
-    <View accessibilityLabel={`Confidence ${value}%`} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+    <View accessibilityLabel={t("Confidence {pct}%", { pct: value })} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
       <View style={{ width: 34, height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.1), overflow: "hidden" }}>
         <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: c.foreground, opacity: 0.75 }]} />
       </View>
-      <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], minWidth: 26 }}>{`${value}%`}</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], minWidth: 26, fontFamily: SANS }}>{`${value}%`}</Text>
     </View>
   );
 }
 
+/** "B · stance" when the round carries a lettered vote, else the stance alone. */
+function sideText(r: CouncilRound): string {
+  const stance = r.stance?.trim() ?? "";
+  return r.vote && /^[A-H]$/.test(r.vote) ? `${r.vote} · ${stance}` : stance;
+}
+
 function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMember; stage: CouncilStage; first: boolean }) {
+  const t = useT();
   const agent = useAgent(member.id);
   const ease = useEase("background-color");
   const running = !!agent && agentBucket(agent) === "running";
@@ -67,11 +93,13 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
   const failed = !!latest?.failed && !running;
   const [lens, why] = member.lens.split(":");
   const moved = shifted(member);
-  const doing = stage === "rebuttals" ? "rebutting" : "thinking";
+  // What it held before it moved: the badge alone says it changed, not from what.
+  const before = moved ? member.rounds[0] : undefined;
+  const doing = stage === "rebuttals" ? t("rebutting") : t("thinking");
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${lens}. ${member.lane}. ${latest?.stance ?? (running ? doing : "no stance yet")}`}
+      accessibilityLabel={`${lens}. ${member.lane}. ${latest?.stance ?? (running ? doing : t("no stance yet"))}`}
       accessibilityHint={why?.trim()}
       disabled={!agent}
       onPress={() => agent && openAgentRef(agent.ref)}
@@ -85,7 +113,7 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
               paddingVertical: 10,
               paddingHorizontal: 12,
               borderTopWidth: first ? 0 : 1,
-              borderTopColor: alpha(c.foreground, 0.06),
+              borderTopColor: hairline(c),
               backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.035) : "transparent",
             },
             ease,
@@ -100,14 +128,14 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
                 {lens}
               </Text>
               <View style={{ width: 6, height: 6, borderRadius: 1.5, backgroundColor: vendorColor(member.vendor) }} />
-              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, flexShrink: 1 }}>
+              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, flexShrink: 1, fontFamily: SANS }}>
                 {member.lane}
               </Text>
               <View style={{ flex: 1 }} />
               {running ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <PixelLoader color={c.accent} size={2} />
-                  <Text style={{ color: c.foregroundMuted, fontSize: T.micro }}>{doing}</Text>
+                  <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{doing}</Text>
                 </View>
               ) : latest?.confidence != null ? (
                 <Confidence c={c} value={latest.confidence} />
@@ -116,7 +144,7 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
             {latest?.stance ? (
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 7 }}>
                 {latest.vote && /^[A-H]$/.test(latest.vote) ? (
-                  <View accessibilityLabel={`Votes ${latest.vote}`} style={{ marginTop: 1, width: 18, height: 18, borderRadius: 5, backgroundColor: alpha(c.foreground, 0.08), alignItems: "center", justifyContent: "center" }}>
+                  <View accessibilityLabel={t("Votes {vote}", { vote: latest.vote })} style={{ marginTop: 1, width: 18, height: 18, borderRadius: R.badge, backgroundColor: alpha(c.foreground, 0.08), alignItems: "center", justifyContent: "center" }}>
                     <Text style={{ color: c.foreground, fontSize: 11, fontWeight: "700", fontFamily: SANS }}>{latest.vote}</Text>
                   </View>
                 ) : null}
@@ -125,14 +153,23 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
                 </Text>
               </View>
             ) : failed ? (
-              <Text style={{ color: c.statusDanger, fontSize: 12 }}>No answer this round</Text>
+              <Text style={{ color: c.statusDanger, fontSize: 12, fontFamily: SANS }}>{t("No answer this round")}</Text>
             ) : !running ? (
-              <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>Waiting</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("Waiting")}</Text>
             ) : null}
             {moved ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", paddingHorizontal: 7, height: 18, borderRadius: 9, backgroundColor: alpha(c.accent, 0.14) }}>
-                <Icon name="RefreshCw" size={10} color={c.accent} />
-                <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600" }}>changed mind</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, height: 18, borderRadius: R.chip, backgroundColor: alpha(c.accent, 0.14) }}>
+                  <Icon name="RefreshCw" size={10} color={c.accent} />
+                  <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t("changed mind")}</Text>
+                </View>
+                {before?.stance ? (
+                  <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, opacity: 0.8, fontSize: 11.5, fontFamily: SANS }}>
+                    {before.confidence != null
+                      ? t("Was: {stance} ({pct}%)", { stance: sideText(before), pct: before.confidence })
+                      : t("Was: {stance}", { stance: sideText(before) })}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -142,18 +179,18 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
   );
 }
 
-function footer(state: CouncilState): string {
+function footer(state: CouncilState, t: Translate): string {
   switch (state.stage) {
     case "positions":
-      return `Members answer alone. Chair: ${state.chair}.`;
+      return t("Members answer alone. Chair: {chair}.", { chair: state.chair });
     case "rebuttals":
-      return "Each reads the others, unsigned, and holds or changes.";
+      return t("Each reads the others, unsigned, and holds or changes.");
     case "synthesis":
-      return state.unanimous ? `Unanimous, so no rebuttal. ${state.chair} is writing the decision…` : `${state.chair} is writing the decision…`;
+      return state.unanimous ? t("Unanimous, so no rebuttal. {chair} is writing the decision…", { chair: state.chair }) : t("{chair} is writing the decision…", { chair: state.chair });
     case "done":
-      return "Decision below.";
+      return t("Decision below.");
     case "failed":
-      return "No decision. Open a member to see why.";
+      return t("No decision. Open a member to see why.");
   }
 }
 
@@ -166,10 +203,98 @@ export function canForce(state: CouncilState): boolean {
   return pending && heard;
 }
 
+// ── Summary and effort ────────────────────────────────────────────────────────────────────────
+
+/** Each member's last answer that says something: round two if it gave one, else round one. */
+function finalRound(m: CouncilMember): CouncilRound | null {
+  const r = m.rounds[1] && !m.rounds[1].failed ? m.rounds[1] : m.rounds[0];
+  return r && !r.failed && r.stance ? r : null;
+}
+
+const sideKey = (r: CouncilRound) => (r.vote && /^[A-H]$/.test(r.vote) ? r.vote : (r.stance ?? "").toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim());
+
+/**
+ * The council as Markdown for a doc or a PR: the question, every vote, the side with the most
+ * members (ties go to the higher summed confidence) and who dissented. The chair's decision text
+ * lives in its reply, not in this state, so the count is Faro's own, like the tally it sends.
+ */
+export function councilSummary(state: CouncilState, t: Translate): string {
+  const seat = (m: CouncilMember) => `${m.lens.split(":")[0]} (${m.lane})`;
+  const conf = (r: CouncilRound) => (r.confidence != null ? ` (${r.confidence}%)` : "");
+  const voters = state.members.flatMap((m) => {
+    const r = finalRound(m);
+    return r ? [{ m, r }] : [];
+  });
+  const lines = [`## ${t("Council")}: ${state.question.trim()}`, ""];
+  if (!voters.length) return [...lines, t("No positions yet.")].join("\n");
+  lines.push(`**${t("Votes")}**`, "");
+  for (const { m, r } of voters) lines.push(`- ${seat(m)}: ${sideText(r)}${conf(r)}${shifted(m) ? ` · ${t("changed mind")}` : ""}`);
+  const sides = new Map<string, typeof voters>();
+  for (const v of voters) sides.set(sideKey(v.r), [...(sides.get(sideKey(v.r)) ?? []), v]);
+  const weight = (vs: typeof voters) => vs.reduce((n, v) => n + (v.r.confidence ?? 0), 0);
+  const [winKey, win] = [...sides.entries()].sort((a, b) => b[1].length - a[1].length || weight(b[1]) - weight(a[1]))[0]!;
+  const lead = [...win].sort((a, b) => (b.r.confidence ?? 0) - (a.r.confidence ?? 0))[0]!;
+  const heading = state.stage === "done" ? t("Winning stance") : t("Leading stance");
+  lines.push("", `**${heading}** (${t("{n} of {total}", { n: win.length, total: voters.length })}): ${sideText(lead.r)}`, "");
+  const dissent = voters.filter((v) => sideKey(v.r) !== winKey);
+  lines.push(`**${t("Dissent")}**`, "");
+  if (!dissent.length) lines.push(`- ${t("None: unanimous.")}`);
+  for (const { m, r } of dissent) lines.push(`- ${seat(m)}: ${sideText(r)}${conf(r)}`);
+  return lines.join("\n");
+}
+
+/** One agent's context share (0–1) reported up, so a card can show the fullest without a hook per id. */
+function ContextProbe({ id, onValue }: { id: string; onValue: (id: string, v: number | null) => void }) {
+  const v = useAgent(id, (a) => readRecap(a.metadata)?.context ?? null);
+  useEffect(() => onValue(id, v ?? null), [id, v, onValue]);
+  return null;
+}
+
+/**
+ * What an answer cost at a glance: rounds (when there are any), how many models, and the fullest
+ * context among the agents once a provider reports it. Shared by the council and the arena.
+ */
+export function Effort({ c, ids, rounds, models }: { c: Colors; ids: readonly string[]; rounds?: number; models: number }) {
+  const t = useT();
+  const [shares, setShares] = useState<Record<string, number | null>>({});
+  const report = useCallback((id: string, v: number | null) => setShares((m) => (m[id] === v ? m : { ...m, [id]: v })), []);
+  const known = ids.map((id) => shares[id]).filter((v): v is number => typeof v === "number");
+  const peak = known.length ? Math.max(...known) : null;
+  const text = effortText(t, { rounds, models, peak });
+  return (
+    <>
+      {ids.map((id) => (
+        <ContextProbe key={id} id={id} onValue={report} />
+      ))}
+      <Text numberOfLines={1} accessibilityLabel={t("Effort: {text}", { text })} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
+        {text}
+      </Text>
+    </>
+  );
+}
+
+export function effortText(t: Translate, { rounds, models, peak }: { rounds?: number; models: number; peak?: number | null }): string {
+  return [
+    rounds == null ? null : rounds === 1 ? t("1 round") : t("{n} rounds", { n: rounds }),
+    models === 1 ? t("1 model") : t("{n} models", { n: models }),
+    peak == null ? null : t("ctx {pct}%", { pct: Math.round(peak * 100) }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The debate round the council is on, or the rounds it held once past them. */
+function roundsOf(state: CouncilState): number {
+  if (state.stage === "positions") return 1;
+  if (state.stage === "rebuttals") return 2;
+  return Math.max(1, ...state.members.map((m) => m.rounds.length));
+}
+
 type CouncilVerb = "force" | "implement" | "captain" | "adr";
 
 /** The card's buttons: stop waiting while it debates, or carry the decision on once it's made. */
 function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: CouncilState; convened: boolean; hostId: string }) {
+  const t = useT();
   const act = useRpc(councilAction);
   const toast = useToast();
   const [busy, setBusy] = useState<CouncilVerb | null>(null);
@@ -197,19 +322,32 @@ function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: Coun
       setBusy(null);
     }
   };
+  const copy = state.members.some((m) => finalRound(m)) ? (
+    <Chip
+      c={c}
+      icon="Copy"
+      label={t("Copy summary")}
+      accessibilityLabel={t("Copy the question, votes and dissent as Markdown")}
+      onPress={() =>
+        void copyText(councilSummary(state, t))
+          .then(() => toast.show(t("Summary copied")))
+          .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
+      }
+    />
+  ) : null;
   if (state.stage === "done") {
     return (
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
         {built ? (
-          <Chip c={c} icon="ArrowUpRight" label="Open build" accessibilityLabel="Open the agent building the decision" onPress={() => openAgent(built, hostId)} />
+          <Chip c={c} icon="ArrowUpRight" label={t("Open build")} accessibilityLabel={t("Open the agent building the decision")} onPress={() => openAgent(built, hostId)} />
         ) : (
-          <Chip c={c} icon="Hammer" label="Implement" accessibilityLabel="Implement the decision in a new agent" busy={busy === "implement"} disabled={!!busy} onPress={() => void run("implement")} />
+          <Chip c={c} icon="Hammer" label={t("Implement")} accessibilityLabel={t("Implement the decision in a new agent")} busy={busy === "implement"} disabled={!!busy} onPress={() => void run("implement")} />
         )}
         {convened ? (
           <Chip
             c={c}
             icon={sent ? "Check" : "Send"}
-            label={sent ? "Sent to captain" : "Send to captain"}
+            label={sent ? t("Sent to captain") : t("Send to captain")}
             busy={busy === "captain"}
             disabled={!!busy || sent}
             onPress={() => void run("captain")}
@@ -218,27 +356,32 @@ function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: Coun
         <Chip
           c={c}
           icon={saved ? "Check" : "FileText"}
-          label={saved ? "Saved as ADR" : "Save as ADR"}
-          accessibilityLabel="Save the decision to docs/adr"
+          label={saved ? t("Saved as ADR") : t("Save as ADR")}
+          accessibilityLabel={t("Save the decision to docs/adr")}
           busy={busy === "adr"}
           disabled={!!busy || saved}
           onPress={() => void run("adr")}
         />
+        {copy}
       </View>
     );
   }
-  if (!canForce(state)) return null;
+  const force = canForce(state);
+  if (!force && !copy) return null;
   return (
-    <View style={{ flexDirection: "row", paddingHorizontal: 14, paddingBottom: 12 }}>
-      <Chip
-        c={c}
-        icon="FastForward"
-        label="Decide without the rest"
-        accessibilityLabel="Force the synthesis now: members still thinking count as silent"
-        busy={busy === "force"}
-        disabled={!!busy}
-        onPress={() => void run("force")}
-      />
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
+      {force ? (
+        <Chip
+          c={c}
+          icon="FastForward"
+          label={t("Decide without the rest")}
+          accessibilityLabel={t("Force the synthesis now: members still thinking count as silent")}
+          busy={busy === "force"}
+          disabled={!!busy}
+          onPress={() => void run("force")}
+        />
+      ) : null}
+      {copy}
     </View>
   );
 }
@@ -246,26 +389,29 @@ function CouncilActions({ c, state, convened, hostId }: { c: Colors; state: Coun
 /** The council at a glance, in the chair's chat: the question, where the debate is, and each seat. */
 export function CouncilCard({ theme, agentId, host }: PluginTimelineItemProps<z.output<typeof councilCard>>) {
   const c = theme.colors;
+  const t = useT();
   const raw = useAgent(agentId, (a) => a.metadata[COUNCIL_META.state]);
   const convened = useAgent(agentId, (a) => !!(a as { parentAgentId?: string | null }).parentAgentId) ?? false;
   const state = readCouncil({ [COUNCIL_META.state]: raw });
   if (!state) return null;
   const live = state.stage !== "done" && state.stage !== "failed";
+  const models = new Set([...state.members.map((m) => m.lane), state.chair]).size;
   return (
     <Enter style={{ ...COLUMN, paddingVertical: 8 }}>
-      <View style={[listGlass(c), { borderRadius: 20, overflow: "hidden" }]}>
+      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
         <Sheen c={c} />
         <View style={{ padding: 14, paddingBottom: 12, gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
-            <View style={{ width: 24, height: 24, borderRadius: 7, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}>
+            <View style={{ width: 24, height: 24, borderRadius: R.mark, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}>
               <Icon name="Scale" size={14} color={c.accentForeground} />
             </View>
-            <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
-              {`Council · ${state.members.length} members`}
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
+              {t("Council · {n} members", { n: state.members.length })}
             </Text>
             <View style={{ flex: 1 }} />
+            <Effort c={c} ids={[...state.members.map((m) => m.id), state.chairId]} rounds={roundsOf(state)} models={models} />
             {live ? (
-              <Elapsed since={state.startedAt} style={{ color: c.foregroundMuted, fontSize: T.micro }} />
+              <Elapsed since={state.startedAt} style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }} />
             ) : state.stage === "done" ? (
               <Icon name="CircleCheck" size={15} color={c.statusSuccess} />
             ) : (
@@ -277,14 +423,14 @@ export function CouncilCard({ theme, agentId, host }: PluginTimelineItemProps<z.
           </Text>
           <Stepper c={c} stage={state.stage} unanimous={state.unanimous} />
         </View>
-        <View style={{ borderTopWidth: 1, borderTopColor: alpha(c.foreground, 0.06) }}>
+        <View style={{ borderTopWidth: 1, borderTopColor: hairline(c) }}>
           {state.members.map((m, i) => (
             <MemberRow key={m.id} c={c} member={m} stage={state.stage} first={i === 0} />
           ))}
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: alpha(c.foreground, 0.025) }}>
           {state.stage === "synthesis" ? <PixelLoader color={c.accent} size={2} /> : <Icon name={state.stage === "done" ? "ArrowDown" : "Info"} size={12} color={c.foregroundMuted} />}
-          <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>{footer(state)}</Text>
+          <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{footer(state, t)}</Text>
         </View>
         <View style={{ backgroundColor: alpha(c.foreground, 0.025) }}>
           <CouncilActions c={c} state={state} convened={convened} hostId={host.id} />
@@ -303,24 +449,31 @@ const STEP_TEXT: Record<z.output<typeof councilStep>["step"], { label: string; i
 /** The long message Faro sent in a round, folded to one line; a tap shows it. */
 export function CouncilStepLine({ item, theme }: PluginTimelineItemProps<z.output<typeof councilStep>>) {
   const c = theme.colors;
+  const t = useT();
   const [open, setOpen] = useState(false);
   const meta = STEP_TEXT[item.data.step];
+  const label = t(meta.label);
   return (
     <View style={{ ...COLUMN, paddingVertical: 6, gap: 8 }}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={`${meta.label}. ${open ? "Hide" : "Show"} message`} onPress={() => setOpen((v) => !v)}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={open ? t("{label}. Hide message", { label }) : t("{label}. Show message", { label })}
+        onPress={() => setOpen((v) => !v)}
+      >
         {(st) => (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, opacity: (st as Hover).hovered || open ? 1 : 0.72 }}>
-            <View style={{ flex: 1, height: 1, backgroundColor: alpha(c.foreground, 0.08) }} />
+            <View style={{ flex: 1, height: 1, backgroundColor: hairline(c) }} />
             <Icon name={meta.icon} size={12} color={c.foregroundMuted} />
-            <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{meta.label}</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{label}</Text>
             <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={c.foregroundMuted} />
-            <View style={{ flex: 1, height: 1, backgroundColor: alpha(c.foreground, 0.08) }} />
+            <View style={{ flex: 1, height: 1, backgroundColor: hairline(c) }} />
           </View>
         )}
       </Pressable>
       {open ? (
         <Enter>
-          <View style={[listGlass(c), { borderRadius: 16, padding: 14, overflow: "hidden" }]}>
+          <View style={[listGlass(c), { borderRadius: R.card, padding: 14, overflow: "hidden" }]}>
             <Sheen c={c} />
             <Markdown>{item.data.text}</Markdown>
           </View>

@@ -1,18 +1,120 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text, View } from "react-native";
+import { useState, type ReactNode } from "react";
+import { Pressable, Text, View, type ViewStyle } from "react-native";
 import type { RoutePickOut } from "../../shared/contracts";
 import { COUNCIL_PACKS, COUNCIL_PACK_KEYS, type CouncilPack } from "../../shared/council";
-import { ModelTile } from "../picker";
-import { SANS, alpha, type Colors, type Hover } from "../tokens";
-import { Chip, LinkButton, Loading } from "../ui";
+import { useT } from "../i18n";
+import { ModelTile, Quota, Row, Search, effortLabel, matches, panelStyle, useHighlight } from "../picker";
+import { R, SANS, alpha, isLight, type Colors, type Hover } from "../tokens";
+import { Chip, Enter, LinkButton, Loading, useEase } from "../ui";
+
+/** A compact pill in the council row: a seat, or the summary of the round options. */
+function Pill({ c, open, onPress, label, children }: { c: Colors; open: boolean; onPress: () => void; label: string; children: ReactNode }) {
+  const light = isLight(c.surface0);
+  const ease = useEase("background-color", 140);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ expanded: open }}
+      onPress={onPress}
+      style={(st) => [{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        height: 30,
+        maxWidth: "100%",
+        paddingLeft: 6,
+        paddingRight: 9,
+        borderRadius: R.chip,
+        backgroundColor: alpha(c.foreground, open || (st as Hover).hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07),
+      } as ViewStyle, ease]}
+    >
+      {children}
+      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={c.foregroundMuted} />
+    </Pressable>
+  );
+}
+
+/** The models a seat can take, with their quota; "Follow the router" drops the hand pick. */
+function SeatPanel({
+  c,
+  seat,
+  current,
+  overridden,
+  pool,
+  onPick,
+}: {
+  c: Colors;
+  seat: number;
+  current: string | undefined;
+  overridden: boolean;
+  pool: readonly RoutePickOut[];
+  onPick: (key: string | null) => void;
+}) {
+  const t = useT();
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const shown = pool.filter((p) => matches(q, p.modelLabel, p.label, p.providerLabel, p.key));
+  const showAuto = matches(q, "auto", "router", t("Follow the router"));
+  const nav = [...(showAuto ? ["auto"] : []), ...shown.map((p) => p.key)];
+  const { hi, move } = useHighlight(nav.length, q, showAuto && nav.length > 1 ? 1 : 0);
+  const lit = hi === null ? null : (nav[hi] ?? null);
+  return (
+    <Enter style={panelStyle(c)}>
+      {pool.length > 7 ? (
+        <Search
+          c={c}
+          value={query}
+          onChange={setQuery}
+          onMove={move}
+          onSubmit={() => {
+            const key = hi === null ? null : nav[hi];
+            if (key) onPick(key === "auto" ? null : key);
+          }}
+        />
+      ) : null}
+      {showAuto ? (
+        <Row
+          c={c}
+          tile={<ModelTile c={c} auto />}
+          title={t("Follow the router")}
+          detail={t("Faro fills the seat by quota and vendor mix")}
+          selected={!overridden}
+          highlighted={lit === "auto"}
+          label={t("Seat {n}: let Faro pick", { n: seat + 1 })}
+          onPress={() => onPick(null)}
+        />
+      ) : null}
+      {shown.map((p) => {
+        const name = p.modelLabel ?? p.label;
+        return (
+          <Row
+            key={p.key}
+            c={c}
+            tile={<ModelTile c={c} vendor={p.vendor} />}
+            title={name}
+            detail={[p.providerLabel, p.thinking ? t(effortLabel(p.thinking)) : null, p.tier === "ultra" ? t("Extra credits") : null].filter(Boolean).join(" · ")}
+            trailing={<Quota c={c} left={p.quota?.remaining ?? null} />}
+            selected={overridden && current === p.key}
+            highlighted={lit === p.key}
+            label={t("Seat {n}: use {model}", { n: seat + 1, model: name })}
+            onPress={() => onPick(p.key)}
+          />
+        );
+      })}
+      {nav.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, fontFamily: SANS }}>{t("No match.")}</Text> : null}
+    </Enter>
+  );
+}
 
 /**
- * The council's setup under Home's composer: one row per seat (tap for another model), the lens
- * pack, and the round options. `seats` are the picks as the daemon will run them (seatsFor).
+ * The council's setup under Home's composer, in one row: a pill per seat (tap to pick its model
+ * from a list) and one pill that sums up the lens pack and rounds and opens them. `seats` are the
+ * picks as the daemon will run them (seatsFor); `pool` is what a seat can take.
  */
 export function CouncilSetup({
   c,
-  narrow,
   seats: seatPicks,
   size: councilSize,
   overridden,
@@ -21,15 +123,15 @@ export function CouncilSetup({
   quickCouncil,
   forceDebate,
   route,
+  pool,
   loading,
-  onCycleSeat,
+  onPickSeat,
   onPack,
   onToggleQuick,
   onToggleDebate,
   onResetSeats,
 }: {
   c: Colors;
-  narrow: boolean;
   seats: readonly RoutePickOut[];
   size: number;
   /** Whether the user picked seat `i`'s model by hand. */
@@ -39,94 +141,110 @@ export function CouncilSetup({
   quickCouncil: boolean;
   forceDebate: boolean;
   route: { picks: readonly RoutePickOut[]; blocked: readonly string[] } | undefined;
+  /** The models a seat can take (the router's live ranking). */
+  pool: readonly RoutePickOut[];
   loading: boolean;
-  onCycleSeat: (i: number) => void;
+  /** `null` gives the seat back to the router. */
+  onPickSeat: (i: number, key: string | null) => void;
   onPack: (k: CouncilPack) => void;
   onToggleQuick: () => void;
   onToggleDebate: () => void;
   onResetSeats: () => void;
 }) {
+  const t = useT();
+  // One thing open at a time under the row: a seat's list or the round options.
+  const [open, setOpen] = useState<number | "options" | null>(null);
+  const toggle = (what: number | "options") => setOpen((cur) => (cur === what ? null : what));
+  const pack = COUNCIL_PACKS[councilPack];
+  const rounds = quickCouncil ? t("1 round") : forceDebate ? t("2 rounds, always rebut") : t("2 rounds");
+  const summary = [t(pack.label), rounds, seatsChanged ? t("seats picked") : null].filter(Boolean).join(" · ");
+  const seatOpen = typeof open === "number" && open < seatPicks.length ? open : null;
   return (
-    <View style={{ gap: 4 }}>
-      {seatPicks.map((p, i) => (
-        <Pressable
-          key={`${p.key}-${i}`}
-          accessibilityRole="button"
-          accessibilityLabel={`Seat ${i + 1}: ${p.modelLabel ?? p.label}. Tap for another model`}
-          onPress={() => onCycleSeat(i)}
-          style={(st) => ({
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 10,
-            paddingHorizontal: 4,
-            minHeight: 30,
-            borderRadius: 8,
-            backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-          })}
-        >
-          <ModelTile c={c} vendor={p.vendor} size={22} />
-          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500", minWidth: narrow ? 0 : 140, fontFamily: SANS }}>
-            {`Seat ${i + 1}`}
-          </Text>
-          <Text numberOfLines={1} style={{ color: overridden(i) ? c.foreground : c.foregroundMuted, fontSize: 12.5, flex: 1, fontFamily: SANS }}>
-            {p.modelLabel ?? p.label}
-          </Text>
-          <Icon name="RefreshCw" size={11} color={c.foregroundMuted} />
-        </Pressable>
-      ))}
-      {seatPicks.length >= 2 ? (
-        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 4, fontFamily: SANS }}>
-          {`Lenses: ${COUNCIL_PACKS[councilPack].lenses
-            .slice(0, councilSize)
-            .map((l) => l.split(":")[0])
-            .join(" · ")}, rotated across seats.`}
-        </Text>
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        {seatPicks.map((p, i) => {
+          const name = p.modelLabel ?? p.label;
+          return (
+            <Pill key={`${p.key}-${i}`} c={c} open={seatOpen === i} onPress={() => toggle(i)} label={t("Seat {n}: {model}. Choose a model", { n: i + 1, model: name })}>
+              <ModelTile c={c} vendor={p.vendor} size={18} />
+              <Text numberOfLines={1} style={{ color: overridden(i) ? c.foreground : c.foregroundMuted, fontSize: 12.5, fontWeight: overridden(i) ? "600" : "500", fontFamily: SANS, flexShrink: 1 }}>
+                {name}
+              </Text>
+            </Pill>
+          );
+        })}
+        {seatPicks.length >= 2 ? (
+          <Pill c={c} open={open === "options"} onPress={() => toggle("options")} label={t("Council options: {summary}", { summary })}>
+            <Icon name="SlidersHorizontal" size={12} color={c.foregroundMuted} />
+            <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500", fontFamily: SANS, flexShrink: 1 }}>
+              {summary}
+            </Text>
+          </Pill>
+        ) : null}
+        {loading ? <Loading c={c} /> : null}
+      </View>
+
+      {seatOpen !== null ? (
+        <SeatPanel
+          c={c}
+          seat={seatOpen}
+          current={seatPicks[seatOpen]?.key}
+          overridden={overridden(seatOpen)}
+          pool={pool}
+          onPick={(key) => {
+            onPickSeat(seatOpen, key);
+            setOpen(null);
+          }}
+        />
       ) : null}
-      {seatPicks.length >= 2 ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingTop: 2 }}>
-          {COUNCIL_PACK_KEYS.map((k) => (
-            <Chip
-              key={k}
-              c={c}
-              flat
-              label={COUNCIL_PACKS[k].label}
-              active={councilPack === k}
-              onPress={() => onPack(k)}
-              accessibilityLabel={`${COUNCIL_PACKS[k].label} lenses`}
-            />
-          ))}
-          <Chip
-            c={c}
-            flat
-            icon="FastForward"
-            label="Quick (1 round)"
-            active={quickCouncil}
-            onPress={onToggleQuick}
-            accessibilityLabel="One round only: no rebuttals"
-          />
-          {!quickCouncil ? (
-            <Chip
-              c={c}
-              flat
-              icon="Swords"
-              label="Always rebut"
-              active={forceDebate}
-              onPress={onToggleDebate}
-              accessibilityLabel="Hold the rebuttal round even when everyone agrees"
-            />
-          ) : null}
-          {seatsChanged ? <LinkButton c={c} label="Reset seats" onPress={onResetSeats} /> : null}
-        </View>
+
+      {open === "options" && seatPicks.length >= 2 ? (
+        <Enter style={{ ...panelStyle(c), gap: 8, paddingHorizontal: 10 }}>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+            {t("Lenses: {lenses}, rotated across seats.", {
+              lenses: pack.lenses
+                .slice(0, councilSize)
+                .map((l) => t(l.split(":")[0]!))
+                .join(" · "),
+            })}
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            {COUNCIL_PACK_KEYS.map((k) => (
+              <Chip
+                key={k}
+                c={c}
+                flat
+                label={t(COUNCIL_PACKS[k].label)}
+                active={councilPack === k}
+                onPress={() => onPack(k)}
+                accessibilityLabel={t("{pack} lenses", { pack: t(COUNCIL_PACKS[k].label) })}
+              />
+            ))}
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            <Chip c={c} flat icon="FastForward" label={t("Quick (1 round)")} active={quickCouncil} onPress={onToggleQuick} accessibilityLabel={t("One round only: no rebuttals")} />
+            {!quickCouncil ? (
+              <Chip
+                c={c}
+                flat
+                icon="Swords"
+                label={t("Always rebut")}
+                active={forceDebate}
+                onPress={onToggleDebate}
+                accessibilityLabel={t("Hold the rebuttal round even when everyone agrees")}
+              />
+            ) : null}
+            {seatsChanged ? <LinkButton c={c} label={t("Reset seats")} onPress={onResetSeats} /> : null}
+          </View>
+        </Enter>
       ) : null}
-      {loading ? <Loading c={c} /> : null}
+
       {route && route.picks.length < 2 ? (
-        <Text style={{ color: c.statusWarning, fontSize: 11.5, paddingHorizontal: 4 }}>
-          {`Needs two models. ${route.blocked.slice(0, 2).join(" · ")}`}
+        <Text style={{ color: c.statusWarning, fontSize: 11.5, paddingHorizontal: 4, fontFamily: SANS }}>
+          {`${t("Needs two models.")} ${route.blocked.slice(0, 2).join(" · ")}`.trim()}
         </Text>
       ) : route && route.picks.length < councilSize ? (
-        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 4 }}>
-          {`${route.picks.length} providers free. Some models repeat.`}
-        </Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 4, fontFamily: SANS }}>{t("{count} providers free. Some models repeat.", { count: route.picks.length })}</Text>
       ) : null}
     </View>
   );
