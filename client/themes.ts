@@ -25,7 +25,7 @@ export type FaroTheme = {
   display: { family: string; italic?: boolean; weight: "400" | "600" | "700"; tracking: number };
   /** Three swatch colours for pickers. */
   swatch: readonly [string, string, string];
-  /** The painting behind the glass (assets/wallpapers/<scenery>.jpg), or none. */
+  /** The painting behind the glass (assets/wallpapers/<scenery>.webp), or none. */
   scenery: string | null;
   atmosphere: Atmosphere | null;
   colors: Parameters<PluginClientContext["addTheme"]>[0]["colors"];

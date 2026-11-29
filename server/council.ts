@@ -7,9 +7,22 @@ import {
   ROLE_COUNCIL_CHAIR,
   type FaroValues,
 } from "../shared/contracts";
-import { COUNCIL_LENSES, COUNCIL_OPENERS, changedMind, readCouncil, stanceOf, unanimous, voteOf, type CouncilMember, type CouncilState } from "../shared/council";
+import {
+  COUNCIL_LENSES,
+  COUNCIL_OPENERS,
+  changedMind,
+  positionOf,
+  readCouncil,
+  stanceOf,
+  unanimous,
+  voteOf,
+  type CouncilMember,
+  type CouncilState,
+} from "../shared/council";
 import { laneLabel, pickConfig, type Pick } from "../shared/router";
 import { routeMeta, routeNow } from "./fleet";
+import { repoSnapshot } from "./snapshot";
+import { insights } from "./insights";
 
 /**
  * Council: several models from different vendors debate one decision.
@@ -22,7 +35,7 @@ import { routeMeta, routeNow } from "./fleet";
 
 const NL = "\n";
 
-function round1(question: string, lens: string, size: number): string {
+function round1(question: string, lens: string, size: number, snapshot: string | null = null): string {
   return [
     `${COUNCIL_OPENERS.brief} ${size} advising on a decision. You work alone, then see the others' positions unsigned.`,
     `Your lens: ${lens} It says what to look at first, not what to conclude.`,
@@ -30,6 +43,9 @@ function round1(question: string, lens: string, size: number): string {
     "## Decision",
     question,
     "",
+    ...(snapshot
+      ? ["## Repo snapshot", "Faro gathered this for every member. Don't re-run ls, git status or the check lookup; read further only what your lens needs.", "", snapshot, ""]
+      : []),
     "Read code and run read-only commands for evidence. Change nothing. Doing nothing is an option too.",
     "Answer in under 250 words with these labels, in English:",
     "Vote: the option letter if the question lists A), B)…; else \"other: …\" in a few words.",
@@ -118,7 +134,8 @@ function seeded(seed: string): () => number {
  * identity and position cannot sway it. The chair reads them by seat, so it can name who dissents.
  */
 function unsigned(members: CouncilMember[], answers: Map<string, string>, reader?: string): string {
-  const texts = members.filter((m) => m.id !== reader && answers.has(m.id)).map((m) => ({ m, text: answers.get(m.id)!.slice(0, 6000) }));
+  // From the Vote/Stance block on, ~2,200 characters: preambles and tool logs stay out of round two.
+  const texts = members.filter((m) => m.id !== reader && answers.has(m.id)).map((m) => ({ m, text: positionOf(answers.get(m.id)!) }));
   if (!reader) return texts.map((x) => `### ${seatName(x.m, members.indexOf(x.m))}${NL}${x.text}`).join(NL + NL);
   const rand = seeded(reader);
   for (let i = texts.length - 1; i > 0; i--) {
@@ -235,9 +252,12 @@ export class Councils {
     await this.save(paseo, state);
     await paseo.agents.ref(chair.id).timeline.append({ type: "plugin", id: `council-${id}`, kind: COUNCIL_KIND, version: 1, data: { id } });
 
+    // One snapshot of the repo for every seat, instead of each member exploring it from scratch.
+    const cwd = (chair as { cwd?: string | null }).cwd ?? null;
+    const snapshot = await repoSnapshot(cwd, state.question).catch(() => null);
     // Brief everyone at once. A brief that can't be sent counts as a silent first round.
     const seated = state.members.length;
-    const sent = await Promise.allSettled(state.members.map((m) => paseo.agents.ref(m.id).send(round1(state.question, m.lens, seated))));
+    const sent = await Promise.allSettled(state.members.map((m) => paseo.agents.ref(m.id).send(round1(state.question, m.lens, seated, snapshot))));
     // Through the council's queue, so it never interleaves with a member's turn hook.
     this.enqueue(chair.id, async () => {
       let changed = false;
@@ -348,7 +368,10 @@ export class Councils {
       if (text) answers.set(m.id, text);
     }
     // Everyone on the same option with high confidence: a rebuttal would only add agreement.
-    if (round === 0 && !state.debate && unanimous(state.members)) state.unanimous = true;
+    if (round === 0 && !state.debate && unanimous(state.members)) {
+      state.unanimous = true;
+      insights.record("councilSkips");
+    }
     if (round === 0 && answers.size >= 2 && !state.unanimous && !state.forced) {
       state.stage = "rebuttals";
       for (const m of state.members) {

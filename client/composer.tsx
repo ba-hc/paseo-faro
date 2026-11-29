@@ -1,8 +1,8 @@
-import { useComposer, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
+import { useComposer, useRpc, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Action, Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { faroSettings } from "../shared/contracts";
+import { CWD_META, attachContext, faroSettings, projectTools } from "../shared/contracts";
 import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches } from "./picker";
 
 type Snippet = { id: string; label: string; description: string; text: string };
@@ -162,6 +162,46 @@ function Tools({ theme }: PluginComposerItemProps) {
   // The prompt before the last Structure or Sharpen, kept while the composer still shows the result.
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
   const canRevert = !!undo && composer.prompt === undo.after;
+  // The repo this chat works in, stamped on the agent by the daemon (the composer has no cwd).
+  const stamped = composer.agent?.metadata?.[CWD_META];
+  const cwd = typeof stamped === "string" ? stamped : "";
+  const fetchTools = useRpc(projectTools);
+  const fetchAttach = useRpc(attachContext);
+  // Read when the sheet opens; no query client is assumed in a composer item.
+  const [repo, setRepo] = useState<{ data: Awaited<ReturnType<typeof fetchTools>> | null }>({ data: null });
+  useEffect(() => {
+    if (!open || !cwd) return;
+    let live = true;
+    fetchTools({ cwd }).then(
+      (data) => live && setRepo({ data }),
+      () => live && setRepo({ data: null }),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, cwd]);
+  const [attaching, setAttaching] = useState<string | null>(null);
+  const attach = async (what: "diff" | "failure") => {
+    if (attaching) return;
+    setAttaching(what);
+    try {
+      const result = await fetchAttach({ cwd, what });
+      if (!result.text) {
+        toast.show(result.message);
+        return;
+      }
+      const current = composer.prompt.trimEnd();
+      composer.setPrompt(current ? `${current}\n\n${result.text}` : result.text);
+      close();
+      toast.show(result.message);
+      void focus();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAttaching(null);
+    }
+  };
 
   const close = () => {
     setOpen(false);
@@ -227,6 +267,45 @@ function Tools({ theme }: PluginComposerItemProps) {
   const steers = steering ? STEERS.filter((t) => matches(q, t.label, t.description)) : [];
   const templates = TEMPLATES.filter((t) => matches(q, t.label, t.description));
   const own = mine.filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
+  const repoSnippets = (repo.data?.snippets ?? []).filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
+  const attachRows = cwd
+    ? [
+        { id: "diff" as const, label: "Attach git diff", description: repo.data ? `${repo.data.changed} changed files` : "The working tree's changes", icon: "GitCompare", off: repo.data?.changed === 0 },
+        { id: "failure" as const, label: "Attach last check failure", description: repo.data?.lastFailure ? "The lines that matter" : "No failed check yet", icon: "CircleX", off: !repo.data?.lastFailure },
+      ].filter((t) => matches(q, t.label, t.description))
+    : [];
+  const repoSection =
+    attachRows.length + repoSnippets.length > 0 ? (
+      <Section key="repo" c={c} title="This repo">
+        {attachRows.map((t) => (
+          <Row
+            key={t.id}
+            c={c}
+            check={false}
+            dim={t.off || attaching === t.id}
+            tile={<GlyphTile c={c} icon={t.icon} />}
+            title={t.label}
+            detail={attaching === t.id ? "Reading…" : t.description}
+            selected={false}
+            label={t.label}
+            onPress={() => void attach(t.id)}
+          />
+        ))}
+        {repoSnippets.map((t, i) => (
+          <Row
+            key={`repo-${i}`}
+            c={c}
+            check={false}
+            tile={<GlyphTile c={c} icon={t.steer ? "CornerUpLeft" : "FileCode"} />}
+            title={t.label}
+            detail={t.steer ? "Repo steer" : "From .faro/config.json"}
+            selected={false}
+            label={`Repo ${t.steer ? "steer" : "template"}: ${t.label}`}
+            onPress={() => insert(t, t.steer)}
+          />
+        ))}
+      </Section>
+    ) : null;
   const ownRows = own.map((t) => (
     <Row
       key={t.id}
@@ -355,10 +434,11 @@ function Tools({ theme }: PluginComposerItemProps) {
           />
           <View style={{ paddingBottom: 2 }}>
             {ordered}
+            {repoSection}
             {own.length > 0 ? <Section c={c} title="Yours">{ownRows}</Section> : null}
             {templates.length > 0 ? <Section c={c} title="Templates">{rows(templates, false)}</Section> : null}
             {saveRows.length > 0 ? <Section c={c} title="Keep">{saveRows}</Section> : null}
-            {tools.length + steers.length + templates.length + own.length === 0 && !canRevert ? (
+            {tools.length + steers.length + templates.length + own.length + attachRows.length + repoSnippets.length === 0 && !canRevert ? (
               <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10 }}>No match.</Text>
             ) : null}
           </View>

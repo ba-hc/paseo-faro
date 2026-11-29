@@ -17,6 +17,19 @@ export const DISCIPLINE = [
   "- Reply in the user's language. End final answers with «Next: …».",
 ].join("\n");
 
+/**
+ * The short form for chats with no project and for quick or explore tasks: the full rules cost
+ * tokens on every turn there and nudge the model toward checks and tools it doesn't need.
+ */
+export const DISCIPLINE_LITE = [
+  "## Faro discipline",
+  "- Do the smallest thing that answers; don't claim what you didn't run. Ask before anything irreversible.",
+  "- Reply in the user's language. To offer a choice, use lines «A) …», «B) …» and mark one (recommended).",
+].join("\n");
+
+/** Task kinds that get the short discipline. */
+export const LITE_KINDS: ReadonlySet<string> = new Set(["quick", "explore"]);
+
 /** Appended to agents Faro starts in a role. */
 export const ROLE_PROMPTS: Readonly<Record<string, string>> = {
   [ROLE_CAPTAIN]: [

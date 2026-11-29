@@ -1,32 +1,25 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, isAbsolute, join, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { PaseoApi } from "./paseo";
 import type { FaroProfile, FaroValues } from "../shared/contracts";
 import { fallbackProfiles, usableLanes } from "../shared/router";
+import { slugify } from "../shared/slug";
+
+export { slugify };
 
 export const run = promisify(execFile);
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Only plain folders: archiving a Paseo worktree or checkout deletes its files. */
 const ARCHIVABLE_KINDS = new Set(["directory", "local_checkout"]);
 
-function expand(path: string, fallback: string): string {
+export function expand(path: string, fallback: string): string {
   const value = path.trim() || fallback;
   const expanded = value.startsWith("~/") || value.startsWith("~\\") ? join(homedir(), value.slice(2)) : value;
   if (!isAbsolute(expanded)) throw new Error(`The path must be absolute: ${value}`);
   return resolve(expanded);
-}
-
-export function slugify(name: string): string {
-  return name
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[-.]+|[-.]+$/g, "")
-    .slice(0, 60);
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -37,19 +30,28 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
+export const CHATS_DEFAULT = "~/Paseo/Chats";
+export const PROJECTS_DEFAULT = "~/Work";
+
+/** The folder quick chats with no project open in. */
+export function chatsFolder(values: Pick<FaroValues, "chatsDir"> | null): string {
+  return expand(values?.chatsDir ?? "", CHATS_DEFAULT);
+}
+
 export async function prepareFolder(values: FaroValues, kind: "chat" | "project", name: string | undefined) {
   if (kind === "chat") {
-    const path = expand(values.chatsDir, "~/Paseo/Chats");
+    const path = chatsFolder(values);
     const existed = await isDirectory(path);
     await mkdir(path, { recursive: true });
     return { path, created: !existed };
   }
   const slug = slugify(name ?? "");
   if (!slug) throw new Error("Name the project.");
-  const path = join(expand(values.projectsDir, "~/Work"), slug);
+  const path = join(expand(values.projectsDir, PROJECTS_DEFAULT), slug);
   if (await isDirectory(path)) return { path, created: false };
   await mkdir(path, { recursive: true });
-  await run("git", ["init", "-q"], { cwd: path });
+  // No console window flashing up on Windows, as with every other git call.
+  await run("git", ["init", "-q"], { cwd: path, windowsHide: true });
   return { path, created: true };
 }
 
@@ -81,9 +83,21 @@ export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroPro
 
 const CAPTAIN_PROFILES = ["claude-orquestador", "claude-capitan", "captain"];
 
+/** Where the captain lived before its folder followed the chats setting; kept when it exists. */
+const LEGACY_CAPTAIN = join(homedir(), "Paseo", "Orquestador");
+
+/**
+ * The captain's folder: "Captain" next to the chats folder (~/Paseo/Captain by default), so it
+ * follows a custom chats location. A captain that already lives in the old folder stays there.
+ */
+export async function captainFolder(values: Pick<FaroValues, "chatsDir"> | null): Promise<string> {
+  if (await isDirectory(LEGACY_CAPTAIN)) return LEGACY_CAPTAIN;
+  return join(dirname(chatsFolder(values)), "Captain");
+}
+
 /** The captain gets a folder of its own, so its sessions never mix with a project's. */
-export async function captainHome(paseo: PaseoApi): Promise<{ path: string; profile: FaroProfile | null }> {
-  const path = join(homedir(), "Paseo", "Orquestador");
+export async function captainHome(paseo: PaseoApi, values: FaroValues | null = null): Promise<{ path: string; profile: FaroProfile | null }> {
+  const path = await captainFolder(values);
   const { profiles, defaultId } = await readProfiles(paseo);
   const profile =
     profiles.find((p) => CAPTAIN_PROFILES.includes(p.id)) ?? profiles.find((p) => p.id === defaultId) ?? profiles[0] ?? null;

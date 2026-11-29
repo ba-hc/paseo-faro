@@ -33,7 +33,7 @@ import { councilStepOf } from "../shared/council";
 import { untilLabel, vendorColor } from "./fleet";
 import { cardsEnabled, openAgent, openAgentRef } from "./nav";
 import { SANS, agentBucket, ago, bucketTone, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
-import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, liquid } from "./ui";
+import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, listGlass } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -67,7 +67,7 @@ function ThreadCard({ item, theme }: PluginTimelineItemProps<z.output<typeof del
         accessibilityLabel={`Thread ${title}. ${tone.label}`}
         onPress={() => agent && openAgentRef(agent.ref)}
         style={(s) => [
-          liquid(c, "soft", 16),
+          listGlass(c),
           {
             flexDirection: "row",
             alignItems: "center",
@@ -198,7 +198,7 @@ function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limi
   }
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[liquid(c, "soft", 18), { gap: 10, padding: 14, borderRadius: 18, overflow: "hidden" }]}>
+      <View style={[listGlass(c), { gap: 10, padding: 14, borderRadius: 18, overflow: "hidden" }]}>
         <Sheen c={c} />
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <View style={{ width: 22, height: 22, borderRadius: 6, backgroundColor: c.statusWarning, alignItems: "center", justifyContent: "center" }}>
@@ -235,7 +235,7 @@ function PlanCard({ item, theme }: PluginTimelineItemProps<z.output<typeof planC
   const done = items.filter((i) => i.status === "completed").length;
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[liquid(c, "soft", 18), { borderRadius: 18, overflow: "hidden", padding: 12, gap: 10 }]}>
+      <View style={[listGlass(c), { borderRadius: 18, overflow: "hidden", padding: 12, gap: 10 }]}>
         <Sheen c={c} />
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Icon name="ListChecks" size={14} color={c.foregroundMuted} />
@@ -325,7 +325,7 @@ function ArenaCard({ item, theme }: PluginTimelineItemProps<z.output<typeof aren
   const candidates = useAgents({ where: (a) => a.metadata[SWARM_META.id] === swarmId, orderBy: ["createdAt", "asc"] });
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[liquid(c, "soft", 18), { borderRadius: 18, overflow: "hidden" }]}>
+      <View style={[listGlass(c), { borderRadius: 18, overflow: "hidden" }]}>
         <Sheen c={c} />
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 11, paddingBottom: 8 }}>
           <Icon name="Swords" size={14} color={c.foregroundMuted} />

@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.5.0 — 2026-11-29
+
+Fewer tokens per task, lighter rendering, and tools for running Faro unattended.
+
+### Fewer tokens
+- **Verify runs on the host.** A pass costs no model turn and is recorded on the agent; only a failure goes to the agent, as the command and the lines that matter.
+- **Commit on a fast model.** A short-lived agent gets only the staged diff and the last five commit subjects. Settings → Routing → Commit with.
+- **Pre-built context.** Critics get the branch, changed files and check up front. Councils get a repo snapshot (tree, git state, check, mentioned files) once, in round one. The arena judge sees each candidate's check result, run by Faro.
+- **Council round two** quotes each position from its Vote/Stance line, capped at about 2,200 characters, and is skipped when every seat agrees: same vote with high confidence, or the same free-text stance.
+- **Restart fresh** can have a fast model write `.faro/progress.md` from the last messages and the diff. Settings → Routing → Restart fresh writes.
+- **Lighter discipline** for chats with no project and quick or explore tasks. The system prompt keeps a stable order with no timestamps, so caches hit.
+- `faro_result` and check output drop ANSI codes, progress bars, repeated lines and long runs of passing tests.
+
+### Faster
+- Theme paintings are WebP (about 300 KB in all, down from 1.5 MB) and load as blob URLs instead of base64 in a style tag.
+- Cards inside scrolling lists no longer use backdrop blur. Pulse dots and the pixel loader animate with CSS on web; progress bars scale instead of resizing.
+- `git status` uses `-unormal`; timeline reads fetch two whole turns and the head of the chat instead of the whole history. Home classifies the prompt after a 350 ms pause. Wait marks reconcile five agents at a time.
+
+### Fixes
+- `git init` no longer flashes a console on Windows. The Home path hint uses your Chats folder. The Captain's folder follows your Chats folder (an existing `~/Paseo/Orquestador` keeps working).
+- The check cache notices a changed `package.json`, `.faro/check` or `.faro/config.json` at once, and is cleared after every turn. Monorepos (workspaces, Turborepo, Nx, pnpm) pick a fast root script.
+- The OpenCode Go key is also found under `%LOCALAPPDATA%` and `%APPDATA%` on Windows.
+
+### New
+- **`.faro/config.json`** per repo: `check`, `fullCheck` (asked for before a PR), `rules` added to the system prompt, `route` overrides and workhorses, and `snippets` shown in Tools.
+- **Hand off on quota**: off, subagents only, or every agent. Faro continues on another vendor at once instead of waiting for the reset. Council seats and arena candidates never move.
+- **Scope drift** card in the Overview panel: secrets or env files, a lockfile without its manifest, files `.faro/plan.md` doesn't name, or a quick task touching many files. "Only what I asked" steers the agent back.
+- **Tools → This repo**: Attach git diff, Attach last check failure, and the repo's snippets.
+- **Worktree cleanup** in Settings → Cleanup: lists worktrees with their git state and archives only merged ones with nothing uncommitted, checking each again first.
+- **Insights** in Settings: what Faro saved this week (delegations on workhorses, checks without a model, handoffs, skipped rebuttals). Counted locally in `~/.paseo/faro-insights.json`; nothing is sent.
+- **Doctor** (Settings → Insights, or `/doctor`): CLIs, quotas, decider key, paintings and the project check, with no model call.
+
 ## 1.4.0 — 2026-11-28
 
 Fixes and improvements from a full audit, plus a few new tools.

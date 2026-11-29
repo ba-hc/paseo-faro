@@ -33,12 +33,30 @@ export async function readSceneryImage(key: string): Promise<string | null> {
   if (hit) return hit;
   const dir = await findPluginDir();
   if (!dir) return null;
-  try {
-    const data = await readFile(join(dir, "assets", "wallpapers", `${key}.jpg`));
-    const url = `data:image/jpeg;base64,${data.toString("base64")}`;
-    cache.set(key, url);
-    return url;
-  } catch {
-    return null;
+  // WebP is a quarter of the JPEG's size behind the blur; a JPEG from an older install still works.
+  for (const [ext, type] of FORMATS) {
+    try {
+      const data = await readFile(join(dir, "assets", "wallpapers", `${key}${ext}`));
+      const url = `data:${type};base64,${data.toString("base64")}`;
+      cache.set(key, url);
+      return url;
+    } catch {
+      // Try the next format.
+    }
   }
+  return null;
+}
+
+const FORMATS: ReadonlyArray<[string, string]> = [
+  [".webp", "image/webp"],
+  [".jpg", "image/jpeg"],
+];
+
+/** Where the plugin's paintings are, and which keys resolve: for the doctor. */
+export async function sceneryStatus(keys: readonly string[]): Promise<{ dir: string | null; found: string[]; missing: string[] }> {
+  const dir = await findPluginDir();
+  const found: string[] = [];
+  const missing: string[] = [];
+  for (const key of keys) ((dir && (await readSceneryImage(key))) ? found : missing).push(key);
+  return { dir, found, missing };
 }

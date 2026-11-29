@@ -1,10 +1,20 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { homedir } from "node:os";
 import type { PaseoApi } from "./server/paseo";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   ARENA_KIND,
   BYPASS_MODES,
   COUNCIL_META,
+  CWD_META,
+  archiveWorktrees,
+  attachContext,
+  listWorktrees,
+  projectTools,
+  quickCommit,
+  readInsights,
+  runDoctor,
+  verifyWorkspace,
   DELEGATION_KIND,
   LABEL_ROLE,
   ROLE_COUNCIL,
@@ -36,9 +46,14 @@ import { gitSummary as readGitSummary } from "./server/git";
 import { Arenas, startJudge, type Arena } from "./server/arena";
 import { decideKind } from "./server/decider";
 import { Limits, isLimitError } from "./server/limits";
+import * as actions from "./server/actions";
+import { insights } from "./server/insights";
+import { doctor } from "./server/doctor";
+import { archiveWorktrees as archiveWorktreeSpaces, listWorktrees as listWorktreeSpaces } from "./server/worktrees";
 import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, routeNow, routingTools } from "./server/fleet";
 import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "./shared/router";
-import { DISCIPLINE, ROLE_PROMPTS } from "./server/roles";
+import { DISCIPLINE, DISCIPLINE_LITE, LITE_KINDS, ROLE_PROMPTS } from "./server/roles";
+import { projectConfig, rulesNote } from "./server/project";
 import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads } from "./server/turns";
 import { doneNote, failNote, quietFinish } from "./server/done";
 import { Digests, isNight } from "./server/digest";
@@ -47,7 +62,7 @@ import { Councils } from "./server/council";
 import { saveAdr } from "./server/adr";
 import { pickConfig, laneLabel } from "./shared/router";
 import { readSceneryImage } from "./server/scenery";
-import { checkCommand, checkNote, runCheck as runProjectCheck } from "./server/check";
+import { checkCommand, checkNote, fullCheckCommand, invalidateCheck, runCheck as runProjectCheck } from "./server/check";
 import { Restarts } from "./server/restart";
 import { Waits } from "./server/waiting";
 import { PaceWatch } from "./server/pace";
@@ -90,6 +105,23 @@ const WORKER_ROLES = new Set(["swarm", "judge", "critic", "council", "council-ch
 
 type ThreadState = "running" | "done" | "failed";
 
+/** The folder quick chats open in, or a folder inside it: no project, so no project tooling. */
+function inChatsFolder(cwd: string, values: FaroValues | null): boolean {
+  if (!values || !cwd) return false;
+  try {
+    const chats = faro.chatsFolder(values);
+    const norm = (p: string) => {
+      const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
+      return process.platform === "win32" ? slashed.toLowerCase() : slashed;
+    };
+    const a = norm(cwd);
+    const b = norm(chats);
+    return a === b || a.startsWith(`${b}/`);
+  } catch {
+    return false;
+  }
+}
+
 export default function contribute(server: PluginServerContext) {
   /** Paseo 0.18 added plugin notifications; on an older daemon Faro just skips them. */
   async function notify(note: Parameters<PluginServerContext["notifications"]["send"]>[0]): Promise<void> {
@@ -100,6 +132,8 @@ export default function contribute(server: PluginServerContext) {
   }
 
   const settings = server.registerSettings(faroSettings);
+  // Faro Insights: local counters only, never sent anywhere.
+  void insights.enable(join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "faro-insights.json"));
 
   async function values(): Promise<FaroValues> {
     const current = await settings.read();
@@ -163,7 +197,7 @@ export default function contribute(server: PluginServerContext) {
 
   // ── RPCs ──
   server.handle(listProfiles, async (_input, { paseo }) => faro.readProfiles(paseo));
-  server.handle(captainHome, async (_input, { paseo }) => faro.captainHome(paseo));
+  server.handle(captainHome, async (_input, { paseo }) => faro.captainHome(paseo, await valuesOrNull()));
   server.handle(prepareFolder, async ({ kind, name }) => faro.prepareFolder(await values(), kind, name));
   server.handle(sweepWorkspaces, async ({ dryRun }, { paseo }) => faro.sweep(paseo, await values(), dryRun));
   // The sidebar calls this once each time the app loads.
@@ -172,13 +206,38 @@ export default function contribute(server: PluginServerContext) {
     return { ran: await maybeSweep(paseo) };
   });
   server.handle(gitSummary, async ({ cwd }) => {
-    const [summary, check] = await Promise.all([readGitSummary(cwd), checkCommand(cwd).catch(() => null)]);
-    return { ...summary, check: check?.command ?? null };
+    const [summary, check, full, plan] = await Promise.all([
+      readGitSummary(cwd),
+      checkCommand(cwd).catch(() => null),
+      fullCheckCommand(cwd).catch(() => null),
+      actions.readPlan(cwd).catch(() => null),
+    ]);
+    const drift = actions.driftOf(
+      summary.files.map((f) => f.path),
+      plan,
+    );
+    return { ...summary, check: check?.command ?? null, fullCheck: full, drift };
   });
   server.handle(runCheck, async ({ cwd }) => {
     if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
-    return runProjectCheck(cwd);
+    const run = await runProjectCheck(cwd);
+    if (run.command) {
+      insights.record("localChecks");
+      if (run.ok) insights.record("localPasses");
+    }
+    return run;
   });
+  server.handle(verifyWorkspace, async ({ cwd, agentId }, { paseo }) => actions.verify(paseo, cwd, agentId ?? null));
+  server.handle(quickCommit, async (input, { paseo }) => actions.quickCommit(paseo, await valuesOrNull(), input));
+  server.handle(attachContext, async ({ cwd, what }) => actions.attach(cwd, what));
+  server.handle(projectTools, async ({ cwd }) => actions.projectTools(cwd));
+  server.handle(listWorktrees, async (_input, { paseo }) => ({ worktrees: await listWorktreeSpaces(paseo) }));
+  server.handle(archiveWorktrees, async ({ ids }, { paseo }) => archiveWorktreeSpaces(paseo, ids));
+  server.handle(readInsights, async ({ days }) => {
+    const n = days ?? 7;
+    return { days: n, counts: insights.summary(n) };
+  });
+  server.handle(runDoctor, async ({ cwd }, { paseo }) => ({ items: await doctor(paseo, await valuesOrNull(), cwd) }));
   server.handle(readWallpaper, async () => faro.readWallpaper(await values()));
   server.handle(readScenery, async ({ key }) => ({ dataUrl: await readSceneryImage(key) }));
   server.handle(readFleet, async ({ force }, { paseo }) => {
@@ -316,7 +375,7 @@ export default function contribute(server: PluginServerContext) {
   const restarts = new Restarts(async ({ title, body, key, agentId }) => {
     await notify({ title, body, key, open: { type: "agent", agentId } });
   });
-  server.handle(restartAgent, async ({ agentId }, { paseo }) => restarts.request(paseo, agentId));
+  server.handle(restartAgent, async ({ agentId }, { paseo }) => restarts.request(paseo, agentId, await valuesOrNull()));
 
   const removers: Array<() => void> = [];
 
@@ -336,25 +395,35 @@ export default function contribute(server: PluginServerContext) {
   removers.push(
     server.addHook("agent.open.before", async ({ request }, { paseo }) => {
       const role = request.labels?.[LABEL_ROLE];
+      // Fixed order, static text first, nothing time-dependent: DISCIPLINE → role → check → repo
+      // rules → notes. The same prefix on every turn keeps the providers' prompt cache warm.
       const extra: string[] = [];
       const rolePrompt = role ? ROLE_PROMPTS[role] : undefined;
-      if (rolePrompt) extra.push(rolePrompt);
       const interactive = !request.background && request.purpose === "interactive";
       const settings = request.purpose === "interactive" ? await valuesOrNull() : null;
       const current = interactive ? settings : null;
-      if (current?.discipline) extra.push(DISCIPLINE);
+      // A chat with no project, or a quick/explore task: two lines of discipline and no routing
+      // tools, instead of the full rules and tool schemas on every turn.
+      const kind = typeof request.metadata?.[ROUTE_META.kind] === "string" ? (request.metadata[ROUTE_META.kind] as string) : null;
+      const plainChat = inChatsFolder(request.cwd, current);
+      const lite = !role && (plainChat || (!!kind && LITE_KINDS.has(kind)));
+      if (current?.discipline) extra.push(lite ? DISCIPLINE_LITE : DISCIPLINE);
+      if (rolePrompt) extra.push(rolePrompt);
       // The project's own "done" command, so every agent in a workspace holds the same bar.
-      if (current?.discipline && role !== ROLE_COUNCIL && role !== ROLE_COUNCIL_CHAIR) {
-        const check = await checkCommand(request.cwd).catch(() => null);
-        if (check) extra.push(checkNote(check));
+      if (current?.discipline && role !== ROLE_COUNCIL && role !== ROLE_COUNCIL_CHAIR && !plainChat && kind !== "explore") {
+        const [check, full] = await Promise.all([checkCommand(request.cwd).catch(() => null), fullCheckCommand(request.cwd).catch(() => null)]);
+        if (check) extra.push(checkNote(check, full));
       }
+      // The repo's own rules from .faro/config.json, for every agent that works in it.
+      const repo = current && !plainChat ? await projectConfig(request.cwd).catch(() => null) : null;
+      if (repo?.rules.length) extra.push(rulesNote(repo.rules));
       // Claude Code's context budget: compact earlier and cap single reads (helpers too).
       const env = (await claudeProviders(paseo)).has(request.provider) ? claudeEnv(settings) : {};
       const withEnv = Object.keys(env).length > 0;
       const delegated = typeof request.metadata?.[DELEGATED_BY] === "string";
       const worker = delegated || (!!role && WORKER_ROLES.has(role));
       if (current?.routeTools && delegated) extra.push(WORKER_NOTE);
-      const withTools = !!current?.routeTools && !worker;
+      const withTools = !!current?.routeTools && !worker && !plainChat;
       if (withTools) extra.push(mainNote(await workhorseNames(paseo, current)));
       if (extra.length === 0 && !withEnv) return undefined;
       return {
@@ -411,6 +480,15 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
+  /** The composer has no cwd; the folder on the agent's metadata lets Tools find its repo. */
+  function stampCwd(paseo: PaseoApi, agent: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null; background?: boolean }): void {
+    if (agent.background || !agent.cwd || !isAbsolute(agent.cwd) || agent.metadata?.[CWD_META] === agent.cwd) return;
+    void paseo.agents
+      .ref(agent.id)
+      .setMetadata({ [CWD_META]: agent.cwd })
+      .catch(() => undefined);
+  }
+
   // ── Threads: a card in the parent's chat, and a push when the whole swarm is done ──
   const threads = new Map<string, Map<string, ThreadState>>();
   const parentOf = new Map<string, string>();
@@ -419,6 +497,7 @@ export default function contribute(server: PluginServerContext) {
   removers.push(
     server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
       arenas.track(agent);
+      stampCwd(paseo, agent);
       if (!agent.parentAgentId || agent.background) return;
       // Council members are drawn by the council card, not as loose threads.
       if (typeof agent.metadata?.[COUNCIL_META.id] === "string") return;
@@ -463,6 +542,9 @@ export default function contribute(server: PluginServerContext) {
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
       void maybeSweep(paseo);
       void waits.settle(paseo, agent.id, agent.metadata).catch((error) => console.error("Faro: waiting mark:", error));
+      // The turn may have changed package.json or .faro/check; the next read re-detects.
+      if (agent.cwd) invalidateCheck(agent.cwd);
+      stampCwd(paseo, agent);
       if (outcome.kind === "completed") {
         void valuesOrNull()
           .then(async (current) => {
@@ -482,7 +564,7 @@ export default function contribute(server: PluginServerContext) {
       void restarts.onTurn(paseo, agent, outcome.kind === "completed").catch((error) => console.error("Faro: restart:", error));
       if (outcome.kind === "failed" && !agent.background && isLimitError(outcome.error.message)) {
         void valuesOrNull()
-          .then((current) => limits.onLimit(paseo, agent, outcome.error.message, current))
+          .then((current) => limits.onLimit(paseo, agent, outcome.error.message, current, typeof agent.metadata?.[SWARM_META.id] === "string"))
           .catch((error) => console.error("Faro: limit:", error));
       } else if (outcome.kind === "failed" && !quietFinish(agent)) {
         // Threads, seats and candidates fail into their parent or card; a top-level failure needs you.

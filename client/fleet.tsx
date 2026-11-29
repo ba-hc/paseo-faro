@@ -7,7 +7,7 @@ import type { z } from "zod";
 import { readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
 import { vendorOf, windowPace } from "../shared/router";
 import { alpha, type Colors, type Hover } from "./tokens";
-import { Enter, PixelLoader, StatusSquare, useGlide, useNow } from "./ui";
+import { Enter, PixelLoader, StatusSquare, glideFill, useGlide, useNow } from "./ui";
 
 type Provider = z.output<typeof providerInfo>;
 type Quota = z.output<typeof quotaInfo>;
@@ -109,7 +109,7 @@ function Meter({ c, remaining, color, onPace }: { c: Colors; remaining: number; 
   return (
     <View style={{ flex: 1, height: 8, justifyContent: "center" }}>
       <View style={{ height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.08), overflow: "hidden" }}>
-        <Animated.View style={{ width: fill.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }), height: 4, borderRadius: 2, backgroundColor: tone }} />
+        <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: tone }]} />
       </View>
       {onPace != null ? (
         <View

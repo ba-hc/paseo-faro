@@ -4,6 +4,7 @@ import { z } from "zod";
 import { DELEGATED_BY, ROUTE_META, taskKind, type FaroValues, type RoutePickOut } from "../shared/contracts";
 import {
   KIND_LABEL,
+  isWorkhorse,
   laneLabel,
   pickConfig,
   providersFromSnapshot,
@@ -21,6 +22,10 @@ import {
 } from "../shared/router";
 import { decideKind } from "./decider";
 import { readCouncil, type CouncilState } from "../shared/council";
+import { cleanOutput } from "../shared/clean";
+import { latestExchange } from "./timeline";
+import { insights } from "./insights";
+import { projectConfig, type ProjectConfig } from "./project";
 
 export { DELEGATED_BY };
 
@@ -100,9 +105,25 @@ export function prefsOf(values: FaroValues | null): RoutePrefs {
   };
 }
 
-export async function routeNow(paseo: PaseoApi, values: FaroValues | null, req: RouteRequest): Promise<RouteResult> {
-  const [fleet, running] = await Promise.all([readFleet(paseo), req.load ? Promise.resolve(req.load) : readLoad(paseo)]);
-  return route(fleet.providers, fleet.quotas, prefsOf(values), { ...req, load: running });
+/** The repo's `.faro/config.json` route settings over the user's: per-kind pins merge, workhorses replace. */
+export function withProject(prefs: RoutePrefs, config: { route: ProjectConfig["route"] } | null): RoutePrefs {
+  if (!config) return prefs;
+  const { overrides, workhorses } = config.route;
+  return {
+    ...prefs,
+    overrides: { ...prefs.overrides, ...(overrides as RoutePrefs["overrides"]) },
+    ...(workhorses && workhorses.length ? { workhorses } : {}),
+  };
+}
+
+/** Routes with the user's settings; with `cwd`, the repo's own route settings apply on top. */
+export async function routeNow(paseo: PaseoApi, values: FaroValues | null, req: RouteRequest, cwd?: string | null): Promise<RouteResult> {
+  const [fleet, running, config] = await Promise.all([
+    readFleet(paseo),
+    req.load ? Promise.resolve(req.load) : readLoad(paseo),
+    cwd ? projectConfig(cwd).catch(() => null) : Promise.resolve(null),
+  ]);
+  return route(fleet.providers, fleet.quotas, withProject(prefsOf(values), config), { ...req, load: running });
 }
 
 export function pickOut(p: Pick): RoutePickOut {
@@ -149,17 +170,8 @@ function describe(result: RouteResult): string {
 
 /** The latest request and answer in an agent's timeline. */
 export async function lastMessages(paseo: PaseoApi, agentId: string): Promise<{ request: string | null; answer: string | null }> {
-  try {
-    const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 400 });
-    const items = page.entries.map((e) => e.item as { type: string; text?: string }).reverse();
-    return {
-      request: items.find((i) => i.type === "user_message")?.text ?? null,
-      answer: items.find((i) => i.type === "assistant_message" && !!i.text?.trim())?.text ?? null,
-    };
-  } catch (error) {
-    console.error("Faro: timeline:", error);
-    return { request: null, answer: null };
-  }
+  const { request, answer } = await latestExchange(paseo, agentId);
+  return { request, answer };
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -176,7 +188,9 @@ async function collect(paseo: PaseoApi, agentId: string, seconds: number): Promi
   const handle = paseo.agents.ref(agentId);
   const result = await handle.waitForFinish(seconds * 1000);
   // An empty lastMessage is not an answer: read the timeline instead.
-  const answer = result.lastMessage?.trim() || (await lastMessages(paseo, agentId)).answer;
+  const raw = result.lastMessage?.trim() || (await lastMessages(paseo, agentId)).answer;
+  // ANSI codes, progress bars, repeated lines and passing tests stay out of the parent's context.
+  const answer = raw ? cleanOutput(raw) : null;
   const snap = handle.current();
   const who = snap ? `${snap.title ?? agentId.slice(0, 8)} (${snap.provider}${snap.model ? `, ${snap.model}` : ""})` : agentId;
   const lines = [`Subagent ${who}: ${STATUS_TEXT[result.status] ?? result.status}.`];
@@ -253,7 +267,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
         const current = await values();
         const kind = given ?? (await decideKind(task, current)).kind;
         const avoid = avoided ?? (kind === "review" ? [vendorOf(agent.provider, null)] : []);
-        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3 });
+        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3 }, agent.cwd);
         // Claude Code shows the model structuredContent instead of text when both exist: keep the report in it.
         const text = describe(result);
         return { text, structuredContent: { report: text, kind, picks: result.ranked.slice(0, 6).map(pickOut), blocked: result.blocked } };
@@ -278,7 +292,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
         const current = await values();
         const kind = givenKind ?? (await decideKind(task, current)).kind;
         const avoid = avoided ?? (kind === "review" ? [vendorOf(agent.provider, null)] : []);
-        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3, prefer: model });
+        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3, prefer: model }, agent.cwd);
         const pick = result.picks[0];
         if (!pick || pick.score <= -5) return { isError: true, text: `Nobody to delegate to.\n${describe(result)}` };
         const title = (given ?? task.split("\n")[0] ?? "Thread").slice(0, 70);
@@ -292,6 +306,8 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
         const child = agent.workspaceId
           ? await paseo.workspaces.ref(agent.workspaceId).agents.create(options)
           : await paseo.agents.create({ ...options, cwd: agent.cwd });
+        insights.record("delegations");
+        if (isWorkhorse(pick.lane, (await projectConfig(agent.cwd).catch(() => null))?.route.workhorses ?? prefsOf(current).workhorses)) insights.record("workhorse");
         const head = `Subagent ${child.id} started on ${laneLabel(pick)} (${KIND_LABEL[kind].toLowerCase()}). Why: ${pick.reasons.slice(0, 3).join("; ") || "top score"}.`;
         if (!wait) {
           const text = `${head}\nCollect it with faro_result (agent "${child.id}").`;

@@ -4,6 +4,9 @@ import { laneLabel, pickConfig, vendorOf } from "../shared/router";
 import { readProfiles } from "./faro";
 import { routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
+import { runCheck, type CheckRun } from "./check";
+import { failureExcerpt } from "../shared/clean";
+import { inBatches } from "./batch";
 
 /** One model's attempt in a best-of-N arena. `archived`: the user archived it before it finished. */
 type Candidate = {
@@ -212,6 +215,19 @@ function providerVendor(provider: string, model: string | null): string {
   return vendorOf(provider, model ?? (slash >= 0 ? provider.slice(slash + 1) : null));
 }
 
+/** The check result under a candidate: PASS with its time, or FAIL with the lines that matter. */
+export function checkLines(run: CheckRun | null): string[] {
+  if (!run?.command) return [];
+  const secs = Math.max(1, Math.round(run.ms / 1000));
+  if (run.ok) return [`   Check: PASS (${secs} s)`];
+  const why = run.timedOut ? "timed out" : `exit ${run.code ?? "?"}`;
+  const excerpt = failureExcerpt(run.output, 700)
+    .split("\n")
+    .map((l) => `     ${l}`)
+    .join("\n");
+  return [`   Check: FAIL (${why}, ${secs} s)`, excerpt];
+}
+
 /** Starts a read-only judge in the project's root folder that compares every candidate. */
 export async function startJudge(
   paseo: PaseoApi,
@@ -247,18 +263,35 @@ export async function startJudge(
   }
 
   const root = await gitSummary(arena.root);
+  // The project's check in every worktree, on the daemon, before the judge wakes: real PASS/FAIL
+  // instead of the judge spending turns running it, and candidates that don't build are flagged.
+  const checks = await inBatches(
+    candidates.map((c) => () => runCheck(c.cwd).catch((): CheckRun | null => null)),
+    2,
+  );
   const lines = await Promise.all(
     candidates.map(async (c, i) => {
       const g = await gitSummary(c.cwd);
       const branch = g.branch ? `branch \`${g.branch}\`` : "no branch";
       const state = c.state === "failed" ? " · failed" : "";
-      return `${i + 1}. ${c.title ?? c.agentId.slice(0, 8)} · ${c.provider} · ${branch} · +${g.additions} −${g.deletions} uncommitted${state}\n   Folder: ${c.cwd}`;
+      return [
+        `${i + 1}. ${c.title ?? c.agentId.slice(0, 8)} · ${c.provider} · ${branch} · +${g.additions} −${g.deletions} uncommitted${state}`,
+        `   Folder: ${c.cwd}`,
+        ...checkLines(checks[i] ?? null),
+      ].join("\n");
     }),
   );
+  const ran = checks.find((r) => r?.command)?.command ?? null;
   const prompt = [
     `Judge the arena "${arena.title}". ${candidates.length} candidates got the same task, each in its own worktree.`,
     "",
     `Base: branch \`${root.branch ?? "main"}\` of ${arena.root}. Use \`git merge-base\` for the exact fork point.`,
+    ...(ran
+      ? [
+          "",
+          `Faro already ran \`${ran}\` in each worktree (results below, measured). Don't re-run it for a candidate unless you need more output. A candidate whose check fails is out unless every candidate fails; then compare how close each got.`,
+        ]
+      : []),
     "",
     "## Candidates",
     ...lines,
