@@ -171,4 +171,21 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   // Roles Faro's own helpers carry (roleLabel passes them through), shown in the tree.
   committer: "commit",
   distiller: "destilador",
+
+  // 1.9.0: Done's one-line filters and the header pills
+  "All projects": "Todos los proyectos",
+  "Project: {project}. Change": "Proyecto: {project}. Cambiar",
+  "Ask Captain": "Preguntar al capitán",
+  "Nothing running. New task": "Nada en marcha. Nueva tarea",
+
+  // 1.9.0: sidebar rows and the per-project composer
+  "New worktree from here": "Nuevo worktree desde aquí",
+  "Archive? Tap again": "¿Archivar? Toca otra vez",
+  "New thread in {project}": "Nuevo hilo en {project}",
+  "New thread in {project}…": "Nuevo hilo en {project}…",
+  "Enter starts it, routed by Faro": "Enter lo inicia, Faro elige el modelo",
+  "Enter opens an empty chat": "Enter abre un chat vacío",
+  "Chat in the repo": "Chat en el repo",
+  "On a new worktree": "En un worktree nuevo",
+  "Arena, in Home": "Arena, en Inicio",
 };

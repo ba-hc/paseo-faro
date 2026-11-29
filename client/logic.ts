@@ -72,6 +72,48 @@ export function rowBucket(ws: PluginWorkspaceSnapshot, asks: boolean): Bucket {
   return asks && bucket === "rest" ? "needs" : bucket;
 }
 
+const sameText = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+const GENERIC_NAME = /^(main|master|develop|dev|trunk|default)$/i;
+
+type TitledWorkspace = Pick<PluginWorkspaceSnapshot, "title" | "name" | "branch" | "kind" | "directory" | "projectDisplayName">;
+
+/**
+ * A sidebar row's title. Paseo names a workspace after its folder, project or branch, so five
+ * chats in `reports` all read "reports". The workspace's own title wins when it says more than
+ * that; then its lead agent's title; then the name.
+ */
+export function rowTitle(ws: TitledWorkspace, leadTitle: string | null): string {
+  const folder = (ws.directory ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+  const echoes = (s: string) => sameText(s, ws.name) || sameText(s, ws.projectDisplayName) || sameText(s, folder) || sameText(s, ws.branch);
+  const own = ws.title?.trim() || "";
+  if (own && !echoes(own)) return own;
+  const generic = ws.kind === "directory" || ws.name === ws.branch || GENERIC_NAME.test(ws.name) || sameText(ws.name, ws.projectDisplayName) || sameText(ws.name, folder);
+  if (leadTitle && generic) return leadTitle;
+  return own || ws.name;
+}
+
+/** A project's monogram: "serafin-backend" → "SB", "paseo" → "PA", "ba-hc-paseo-faro" → "BH". */
+export function monogram(name: string): string {
+  const words = name
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean);
+  if (words.length >= 2) return (words[0]![0]! + words[1]![0]!).toUpperCase();
+  return (words[0] ?? name).slice(0, 2).toUpperCase() || "?";
+}
+
+/**
+ * A model id without the snapshot it names: "deepseek-v4.1-flash-1017" → "deepseek-v4.1-flash",
+ * "claude-3-5-sonnet-20241022" → "claude-3-5-sonnet", "gpt-5:latest" → "gpt-5". A date or build
+ * number at the end says which build, not which model; a one- or two-digit version stays.
+ */
+export function modelStem(id: string): string {
+  return (id.toLowerCase().split("/").pop() ?? "")
+    .replace(/[@:][\w.-]+$/, "")
+    .replace(/-(?:latest|preview|exp|experimental)$/, "")
+    .replace(/-(?:\d{4}-\d{2}-\d{2}|\d{3,8})$/, "");
+}
+
 /** Recent projects first, at most `limit`, always keeping the selected one in view. */
 export function recentProjects<P extends { projectId: string }>(projects: readonly P[], selected: string | null, limit = 6): P[] {
   const head = projects.slice(0, limit);

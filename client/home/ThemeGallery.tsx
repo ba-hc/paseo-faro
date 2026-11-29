@@ -6,7 +6,7 @@ import { useT } from "../i18n";
 import { Chevron, Collapse } from "../motion";
 import { FARO_THEMES, type FaroTheme, type FaroThemeKey } from "../themes";
 import { R, SANS, alpha, isLight, type Colors, type Hover } from "../tokens";
-import { Enter, Segmented, edge, glass, useEase } from "../ui";
+import { Enter, Segmented, edge, glass, liquid, useEase } from "../ui";
 import { toggledTheme } from "../web";
 
 /** Paintings already read this session, so reopening the strip doesn't fetch them again. */
@@ -119,12 +119,17 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
   }, [open, fetchScenery]);
 
   return (
-    <Enter delay={200} style={{ marginTop: 8 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingHorizontal: 2 }}>
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
+    <Enter delay={200} style={{ marginTop: 8, alignItems: "center" }}>
+      <View
+        style={[
+          liquid(c, "soft", 18),
+          { flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", justifyContent: "center", alignSelf: narrow ? "stretch" : "center", paddingVertical: 5, paddingLeft: 14, paddingRight: 5, borderRadius: R.chip },
+        ]}
+      >
+        <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS, opacity: 0.82 }}>
           {active ? t("Theme · {name}", { name: t(active.name) }) : t("Theme")}
         </Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexGrow: narrow ? 1 : 0 }}>
           {FARO_THEMES.map((theme) => {
             const on = themeKey === theme.key;
             return (
@@ -174,7 +179,7 @@ export function ThemeGallery({ c, narrow, themeKey, onPick }: { c: Colors; narro
         </Pressable>
       </View>
 
-      <Collapse open={open}>
+      <Collapse open={open} style={{ alignSelf: "stretch" }}>
         <View
           onLayout={(e) => setStripWidth(Math.round(e.nativeEvent.layout.width))}
           style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, paddingTop: 10 }}

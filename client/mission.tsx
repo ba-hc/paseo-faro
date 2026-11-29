@@ -43,13 +43,14 @@ import {
 import { isMarkedRead, markAgentsRead, openFaro, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { enterSends } from "./logic";
 import { useT, type Translate } from "./i18n";
-import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, Sheen, edge, glass, haloGlass, listGlass, liquid, useArm, useEase } from "./ui";
+import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Kbd, Label, Loading, Mark, Sheen, edge, glass, haloGlass, listGlass, liquid, useArm, useEase } from "./ui";
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
 import { asksUser, readRecap } from "../shared/recap";
 import { WAITING_LABEL, readWaiting } from "../shared/waiting";
 import { AgentTree, FoldButton, agentMatches } from "./graph";
 import { useDraft } from "./draft";
-import { Chevron, useFlash } from "./motion";
+import { Chevron, Collapse, useFlash } from "./motion";
+import { installCaptainShortcut, isMacKeys } from "./web";
 import { setPendingArchives } from "./pending";
 import { EmptyState } from "./art";
 
@@ -406,6 +407,148 @@ function AgentCard({
   );
 }
 
+/**
+ * A finished agent as one dense row, Linear-style: its mark, the title, then project · model ·
+ * where it left off on a second line, the diff and its age at the right. The card's actions fade
+ * in over the right edge on hover (always there on touch), so a row never changes height.
+ */
+function DoneRow({
+  agentRef,
+  c,
+  actions,
+  threads,
+  first,
+  touch,
+}: {
+  agentRef: AgentRef;
+  c: Colors;
+  actions: Actions;
+  threads: number;
+  first: boolean;
+  touch?: boolean;
+}) {
+  const t = useT();
+  const agent = useAgent(agentRef);
+  useReadMarks();
+  const [hover, setHover] = useState(false);
+  const [busy, setBusy] = useState<Partial<Record<CardAction, boolean>>>({});
+  const ease = useEase("background-color", 120);
+  const fade = useEase("opacity, visibility", 140);
+  if (!agent) return null;
+  const run = (key: CardAction, fn: () => void | Promise<void>) => {
+    if (busy[key]) return;
+    setBusy((b) => ({ ...b, [key]: true }));
+    void Promise.resolve()
+      .then(fn)
+      .finally(() => setBusy((b) => ({ ...b, [key]: false })));
+  };
+  const title = agent.title?.trim() || t("Untitled");
+  const unread = unreadNow(agent);
+  const failed = agent.status === "error" || agent.attentionReason === "error";
+  const role = roleLabel(agent.labels["faro/role"]);
+  const recap = readRecap(agent.metadata);
+  const gist = recap?.next ? t("Next: {next}", { next: recap.next }) : recap?.gist;
+  const share = recap?.context ?? 0;
+  const heavy = share >= 0.6;
+  const showActions = hover || !!touch || Object.values(busy).some(Boolean);
+  return (
+    <View>
+      {first ? null : <View style={{ height: 1, marginLeft: 44, backgroundColor: hairline(c) }} />}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${title}${unread ? `. ${t("Unread")}` : ""}`}
+        onPress={() => actions.open(agent)}
+        onHoverIn={() => setHover(true)}
+        onHoverOut={() => setHover(false)}
+        style={[{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 48, paddingLeft: 12, paddingRight: 12, paddingVertical: 6, backgroundColor: hover ? alpha(c.foreground, 0.04) : "transparent" }, ease]}
+      >
+        <Mark seed={agent.id} size={22} />
+        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+            {unread ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} /> : null}
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13.5, fontWeight: unread ? "600" : "500", letterSpacing: -0.15, fontFamily: SANS }}>
+              {agent.parentAgentId ? "↳ " : ""}
+              {title}
+            </Text>
+          </View>
+          <Text numberOfLines={1} style={{ color: failed ? c.statusDanger : c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+            {[folderName(agent.cwd), modelLabel(agent.provider, agent.model), role ? t(role) : null, failed ? t("Failed") : gist].filter(Boolean).join("  ·  ")}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          {threads > 0 ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+              <Icon name="GitFork" size={11} color={c.foregroundMuted} />
+              <Text style={{ color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"], fontFamily: MONO }}>{threads}</Text>
+            </View>
+          ) : null}
+          {heavy ? <Icon name="RotateCcw" size={11} color={c.statusWarning} /> : null}
+          <WorkspaceDiff c={c} wsRef={agent.workspace} />
+          <Text style={{ minWidth: 30, textAlign: "right", color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"], fontFamily: MONO }}>{t(ago(agent.lastActivityAt))}</Text>
+        </View>
+        <View
+          pointerEvents={showActions ? "auto" : "none"}
+          style={[
+            {
+              position: "absolute",
+              right: 8,
+              top: 0,
+              bottom: 0,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 2,
+              opacity: showActions ? 1 : 0,
+              ...(WEB ? { visibility: showActions ? "visible" : "hidden" } : null),
+            } as ViewStyle,
+            fade,
+          ]}
+        >
+          <View style={{ flexDirection: "row", gap: 2, padding: 2, borderRadius: R.control, backgroundColor: glass(c).fill, ...edge(`0 0 0 1px ${hairline(c)}`) }}>
+            {heavy ? <IconButton c={c} icon="RotateCcw" label={t("Restart fresh")} size={24} busy={busy.restart} disabled={busy.restart} onPress={() => run("restart", () => actions.restart(agent))} /> : null}
+            {actions.workspace ? <IconButton c={c} icon="FolderOpen" label={t("Open workspace")} size={24} onPress={() => actions.workspace?.(agent)} /> : null}
+            <IconButton c={c} icon="ShieldCheck" label={t("Critic")} size={24} busy={busy.critic} disabled={busy.critic} onPress={() => run("critic", () => actions.critic(agent))} />
+            <IconButton c={c} icon="AtSign" label={t("Mention to captain")} size={24} onPress={() => actions.mention(agent)} />
+            <IconButton c={c} icon="Archive" label={t("Archive")} size={24} busy={busy.archive} disabled={busy.archive} onPress={() => run("archive", () => actions.archive(agent))} />
+          </View>
+        </View>
+      </Pressable>
+    </View>
+  );
+}
+
+/** A header pill: the captain while idle ("Ask Captain ⌘J"), or "0 working · New task". */
+function HeaderPill({ c, label, onPress, lead, hint, accessibilityLabel }: { c: Colors; label: string; onPress: () => void; lead: ReactNode; hint?: string; accessibilityLabel?: string }) {
+  const ease = useEase("background-color, transform", 140);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      onPress={onPress}
+      style={(s) => [
+        liquid(c, "soft", 16),
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          height: 34,
+          paddingLeft: 7,
+          paddingRight: hint ? 7 : 12,
+          borderRadius: R.control,
+          backgroundColor: (s as Hover).hovered ? glass(c).fill : glass(c).soft,
+          transform: [{ scale: (s as Hover).pressed ? 0.97 : 1 }],
+        },
+        ease,
+      ]}
+    >
+      {lead}
+      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
+        {label}
+      </Text>
+      {hint ? <Kbd c={c}>{hint}</Kbd> : null}
+    </Pressable>
+  );
+}
+
 /** A plain filled button: the one thing to do on a card. */
 function PrimaryButton({ c, label, icon, onPress }: { c: Colors; label: string; icon?: string; onPress: () => void }) {
   const ink = inkOn(c.accent);
@@ -681,6 +824,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const [doneProject, setDoneProject] = useState<string | null>(null);
   const [doneUnread, setDoneUnread] = useState(false);
   const [doneChanges, setDoneChanges] = useState(false);
+  // The project filter is one chip; its projects unfold under the row only when asked.
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const listed = (a: PluginAgentSnapshot) => isListed(a) && !isCaptain(a) && !hidden.has(a.id);
   // The header counts the whole fleet; the inbox and columns show what the search matches.
   const all = useAgents({ where: listed, orderBy: byActivity, groupBy: agentBucket });
@@ -743,6 +888,9 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     else wantFocus.current = true;
     setCaptainOpen(true);
   }, []);
+  // Cmd+J / Ctrl+J opens the captain from anywhere on this screen.
+  useEffect(() => installCaptainShortcut(openCaptain), [openCaptain]);
+  const captainKeys = isMacKeys() ? "⌘J" : "Ctrl J";
 
   const layoutPref = device.status === "ready" ? device.values.missionLayout : "board";
   const board = layoutPref === "board" && !layout.compact;
@@ -885,13 +1033,69 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const filtering = !!project || doneUnread || doneChanges;
   const restShown = showAllRest || search || filtering ? rest : rest.slice(0, REST_LIMIT);
 
-  /** Done's triage row: filters on the left, sweeps on the right. */
+  /**
+   * Done's triage on one line: the project (one chip that unfolds its projects), Unread and
+   * Changes on the left; the sweeps on the right as quieter buttons.
+   */
+  const doneCount = allItems("rest").length;
   const doneTools = (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-      <Chip c={c} flat icon="Mail" label={t("Unread")} count={unreadCount || undefined} active={doneUnread} onPress={() => setDoneUnread((v) => !v)} accessibilityLabel={t("Unread only")} />
-      <Chip c={c} flat icon="FileDiff" label={t("Has changes")} active={doneChanges} onPress={() => setDoneChanges((v) => !v)} />
-      {doneProjects.length > 1
-        ? doneProjects.map((g) => (
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: layout.compact ? "wrap" : "nowrap" }}>
+        {doneProjects.length > 1 ? (
+          <Chip
+            c={c}
+            flat
+            icon="Folder"
+            label={project ?? t("All projects")}
+            count={project ? (doneProjects.find((g) => g.key === project)?.items.length ?? 0) : doneCount}
+            active={!!project || projectsOpen}
+            onPress={() => setProjectsOpen((v) => !v)}
+            accessibilityLabel={t("Project: {project}. Change", { project: project ?? t("All projects") })}
+          />
+        ) : null}
+        <Chip c={c} flat icon="Mail" label={t("Unread")} count={unreadCount || undefined} active={doneUnread} onPress={() => setDoneUnread((v) => !v)} accessibilityLabel={t("Unread only")} />
+        <Chip c={c} flat icon="FileDiff" label={t("Changes")} active={doneChanges} onPress={() => setDoneChanges((v) => !v)} accessibilityLabel={t("Has changes")} />
+        <View style={{ flex: 1 }} />
+        {marked ? (
+          <View accessibilityRole="text" accessibilityLiveRegion="polite" style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 8 }}>
+            <Icon name="Check" size={13} color={c.statusSuccess} />
+            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12.5, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
+              {t("Marked {n} read", { n: markedCount.current })}
+            </Text>
+          </View>
+        ) : unreadCount > 0 ? (
+          <IconButton c={c} icon="CheckCheck" label={t("Mark all read")} size={30} onPress={markAllRead} />
+        ) : null}
+        {oldDone.length > 0 ? (
+          archiveArm.armed ? (
+            <Chip
+              c={c}
+              flat
+              icon="Archive"
+              active
+              label={t("Archive {n}? Tap again", { n: oldDone.length })}
+              accessibilityLabel={t("Archive {n} finished, read agents idle for over a day", { n: oldDone.length })}
+              onPress={archiveOld}
+            />
+          ) : (
+            <IconButton c={c} icon="Archive" label={t("Archive old done")} size={30} onPress={archiveOld} />
+          )
+        ) : null}
+      </View>
+      <Collapse open={projectsOpen && doneProjects.length > 1}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>
+          <Chip
+            c={c}
+            flat
+            label={t("All projects")}
+            count={doneCount}
+            active={!project}
+            onPress={() => {
+              setDoneProject(null);
+              setProjectsOpen(false);
+            }}
+          />
+          {doneProjects.map((g) => (
             <Chip
               key={String(g.key)}
               c={c}
@@ -900,41 +1104,34 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               label={String(g.key)}
               count={g.items.length}
               active={project === g.key}
-              onPress={() => setDoneProject((p) => (p === g.key ? null : String(g.key)))}
+              onPress={() => {
+                setDoneProject((p) => (p === g.key ? null : String(g.key)));
+                setProjectsOpen(false);
+              }}
               accessibilityLabel={t("Only {project}", { project: String(g.key) })}
             />
-          ))
-        : null}
-      <View style={{ flex: 1 }} />
-      {marked ? (
-        <View accessibilityRole="text" accessibilityLiveRegion="polite" style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 12 }}>
-          <Icon name="Check" size={13} color={c.statusSuccess} />
-          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
-            {t("Marked {n} read", { n: markedCount.current })}
-          </Text>
+          ))}
         </View>
-      ) : unreadCount > 0 ? (
-        <Chip c={c} flat icon="CheckCheck" label={t("Mark all read")} onPress={markAllRead} />
-      ) : null}
-      {oldDone.length > 0 ? (
-        <Chip
-          c={c}
-          flat
-          icon="Archive"
-          active={archiveArm.armed}
-          label={archiveArm.armed ? t("Archive {n}? Tap again", { n: oldDone.length }) : t("Archive old done")}
-          accessibilityLabel={t("Archive {n} finished, read agents idle for over a day", { n: oldDone.length })}
-          onPress={archiveOld}
-        />
-      ) : null}
+      </Collapse>
     </View>
   );
 
-  // Board: an empty column gives most of its room to the other, so "Nothing running." doesn't
-  // take half the monitor. Done with agents hidden by its filters keeps its room for the chips.
+  // Nothing running: the Working column folds into a header pill and Done takes the width.
+  // A search keeps the column, so "No matches." says where nothing matched.
   const runningEmpty = items("running").length === 0;
-  const restEmpty = rest.length === 0 && allItems("rest").length === 0;
-  const growOf = (empty: boolean, otherEmpty: boolean) => (empty && !otherEmpty ? 0.45 : 1);
+  const runningShown = !runningEmpty || !!q;
+
+  const empty = (key: Bucket) => (
+    <View style={[listGlass(c), { borderRadius: R.card }]}>
+      {q || (key === "rest" && filtering) ? (
+        <EmptyState c={c} compact art="compass" title={t("No matches.")} />
+      ) : key === "running" ? (
+        <EmptyState c={c} compact art="radar" title={t("Nothing running.")} action={{ label: t("New task"), icon: "Plus", onPress: () => openFaro("home") }} />
+      ) : (
+        <EmptyState c={c} compact art="lighthouse" title={t("Nothing finished yet.")} />
+      )}
+    </View>
+  );
 
   const column = (key: Bucket, refs: readonly AgentRef[], footer?: ReactNode, tools?: ReactNode, grow = 1) => {
     const meta = BUCKETS.find((b) => b.key === key)!;
@@ -946,14 +1143,15 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         </Label>
         {tools}
         {refs.length === 0 ? (
-          <View style={[listGlass(c), { borderRadius: R.card }]}>
-            {q || (key === "rest" && filtering) ? (
-              <EmptyState c={c} compact art="compass" title={t("No matches.")} />
-            ) : key === "running" ? (
-              <EmptyState c={c} compact art="radar" title={t("Nothing running.")} action={{ label: t("New task"), icon: "Plus", onPress: () => openFaro("home") }} />
-            ) : (
-              <EmptyState c={c} compact art="lighthouse" title={t("Nothing finished yet.")} />
-            )}
+          empty(key)
+        ) : key === "rest" ? (
+          // Done reads as a list: one glass sheet, a row per agent.
+          <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
+            {refs.map((ref, i) => (
+              <Enter key={ref.key} delay={Math.min(i, 8) * 18}>
+                <DoneRow agentRef={ref} c={c} actions={actions} threads={childCounts.get(ref.id) ?? 0} first={i === 0} touch={touch} />
+              </Enter>
+            ))}
           </View>
         ) : (
           // Keyed per agent: a card that changes column fades and lifts into its new place.
@@ -985,7 +1183,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               <IconButton c={c} icon="ArrowUpRight" label={t("Open captain")} onPress={() => navigation?.openAgent({ agentId: captain.id, serverId: captain.hostId })} />
             </>
           ) : null}
-          {!captainWorking && !busy && !draft.trim() ? <IconButton c={c} icon="ChevronUp" label={t("Collapse")} onPress={() => setCaptainOpen(false)} /> : null}
+          {!captainWorking && !busy && !draft.trim() ? <IconButton c={c} icon="X" label={t("Close")} onPress={() => setCaptainOpen(false)} /> : null}
         </View>
         <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, backgroundColor: alpha(c.foreground, 0.05), borderRadius: R.control + 4, paddingLeft: 14, paddingRight: 6, paddingVertical: 6 }}>
           <TextInput
@@ -1018,28 +1216,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         {captain ? <CaptainReply agentRef={captain} c={c} /> : null}
       </Card>
     </Enter>
-  ) : (
-    // Idle: one line that opens into the full card on tap or keyboard focus.
-    <Enter key="captain" delay={40}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("Ask the captain…")}
-        onPress={openCaptain}
-        onFocus={openCaptain}
-        style={(s) => [
-          liquid(c, "fill", 18),
-          { flexDirection: "row", alignItems: "center", gap: 10, height: 48, paddingLeft: 10, paddingRight: 14, borderRadius: R.card, opacity: (s as Hover).pressed ? 0.85 : 1 },
-        ]}
-      >
-        <Sheen c={c} inset={R.card} />
-        <Mark seed="captain" size={26} bg={c.accent} fg={c.accentForeground} />
-        <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 14, fontFamily: SANS }}>
-          {t("Ask the captain…")}
-        </Text>
-        <Icon name="ChevronDown" size={15} color={c.foregroundMuted} />
-      </Pressable>
-    </Enter>
-  );
+  ) : null;
 
   const inboxSection =
     needs.length > 0 ? (
@@ -1060,7 +1237,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     ) : null;
 
   return (
-    <View style={{ flex: 1, backgroundColor: "transparent" }}>
+    <View testID="faro-mission" style={{ flex: 1, backgroundColor: "transparent" }}>
       <ScrollView contentContainerStyle={{ padding: pad, paddingBottom: 96, alignItems: "center" }} keyboardShouldPersistTaps="handled">
         <View style={{ width: "100%", maxWidth: board ? 1240 : 780, gap: 22 }}>
           {/* Header */}
@@ -1120,11 +1297,36 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                 })}
               </View>
             ) : null}
-            <NewTaskButton c={c} label={t("New task")} onPress={() => openFaro("home")} />
+            {captainShown ? null : (
+              <HeaderPill
+                c={c}
+                label={t("Ask Captain")}
+                hint={layout.compact ? undefined : captainKeys}
+                accessibilityLabel={t("Ask the captain…")}
+                onPress={openCaptain}
+                lead={<Mark seed="captain" size={22} bg={c.accent} fg={c.accentForeground} />}
+              />
+            )}
+            {runningShown || tree ? (
+              <NewTaskButton c={c} label={t("New task")} onPress={() => openFaro("home")} />
+            ) : (
+              <HeaderPill
+                c={c}
+                label={`${t("{n} working", { n: 0 })}  ·  ${t("New task")}`}
+                accessibilityLabel={t("Nothing running. New task")}
+                onPress={() => openFaro("home")}
+                lead={
+                  <View style={{ width: 22, height: 22, alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="Plus" size={14} color={c.accent} />
+                  </View>
+                }
+              />
+            )}
           </Enter>
 
-          {/* What needs you comes first; the captain follows (folded to a line while idle). */}
-          {inboxSection ? [inboxSection, captainCard] : captainCard}
+          {/* The captain once called (the header's pill, Cmd/Ctrl+J, a mention), then what needs you. */}
+          {captainCard}
+          {inboxSection}
 
           {tree ? (
             <Enter delay={120}>
@@ -1143,7 +1345,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           ) : (
             /* Board */
             <Enter delay={120} style={{ flexDirection: board ? "row" : "column", gap: board ? 14 : 22, alignItems: "flex-start" }}>
-              {column("running", items("running"), undefined, undefined, growOf(runningEmpty, restEmpty))}
+              {runningShown ? column("running", items("running"), undefined, undefined, 1) : null}
               {column(
                 "rest",
                 restShown,
@@ -1157,7 +1359,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                   </Pressable>
                 ) : undefined,
                 allItems("rest").length > 0 ? doneTools : undefined,
-                growOf(restEmpty, runningEmpty),
+                runningShown ? 1.35 : 1,
               )}
             </Enter>
           )}

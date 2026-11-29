@@ -8,7 +8,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { cleanOutput } from "../shared/clean";
 import { CONFIG_FILE, projectConfig, readProjectConfig } from "./project";
-import { isTrusted, safeCommand } from "./trust";
+import { COMMAND_FILE_MAX_BYTES, isTrusted, safeCommand } from "./trust";
 
 export type Check = { command: string; source: string };
 
@@ -75,10 +75,10 @@ export function invalidateCheck(cwd?: string): void {
 }
 const TARGET_ORDER = ["verify", "check", "test"];
 
-async function text(path: string): Promise<string | null> {
+async function text(path: string, max = 512 * 1024): Promise<string | null> {
   try {
     const info = await stat(path);
-    if (!info.isFile() || info.size > 512 * 1024) return null;
+    if (!info.isFile() || info.size > max) return null;
     return await readFile(path, "utf8");
   } catch {
     return null;
@@ -130,9 +130,9 @@ export function needsRunFlag(script: string): boolean {
   return /^(?:npx\s+)?vitest(?:\s|$)/.test(last) && !/^(?:npx\s+)?vitest\s+(?:run|bench|related)\b|--run\b|--watch\b/.test(last);
 }
 
-/** The first command line of `.faro/check`, whether or not it is trusted. */
+/** The first command line of `.faro/check`, whether or not it is trusted. Same 64 KB cap as the trust hash. */
 async function fileCommand(cwd: string): Promise<string | null> {
-  const raw = await text(join(cwd, ".faro", "check"));
+  const raw = await text(join(cwd, ".faro", "check"), COMMAND_FILE_MAX_BYTES);
   return (
     raw
       ?.split(/\r?\n/)

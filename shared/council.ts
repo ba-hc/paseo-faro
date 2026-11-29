@@ -162,8 +162,11 @@ export function voteOf(text: string): string | null {
   const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Vote|Voto)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.+)$/im.exec(text);
   const raw = m?.[1]?.replace(/\*\*|__|`/g, "").trim();
   if (!raw) return null;
-  // "B", "B) …", "b)"; a lowercase letter needs a delimiter, so "a phased rollout" stays text.
-  const letter = /^([A-H])(?:[).:,\s]|$)/.exec(raw) ?? /^([a-h])(?:[).:]|$)/.exec(raw);
+  // "B", "B) …", "b)", "c porque…"; only "a" needs a delimiter, so "a phased rollout" stays text,
+  // and "e.g. …" / "i.e. …" are prose.
+  const letter = /^[a-z]\.[a-z]\./i.test(raw)
+    ? null
+    : /^([A-H])(?:[).:,\s]|$)/.exec(raw) ?? /^([a-h])(?:[).:]|$)/.exec(raw) ?? /^([b-h])[,\s]/.exec(raw);
   if (letter) return letter[1]!.toUpperCase();
   return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
 }

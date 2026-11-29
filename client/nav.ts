@@ -101,25 +101,29 @@ export function openAgentRef(ref: AgentRef): boolean {
 
 // ── Home on a project ─────────────────────────────────────────────────────────────────────────
 
-let homeProject: string | null = null;
+/** What a "+" asked Home for: the project, and optionally a mode (Arena) and the text typed so far. */
+export type HomeAsk = { id: string; mode: string | null; prompt: string | null };
+
+let homeProject: HomeAsk | null = null;
 const homeProjectListeners = new Set<() => void>();
 
 /**
  * The sidebar's per-project "+": opens Home with that project chosen. The id rides along as
  * `params.project` (with a fresh `n`, so a second press on the same project still lands) and is
  * also held here: a Home that is already mounted may not get new params, so it is told directly.
+ * The composer's Arena button also passes the mode and what was typed.
  */
-export function openHomeOnProject(projectId: string): void {
-  homeProject = projectId;
+export function openHomeOnProject(projectId: string, extra?: { mode?: string; prompt?: string }): void {
+  homeProject = { id: projectId, mode: extra?.mode ?? null, prompt: extra?.prompt ?? null };
   for (const fn of homeProjectListeners) fn();
   openFaro("home", { project: projectId, n: String(Date.now()) });
 }
 
-/** The project the last "+" asked for, once: Home calls it on mount and when told. */
-export function takeHomeProject(): string | null {
-  const id = homeProject;
+/** What the last "+" asked for, once: Home calls it on mount and when told. */
+export function takeHomeProject(): HomeAsk | null {
+  const ask = homeProject;
   homeProject = null;
-  return id;
+  return ask;
 }
 
 /** Calls `fn` each time a "+" asks Home for a project. Returns the cleanup. */

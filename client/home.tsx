@@ -6,7 +6,6 @@ import { Platform, Pressable, ScrollView, Text, View, type TextInput as NativeTe
 import {
   LABEL_ROLE,
   ROLE_SWARM,
-  ROUTE_META,
   SWARM_META,
   faroSettings,
   listProfiles,
@@ -15,19 +14,19 @@ import {
   routeTask,
   startCouncil,
   type FaroProfile,
-  type RoutePickOut,
 } from "../shared/contracts";
 import { seatsFor, type CouncilPack } from "../shared/council";
 import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
 import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
-import { Fold } from "./motion";
+import { Collapse, Fold } from "./motion";
+import { routedAgent } from "./launch";
 import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
 import { MONO, R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, hairline, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
-import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Mark, Segmented, Sheen, edge, glass, liquid, useEase, useReducedMotion } from "./ui";
-import { onHomeProject, openFaro, shareNavigation, takeHomeProject } from "./nav";
+import { Card, Chip, Dot, Enter, IconButton, LinkButton, Mark, Segmented, Sheen, edge, glass, liquid, useEase, useReducedMotion } from "./ui";
+import { onHomeProject, openFaro, shareNavigation, takeHomeProject, type HomeAsk } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
 import { ProjectSelector } from "./home/ProjectSelector";
 import { CouncilSetup } from "./home/CouncilSetup";
@@ -79,17 +78,6 @@ function useAppQueryClient() {
   }
 }
 
-/** The config and metadata for an agent Faro routed. */
-function routedAgent(pick: RoutePickOut, kind: string) {
-  return {
-    config: { provider: pick.key, ...(pick.thinking ? { thinkingOptionId: pick.thinking } : {}) },
-    metadata: {
-      [ROUTE_META.lane]: pick.label,
-      [ROUTE_META.kind]: kind,
-      [ROUTE_META.why]: pick.reasons.slice(0, 3).join("; ") || "best available",
-    } as Record<string, string>,
-  };
-}
 
 // ── Recent thread row ─────────────────────────────────────────────────────────────────────────
 
@@ -348,17 +336,21 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.mode, params.name, params.prompt]);
 
-  // The sidebar's "+" on a project: start there. A chat has no project, so it becomes a project task.
-  const takeProject = (id: string | null) => {
-    if (!id) return;
-    setProjectId(id);
-    if (council) setCouncilInProject(true);
+  // The sidebar's "+" on a project: start there. A chat has no project, so it becomes a project
+  // task; the "+" composer's Arena button asks for Arena and brings what was typed.
+  const takeProject = (ask: HomeAsk | null) => {
+    if (!ask?.id) return;
+    setProjectId(ask.id);
+    const asked = modeOf(ask.mode ?? undefined);
+    if (asked) setMode(asked);
+    else if (council) setCouncilInProject(true);
     else if (mode === "chat" || mode === "new") setMode("project");
+    if (ask.prompt) setPrompt(ask.prompt);
   };
   const takeProjectRef = useRef(takeProject);
   takeProjectRef.current = takeProject;
   useEffect(() => {
-    takeProjectRef.current(takeHomeProject() ?? params.project ?? null);
+    takeProjectRef.current(takeHomeProject() ?? (params.project ? { id: params.project, mode: null, prompt: null } : null));
   }, [params.n, params.project]);
   // Already mounted: the "+" tells this Home directly, whether or not new params arrive.
   useEffect(() => onHomeProject(() => takeProjectRef.current(takeHomeProject())), []);
@@ -691,14 +683,24 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       >
         <View style={{ width: "100%", maxWidth: 700, gap: 18 }}>
           {/* Hero */}
-          <Enter
-            style={{
-              alignItems: "center",
-              gap: 6,
-              alignSelf: "center",
-              ...(busyBackdrop ? { ...liquid(c, "soft", 14), paddingHorizontal: narrow ? 18 : 32, paddingVertical: narrow ? 12 : 16, borderRadius: R.float } : {}),
-            }}
-          >
+          <Enter style={{ alignItems: "center", gap: 6, alignSelf: "center", paddingHorizontal: narrow ? 8 : 24 }}>
+            {/* Over a painting the headline sits on the sky itself: a soft, borderless glow of the
+                theme's paper behind it lifts the contrast without drawing a box. */}
+            {busyBackdrop && Platform.OS === "web" ? (
+              <View
+                pointerEvents="none"
+                style={
+                  {
+                    position: "absolute",
+                    left: narrow ? -24 : -90,
+                    right: narrow ? -24 : -90,
+                    top: -36,
+                    bottom: -30,
+                    backgroundImage: `radial-gradient(closest-side, ${alpha(c.surface0, light ? 0.6 : 0.5)}, ${alpha(c.surface0, light ? 0.28 : 0.22)} 55%, ${alpha(c.surface0, 0)})`,
+                  } as unknown as ViewStyle
+                }
+              />
+            ) : null}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 2 }}>
               <Mark seed="faro" size={20} bg={c.accent} fg={c.accentForeground} />
               <Text style={{ color: c.foregroundMuted, fontSize: 14, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>{t(greeting())}</Text>
@@ -715,7 +717,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   letterSpacing: display.tracking,
                   textAlign: "center",
                   textShadowColor: heroShadow,
-                  textShadowRadius: 18,
+                  textShadowRadius: busyBackdrop ? 24 : 18,
+                  textShadowOffset: { width: 0, height: busyBackdrop ? 2 : 0 },
                 }}
               >
                 {t(headline.title)}
@@ -781,19 +784,22 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
             </View>
           </Enter>
 
-          {/* Presets: saved setups, one tap to restore; hover for rename and remove. The row keeps
-              its height while empty (or loading), so the composer never jumps when it fills. */}
-          <PresetBar
-            c={c}
-            touch={touch}
-            presets={presets}
-            current={currentPreset}
-            canSave={canSavePreset}
-            onApply={applyPreset}
-            onRemove={removePreset}
-            onRename={renamePreset}
-            onSave={savePreset}
-          />
+          {/* Presets: saved setups, one tap to restore; hover for rename and remove. With none
+              saved and nothing to save the row isn't there; it folds open when it has something. */}
+          <Collapse open={settings.status === "loading" || presets.length > 0 || canSavePreset}>
+            {settings.status === "loading" ? <View style={{ height: 30 }} /> : null}
+            <PresetBar
+              c={c}
+              touch={touch}
+              presets={presets}
+              current={currentPreset}
+              canSave={canSavePreset}
+              onApply={applyPreset}
+              onRemove={removePreset}
+              onRename={renamePreset}
+              onSave={savePreset}
+            />
+          </Collapse>
 
           {/* Composer */}
           <Enter delay={80}>
@@ -1122,11 +1128,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
           {/* Recent */}
           {recent.length > 0 ? (
-            <Enter delay={160} style={{ gap: 8, marginTop: 6 }}>
-              <Label c={c} trailing={<LinkButton c={c} label={t("Mission Control")} onPress={() => openFaro("mission")} />}>
-                {t("Recent")}
-              </Label>
+            <Enter delay={160} style={{ marginTop: 6 }}>
               <Card c={c} padded={false}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8, paddingTop: 10, paddingBottom: 6 }}>
+                  <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 12.5, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{t("Recent")}</Text>
+                  <LinkButton c={c} label={`${t("Mission Control")} ›`} onPress={() => openFaro("mission")} />
+                </View>
                 {recent.map((ref, i) => (
                   <RecentRow key={ref.key} agentRef={ref} c={c} first={i === 0} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
                 ))}

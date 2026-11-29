@@ -135,7 +135,7 @@ function Meter({ c, remaining, color, onPace }: { c: Colors; remaining: number; 
 /** Faro's own problem labels, translated; anything else came from the usage source as is. */
 const OWN_PROBLEMS = new Set(["CLI not found", "Error"]);
 
-function FleetRow({ c, row, now }: { c: Colors; row: Row; now: number }) {
+function FleetRow({ c, row, now, lowest }: { c: Colors; row: Row; now: number; lowest: number | null }) {
   const t = useT();
   const color = vendorColor(row.vendor);
   return (
@@ -181,7 +181,9 @@ function FleetRow({ c, row, now }: { c: Colors; row: Row; now: number }) {
                 </Text>
                 <Meter c={c} remaining={remaining} color={color} onPace={pace ? 1 - pace.elapsed : null} />
                 <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontVariant: ["tabular-nums"], minWidth: 62, textAlign: "right", fontFamily: MONO }}>
-                  {`${pct}%${until ? ` · ${until}` : ""}`}
+                  {/* The tightest window of the whole dock stands out, so the one to watch is found without reading every row. */}
+                  <Text style={lowest != null && w.remainingPct != null && Math.round(w.remainingPct) === lowest ? { color: lowest < 15 ? c.statusDanger : lowest < 35 ? c.statusWarning : c.foreground, fontWeight: "700" } : undefined}>{`${pct}%`}</Text>
+                  {until ? ` · ${until}` : ""}
                 </Text>
               </View>
               {dry ? (
@@ -207,15 +209,22 @@ function lowestLeft(rows: readonly Row[]): number | null {
   return low;
 }
 
+/** One letter per vendor for the dock's bars: Claude, Codex, Gemini, DeepSeek, OpenCode. */
+const VENDOR_INITIAL: Readonly<Record<string, string>> = { anthropic: "C", openai: "X", google: "G", deepseek: "D", opencode: "O" };
+
 /**
- * One subscription's square in the dock's header, named by a tooltip on hover. A tap opens the
- * dock like the rest of the header; the header's own label speaks for the squares.
+ * One subscription in the dock's closed header: its vendor's letter over a 16×4 bar that is as
+ * full as its tightest window, named by a tooltip on hover. A tap opens the dock.
  */
-function DockSquare({ c, color, tip, onPress }: { c: Colors; color: string; tip: string; onPress: () => void }) {
+function DockBar({ c, color, share, initial, tip, onPress }: { c: Colors; color: string; share: number | null; initial: string; tip: string; onPress: () => void }) {
   const tipProps = useTooltip(c, tip);
+  const pct = share == null ? 0 : Math.max(0, Math.min(1, share));
   return (
-    <Pressable {...tipProps} accessible={false} focusable={false} onPress={onPress} style={{ paddingVertical: 4, paddingHorizontal: 2 }}>
-      <StatusSquare color={color} size={7} />
+    <Pressable {...tipProps} accessible={false} focusable={false} onPress={onPress} style={{ alignItems: "center", gap: 2, paddingVertical: 2, paddingHorizontal: 2 }}>
+      <Text style={{ color, fontSize: 8, lineHeight: 9, fontWeight: "700", fontFamily: MONO }}>{initial}</Text>
+      <View style={{ width: 16, height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.1), overflow: "hidden" }}>
+        <View style={{ width: share == null ? "100%" : `${Math.round(pct * 100)}%`, minWidth: pct > 0 ? 2 : 0, height: 4, borderRadius: 2, backgroundColor: share == null ? alpha(color, 0.45) : color }} />
+      </View>
     </Pressable>
   );
 }
@@ -272,9 +281,10 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
           {t("Quotas")}
           {lowPct != null ? <Text style={{ color: lowTone, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{` · ${lowPct}%`}</Text> : null}
         </Text>
-        <View style={{ flexDirection: "row", flex: 1 }}>
+        <View style={{ flexDirection: "row", flex: 1, gap: 3, justifyContent: "flex-end" }}>
           {rows.slice(0, 6).map((r) => {
-            const tight = r.windows.reduce((m, w) => Math.min(m, (w.remainingPct ?? 100) / 100), 1);
+            const known = r.windows.filter((w) => w.remainingPct != null);
+            const tight = known.reduce((m, w) => Math.min(m, (w.remainingPct ?? 100) / 100), 1);
             const dry = r.windows.some((w) => runsDry(w));
             // Hovering a square names it: provider, then each window and what is left of it.
             const tip = r.problem
@@ -283,10 +293,12 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
                 ? [r.label, ...r.windows.map((w) => t("{label}: {pct}% left", { label: w.label, pct: Math.round(w.remainingPct ?? 0) }))].join(" · ")
                 : r.label;
             return (
-              <DockSquare
+              <DockBar
                 key={r.key}
                 c={c}
                 tip={tip}
+                initial={VENDOR_INITIAL[r.vendor] ?? (r.label.trim()[0] ?? "?").toUpperCase()}
+                share={r.problem ? 0 : known.length ? tight : null}
                 onPress={() => setOpen((v) => !v)}
                 color={r.problem ? alpha(c.foregroundMuted, 0.5) : tight < 0.15 ? c.statusDanger : tight < 0.35 || dry ? c.statusWarning : vendorColor(r.vendor)}
               />
@@ -299,7 +311,7 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
         <ScrollView style={{ flexShrink: 1, maxHeight: Math.max(160, Math.round(windowHeight * 0.45)) }} contentContainerStyle={{ paddingTop: 2 }}>
           {rows.map((r, i) => (
             <Enter key={r.key} delay={i * 30}>
-              <FleetRow c={c} row={r} now={now} />
+              <FleetRow c={c} row={r} now={now} lowest={low == null ? null : Math.round(low * 100)} />
             </Enter>
           ))}
           <Collapse open={legend}>

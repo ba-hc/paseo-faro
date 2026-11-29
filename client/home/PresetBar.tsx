@@ -206,7 +206,7 @@ export function PresetBar<P extends PresetShape & { id: string; name: string }>(
   const t = useT();
   const removing = useArmedKey();
   return (
-    <Enter delay={60} style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 6, minHeight: 30 }}>
+    <Enter delay={60} style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 6, minHeight: presets.length || canSave ? 30 : 0 }}>
       {presets.map((p) => (
         <PresetChip
           key={p.id}
