@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -146,6 +146,49 @@ if (hasGit) {
       await rm(repo, { recursive: true, force: true });
     }
     console.log("ok: worktrees share the repo's trust");
+  }
+
+  // 4b. One folder, two names (a symlink here; on Windows runners an 8.3 name like RUNNER~1):
+  //     trusted under one name, its worktrees (which git names by the real path) share it.
+  {
+    resetTrust();
+    const real = await temp("alias-real");
+    const outer = await temp("alias-link");
+    const alias = join(outer, "repo");
+    const side = await temp("alias-side");
+    const wt = join(side, "side");
+    let linked = true;
+    try {
+      await symlink(real, alias, process.platform === "win32" ? "junction" : "dir");
+    } catch {
+      linked = false;
+    }
+    const g = gitIn(real);
+    try {
+      if (linked) {
+        g("init", "-q");
+        await mkdir(join(real, ".faro"));
+        await writeFile(join(real, ".faro", "config.json"), JSON.stringify({ check: "echo via-alias" }));
+        g("add", ".");
+        g("commit", "-qm", "config");
+        await trustRepo(alias);
+        g("worktree", "add", "-q", "-b", "side", wt);
+        assert.equal(await isTrusted(real), true, "the real path is the same folder");
+        assert.equal(await isTrusted(wt), true, "a worktree shares trust given under another name");
+        console.log("ok: one folder under two names is trusted once");
+      } else {
+        console.log("skip: no symlinks here");
+      }
+    } finally {
+      try {
+        g("worktree", "remove", "--force", wt);
+      } catch {
+        // Already gone.
+      }
+      await rm(outer, { recursive: true, force: true });
+      await rm(side, { recursive: true, force: true });
+      await rm(real, { recursive: true, force: true });
+    }
   }
 
   // 5. Rewind on another branch is refused: it would move that branch instead.

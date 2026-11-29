@@ -16,6 +16,7 @@ An audit release: every confirmed finding from two outside reviews, fixed and te
 - The trust card lists every command a config would run (hooks, worktree setup and teardown, preview capture, the webhook), shows files up to the full 64 KB the hash covers, and names a file that's too big.
 - A worktree shares its repo's trust while its `.faro` files match the main checkout's; an edit asks again. Stopping trust from a worktree stops it for the repo.
 - A trust change drops the cached check at once.
+- Trust is kept by a folder's real path, so a folder reached under another name (a Windows 8.3 short path, a symlink) is still one folder, and its worktrees find its trust.
 
 ### Work you can't lose
 - Rewind refuses when another branch is checked out than the one the turn began on: `reset --hard` would have moved that branch instead. Checkpoints from older versions can't say which branch, so Rewind is off for them.

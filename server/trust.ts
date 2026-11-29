@@ -13,6 +13,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { realpath } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -34,6 +35,47 @@ let loaded: Promise<void> | null = null;
 const key = normPath;
 
 let generation = 0;
+
+const canon = new Map<string, string>();
+/** The OS's own resolution: on Windows it expands 8.3 names, which the JS realpath leaves alone. */
+const realpathNative = promisify(realpath.native);
+
+/**
+ * A folder's key in the store: its real path, so one folder is one entry however it's named. On
+ * Windows a temp folder can come as `C:\Users\RUNNER~1\…` while git reports the long name; a
+ * symlinked folder (macOS's /var → /private/var) has two names too. Resolved once per name.
+ */
+async function keyOf(cwd: string): Promise<string> {
+  const given = key(cwd);
+  const hit = canon.get(given);
+  if (hit) return hit;
+  const real = key(await realpathNative(cwd).catch(() => cwd));
+  if (canon.size > 500) canon.clear();
+  canon.set(given, real);
+  return real;
+}
+
+type Entry = Store[string];
+
+/** The decision for a folder; one an older Faro saved under the name it was given still counts. */
+async function entryOf(cwd: string): Promise<Entry | undefined> {
+  return store[await keyOf(cwd)] ?? store[key(cwd)];
+}
+
+/** Updates a folder's decision under its real path, moving one saved under another name. */
+async function put(cwd: string, change: { hash?: string; check?: string }): Promise<void> {
+  const k = await keyOf(cwd);
+  const given = key(cwd);
+  const prev = store[k] ?? store[given];
+  if (given !== k) delete store[given];
+  store[k] = { ...prev, hash: change.hash ?? prev?.hash ?? "", at: new Date().toISOString(), ...(change.check !== undefined ? { check: change.check } : {}) };
+}
+
+/** Forgets a folder's decision under every name it may be saved as. */
+async function drop(cwd: string): Promise<void> {
+  delete store[await keyOf(cwd)];
+  delete store[key(cwd)];
+}
 
 /** Persist decisions to `path` (Faro's own folder, never the repo). Until then they live in memory. */
 export function enableTrust(path: string): Promise<void> {
@@ -155,7 +197,7 @@ export async function trustState(cwd: string): Promise<TrustState> {
     }
   }
   const hash = files.length ? hashCommandFiles(files) : null;
-  const trusted = oversized.length === 0 && (hash === null || store[key(home)]?.hash === hash || (!!main && store[key(main)]?.hash === hash));
+  const trusted = oversized.length === 0 && (hash === null || (await entryOf(home))?.hash === hash || (!!main && (await entryOf(main))?.hash === hash));
   return { files, oversized, home, hash, trusted };
 }
 
@@ -171,7 +213,7 @@ export async function trustRepo(cwd: string): Promise<string[]> {
   if (big.length) throw tooBig(big);
   const now = await repoFiles(cwd);
   if (!now) return [];
-  store[key(cwd)] = { ...store[key(cwd)], hash: now.hash, at: new Date().toISOString() };
+  await put(cwd, { hash: now.hash });
   await save();
   return now.files;
 }
@@ -183,15 +225,13 @@ export async function trustRepo(cwd: string): Promise<string[]> {
 export async function allowedCheck(cwd: string): Promise<string | null> {
   await loaded;
   const main = await mainCheckout(cwd);
-  return store[key(cwd)]?.check ?? (main ? store[key(main)]?.check : undefined) ?? null;
+  return (await entryOf(cwd))?.check ?? (main ? (await entryOf(main))?.check : undefined) ?? null;
 }
 
 /** Lets Faro run `command`, the check it detected, here and in this repo's worktrees. */
 export async function allowCheck(cwd: string, command: string): Promise<void> {
   await loaded;
-  const home = (await mainCheckout(cwd)) ?? cwd;
-  const k = key(home);
-  store[k] = { hash: store[k]?.hash ?? "", at: new Date().toISOString(), check: command };
+  await put((await mainCheckout(cwd)) ?? cwd, { check: command });
   await save();
 }
 
@@ -205,7 +245,7 @@ export async function trustIfUnchanged(cwd: string, hash: string): Promise<strin
   if (big.length) throw tooBig(big);
   const now = await repoFiles(cwd);
   if (!now || now.hash !== hash) return null;
-  store[key(cwd)] = { ...store[key(cwd)], hash: now.hash, at: new Date().toISOString() };
+  await put(cwd, { hash: now.hash });
   await save();
   return now.files;
 }
@@ -213,15 +253,15 @@ export async function trustIfUnchanged(cwd: string, hash: string): Promise<strin
 /** The hash you last trusted for this folder, if any. */
 export async function trustedHash(cwd: string): Promise<string | null> {
   await loaded;
-  return store[key(cwd)]?.hash ?? null;
+  return (await entryOf(cwd))?.hash || null;
 }
 
 /** Stop trusting this folder: its .faro files and any check you allowed (for the whole repo, from a worktree). */
 export async function forgetTrust(cwd: string): Promise<void> {
   await loaded;
-  delete store[key(cwd)];
+  await drop(cwd);
   const main = await mainCheckout(cwd);
-  if (main) delete store[key(main)];
+  if (main) await drop(main);
   await save();
 }
 
@@ -259,5 +299,6 @@ export function resetTrust(): void {
   file = null;
   loaded = null;
   homes.clear();
+  canon.clear();
   generation++;
 }
