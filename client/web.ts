@@ -680,8 +680,9 @@ export function blobUrlFor(source: string): string {
     const url = URL.createObjectURL(new Blob([bytes as unknown as Blob], { type: head.slice(0, -";base64".length), lastModified: 0 }));
     const previous = sceneryBlob;
     sceneryBlob = { source, url };
-    // The old image is released only after the stylesheet stops pointing at it (next frame).
-    if (previous) setTimeout(() => URL.revokeObjectURL(previous.url), 0);
+    // The old image is released once nothing shows it: the stylesheet moves on at once, the
+    // crossfade layer after its fade.
+    if (previous) setTimeout(() => URL.revokeObjectURL(previous.url), SCENERY_FADE_MS + 250);
     return url;
   } catch {
     return source;
@@ -692,7 +693,48 @@ function releaseSceneryBlob(): void {
   if (!sceneryBlob) return;
   const { url } = sceneryBlob;
   sceneryBlob = null;
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  setTimeout(() => URL.revokeObjectURL(url), SCENERY_FADE_MS + 250);
+}
+
+const SCENERY_FADE_ID = "faro-scenery-fade";
+const SCENERY_FADE_MS = 420;
+/** The painting on screen now (its URL and canvas), so a change can fade from it. */
+let sceneryShown: { image: string; canvas: string } | null = null;
+
+declare function matchMedia(query: string): { matches: boolean };
+declare function requestAnimationFrame(fn: () => void): number;
+
+/**
+ * Switching paintings crossfades: the old one stays on a layer just above the page's background,
+ * under everything else, and fades out over the new one. Reduced motion switches at once.
+ */
+function fadeOutScenery(from: { image: string; canvas: string } | null): void {
+  document.getElementById(SCENERY_FADE_ID)?.remove();
+  if (!from) return;
+  try {
+    if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  } catch {
+    return;
+  }
+  const el = document.createElement("div");
+  el.id = SCENERY_FADE_ID;
+  el.setAttribute("aria-hidden", "true");
+  Object.assign(el.style, {
+    position: "fixed",
+    inset: "0",
+    zIndex: "-1",
+    pointerEvents: "none",
+    background: `${from.canvas} url("${from.image}") center / cover no-repeat`,
+    opacity: "1",
+    transition: `opacity ${SCENERY_FADE_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`,
+  });
+  document.body.appendChild(el);
+  const start = () => {
+    el.style.opacity = "0";
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(start));
+  else setTimeout(start, 16);
+  setTimeout(() => el.remove(), SCENERY_FADE_MS + 80);
 }
 
 export function applyScenery(config: SceneryConfig | null): void {
@@ -701,6 +743,8 @@ export function applyScenery(config: SceneryConfig | null): void {
   sceneryState = config;
   const existing = document.getElementById(SCENERY_ID);
   if (!config) {
+    fadeOutScenery(sceneryShown);
+    sceneryShown = null;
     existing?.remove();
     releaseSceneryBlob();
     for (const el of Array.from(document.querySelectorAll(`[${GLASS}]`))) el.removeAttribute(GLASS);
@@ -712,6 +756,8 @@ export function applyScenery(config: SceneryConfig | null): void {
   const style = existing ?? document.createElement("style");
   style.id = SCENERY_ID;
   const image = blobUrlFor(config.image);
+  if (sceneryShown && sceneryShown.image !== image) fadeOutScenery(sceneryShown);
+  sceneryShown = { image, canvas: config.canvas };
   style.textContent = `
 html, body { background: ${config.canvas} url("${image}") center / cover no-repeat fixed !important; }
 :root:root { --colors-surface-sidebar: ${alpha(config.side, a.side + bump)} !important; }

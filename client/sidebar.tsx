@@ -25,6 +25,8 @@ import { useT } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
 import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, watchPresence } from "./web";
+import { Chevron, useTooltip } from "./motion";
+import { usePendingArchives } from "./pending";
 
 const recency = (ws: PluginWorkspaceSnapshot) => ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
 const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => recency(b).localeCompare(recency(a));
@@ -159,9 +161,42 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
 export function useNeedsYou(): { refs: readonly WorkspaceRef[]; waiting: (ws: PluginWorkspaceSnapshot) => boolean } {
   const askingGroups = useAgents({ where: (a) => isListed(a) && !a.parentAgent && waitsOnAnswer(a), groupBy: (a) => a.workspace.key });
   const asking = useMemo(() => new Set(askingGroups.map((g) => g.key)), [askingGroups]);
-  const waiting = (ws: PluginWorkspaceSnapshot) => workspaceBucket(ws) === "needs" || asking.has(ws.ref.key);
-  const refs = useWorkspaces({ where: (ws) => !ws.background && waiting(ws), orderBy: byRecency });
+  // A workspace whose agents were all just archived in Mission Control (Undo still open) stops
+  // counting now, not when the archive lands five seconds later.
+  const pendingIds = usePendingArchives();
+  const leadGroups = useAgents({ where: (a) => isListed(a) && !a.parentAgent, groupBy: (a) => a.workspace.key });
+  const archiving = useMemo(
+    () => (pendingIds.size ? new Set(leadGroups.filter((g) => g.items.length > 0 && g.items.every((ref) => pendingIds.has(ref.id))).map((g) => g.key)) : null),
+    [pendingIds, leadGroups],
+  );
+  const waiting = (ws: PluginWorkspaceSnapshot) => !archiving?.has(ws.ref.key) && (workspaceBucket(ws) === "needs" || asking.has(ws.ref.key));
+  const all = useWorkspaces({ where: (ws) => !ws.background && (workspaceBucket(ws) === "needs" || asking.has(ws.ref.key)), orderBy: byRecency });
+  const refs = useMemo(() => (archiving ? all.filter((ref) => !archiving.has(ref.key)) : all), [all, archiving]);
   return { refs, waiting };
+}
+
+/** The "+" on a project's header: a new chat there, with a tooltip on hover. */
+function AddButton({ c, label, onPress, strong }: { c: Colors; label: string; onPress: () => void; strong: boolean }) {
+  const tip = useTooltip(c, label);
+  return (
+    <Pressable
+      {...tip}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={6}
+      onPress={onPress}
+      style={(st) => ({
+        width: 20,
+        height: 20,
+        borderRadius: R.badge,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.1) : "transparent",
+      })}
+    >
+      <Icon name="Plus" size={13} color={strong ? c.foreground : c.foregroundMuted} />
+    </Pressable>
+  );
 }
 
 export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
@@ -439,27 +474,12 @@ function Group({
               </Text>
               {collapsed && busy ? <PixelLoader color={c.accent} size={2} /> : null}
               {hovered ? (
-                <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={12} color={c.foregroundMuted} />
+                <Chevron open={!collapsed} from={-90} to={0} size={12} color={c.foregroundMuted} />
               ) : collapsed || marker ? (
                 <Text style={{ color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"], opacity: 0.75, fontFamily: MONO }}>{count}</Text>
               ) : null}
               {onAdd && (hovered || touch) ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={addLabel ?? t("New chat")}
-                  hitSlop={6}
-                  onPress={onAdd}
-                  style={(st) => ({
-                    width: 20,
-                    height: 20,
-                    borderRadius: R.badge,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.1) : "transparent",
-                  })}
-                >
-                  <Icon name="Plus" size={13} color={hovered ? c.foreground : c.foregroundMuted} />
-                </Pressable>
+                <AddButton c={c} label={addLabel ?? t("New chat")} onPress={onAdd} strong={hovered} />
               ) : onAdd ? (
                 // Holds the button's place, so the count doesn't shift when it appears.
                 <View style={{ width: 20 }} />
