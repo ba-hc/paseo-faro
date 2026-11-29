@@ -96,8 +96,9 @@ export async function openExternal(url: string): Promise<void> {
 export const isMacKeys = (): boolean => /Mac|iPhone|iPad/.test(navigator?.platform ?? navigator?.userAgent ?? "");
 
 /**
- * Cmd+J on macOS, Ctrl+J elsewhere, while Mission Control is open: the captain's composer. Core
- * Paseo binds nothing on J. Returns the cleanup.
+ * Cmd+J on macOS, Ctrl+J elsewhere, while Mission Control is on screen: the captain's composer.
+ * Core Paseo binds nothing on J. Paseo keeps screens mounted while hidden, so the key is only
+ * taken while Mission is the screen you see; anywhere else it passes through. Returns the cleanup.
  */
 export function installCaptainShortcut(open: () => void): () => void {
   if (!isWeb()) return () => undefined;
@@ -105,6 +106,7 @@ export function installCaptainShortcut(open: () => void): () => void {
   const listener = (e: KeyLike) => {
     if (e.code !== "KeyJ" || e.shiftKey || e.altKey || e.repeat || e.isComposing) return;
     if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return;
+    if (!onScreen(document.body, '[data-testid="faro-mission"]')) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     open();

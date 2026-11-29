@@ -786,7 +786,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
           {/* Presets: saved setups, one tap to restore; hover for rename and remove. With none
               saved and nothing to save the row isn't there; it folds open when it has something. */}
-          <Collapse open={presets.length > 0 || canSavePreset}>
+          <Collapse open={settings.status === "loading" || presets.length > 0 || canSavePreset}>
+            {settings.status === "loading" ? <View style={{ height: 30 }} /> : null}
             <PresetBar
               c={c}
               touch={touch}

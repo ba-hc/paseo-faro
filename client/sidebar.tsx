@@ -853,17 +853,18 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
   const route = useRpc(routeTask) as RouteFn;
   const [opening, setOpening] = useState<string | null>(null);
   const openWhenReady = useCallback((id: string) => setOpening(id), []);
-  const arrived = useWorkspaces({ where: (ws) => !!opening && ws.id === opening });
+  const arrived = useWorkspaces({ where: (ws) => !!opening && ws.id === opening })[0] ?? null;
+  useEffect(() => {
+    if (!opening || !arrived) return;
+    navigation.openWorkspace(arrived);
+    setOpening(null);
+  }, [opening, arrived, navigation]);
+  // Gives up after 15 s, counted from the request: a workspace that turns up later stays where it is.
   useEffect(() => {
     if (!opening) return;
-    if (arrived[0]) {
-      navigation.openWorkspace(arrived[0]);
-      setOpening(null);
-      return;
-    }
-    const id = setTimeout(() => setOpening(null), 15_000);
+    const id = setTimeout(() => setOpening((v) => (v === opening ? null : v)), 15_000);
     return () => clearTimeout(id);
-  }, [opening, arrived, navigation]);
+  }, [opening]);
 
   // Read once here, handed to every row through context.
   const leadGroups = useAgents({ where: (a) => !a.background && !a.parentAgent, orderBy: byActivity, groupBy: (a) => a.workspace.key });

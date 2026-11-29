@@ -10,7 +10,9 @@ Visual craft and security: a trust bypass and four smaller server bugs closed, a
 - A rewind whose pre-turn changes don't apply back cleanly no longer looks like a failure with nothing done: the reset is reported, the checkpoint is cleared, and the message names the commit (`git stash apply <sha>`) and the "Faro: before rewind" stash.
 - A checkpoint that took longer than 3 s to save could land after the turn had started and later rewind to the wrong point; a late checkpoint is now dropped and the slot cleared.
 - Redaction catches a bare 40-character AWS secret key when "secret" or "aws" is nearby.
-- Council votes read "Voto: c porque…" and "b, with a caveat" as letters; "a phased rollout" stays text.
+- Council votes read "Voto: c porque…" and "b, with a caveat" as letters; "a phased rollout" and "e.g. …" stay text.
+- A turn with no checkpoint (git failed, no commit yet) clears the last turn's, so Rewind never goes back two turns.
+- Setting up a repo with an oversized `.faro/check` is refused before `.faro/config.json` is written.
 
 ### Sidebar
 - A plain folder or branch-named workspace (five "reports" in a row) shows its lead agent's title instead.
@@ -27,7 +29,7 @@ Visual craft and security: a trust bypass and four smaller server bugs closed, a
 - With nothing running, the Working column folds into a "0 working · New task" pill and Done takes the width.
 - Done is a list of dense rows (mark, title, project · model · role · where it left off, diff, age), with actions over the right edge on hover.
 - Done's filters fit one line: a project chip that unfolds its projects, Unread, Changes; Mark all read and Archive old on the right.
-- The idle captain bar is gone: "Ask Captain ⌘J" in the header (Ctrl J elsewhere), or the shortcut from anywhere on the screen.
+- The idle captain bar is gone: "Ask Captain ⌘J" in the header (Ctrl J elsewhere), or the shortcut while Mission is on screen.
 
 ### Home
 - The headline sits on the painting with a soft, borderless glow behind it instead of a white box.

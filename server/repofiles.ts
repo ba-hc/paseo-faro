@@ -8,7 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { recordFor } from "./bootstrap";
 import { checkCommand, invalidateCheck } from "./check";
 import { CONFIG_FILE, readProjectConfig } from "./project";
-import { hashCommandFiles, isTrusted, readCommandFiles, safeCommand, trustIfUnchanged, trustedHash } from "./trust";
+import { hashCommandFiles, isTrusted, oversizedCommandFiles, readCommandFiles, safeCommand, trustIfUnchanged, trustedHash } from "./trust";
 
 /** Per file, so a long rules list still shows; the card is for reading, not for diffing. */
 const PREVIEW_MAX = 16 * 1024;
@@ -50,6 +50,9 @@ export async function configureRepo(cwd: string): Promise<{ path: string; check:
   const path = join(cwd, CONFIG_FILE);
   if (await exists(path)) throw new Error(`${CONFIG_FILE} already exists; Faro won't overwrite it.`);
   // One read decides both: what is already trusted is exactly what gets trusted again with the config.
+  // A command file over 64 KB can't be trusted: refuse before writing, not after.
+  const big = await oversizedCommandFiles(cwd);
+  if (big.length) throw new Error(`${big.join(" and ")} ${big.length > 1 ? "are" : "is"} over 64 KB; Faro won't trust ${big.length > 1 ? "them" : "it"}. Shorten it first.`);
   const before = await readCommandFiles(cwd);
   if (before.length && (await trustedHash(cwd)) !== hashCommandFiles(before)) {
     throw new Error("This repo has a .faro/check you haven't trusted. Inspect and trust it first.");

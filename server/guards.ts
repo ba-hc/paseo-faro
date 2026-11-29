@@ -75,7 +75,8 @@ export class Guards {
     const job = takeCheckpoint(agent.cwd).then(async (cp) => {
       if (state === "late") return;
       state = "taken";
-      if (cp) await ref.setMetadata({ [CHECKPOINT_META]: cp });
+      // No checkpoint this turn (git failed, no HEAD yet): the last turn's must not stand in for it.
+      await ref.setMetadata({ [CHECKPOINT_META]: cp ?? null });
     });
     const timeout = new Promise<void>((resolve) =>
       setTimeout(() => {
@@ -231,6 +232,7 @@ export class Guards {
         await ref.setMetadata({ [CHECKPOINT_META]: null }).catch(() => undefined);
         invalidateCheck(cp.cwd);
         this.thrash.forget(input.agentId);
+        return { ok: false, message: `Rewound only partly. ${error.message}` };
       }
       return { ok: false, message: `Rewind failed: ${error instanceof Error ? error.message : String(error)}` };
     }

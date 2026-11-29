@@ -8,6 +8,7 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 const { isTrusted, trustRepo, trustIfUnchanged, repoFiles, resetTrust, oversizedCommandFiles, COMMAND_FILE_MAX_BYTES } = await load("/server/trust.ts");
+const { configureRepo } = await load("/server/repofiles.ts");
 const { redactSecrets } = await load("/shared/redact.ts");
 const { voteOf } = await load("/shared/council.ts");
 const { rowTitle, monogram, modelStem } = await load("/client/logic.ts");
@@ -29,6 +30,9 @@ const guard = await load("/server/guard.ts");
     await assert.rejects(trustRepo(dir), /64 KB|too big|larger/i);
     const now = await repoFiles(dir);
     await assert.rejects(trustIfUnchanged(dir, now?.hash ?? "0".repeat(64)), /64 KB|too big|larger/i);
+    // Setting up the repo refuses before it writes anything.
+    await assert.rejects(configureRepo(dir), /64 KB/);
+    await assert.rejects(readFile(join(dir, ".faro", "config.json")), /ENOENT/, "no config left behind");
     // Back under the cap and unchanged from what was trusted: trusted again.
     await writeFile(join(dir, ".faro", "check"), "make verify\n");
     assert.deepEqual(await oversizedCommandFiles(dir), []);
@@ -59,6 +63,9 @@ const guard = await load("/server/guard.ts");
   assert.equal(voteOf("Vote: B"), "B");
   assert.equal(voteOf("Vote: a phased rollout"), "a phased rollout");
   assert.equal(voteOf("Vote: d"), "D");
+  assert.equal(voteOf("Vote: e.g. keep it as is"), "e.g. keep it as is", "e.g. is prose");
+  assert.equal(voteOf("Voto: i.e. no cambiar nada"), "i.e. no cambiar nada");
+  assert.equal(voteOf("Vote: E. the fifth"), "E");
   console.log("ok: lowercase votes");
 }
 
