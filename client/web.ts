@@ -46,9 +46,10 @@ declare const localStorage: {
   setItem(key: string, value: string): void;
 };
 declare const location: { reload(): void };
+type FaroMutation = { type: string; target: FaroElement };
 declare class MutationObserver {
-  constructor(callback: () => void);
-  observe(target: FaroElement, options: { childList?: boolean; characterData?: boolean; subtree?: boolean }): void;
+  constructor(callback: (records?: ArrayLike<FaroMutation>) => void);
+  observe(target: FaroElement, options: { childList?: boolean; characterData?: boolean; subtree?: boolean; attributes?: boolean; attributeFilter?: string[] }): void;
   disconnect(): void;
 }
 type KeyLike = {
@@ -763,7 +764,8 @@ const PANES = /^(split-group-child|workspace-pane|workspace-deck-entry)/;
 
 /**
  * Elements already looked at, so a pass only measures what is new. Both reset when the colours
- * they were checked against change (a theme switch).
+ * they were checked against change (a theme switch) or the window is resized (a width verdict may
+ * no longer hold); an element whose class changes (a new background) is looked at again.
  */
 let layersSeen = new WeakSet<FaroElement>();
 let layersKey = "";
@@ -889,8 +891,9 @@ function markBubbles(root: { getPropertyValue(name: string): string }): void {
     const w = el.offsetWidth;
     // Not laid out yet: look again on a later pass.
     if (w === 0) continue;
-    bubblesSeen.add(el);
+    // Too narrow or too wide for the column right now: not remembered, a resize may change it.
     if (w < 40 || w > col.width * 0.86) continue;
+    bubblesSeen.add(el);
     if (!fills.has(getComputedStyle(el).backgroundColor)) continue;
     const box = el.getBoundingClientRect();
     if (box.left < col.left + col.width * 0.12) continue;
@@ -965,20 +968,39 @@ function scheduleSync(): void {
 /** The window's resize events, where there is a window (tests have only a document). */
 const resizeTarget = () => globalThis as unknown as Partial<{ addEventListener(t: "resize", fn: () => void): void; removeEventListener(t: "resize", fn: () => void): void }>;
 
+/** A class change can give an element a new background: forget what was decided about it. */
+function onMutations(records?: ArrayLike<FaroMutation>): void {
+  if (records) {
+    for (const r of Array.from(records)) {
+      if (r.type !== "attributes") continue;
+      layersSeen.delete(r.target);
+      bubblesSeen.delete(r.target);
+    }
+  }
+  scheduleSync();
+}
+
+/** After a resize every width verdict is measured again. */
+function onResize(): void {
+  layersSeen = new WeakSet();
+  bubblesSeen = new WeakSet();
+  scheduleSync();
+}
+
 function syncLoop(): void {
   const active = !!chromeState || !!sceneryState;
   if (active) {
     if (!observer && typeof MutationObserver !== "undefined") {
-      observer = new MutationObserver(scheduleSync);
-      observer.observe(document.body, { childList: true, subtree: true });
-      resizeTarget().addEventListener?.("resize", scheduleSync);
+      observer = new MutationObserver(onMutations);
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+      resizeTarget().addEventListener?.("resize", onResize);
     }
     // A new look: measure again soon, with the bubble's stylesheet scan.
     lastBubbleScan = 0;
     scheduleSync();
   } else {
     observer?.disconnect();
-    if (observer) resizeTarget().removeEventListener?.("resize", scheduleSync);
+    if (observer) resizeTarget().removeEventListener?.("resize", onResize);
     observer = null;
     for (const t of [syncTimer, bubbleTimer]) if (t) clearTimeout(t);
     syncTimer = null;

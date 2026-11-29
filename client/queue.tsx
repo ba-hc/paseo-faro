@@ -101,7 +101,8 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
   const saveAndKick = async (next: QueueState): Promise<QueueState> => {
     const kick = nonce();
     await composer.setMetadata({ [QUEUE_META]: kickedValue(next, kick) });
-    return act({ action: "kick", kick });
+    // The queue is saved either way; if the daemon can't send now, the next turn end does.
+    return act({ action: "kick", kick }).catch(() => next);
   };
 
   const add = () =>

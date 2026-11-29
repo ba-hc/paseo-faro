@@ -5,6 +5,7 @@
  * chat as one card with Approve and Reject. `{port}` in the url is the worktree's own port.
  */
 import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
+import { connect } from "node:net";
 import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
 import { ROUTE_META, VISUAL_KIND, VISUAL_META } from "../shared/contracts";
@@ -32,21 +33,32 @@ const KEEP_SHOTS = 40;
 const SHOT_MAX_AGE_MS = 14 * 24 * 60 * 60_000;
 
 /**
- * Whether anything answers at `url` within 1.5 s. Any HTTP status counts (a dev server may refuse
- * HEAD); only a refused connection or a timeout says no. Non-http URLs are left to the capture.
+ * Whether a server listens at `url`: a TCP connection to its host and port within 1.5 s. A dev
+ * server that is up but slow (compiling a route, rebuilding after the agent's edits) or serves a
+ * self-signed certificate still accepts the connection, so it counts; only a refused connection,
+ * an unknown host or no answer at all says no. Non-http URLs are left to the capture.
  */
 export async function answers(url: string, timeoutMs = PROBE_MS): Promise<boolean> {
-  if (!/^https?:\/\//i.test(url)) return true;
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  let target: URL;
   try {
-    await fetch(url, { method: "HEAD", redirect: "manual", signal: abort.signal });
-    return true;
+    target = new URL(url);
   } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
+    return true;
   }
+  if (target.protocol !== "http:" && target.protocol !== "https:") return true;
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(target.port) || (target.protocol === "https:" ? 443 : 80);
+  return new Promise<boolean>((resolve) => {
+    const socket = connect({ host, port });
+    const done = (ok: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
 }
 
 /** Keeps the newest 40 screenshots and none older than two weeks. Exported for tests. */

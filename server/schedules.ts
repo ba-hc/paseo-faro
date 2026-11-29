@@ -123,13 +123,21 @@ export class Schedules {
       source: { kind: "worktree", cwd: s.cwd, projectId, action: "branch-off" },
       title: `⏰ ${s.name || "Scheduled"}`.slice(0, 70),
     } as never);
+    const wsId = (ws as { id: string }).id;
     const head = (await git(s.cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
-    const agent = await (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
-      config: pickConfig(pick),
-      prompt: schedulePrompt(s),
-      title: `⏰ ${s.name || "Scheduled"}`.slice(0, 70),
-      metadata: { ...routeMeta(pick, s.kind), [SCHEDULE_META]: { id: s.id, name: s.name, base: head, workspaceId: (ws as { id: string }).id } },
-    });
+    let agent: { id: string };
+    try {
+      agent = await (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
+        config: pickConfig(pick),
+        prompt: schedulePrompt(s),
+        title: `⏰ ${s.name || "Scheduled"}`.slice(0, 70),
+        metadata: { ...routeMeta(pick, s.kind), [SCHEDULE_META]: { id: s.id, name: s.name, base: head, workspaceId: wsId } },
+      });
+    } catch (error) {
+      // No agent, no use for the worktree: a retry makes a fresh one instead of piling them up.
+      await paseo.workspaces.archive(wsId).catch((e: unknown) => console.error("Faro: schedule cleanup:", e));
+      throw error;
+    }
     return { agentId: agent.id, lane: laneLabel(pick) };
   }
 

@@ -100,7 +100,7 @@ import { AutoRun, AUTORUN_META } from "./server/autorun";
 import { Claims, claimTools } from "./server/claims";
 import { handBack as sendHandBack, recordTurnEnd, snapshotTree } from "./server/handback";
 import { readIssue as fetchIssue } from "./server/intake";
-import { onQueueTurn, queueAct } from "./server/queue";
+import { clearTurnEnding, markTurnEnding, onQueueTurn, queueAct } from "./server/queue";
 import { archiveTree as archiveSubtree } from "./server/tree";
 import { Schedules, SCHEDULE_META } from "./server/schedules";
 import { emit } from "./server/events";
@@ -806,6 +806,8 @@ export default function contribute(server: PluginServerContext) {
 
   removers.push(
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+      // The queue's RPC holds off until this hook has read the turn and run the queue.
+      if (!agent.background) markTurnEnding(agent.id);
       void maybeSweep(paseo);
       void waits.settle(paseo, agent.id, agent.metadata).catch((error) => console.error("Faro: waiting mark:", error));
       // The turn may have changed package.json or .faro/check; the next read re-detects.
@@ -840,7 +842,10 @@ export default function contribute(server: PluginServerContext) {
             if (current.calmPush && !asks) calm.add(full);
             else await notify(full);
           })
-          .catch((error) => console.error("Faro: recap:", error));
+          .catch((error) => {
+            clearTurnEnding(agent.id);
+            console.error("Faro: recap:", error);
+          });
       } else if (outcome.kind === "failed") {
         void valuesOrNull()
           .then((current) => guards.after(paseo, agent, outcome, null, current))

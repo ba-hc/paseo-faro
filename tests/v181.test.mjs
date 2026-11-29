@@ -9,12 +9,11 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 const { moveItem, queueValue, kickedValue, queueKick, readQueue } = await load("/shared/queue.ts");
-const { queueAct } = await load("/server/queue.ts");
+const { queueAct, onQueueTurn, markTurnEnding } = await load("/server/queue.ts");
 const { QUEUE_META } = await load("/shared/contracts.ts");
 const { isLimit, structureDictation } = await load("/client/bridge.ts");
 const { Schedules, SCHEDULE_RETRY_MS, localClock } = await load("/server/schedules.ts");
-const { stageTask } = await load("/server/autorun.ts");
-const { isSecretPath } = await load("/server/actions.ts");
+const { stageTask, isCommitSecret } = await load("/server/autorun.ts");
 const { answers, pruneShots } = await load("/server/visual.ts");
 
 let hasGit = true;
@@ -40,15 +39,19 @@ try {
 
 // 2. Kick: an idle agent gets the first message now; a working one keeps the queue for its turn.
 {
+  let n = 0;
   const fake = (status, value) => {
     const sent = [];
-    const agent = { id: "a1", status, metadata: { [QUEUE_META]: value } };
+    const agent = { id: `a${++n}`, status, metadata: { [QUEUE_META]: value } };
     const paseo = {
       agents: {
         ref: () => ({
           refresh: async () => ({ agent }),
           current: () => agent,
-          send: async (text) => sent.push(text),
+          send: async (text) => {
+            sent.push(text);
+            agent.status = "running";
+          },
           setMetadata: async (patch) => {
             agent.metadata = { ...agent.metadata, ...patch };
           },
@@ -79,12 +82,31 @@ try {
 
   // A message left behind while the agent sat idle goes before the new one.
   const stranded = fake("idle", { items: ["old"], paused: null });
-  const added = await queueAct(stranded.paseo, { agentId: "a1", action: "add", text: "new" });
+  const added = await queueAct(stranded.paseo, { agentId: stranded.agent.id, action: "add", text: "new" });
   assert.deepEqual(stranded.sent, ["old"]);
   assert.deepEqual(added.items, ["new"]);
 
   const moved = fake("running", { items: ["a", "b", "c"], paused: null });
-  assert.deepEqual((await queueAct(moved.paseo, { agentId: "a1", action: "move", index: 2, to: 0 })).items, ["c", "a", "b"]);
+  assert.deepEqual((await queueAct(moved.paseo, { agentId: moved.agent.id, action: "move", index: 2, to: 0 })).items, ["c", "a", "b"]);
+
+  // A turn just ended and its hook is still reading the turn: the RPC only writes, the hook
+  // sends from fresh metadata (the stale snapshot it was handed is ignored), exactly once.
+  const race = fake("idle", { items: ["A"], paused: null });
+  const stale = { id: race.agent.id, metadata: { ...race.agent.metadata } };
+  markTurnEnding(race.agent.id);
+  race.agent.metadata = { [QUEUE_META]: kickedValue({ items: ["A", "B"], paused: null }, "k5") };
+  await queueAct(race.paseo, { action: "kick", kick: "k5" });
+  assert.deepEqual(race.sent, [], "the hook is on its way: no send from the RPC");
+  await onQueueTurn(race.paseo, stale, "completed", false);
+  assert.deepEqual(race.sent, ["A"]);
+  assert.deepEqual(readQueue(race.agent.metadata).items, ["B"], "B survives the hook's write");
+
+  // The hook of a turn that ended before the RPC sent finds the agent busy and sends nothing.
+  const late = fake("idle", kickedValue({ items: ["A", "B"], paused: null }, "k6"));
+  await queueAct(late.paseo, { action: "kick", kick: "k6" });
+  await onQueueTurn(late.paseo, { id: late.agent.id, metadata: {} }, "completed", false);
+  assert.deepEqual(late.sent, ["A"]);
+  assert.deepEqual(readQueue(late.agent.metadata).items, ["B"]);
   console.log("ok: queue kick");
 }
 
@@ -147,22 +169,38 @@ if (hasGit) {
     g("add", "-A");
     g("commit", "-qm", "init");
     await mkdir(join(dir, ".faro", "shots"), { recursive: true });
-    await mkdir(join(dir, "src"), { recursive: true });
+    await mkdir(join(dir, "src", "lib"), { recursive: true });
     await writeFile(join(dir, "src", "app.ts"), "export const a = 1;\n");
+    await writeFile(join(dir, "src", "lib", "secrets.ts"), "export const s = 1;\n");
     await writeFile(join(dir, ".env"), "TOKEN=x\n");
+    await writeFile(join(dir, ".env.example"), "TOKEN=\n");
     await writeFile(join(dir, ".faro", "plan.md"), "- [x] Task\n");
     await writeFile(join(dir, ".faro", "progress-ab12.md"), "notes\n");
     await writeFile(join(dir, ".faro", "shots", "a-before.png"), "png");
     const { staged, held } = await stageTask(dir);
     const names = g("diff", "--cached", "--name-only").trim().split("\n").sort();
-    assert.deepEqual(names, [".faro/plan.md", "src/app.ts"]);
-    assert.equal(staged, 2);
+    assert.deepEqual(names, [".env.example", ".faro/plan.md", "src/app.ts", "src/lib/secrets.ts"]);
+    assert.equal(staged, 4);
     assert.deepEqual(held, [".env"]);
-    assert.ok(isSecretPath("config\\.env.local") && !isSecretPath("src/env.ts"));
+    for (const p of ["config\\.env.local", ".env", "keys/id_ed25519", "certs/server.pem", "credentials.json", "config/secrets.yml"]) assert.ok(isCommitSecret(p), p);
+    for (const p of ["src/env.ts", ".env.example", "src/lib/secrets.ts", "app/credentials.py", "config/secret.rb", "src/Secret.java"]) assert.ok(!isCommitSecret(p), p);
     // Nothing left to commit after a task that changed nothing.
     g("commit", "-qm", "task");
     const again = await stageTask(dir);
     assert.equal(again.staged, 0);
+
+    // A project in a subfolder of the repository: the whole repository is staged, and a secret
+    // anywhere in it stays out (paths go to git from the top, not from the subfolder).
+    await mkdir(join(dir, "web", ".faro", "shots"), { recursive: true });
+    await writeFile(join(dir, "web", "credentials.json"), "{}\n");
+    await writeFile(join(dir, "web", "page.ts"), "export {};\n");
+    await writeFile(join(dir, "web", ".faro", "shots", "b.png"), "png");
+    await writeFile(join(dir, "shared.ts"), "export {};\n");
+    const sub = await stageTask(join(dir, "web"));
+    const subNames = g("diff", "--cached", "--name-only").trim().split("\n").sort();
+    assert.deepEqual(subNames, ["shared.ts", "web/page.ts"]);
+    // The root .env from before is still untracked: held again, as is the new one in web/.
+    assert.deepEqual(sub.held, [".env", "web/credentials.json"]);
     console.log("ok: auto-run staging");
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -206,6 +244,12 @@ if (hasGit) {
   assert.equal(await answers(`http://127.0.0.1:${port}/`, 1500), false);
   assert.ok(Date.now() - started < 3000);
   assert.equal(await answers("file:///tmp/x.html"), true, "non-http is left to the capture");
+  // Up but busy (a dev server compiling the route): it accepts the connection, so it answers.
+  const slow = createServer(() => undefined);
+  await new Promise((done) => slow.listen(0, "127.0.0.1", done));
+  assert.equal(await answers(`http://127.0.0.1:${slow.address().port}/`, 500), true, "a slow server still answers");
+  slow.closeAllConnections?.();
+  await new Promise((done) => slow.close(done));
   console.log("ok: shots");
 }
 

@@ -944,7 +944,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                             if (r.isFinal) heard += ` ${r[0]?.transcript ?? ""}`;
                             else pending += r[0]?.transcript ?? "";
                           }
-                          setInterim(`${heard} ${pending}`.replace(/s+/g, " ").trim());
+                          setInterim(`${heard} ${pending}`.replace(/\s+/g, " ").trim());
                         };
                         recognizer.onerror = (e) => {
                           if (e.error && e.error !== "no-speech" && e.error !== "aborted") toast.error(t("Dictation: {error}", { error: e.error }));
