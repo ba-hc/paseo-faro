@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
-const { Restarts, progressPrompt, successorPrompt, PROGRESS_FILE } = await import(pathToFileURL(root + "/server/restart.ts").href);
+const { Restarts, progressPrompt, successorPrompt, progressFile, continuedTitle, PROGRESS_FILE } = await import(pathToFileURL(root + "/server/restart.ts").href);
 
 function fake(snaps) {
   const meta = {};
@@ -73,13 +73,16 @@ const hookAgent = (over = {}) => ({
 {
   const { paseo, restarts, log, meta } = fake({ a1: snap });
   const r = await restarts.request(paseo, "a1");
-  assert.match(r.message, /progress\.md/);
-  assert.equal(log.sends[0].text, progressPrompt());
+  const file = progressFile("a1");
+  assert.equal(file, ".faro/progress-a1.md", "each agent gets its own file");
+  assert.match(r.message, /progress-a1\.md/);
+  assert.equal(log.sends[0].text, progressPrompt(file));
   assert.ok(typeof meta.a1["faro.restart"].at === "string");
+  assert.equal(meta.a1["faro.restart"].file, file);
   assert.equal((await restarts.request(paseo, "a1")).message, "Already writing its progress.");
   assert.equal(log.sends.length, 1, "no second prompt");
   await mkdir(join(cwd, ".faro"), { recursive: true });
-  await writeFile(join(cwd, PROGRESS_FILE), "## Objetivo\nX");
+  await writeFile(join(cwd, file), "## Objetivo\nX");
   const child = await restarts.onTurn(paseo, hookAgent({ metadata: { ...hookAgent().metadata, "faro.restart": meta.a1["faro.restart"] } }), true);
   assert.equal(child, "new1");
   const c = log.created[0];
@@ -88,8 +91,8 @@ const hookAgent = (over = {}) => ({
   assert.equal(c.title, "Arreglar login · continued");
   assert.equal(c.parent, "p0");
   assert.deepEqual(c.labels, { "faro/role": "captain" });
-  assert.deepEqual(c.metadata, { "faro.route.lane": "Opus", "faro.delegatedBy": "p0", "faro.restart.from": "a1" });
-  assert.match(c.prompt, /Read `\.faro\/progress\.md`/);
+  assert.deepEqual(c.metadata, { "faro.route.lane": "Opus", "faro.delegatedBy": "p0", "faro.restart.from": "a1", "faro.restart.file": file });
+  assert.match(c.prompt, /Read `\.faro\/progress-a1\.md`/);
   assert.doesNotMatch(c.prompt, /last message/);
   assert.equal(meta.a1["faro.restart"], null, "marker cleared");
   assert.equal(log.appended[0].id, "a1");
@@ -165,4 +168,25 @@ const hookAgent = (over = {}) => ({
   assert.equal(log.meta.length, 0);
 }
 assert.match(successorPrompt("/x", "A", null), /You continue the work of "A" in \/x/);
+// 8. A send that fails leaves no marker behind to hijack the next turn.
+{
+  const { paseo, restarts, meta } = fake({ a1: snap });
+  const ref = paseo.agents.ref;
+  paseo.agents.ref = (id) => ({ ...ref(id), send: async () => { throw new Error("closed"); } });
+  await assert.rejects(restarts.request(paseo, "a1"), /closed/);
+  assert.equal(meta.a1["faro.restart"], null);
+}
+// 9. A successor keeps its chain's file; another chat in the repo gets its own.
+assert.equal(progressFile("b2", { "faro.restart.file": ".faro/progress-a1.md" }), ".faro/progress-a1.md");
+assert.equal(progressFile("b2", { "faro.restart.file": "../../etc/passwd" }), ".faro/progress-b2.md");
+assert.equal(progressFile("zz9-long-agent-id"), ".faro/progress-zz9-long.md");
+// 10. Long titles are cut before the suffix, so the count keeps going.
+const long = "A".repeat(90);
+const t1 = continuedTitle(long);
+assert.ok(t1.length <= 70 && t1.endsWith(" · continued"), t1);
+const t2 = continuedTitle(t1);
+assert.ok(t2.length <= 70 && t2.endsWith(" · continued 2"), t2);
+assert.ok(continuedTitle(t2).endsWith(" · continued 3"));
+// 11. The successor hears the base commit and the files touched during the progress turn.
+assert.match(successorPrompt("/x", "A", null, ".faro/progress-a1.md", { head: "abc123", dirty: ["a.ts"], touched: ["b.ts"] }), /Base commit when the restart began: abc123[\s\S]*Uncommitted then: a\.ts[\s\S]*check these first\): b\.ts/);
 console.log("restart: all passed");

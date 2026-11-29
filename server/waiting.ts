@@ -23,6 +23,23 @@ export class Waits {
   private open = new Map<string, Map<string, Request>>();
   private shown = new Map<string, Waiting | null>();
   private since = new Map<string, string>();
+  /** One write at a time per agent: each reads the latest state, so the last to land is right. */
+  private chains = new Map<string, Promise<void>>();
+
+  /**
+   * Queues a metadata write behind the agent's earlier ones. A permission opened and resolved in
+   * quick succession (or a reconcile racing a hook) can't land out of order and leave a stale mark.
+   */
+  private write(paseo: PaseoApi, agentId: string): Promise<void> {
+    const prev = this.chains.get(agentId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(() => this.writeNow(paseo, agentId));
+    this.chains.set(agentId, next);
+    const clear = () => {
+      if (this.chains.get(agentId) === next) this.chains.delete(agentId);
+    };
+    next.then(clear, clear);
+    return next;
+  }
 
   async request(paseo: PaseoApi, agentId: string, request: Request): Promise<void> {
     let requests = this.open.get(agentId);
@@ -92,7 +109,7 @@ export class Waits {
     return changed;
   }
 
-  private async write(paseo: PaseoApi, agentId: string): Promise<void> {
+  private async writeNow(paseo: PaseoApi, agentId: string): Promise<void> {
     const requests = this.open.get(agentId);
     const want = pickWaiting([...(requests?.values() ?? [])]);
     if (want) {

@@ -203,17 +203,36 @@ export function closingQuestion(text: string): string | null {
 
 /** The whole recap for one answer. */
 const CLAIMS = /\b(list[oa]s?|hech[oa]s?|termin(?:ado|ada|é)|complet(?:ado|ada|é)|arreglad[oa]s?|resuelt[oa]s?|funciona(?:n)?|pasa(?:n)? (?:los|todos|el)|en verde|done|fixed|works|passing|all tests pass)\b/i;
-const EVIDENCE = /\((?:medido|measured)\)|```|\b\d+\s*(?:passed|tests? passed|pasan|pasaron|ok\b)|\bexit(?: code)? 0\b|✓|✔|\bPASS\b|\b0 errors?\b|TSC_OK/i;
+const EVIDENCE = /\((?:medido|measured)\)|\b\d+\s*(?:passed|tests? passed|pasan|pasaron|ok\b)|\bexit(?: code)? 0\b|✓|✔|\bPASS\b|\b0 errors?\b|TSC_OK/i;
+/** A fenced block counts as evidence only when it holds a run: a prompt line or a shell/output tag. */
+const FENCE = /```([^\n`]*)\n([\s\S]*?)```/g;
+const RUN_TAG = /^(?:console|shell-session|terminal|output|log|text|sh-session)$/i;
+const PROMPT_LINE = /^\s*(?:\$|PS[^>]*>|>|❯)\s+\S/m;
+/** Work that changes code; without it, "done" is about reading, planning or writing a plan. */
+const CHANGE = /\b(arregl\w*|corregid\w*|implement\w*|cambi\w*|edit\w*|añad\w*|agregu?\w*|elimin\w*|refactoric\w*|migr\w*|funciona\w*|pasa(?:n)? (?:los|todos|el)|en verde|fix(?:ed|es)?|changed|edited|added|removed|updated|refactored|migrated|works|passing|all tests pass|bug)\b/i;
+const READ_ONLY = /\b(plan|planning|revis\w*|review\w*|audit\w*|anali[sz]\w*|analy[sz]\w*|investig\w*|explor\w*|propuesta|proposal|resumen|summary|summari[sz]\w*|le[ií]do|read(?:ing)?|documento|spec|informe|report)\b/i;
+
+function ranSomething(text: string): boolean {
+  for (const m of text.matchAll(FENCE)) {
+    const tag = m[1]!.trim();
+    const body = m[2] ?? "";
+    if (RUN_TAG.test(tag) || PROMPT_LINE.test(body) || EVIDENCE.test(body)) return true;
+  }
+  return false;
+}
 
 /**
  * Faro's discipline asks for a check before any claim. An answer that claims the work is done
- * without a trace of one gets a quiet flag; it never blocks anything.
+ * without a trace of one gets a quiet flag; it never blocks anything. A pasted snippet is not a
+ * trace, and a read-only task ("the plan is written", "I finished reviewing") has nothing to check.
  */
 export function unverifiedClaim(text: string): boolean {
   const prose = proseLines(text)
     .map((l) => l.text)
     .join("\n");
-  return CLAIMS.test(prose) && !EVIDENCE.test(text);
+  if (!CLAIMS.test(prose)) return false;
+  if (READ_ONLY.test(prose) && !CHANGE.test(prose)) return false;
+  return !EVIDENCE.test(text.replace(FENCE, " ")) && !ranSomething(text);
 }
 
 export function recapOf(text: string, agentId: string, context: number | null, at = new Date().toISOString()): Recap {

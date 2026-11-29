@@ -1,15 +1,21 @@
-import { useAgent, useRpc, useWorkspace, type PluginClientContext, type PluginTimelineItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, useRpc, useWorkspace, type AgentRef, type PluginClientContext, type PluginTimelineItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import {
+  ARENA_KIND,
+  SWARM_META,
+  arenaCard,
   CHOICES_KIND,
   COMPACTION_KIND,
   COUNCIL_KIND,
   COUNCIL_STEP_KIND,
   DELEGATION_KIND,
+  HANDOFF_TO_META,
   LIMIT_KIND,
+  LIMIT_OPEN_META,
+  readHandoff,
   PLAN_KIND,
   choicesCard,
   compactionCard,
@@ -25,9 +31,9 @@ import { ChoicesCard } from "./choices";
 import { CouncilCard, CouncilStepLine } from "./council";
 import { councilStepOf } from "../shared/council";
 import { untilLabel, vendorColor } from "./fleet";
-import { cardsEnabled, openAgentRef } from "./nav";
+import { cardsEnabled, openAgent, openAgentRef } from "./nav";
 import { SANS, agentBucket, ago, bucketTone, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
-import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, glass, liquid } from "./ui";
+import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, liquid } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -118,12 +124,30 @@ function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limi
   const [auto, setAuto] = useState(d.autoResume);
   const g = glass(c);
   const until = untilLabel(d.resetsAt);
+  // Settled once the agent works again, a later turn cleared this card's open mark, or this very
+  // limit was handed off. Faro's own metadata writes never count: they move lastActivityAt too.
+  const state = useAgent(
+    d.agentId,
+    (a) => {
+      const handoff = readHandoff(a.metadata[HANDOFF_TO_META]);
+      const open = a.metadata[LIMIT_OPEN_META];
+      return {
+        running: a.status === "running",
+        // Cards from before the open mark carry no `at`: any handoff settles them.
+        handedTo: handoff && (!d.at || handoff.limitAt === d.at) ? handoff.to : null,
+        open: typeof open === "string" ? open : null,
+      };
+    },
+    (x, y) => x === y || (!!x && !!y && x.running === y.running && x.handedTo === y.handedTo && x.open === y.open),
+  );
+  const resolved = !!state && (state.running || !!state.handedTo || (!!d.at && state.open !== d.at));
   const run = async (action: "handoff" | "resume" | "cancel") => {
     setBusy(action);
     try {
       const result = await act({ agentId: d.agentId, action });
       if (action === "cancel") setAuto(false);
       toast.show(result.message);
+      if (action === "handoff" && result.agentId) openAgent(result.agentId);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -145,7 +169,7 @@ function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limi
         paddingHorizontal: 11,
         borderRadius: 999,
         backgroundColor: primary ? c.accent : (s as Hover).hovered ? g.fill : "transparent",
-        boxShadow: primary ? undefined : g.edge,
+        ...edge(primary ? null : g.edge),
         opacity: busy && busy !== key ? 0.5 : 1,
       })}
     >
@@ -153,6 +177,25 @@ function LimitCard({ item, theme }: PluginTimelineItemProps<z.output<typeof limi
       <Text style={{ color: primary ? c.accentForeground : c.foreground, fontSize: 12, fontWeight: "500" }}>{label}</Text>
     </Pressable>
   );
+  if (resolved) {
+    return (
+      <View style={[COLUMN, { paddingVertical: 4 }]}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, opacity: 0.75 }}>
+          <Icon name="Hourglass" size={12} color={c.foregroundMuted} />
+          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5 }}>
+            {state?.handedTo ? `${modelLabel(d.provider)} ran out of quota · handed off` : `${modelLabel(d.provider)} ran out of quota · resolved`}
+          </Text>
+          {state?.handedTo ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Open the agent that took over" hitSlop={6} onPress={() => openAgent(state.handedTo!)}>
+              {(s) => (
+                <Text style={{ color: (s as Hover).hovered ? c.foreground : c.accent, fontSize: 11.5, fontWeight: "500" }}>Open</Text>
+              )}
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
       <View style={[liquid(c, "soft", 18), { gap: 10, padding: 14, borderRadius: 18, overflow: "hidden" }]}>
@@ -236,6 +279,69 @@ function PlanCard({ item, theme }: PluginTimelineItemProps<z.output<typeof planC
   );
 }
 
+// ── Arena ─────────────────────────────────────────────────────────────────────────────────────
+
+function ArenaRow({ c, agentRef, first }: { c: Colors; agentRef: AgentRef; first: boolean }) {
+  const agent = useAgent(agentRef);
+  if (!agent) return null;
+  const bucket = agentBucket(agent);
+  const failed = agent.status === "error" || agent.attentionReason === "error";
+  const tone = bucketTone(bucket, c, failed);
+  const vendor = vendorOf(agent.provider, agent.model);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${modelLabel(agent.provider, agent.model)}. ${tone.label}. Open`}
+      onPress={() => openAgentRef(agent.ref)}
+      style={(s) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        paddingVertical: 9,
+        paddingHorizontal: 12,
+        borderTopWidth: first ? 0 : 1,
+        borderTopColor: c.border,
+        backgroundColor: (s as Hover).hovered ? glass(c).fill : "transparent",
+      })}
+    >
+      <StatusSquare color={vendorColor(vendor)} size={8} />
+      <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>
+        {modelLabel(agent.provider, agent.model)}
+      </Text>
+      <ChildDiff c={c} wsRef={agent.workspace} />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minWidth: 70, justifyContent: "flex-end" }}>
+        {bucket === "running" ? <PixelLoader color={tone.color} size={2} /> : <Dot color={tone.color} size={6} />}
+        <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{tone.label}</Text>
+      </View>
+      <Icon name="ChevronRight" size={13} color={c.foregroundMuted} />
+    </Pressable>
+  );
+}
+
+/** Every model that took the arena, with its diff and state; a tap opens its worktree chat. */
+function ArenaCard({ item, theme }: PluginTimelineItemProps<z.output<typeof arenaCard>>) {
+  const c = theme.colors;
+  const { swarmId, title } = item.data;
+  const candidates = useAgents({ where: (a) => a.metadata[SWARM_META.id] === swarmId, orderBy: ["createdAt", "asc"] });
+  return (
+    <View style={[COLUMN, { paddingVertical: 6 }]}>
+      <View style={[liquid(c, "soft", 18), { borderRadius: 18, overflow: "hidden" }]}>
+        <Sheen c={c} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 11, paddingBottom: 8 }}>
+          <Icon name="Swords" size={14} color={c.foregroundMuted} />
+          <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{`Arena · ${title}`}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{candidates.length === 1 ? "1 model" : `${candidates.length} models`}</Text>
+        </View>
+        {candidates.length === 0 ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 12, paddingBottom: 11 }}>The candidates were archived.</Text>
+        ) : (
+          candidates.map((ref, i) => <ArenaRow key={ref.id} c={c} agentRef={ref} first={i === 0} />)
+        )}
+      </View>
+    </View>
+  );
+}
+
 // ── Compaction ────────────────────────────────────────────────────────────────────────────────
 
 function CompactionDivider({ item, theme }: PluginTimelineItemProps<z.output<typeof compactionCard>>) {
@@ -263,6 +369,7 @@ export function addTimeline(client: PluginClientContext): Array<() => void> {
     client.addTimelineRenderer({ kind: LIMIT_KIND, version: 1, schema: limitCard, Component: LimitCard }),
     client.addTimelineRenderer({ kind: CHOICES_KIND, version: 1, schema: choicesCard, Component: ChoicesCard }),
     client.addTimelineRenderer({ kind: COUNCIL_KIND, version: 1, schema: councilCard, Component: CouncilCard }),
+    client.addTimelineRenderer({ kind: ARENA_KIND, version: 1, schema: arenaCard, Component: ArenaCard }),
     client.addTimelineRenderer({ kind: COUNCIL_STEP_KIND, version: 1, schema: councilStep, Component: CouncilStepLine }),
     client.addTimelineTransformer({
       id: "council-step",

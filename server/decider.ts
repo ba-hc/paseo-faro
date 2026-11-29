@@ -40,9 +40,11 @@ const CRITERIA: Record<TaskKind, string> = {
   quick: "A tiny mechanical change: rename, typo, version bump, formatting, a one-liner.",
 };
 
+/** Keyed by mode and text: an answer from one model never stands in for another's. */
 const cache = new Map<string, KindDecision>();
 let keys: { mode: Decider; key: string | null; at: number } | null = null;
-let downUntil = 0;
+/** Backoff per mode, so a bad OpenCode Go key doesn't also block the Gemini API. */
+const downUntil: Record<Exclude<Decider, "off">, number> = { go: 0, gemini: 0 };
 let lastError = "";
 
 /** OPENCODE_API_KEY, else the Go key OpenCode itself saved; GEMINI_API_KEY for Google directly. */
@@ -117,8 +119,8 @@ async function ask(mode: Exclude<Decider, "off">, key: string, text: string): Pr
   return { kind: choice as TaskKind, confidence: typeof p === "number" ? p : null };
 }
 
-function remember(text: string, decision: KindDecision): KindDecision {
-  cache.set(text, decision);
+function remember(cacheKey: string, decision: KindDecision): KindDecision {
+  cache.set(cacheKey, decision);
   if (cache.size > 200) cache.delete(cache.keys().next().value!);
   return decision;
 }
@@ -129,25 +131,26 @@ export async function decideKind(text: string, values: FaroValues | null): Promi
   const fallback: KindDecision = { kind: rules.kind, by: "rules", confidence: null };
   const mode: Decider = values?.routeDecider ?? "off";
   const trimmed = text.trim().slice(0, 4000);
-  if (mode === "off" || rules.sure || trimmed.length < 12 || Date.now() < downUntil) return fallback;
-  const cached = cache.get(trimmed);
+  if (mode === "off" || rules.sure || trimmed.length < 12 || Date.now() < downUntil[mode]) return fallback;
+  const cacheKey = `${mode}:${trimmed}`;
+  const cached = cache.get(cacheKey);
   if (cached) return cached;
   const key = await keyFor(mode);
   if (!key) return fallback;
   try {
     const answer = await ask(mode, key, trimmed);
-    if (!answer) return remember(trimmed, fallback);
+    if (!answer) return remember(cacheKey, fallback);
     // A weak answer still breaks a tie between kinds the rules both matched.
     const trusted = (answer.confidence ?? 1) >= MIN_CONFIDENCE || rules.hits.includes(answer.kind);
     const decision: KindDecision = trusted ? { kind: answer.kind, by: mode, confidence: answer.confidence } : fallback;
     if (trusted && answer.kind !== rules.kind) {
       console.log(`Faro: ${DECIDER_LABEL[mode]} changed kind ${rules.kind} → ${answer.kind} (${Math.round((answer.confidence ?? 1) * 100)}%).`);
     }
-    return remember(trimmed, decision);
+    return remember(cacheKey, decision);
   } catch (error) {
     report(error instanceof Error ? error.message : String(error), key);
     // Bad keys and outages would cost a timeout on every route; timeouts alone just fall back.
-    if (!(error instanceof Timeout)) downUntil = Date.now() + BACKOFF_MS;
+    if (!(error instanceof Timeout)) downUntil[mode] = Date.now() + BACKOFF_MS;
     return fallback;
   }
 }

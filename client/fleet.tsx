@@ -2,12 +2,12 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Animated, Pressable, Text, View } from "react-native";
+import { Animated, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import type { z } from "zod";
 import { readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
 import { vendorOf, windowPace } from "../shared/router";
 import { alpha, type Colors, type Hover } from "./tokens";
-import { Enter, PixelLoader, StatusSquare, useGlide } from "./ui";
+import { Enter, PixelLoader, StatusSquare, useGlide, useNow } from "./ui";
 
 type Provider = z.output<typeof providerInfo>;
 type Quota = z.output<typeof quotaInfo>;
@@ -128,7 +128,7 @@ function Meter({ c, remaining, color, onPace }: { c: Colors; remaining: number; 
   );
 }
 
-function FleetRow({ c, row }: { c: Colors; row: Row }) {
+function FleetRow({ c, row, now }: { c: Colors; row: Row; now: number }) {
   const color = vendorColor(row.vendor);
   return (
     <View style={{ gap: 4, paddingVertical: 5, paddingHorizontal: 8 }}>
@@ -150,9 +150,9 @@ function FleetRow({ c, row }: { c: Colors; row: Row }) {
       ) : (
         row.windows.map((w) => {
           const remaining = (w.remainingPct ?? 0) / 100;
-          const until = untilLabel(w.resetsAt);
-          const pace = windowPace(w);
-          const dry = pace?.runsOutAt ? untilLabel(pace.runsOutAt) : null;
+          const until = untilLabel(w.resetsAt, now);
+          const pace = windowPace(w, now);
+          const dry = pace?.runsOutAt ? untilLabel(pace.runsOutAt, now) : null;
           return (
             <View key={w.id} style={{ gap: 2, paddingLeft: 14 }}>
               <View
@@ -185,7 +185,12 @@ function FleetRow({ c, row }: { c: Colors; row: Row }) {
 export function FleetDock({ c }: { c: Colors }) {
   const fleet = useFleet();
   const [open, setOpen] = useState(false);
+  // "Resets in 2h" and the pace tick move on their own: tick while the panel is open.
+  const now = useNow(30_000, open);
+  // The open panel scrolls inside the sidebar instead of running over the footer rows below it.
+  const { height: windowHeight } = useWindowDimensions();
   const rows = fleet.data ? rowsOf(fleet.data.providers, fleet.data.quotas) : [];
+  const updated = fleet.dataUpdatedAt ? Math.max(0, Math.round((now - fleet.dataUpdatedAt) / 60_000)) : null;
   const healthy = rows.filter((r) => !r.problem).length;
   if (fleet.isLoading) {
     return (
@@ -196,7 +201,7 @@ export function FleetDock({ c }: { c: Colors }) {
   }
   if (rows.length === 0) return null;
   return (
-    <View style={{ borderTopWidth: 1, borderTopColor: alpha(c.foreground, 0.06), paddingHorizontal: 6, paddingTop: 4, paddingBottom: 6 }}>
+    <View style={{ flexShrink: 1, minHeight: 0, borderTopWidth: 1, borderTopColor: alpha(c.foreground, 0.06), paddingHorizontal: 6, paddingTop: 4, paddingBottom: 6 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Quotas: ${healthy} of ${rows.length} available. ${open ? "Hide" : "Show"}`}
@@ -229,13 +234,34 @@ export function FleetDock({ c }: { c: Colors }) {
         <Icon name={open ? "ChevronDown" : "ChevronUp"} size={13} color={c.foregroundMuted} />
       </Pressable>
       {open ? (
-        <View style={{ paddingTop: 2 }}>
+        <ScrollView style={{ flexShrink: 1, maxHeight: Math.max(160, Math.round(windowHeight * 0.45)) }} contentContainerStyle={{ paddingTop: 2 }}>
           {rows.map((r, i) => (
             <Enter key={r.key} delay={i * 30}>
-              <FleetRow c={c} row={r} />
+              <FleetRow c={c} row={r} now={now} />
             </Enter>
           ))}
-        </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingTop: 4 }}>
+            <View style={{ width: 2, height: 8, borderRadius: 1, backgroundColor: alpha(c.foreground, 0.55) }} />
+            <Text numberOfLines={2} style={{ flex: 1, color: c.foregroundMuted, fontSize: 10.5, lineHeight: 14 }}>
+              Even pace. A bar short of its tick is spending faster than the window allows.
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingTop: 4 }}>
+            <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 10.5 }}>
+              {fleet.isFetching ? "Updating…" : updated == null ? "" : updated < 1 ? "Updated just now" : `Updated ${updated}m ago`}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Refresh quotas"
+              disabled={fleet.isFetching}
+              hitSlop={6}
+              onPress={() => void fleet.refetch()}
+              style={(s) => ({ padding: 3, borderRadius: 6, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent" })}
+            >
+              {fleet.isFetching ? <PixelLoader color={c.foregroundMuted} size={1.5} /> : <Icon name="RefreshCw" size={12} color={c.foregroundMuted} />}
+            </Pressable>
+          </View>
+        </ScrollView>
       ) : null}
     </View>
   );

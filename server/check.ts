@@ -142,3 +142,92 @@ export function checkNote(check: Check): string {
     `\`${check.command}\` (from ${check.source}). Run it before calling anything done and quote the result, unless the task asks for another check. If it fails for reasons unrelated to your change, say so.`,
   ].join("\n");
 }
+
+export type CheckRun = { command: string | null; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean };
+
+const RUN_TIMEOUT_MS = 5 * 60_000;
+const OUTPUT_TAIL = 6000;
+/** Output kept while it runs; only the tail is returned. */
+const KEEP = 256 * 1024;
+const running = new Map<string, Promise<CheckRun>>();
+
+/** Stops a check and everything it started: taskkill /T on Windows, the process group elsewhere. */
+function killTree(pid: number | undefined, win: boolean): void {
+  if (!pid) return;
+  if (win) {
+    void import("node:child_process")
+      .then(({ spawn }) => spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => undefined))
+      .catch(() => undefined);
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/**
+ * Runs the project's check right here, without a model: the user pressed "Run check". The command
+ * is detected again on the daemon, never taken from the client, and one run per folder at a time.
+ */
+export function runCheck(cwd: string): Promise<CheckRun> {
+  const inFlight = running.get(cwd);
+  if (inFlight) return inFlight;
+  const job = (async (): Promise<CheckRun> => {
+    cache.delete(cwd);
+    const check = await checkCommand(cwd);
+    if (!check) return { command: null, ok: false, code: null, output: "No check found. Add one line with the command to .faro/check.", ms: 0, timedOut: false };
+    const started = Date.now();
+    const { spawn } = await import("node:child_process");
+    const win = process.platform === "win32";
+    return await new Promise<CheckRun>((done) => {
+      // Its own process group off Windows, so a timeout can stop the whole tree, not just the shell.
+      const child = spawn(check.command, {
+        cwd,
+        shell: true,
+        detached: !win,
+        windowsHide: true,
+        env: { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
+      });
+      let raw = "";
+      const add = (chunk: Buffer) => {
+        raw += chunk.toString("utf8");
+        if (raw.length > KEEP) raw = raw.slice(-KEEP);
+      };
+      child.stdout?.on("data", add);
+      child.stderr?.on("data", add);
+      let settled = false;
+      let grace: ReturnType<typeof setTimeout> | null = null;
+      const finish = (code: number | null, timedOut: boolean, failure?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (grace) clearTimeout(grace);
+        // A process the check left running may still hold the pipes; stop reading them.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        const clean = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+        const output = clean.length > OUTPUT_TAIL ? `…\n${clean.slice(-OUTPUT_TAIL)}` : clean;
+        const ok = code === 0 && !timedOut && !failure;
+        done({ command: check.command, ok, code, output: output.trim() || failure || (ok ? "(no output)" : `Exited with code ${code ?? "?"}`), ms: Date.now() - started, timedOut });
+      };
+      const timer = setTimeout(() => {
+        killTree(child.pid, win);
+        finish(null, true);
+      }, RUN_TIMEOUT_MS);
+      child.on("error", (error) => finish(null, false, error.message));
+      // "close" waits for the pipes; a grandchild holding them would stall it, so "exit" settles too.
+      child.on("exit", (code) => {
+        grace = setTimeout(() => finish(code, false), 500);
+      });
+      child.on("close", (code) => finish(code, false));
+    });
+  })().finally(() => running.delete(cwd));
+  running.set(cwd, job);
+  return job;
+}

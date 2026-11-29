@@ -1,7 +1,8 @@
-import { useComposer, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
-import { Action, Modal, useToast } from "@getpaseo/plugin/client/ui";
+import { useComposer, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
+import { Action, Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
+import { faroSettings } from "../shared/contracts";
 import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches } from "./picker";
 
 type Snippet = { id: string; label: string; description: string; text: string };
@@ -156,6 +157,11 @@ function Tools({ theme }: PluginComposerItemProps) {
   const q = query.trim().toLowerCase();
   const steering = composer.context === "agent";
   const empty = !composer.prompt.trim();
+  const settings = useSettings(faroSettings);
+  const mine = settings.status === "ready" ? settings.values.snippets : [];
+  // The prompt before the last Structure or Sharpen, kept while the composer still shows the result.
+  const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
+  const canRevert = !!undo && composer.prompt === undo.after;
 
   const close = () => {
     setOpen(false);
@@ -176,15 +182,42 @@ function Tools({ theme }: PluginComposerItemProps) {
       toast.show(id === "sharpen" ? "Already sharpened." : "Already structured.");
       return;
     }
-    composer.setPrompt(id === "structure" ? structured(prompt) : sharpened(prompt));
+    const next = id === "structure" ? structured(prompt) : sharpened(prompt);
+    setUndo({ before: composer.prompt, after: next });
+    composer.setPrompt(next);
+    close();
+    toast.show(`${id === "sharpen" ? "Sharpened" : "Structured"}. Tools → Revert prompt undoes it.`);
+    void focus();
+  };
+  const revert = () => {
+    if (!undo) return;
+    composer.setPrompt(undo.before);
+    setUndo(null);
     close();
     void focus();
   };
-  const insert = (snippet: Snippet, steer: boolean) => {
+  const insert = (snippet: { text: string }, steer: boolean) => {
     const current = composer.prompt.trimEnd();
     composer.setPrompt(!current ? snippet.text : steer ? `${snippet.text}\n\n${current}` : `${current}\n\n${snippet.text}`);
     close();
     void focus();
+  };
+  const saveMine = (next: typeof mine) => {
+    if (settings.status !== "ready") return;
+    void settings.save({ ...settings.values, snippets: next }, settings.revision).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
+  };
+  const keep = (steer: boolean) => {
+    const text = composer.prompt.trim();
+    if (!text) return;
+    if (mine.length >= 40) {
+      toast.error("You have 40 saved prompts. Remove one first.");
+      return;
+    }
+    const first = text.split("\n").find((l) => l.trim())!.replace(/^#+\s*/, "").trim();
+    const label = first.length > 48 ? `${first.slice(0, 47)}…` : first;
+    saveMine([...mine, { id: `u${Date.now().toString(36)}`, label, text: text.slice(0, 4000), steer }]);
+    toast.show(`Saved "${label}" to your ${steer ? "steers" : "templates"}.`);
+    close();
   };
 
   const tools = [
@@ -193,8 +226,101 @@ function Tools({ theme }: PluginComposerItemProps) {
   ].filter((t) => matches(q, t.label, t.description));
   const steers = steering ? STEERS.filter((t) => matches(q, t.label, t.description)) : [];
   const templates = TEMPLATES.filter((t) => matches(q, t.label, t.description));
-  const rows = (list: ReadonlyArray<Snippet>, steer: boolean) =>
-    list.map((t) => (
+  const own = mine.filter((t) => (steering || !t.steer) && matches(q, t.label, t.text));
+  const ownRows = own.map((t) => (
+    <Row
+      key={t.id}
+      c={c}
+      check={false}
+      tile={<GlyphTile c={c} icon={t.steer ? "CornerUpLeft" : "Bookmark"} />}
+      title={t.label}
+      detail={t.steer ? "Your steer" : "Your template"}
+      selected={false}
+      label={`${t.steer ? "Steer" : "Template"}: ${t.label}`}
+      onPress={() => insert(t, t.steer)}
+      trailing={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Remove ${t.label}`}
+          hitSlop={8}
+          onPress={(e) => {
+            e.stopPropagation?.();
+            saveMine(mine.filter((x) => x.id !== t.id));
+          }}
+        >
+          <Icon name="X" size={13} color={c.foregroundMuted} />
+        </Pressable>
+      }
+    />
+  ));
+  const saveRows =
+    !empty && !q
+      ? [
+          <Row
+            key="save-template"
+            c={c}
+            check={false}
+            tile={<GlyphTile c={c} icon="BookmarkPlus" />}
+            title="Save prompt as template"
+            detail="Added after a draft"
+            selected={false}
+            label="Save prompt as template"
+            onPress={() => keep(false)}
+          />,
+          ...(steering
+            ? [
+                <Row
+                  key="save-steer"
+                  c={c}
+                  check={false}
+                  tile={<GlyphTile c={c} icon="BookmarkPlus" />}
+                  title="Save prompt as steer"
+                  detail="Put before a draft, in running chats"
+                  selected={false}
+                  label="Save prompt as steer"
+                  onPress={() => keep(true)}
+                />,
+              ]
+            : []),
+        ]
+      : [];
+  const shapeSection =
+    tools.length > 0 || canRevert ? (
+      <Section key="shape" c={c} title="Shape the prompt">
+        {canRevert ? (
+          <Row
+            c={c}
+            check={false}
+            tile={<GlyphTile c={c} icon="Undo2" />}
+            title="Revert prompt"
+            detail="Back to what you wrote"
+            selected={false}
+            label="Revert prompt"
+            onPress={revert}
+          />
+        ) : null}
+        {tools.map((t) => (
+          <Row
+            key={t.id}
+            c={c}
+            check={false}
+            dim={empty}
+            tile={<GlyphTile c={c} icon={t.icon} />}
+            title={t.label}
+            detail={empty ? "Write the task first" : t.description}
+            selected={false}
+            label={t.label}
+            onPress={() => shape(t.id)}
+          />
+        ))}
+      </Section>
+    ) : null;
+  const steerSection = steers.length > 0 ? <Section key="steer" c={c} title="Steer">{rows(steers, true)}</Section> : null;
+  // Paseo doesn't tell a composer item whether its agent is mid-turn. An empty box in a chat is
+  // most often a redirect, so steers lead; once there's a draft, shaping it comes first.
+  const ordered = steering && empty ? [steerSection, shapeSection] : [shapeSection, steerSection];
+  function rows(list: ReadonlyArray<Snippet>, steer: boolean) {
+    return list.map((t) => (
       <Row
         key={t.id}
         c={c}
@@ -207,35 +333,32 @@ function Tools({ theme }: PluginComposerItemProps) {
         onPress={() => insert(t, steer)}
       />
     ));
+  }
 
   return (
     <>
       <Action title="Tools" icon="Wand2" onPress={() => setOpen(true)} />
       <Modal title="Tools" open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
         <Modal.Content contentContainerStyle={SHEET}>
-          <Search c={c} value={query} onChange={setQuery} placeholder="Search tools" />
+          <Search
+            c={c}
+            value={query}
+            onChange={setQuery}
+            placeholder="Search tools"
+            onSubmit={() => {
+              const tool = tools[0];
+              if (tool && !empty) shape(tool.id);
+              else if (steers[0]) insert(steers[0], true);
+              else if (own[0]) insert(own[0], own[0].steer);
+              else if (templates[0]) insert(templates[0], false);
+            }}
+          />
           <View style={{ paddingBottom: 2 }}>
-            {tools.length > 0 ? (
-              <Section c={c} title="Shape the prompt">
-                {tools.map((t) => (
-                  <Row
-                    key={t.id}
-                    c={c}
-                    check={false}
-                    dim={empty}
-                    tile={<GlyphTile c={c} icon={t.icon} />}
-                    title={t.label}
-                    detail={empty ? "Write the task first" : t.description}
-                    selected={false}
-                    label={t.label}
-                    onPress={() => shape(t.id)}
-                  />
-                ))}
-              </Section>
-            ) : null}
-            {steers.length > 0 ? <Section c={c} title="Steer">{rows(steers, true)}</Section> : null}
+            {ordered}
+            {own.length > 0 ? <Section c={c} title="Yours">{ownRows}</Section> : null}
             {templates.length > 0 ? <Section c={c} title="Templates">{rows(templates, false)}</Section> : null}
-            {tools.length + steers.length + templates.length === 0 ? (
+            {saveRows.length > 0 ? <Section c={c} title="Keep">{saveRows}</Section> : null}
+            {tools.length + steers.length + templates.length + own.length === 0 && !canRevert ? (
               <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10 }}>No match.</Text>
             ) : null}
           </View>

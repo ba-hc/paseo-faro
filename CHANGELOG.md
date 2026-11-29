@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.4.0 — 2026-11-28
+
+Fixes and improvements from a full audit, plus a few new tools.
+
+### Fixes
+- Council: seats that fail to be created or briefed no longer stall the debate. With fewer than two seats the council says why it couldn't convene. A failed rebuttal falls back to that member's first answer. The "changed mind" badge and the tally sent to the chair now use the same rule. Finished councils are dropped from memory.
+- Quota limits: an ordinary 429, a `QuotaExceededError` from your own code or a stack trace no longer passes for a usage limit. Pending auto-resumes survive a daemon restart. A handoff keeps the parent, role and full access, and the stuck chat gets a card that points to the new one.
+- Restart fresh: each agent writes its own `.faro/progress-<id>.md`, so two restarts in one folder no longer overwrite each other. The successor gets the commit and dirty files it started from. A failed send no longer leaves the agent marked.
+- Git: file names with spaces, accents or renames are read correctly. Repos with no commits work, and untracked files count their lines.
+- Arena: launches that came up short, archived candidates and gateway vendors (DeepSeek through OpenCode) are handled. The judge only starts with two finished candidates.
+- Wait marks, scenery keys, the decider's cache and the unverified badge each had edge cases fixed.
+- React: navigation and setup calls moved out of render, and the sidebar no longer re-renders every row on each change.
+
+### New
+- **Run check** in the Overview panel runs the project check on the host and shows the output. A failure can go straight to the agent.
+- **Council actions.** "Decide without the rest" while a member is stuck. Once decided: Implement (a new agent builds it), Send to captain, and Save as ADR (`docs/adr/NNNN-title.md`).
+- **Council seats** can be tapped in Home to pick each model, and "Always rebut" keeps round two even when everyone agrees.
+- **Arena card** at the top of the judge's chat: every candidate with its model, diff and state.
+- **Presets** in Home: save the current mode, model or arena line-up, council size and toggles; tap to restore, long-press to remove.
+- **Quota pace alerts**: one push when a subscription window will run dry before it resets. Settings → Agents.
+- **Routing log** in settings: the last agents Faro routed, the model it picked and why.
+- **Your own prompts** in Tools: save the composer text as a template or a steer. Structure and Sharpen can be undone with "Revert prompt".
+- Limit cards fold to one line once the agent runs again or hands off; "Continue on…" opens the new agent.
+- Option buttons answer with A–H (Shift for a note), show a pencil for a note, and can't send twice. The context meter offers "Restart fresh" past 75 %.
+- Home says why Start is off, keeps recent projects first with a search for the rest, and Enter sends only where it should.
+- Searches in the pickers have a clear button, Enter picks the first match and Escape clears.
+- The quota dock ticks while open, explains the pace mark and has a refresh button. Opened in a short window, it scrolls instead of covering the footer rows.
+- Shadows have native equivalents on iOS and Android. A glass capsule keeps the Home title readable over paintings.
+- Fallback profiles come from the models the host runs instead of fixed IDs. Theme detection tolerates rgb() and rounded colours.
+
 ## 1.3.1 — 2026-11-28
 
 - Fix: a chat on a model alias such as "haiku" shows its model checked, with its effort.

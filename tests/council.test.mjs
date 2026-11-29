@@ -17,12 +17,17 @@ function fake(picks = PICKS) {
   let n = 0;
   const meta = {};
   const answers = {};
-  const log = { created: [], sends: [], appended: [], notes: [] };
+  const log = { created: [], sends: [], briefs: [], appended: [], notes: [] };
+  const failing = new Set();
   const paseo = {
     workspaces: {
       ref: (ws) => ({
         agents: {
           create: async (opts) => {
+            if (failing.has(`create:${n + 1}`) && opts.labels["faro/role"] !== "council-chair") {
+              n++;
+              throw new Error("quota");
+            }
             const id = opts.labels["faro/role"] === "council-chair" ? "chair" : `m${++n}`;
             meta[id] = { ...(opts.metadata ?? {}) };
             log.created.push({ id, ws, ...opts });
@@ -36,23 +41,25 @@ function fake(picks = PICKS) {
         refresh: async () => ({ agent: { id, metadata: meta[id] } }),
         setMetadata: async (patch) => Object.assign((meta[id] ??= {}), patch),
         send: async (text) => {
-          if (id === "broken") throw new Error("closed");
-          log.sends.push({ id, text });
+          if (id === "broken" || failing.has(`send:${id}`)) throw new Error("closed");
+          // Round-one briefs are logged apart so the rounds below read as before.
+          (text.startsWith("You sit on a council of") ? log.briefs : log.sends).push({ id, text });
         },
         timeline: {
           append: async (item) => log.appended.push({ id, item }),
-          refetch: async () => ({ entries: answers[id] ? [{ turnId: answers[id].turn, item: { type: "assistant_message", text: answers[id].text } }] : [] }),
+          // Every answer the member gave, oldest first, like a timeline tail of whole turns.
+          refetch: async () => ({ entries: (answers[id] ?? []).map((a) => ({ turnId: a.turn, item: a.text ? { type: "assistant_message", text: a.text } : { type: "user_message", text: "…" } })) }),
         },
       }),
     },
   };
   const councils = new Councils(async (note) => void log.notes.push(note), async (_p, _v, req) => ({ picks: picks.slice(0, req.count ?? 1), blocked: [] }));
   const finish = async (id, turn, text, kind = "completed") => {
-    if (text) answers[id] = { turn, text };
+    (answers[id] ??= []).push({ turn, text: text ?? null });
     councils.onTurn(paseo, { id, metadata: meta[id] }, turn, { kind }, null);
     await councils.settled();
   };
-  return { paseo, councils, meta, log, finish };
+  return { paseo, councils, meta, log, finish, failing };
 }
 
 // 0. Parsing.
@@ -81,10 +88,14 @@ assert.equal(f.log.created[0].prompt, undefined);
 for (const m of f.log.created.slice(1)) {
   assert.equal(m.parent, "chair");
   assert.equal(m.metadata["faro.council.chair"], "chair");
-  assert.match(m.prompt, /Your lens: /);
-  assert.match(m.prompt, /Stance:/);
+  assert.equal(m.prompt, undefined, "members are briefed only once every seat exists");
 }
-assert.notEqual(f.log.created[1].prompt, f.log.created[2].prompt, "each seat gets its own lens");
+assert.deepEqual(f.log.briefs.map((b) => b.id), ["m1", "m2", "m3"]);
+for (const b of f.log.briefs) {
+  assert.match(b.text, /Your lens: /);
+  assert.match(b.text, /Stance:/);
+}
+assert.notEqual(f.log.briefs[0].text, f.log.briefs[1].text, "each seat gets its own lens");
 assert.equal(f.log.appended[0].item.kind, "faro-council");
 let state = readCouncil(f.meta.chair);
 assert.equal(state.stage, "positions");
@@ -206,4 +217,102 @@ f.councils.onTurn(f.paseo, { id: "loose", metadata: {} }, "t", { kind: "complete
 await f.councils.settled();
 assert.equal(f.log.sends.length, 0);
 console.log("ok: ignores other agents");
+// 12. A seat that can't be created leaves a council of two; fewer than two refuses.
+f = fake();
+f.failing.add("create:2");
+const two = await f.councils.start(f.paseo, null, { question: "¿X?", workspaceId: "ws9", size: 3 });
+assert.equal(two.members.length, 2);
+assert.equal(readCouncil(f.meta.chair).members.length, 2);
+assert.match(f.log.briefs[0].text, /council of 2 /);
+f = fake();
+f.failing.add("create:1");
+f.failing.add("create:2");
+await assert.rejects(() => f.councils.start(f.paseo, null, { question: "¿X?", workspaceId: "ws10", size: 3 }), /couldn't convene/);
+assert.equal(readCouncil(f.meta.chair).stage, "failed");
+console.log("ok: partial creation");
+
+// 13. A brief that can't be sent counts as silent, and the council moves on without it.
+f = fake();
+f.failing.add("send:m2");
+await f.councils.start(f.paseo, null, { question: "¿X?", workspaceId: "ws11", size: 2 });
+await f.councils.settled();
+assert.equal(readCouncil(f.meta.chair).members[1].rounds[0].failed, true);
+await f.finish("m1", "t1", "Postura: Sí\nConfianza: 60 %");
+assert.equal(readCouncil(f.meta.chair).stage, "synthesis");
+console.log("ok: unsent brief");
+
+// 14. A failed rebuttal falls back to that member's round-one answer; the tally ignores punctuation.
+f = fake();
+await f.councils.start(f.paseo, null, { question: "¿X?", workspaceId: "ws12", size: 2 });
+await f.finish("m1", "t1", "Postura: Postgres\nConfianza: 60 %\nArgumentos: uno");
+await f.finish("m2", "t1", "Postura: SQLite\nConfianza: 60 %\nArgumentos: dos");
+await f.finish("m1", "t2", null, "failed");
+await f.finish("m2", "t2", "Postura: sqlite.\nConfianza: 70 %");
+const chairText = f.log.sends.at(-1).text;
+assert.match(chairText, /Argumentos: uno/, "round one stands in for the failed rebuttal");
+assert.match(chairText, /SQLite \(60%\) → sqlite\. \(70%\), held/);
+console.log("ok: rebuttal fallback and tally");
+
+// 15. Finished councils leave nothing in memory.
+await f.finish("chair", "c1", "Decisión: SQLite");
+assert.equal(f.councils.states.size, 0);
+assert.equal(f.councils.queues.size, 0);
+console.log("ok: memory released");
+// 16. Forcing the synthesis: the member still thinking counts as silent, no rebuttal follows.
+f = fake();
+await f.councils.start(f.paseo, null, { question: "¿X?", workspaceId: "ws13", size: 3 });
+await assert.rejects(f.councils.force(f.paseo, "chair"), /Nobody has answered/);
+await f.finish("m1", "t1", "Postura: Sí\nConfianza: 60 %");
+await f.finish("m2", "t1", "Postura: No\nConfianza: 60 %");
+const forced = await f.councils.force(f.paseo, "chair");
+assert.match(forced, /without one member/);
+state = readCouncil(f.meta.chair);
+assert.equal(state.stage, "synthesis");
+assert.equal(state.forced, true);
+assert.equal(state.members[2].rounds[0].failed, true);
+assert.equal(f.log.sends.length, 1, "straight to the chair, no rebuttal round");
+assert.equal(f.log.sends[0].id, "chair");
+// The late answer of the skipped member changes nothing.
+await f.finish("m3", "t1", "Postura: Quizá\nConfianza: 90 %");
+assert.equal(readCouncil(f.meta.chair).members[2].rounds[0].failed, true);
+assert.match(await f.councils.force(f.paseo, "chair"), /already deciding/);
+console.log("ok: force synthesis");
+
+// 17. The decision is readable once the chair has answered.
+await assert.rejects(f.councils.decision(f.paseo, "chair"), /hasn't decided/);
+await f.finish("chair", "c1", "Decision: Use SQLite, reversible.\nWhy: simple");
+const decided = await f.councils.decision(f.paseo, "chair");
+assert.match(decided.text, /Use SQLite/);
+assert.equal(decided.state.stage, "done");
+console.log("ok: decision");
+
+// 18. ADR helpers.
+const { adrSlug, adrTitle, nextAdrNumber, adrMarkdown } = await import(pathToFileURL(root + "/shared/council.ts").href);
+assert.equal(adrSlug("¿Postgres o SQLite para la agenda?"), "postgres-o-sqlite-para-la-agenda");
+assert.equal(adrSlug("!!!"), "decision");
+assert.equal(adrTitle("Q", "Decision: Use SQLite, reversible."), "Use SQLite");
+assert.equal(adrTitle("First line\nmore", "no label"), "First line");
+assert.equal(nextAdrNumber(["0001-a.md", "0007-b.md", "README.md", "12-c.txt"]), 8);
+assert.equal(nextAdrNumber([]), 1);
+const md = adrMarkdown(3, { question: "Which DB?", chair: "Opus", members: [{ lens: "Pragmatic: x", lane: "GPT-5" }] }, "Decision: SQLite", "2026-11-28");
+assert.match(md, /^# 0003\. SQLite/);
+assert.match(md, /## Context\n\nWhich DB\?/);
+assert.match(md, /- Pragmatic \(GPT-5\)/);
+console.log("ok: adr helpers");
+
+// 19. saveAdr numbers after existing files and never overwrites.
+const { mkdtemp, readdir: ls, writeFile: put, mkdir: mk, rm } = await import("node:fs/promises");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const { saveAdr } = await import(pathToFileURL(root + "/server/adr.ts").href);
+const dir = await mkdtemp(join(tmpdir(), "faro-adr-"));
+await mk(join(dir, "docs", "adr"), { recursive: true });
+await put(join(dir, "docs", "adr", "0004-old.md"), "x");
+const saved = await saveAdr(dir, decided.state, decided.text, new Date("2026-11-28T10:00:00Z"));
+assert.match(saved.replace(/\\/g, "/"), /docs\/adr\/0005-use-sqlite\.md$/);
+const again = await saveAdr(dir, decided.state, decided.text);
+assert.match(again.replace(/\\/g, "/"), /0006-use-sqlite\.md$/);
+assert.equal((await ls(join(dir, "docs", "adr"))).length, 3);
+await rm(dir, { recursive: true, force: true });
+console.log("ok: saveAdr");
 console.log("council: all passed");

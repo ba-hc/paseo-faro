@@ -7,7 +7,7 @@ import {
   ROLE_COUNCIL_CHAIR,
   type FaroValues,
 } from "../shared/contracts";
-import { COUNCIL_LENSES, COUNCIL_OPENERS, readCouncil, stanceOf, unanimous, voteOf, type CouncilMember, type CouncilState } from "../shared/council";
+import { COUNCIL_LENSES, COUNCIL_OPENERS, changedMind, readCouncil, stanceOf, unanimous, voteOf, type CouncilMember, type CouncilState } from "../shared/council";
 import { laneLabel, pickConfig, type Pick } from "../shared/router";
 import { routeMeta, routeNow } from "./fleet";
 
@@ -97,7 +97,8 @@ function tallyOf(members: CouncilMember[]): string {
   return members
     .map((m, i) => {
       const [a, b] = m.rounds;
-      const moved = b && !b.failed && a && !a.failed ? ((a.vote ?? a.stance) !== (b.vote ?? b.stance) ? ", changed" : ", held") : "";
+      // Same rule as the card's "changed mind" badge, so the chair and the user read the same thing.
+      const moved = b && !b.failed && a && !a.failed ? (changedMind(a, b) ? ", changed" : ", held") : "";
       return `- ${seatName(m, i)}: ${side(a)}${b ? ` → ${side(b)}${moved}` : ""}`;
     })
     .join(NL);
@@ -127,8 +128,12 @@ function unsigned(members: CouncilMember[], answers: Map<string, string>, reader
   return texts.map((x, i) => `### Position ${i + 1}${NL}${x.text}`).join(NL + NL);
 }
 
+/**
+ * The member's latest answer, or with `turnId` that turn's answer: reading a few whole turns back
+ * finds round one even after a later rebuttal turn failed with no answer of its own.
+ */
 async function latestAnswer(paseo: PaseoApi, agentId: string, turnId?: string | null): Promise<string | null> {
-  const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+  const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: turnId ? 3 : 1, wholeTurns: true });
   const entries = page.entries as Array<{ item: { type: string; text?: string }; turnId?: string | null }>;
   const mine = turnId ? entries.filter((e) => e.turnId === undefined || e.turnId === turnId) : entries;
   return [...mine].reverse().find((e) => e.item.type === "assistant_message")?.item.text?.trim() || null;
@@ -142,6 +147,8 @@ type Notify = (n: { title: string; body: string; key: string; agentId: string; c
 export class Councils {
   private states = new Map<string, CouncilState>();
   private queues = new Map<string, Promise<void>>();
+  /** Answers read this session, by `${memberId}:${round}`, so a fallback needs no timeline read. */
+  private answers = new Map<string, string>();
 
   private notify: Notify;
   private routeFn: typeof routeNow;
@@ -160,7 +167,7 @@ export class Councils {
   async start(
     paseo: PaseoApi,
     values: FaroValues | null,
-    input: { question: string; workspaceId: string; size: number; parentAgentId?: string | null },
+    input: { question: string; workspaceId: string; size: number; parentAgentId?: string | null; seats?: string[]; debate?: boolean },
   ): Promise<{ chairId: string; members: string[] }> {
     const size = Math.max(2, Math.min(4, input.size));
     const routed = await this.routeFn(paseo, values, { kind: "plan", count: size });
@@ -171,7 +178,9 @@ export class Councils {
     const top = usable.filter((p) => p.lane.tier === usable[0]!.lane.tier);
     const pool = top.length >= 2 ? top : usable.slice(0, 2);
     // Fewer vendors than seats: the lenses still differ, the models repeat.
-    const seats: Pick[] = Array.from({ length: size }, (_, i) => pool[i % pool.length]!);
+    const known = [...usable, ...((routed as { ranked?: Pick[] }).ranked ?? [])].filter((p) => p.score > -5);
+    // A seat the user picked in Home keeps that model while it is still available.
+    const seats: Pick[] = Array.from({ length: size }, (_, i) => known.find((p) => p.lane.key === input.seats?.[i]) ?? pool[i % pool.length]!);
     const chairPick = (await this.routeFn(paseo, values, { kind: "plan" })).picks[0] ?? usable[0]!;
 
     const id = `co-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -185,6 +194,7 @@ export class Councils {
       members: [],
       chair: laneLabel(chairPick),
       startedAt: new Date().toISOString(),
+      ...(input.debate ? { debate: true } : {}),
     };
     const chair = await ws.agents.create({
       config: pickConfig(chairPick),
@@ -197,20 +207,51 @@ export class Councils {
     // Known in memory before any member can finish, so a very fast first answer is never lost.
     this.states.set(id, state);
 
+    // Every seat is created before anyone is briefed: a member that fails at once can't close
+    // round one while the others are still being created.
+    let createError: unknown = null;
     for (const [i, pick] of seats.entries()) {
       const lens = COUNCIL_LENSES[i % COUNCIL_LENSES.length]!;
-      const member = await ws.agents.create({
-        config: pickConfig(pick),
-        title: `Council · ${lens.split(":")[0]}`.slice(0, 70),
-        prompt: round1(state.question, lens, size),
-        parent: chair.id,
-        labels: { [LABEL_ROLE]: ROLE_COUNCIL },
-        metadata: { ...routeMeta(pick, "plan"), "faro.role": ROLE_COUNCIL, [COUNCIL_META.id]: id, [COUNCIL_META.chair]: chair.id },
-      });
-      state.members.push({ id: member.id, lens, lane: laneLabel(pick), vendor: pick.lane.vendor, rounds: [] });
+      try {
+        const member = await ws.agents.create({
+          config: pickConfig(pick),
+          title: `Council · ${lens.split(":")[0]}`.slice(0, 70),
+          parent: chair.id,
+          labels: { [LABEL_ROLE]: ROLE_COUNCIL },
+          metadata: { ...routeMeta(pick, "plan"), "faro.role": ROLE_COUNCIL, [COUNCIL_META.id]: id, [COUNCIL_META.chair]: chair.id },
+        });
+        state.members.push({ id: member.id, lens, lane: laneLabel(pick), vendor: pick.lane.vendor, rounds: [] });
+      } catch (error) {
+        console.error(`Faro: council seat ${i + 1}:`, error);
+        createError = error;
+      }
+    }
+    if (state.members.length < 2) {
+      state.stage = "failed";
+      await this.save(paseo, state).catch(() => undefined);
+      const why = createError instanceof Error ? createError.message : "its members couldn't be created";
+      throw new Error(`The council couldn't convene: ${why}`);
     }
     await this.save(paseo, state);
     await paseo.agents.ref(chair.id).timeline.append({ type: "plugin", id: `council-${id}`, kind: COUNCIL_KIND, version: 1, data: { id } });
+
+    // Brief everyone at once. A brief that can't be sent counts as a silent first round.
+    const seated = state.members.length;
+    const sent = await Promise.allSettled(state.members.map((m) => paseo.agents.ref(m.id).send(round1(state.question, m.lens, seated))));
+    // Through the council's queue, so it never interleaves with a member's turn hook.
+    this.enqueue(chair.id, async () => {
+      let changed = false;
+      sent.forEach((r, i) => {
+        const m = state.members[i]!;
+        if (r.status !== "rejected" || m.rounds[0]) return;
+        console.error(`Faro: council brief ${m.id.slice(0, 8)}:`, r.reason);
+        m.rounds[0] = { stance: null, confidence: null, vote: null, failed: true };
+        changed = true;
+      });
+      if (!changed) return;
+      await this.save(paseo, state);
+      if (state.stage === "positions" && state.members.every((m) => m.rounds[0])) await this.advance(paseo, state, 0);
+    });
     return { chairId: chair.id, members: state.members.map((m) => m.id) };
   }
 
@@ -220,25 +261,42 @@ export class Councils {
     const asChair = readCouncil(agent.metadata);
     const chairId = memberOf ?? (asChair ? agent.id : null);
     if (!chairId) return;
+    this.enqueue(chairId, () => this.step(paseo, chairId, agent.id, turnId, outcome, values));
+  }
+
+  /** Runs `job` after every earlier job of the same council; the entry goes once the queue drains. */
+  private enqueue(chairId: string, job: () => Promise<void>): void {
     const prev = this.queues.get(chairId) ?? Promise.resolve();
-    const next = prev
-      .then(() => this.step(paseo, chairId, agent.id, turnId, outcome, values))
-      .catch((error) => console.error("Faro: council:", error));
+    const next: Promise<void> = prev.then(job).catch((error) => console.error("Faro: council:", error));
     this.queues.set(chairId, next);
+    void next.then(() => {
+      if (this.queues.get(chairId) === next) this.queues.delete(chairId);
+    });
   }
 
   private async load(paseo: PaseoApi, chairId: string): Promise<CouncilState | null> {
     for (const s of this.states.values()) if (s.chairId === chairId) return s;
     const result = await paseo.agents.ref(chairId).refresh();
     const state = readCouncil((result?.agent.metadata ?? {}) as Record<string, unknown>);
-    if (state) this.states.set(state.id, state);
+    // A finished council is read back from metadata when needed; only live ones stay in memory.
+    if (state && state.stage !== "done" && state.stage !== "failed") this.states.set(state.id, state);
     return state;
   }
 
   private async save(paseo: PaseoApi, state: CouncilState): Promise<void> {
     state.updatedAt = new Date().toISOString();
     this.states.set(state.id, state);
-    if (state.chairId) await paseo.agents.ref(state.chairId).setMetadata({ [COUNCIL_META.state]: JSON.parse(JSON.stringify(state)) });
+    try {
+      if (state.chairId) await paseo.agents.ref(state.chairId).setMetadata({ [COUNCIL_META.state]: JSON.parse(JSON.stringify(state)) });
+    } finally {
+      if (state.stage === "done" || state.stage === "failed") this.release(state);
+    }
+  }
+
+  /** Drops what memory holds for a council that can no longer move. */
+  private release(state: CouncilState): void {
+    this.states.delete(state.id);
+    for (const m of state.members) for (const r of [0, 1]) this.answers.delete(`${m.id}:${r}`);
   }
 
   private async step(paseo: PaseoApi, chairId: string, agentId: string, turnId: string | null, outcome: Outcome, values: FaroValues | null) {
@@ -271,6 +329,7 @@ export class Councils {
     if (turnId && member.rounds.some((r) => r?.turn === turnId)) return;
     // A stopped member counts as silent this round, so the council does not wait on it forever.
     const answer = outcome.kind === "completed" ? await latestAnswer(paseo, agentId, turnId) : null;
+    if (answer) this.answers.set(`${agentId}:${round}`, answer);
     member.rounds[round] = answer
       ? { ...stanceOf(answer, "Stance|Postura"), vote: voteOf(answer), failed: false, turn: turnId }
       : { stance: null, confidence: null, vote: null, failed: true, turn: turnId };
@@ -285,12 +344,12 @@ export class Councils {
     const answers = new Map<string, string>();
     for (const m of state.members) {
       if (m.rounds[round]?.failed) continue;
-      const text = await latestAnswer(paseo, m.id).catch(() => null);
+      const text = this.answers.get(`${m.id}:${round}`) ?? (await latestAnswer(paseo, m.id, m.rounds[round]?.turn).catch(() => null));
       if (text) answers.set(m.id, text);
     }
     // Everyone on the same option with high confidence: a rebuttal would only add agreement.
-    if (round === 0 && unanimous(state.members)) state.unanimous = true;
-    if (round === 0 && answers.size >= 2 && !state.unanimous) {
+    if (round === 0 && !state.debate && unanimous(state.members)) state.unanimous = true;
+    if (round === 0 && answers.size >= 2 && !state.unanimous && !state.forced) {
       state.stage = "rebuttals";
       for (const m of state.members) {
         if (!answers.has(m.id)) m.rounds[1] = { stance: null, confidence: null, failed: true };
@@ -314,7 +373,8 @@ export class Councils {
     if (round === 1) {
       for (const m of state.members) {
         if (!answers.has(m.id) && m.rounds[0] && !m.rounds[0].failed) {
-          const first = await latestAnswer(paseo, m.id).catch(() => null);
+          // The tail is the failed rebuttal turn; read round one's own turn instead.
+          const first = this.answers.get(`${m.id}:0`) ?? (await latestAnswer(paseo, m.id, m.rounds[0].turn ?? null).catch(() => null));
           if (first) answers.set(m.id, first);
         }
       }
@@ -337,7 +397,48 @@ export class Councils {
     }
   }
 
+  /**
+   * The user stops waiting on a stuck member: whoever hasn't answered this round counts as silent,
+   * and the chair decides on what's in, skipping any rebuttal still to come.
+   */
+  force(paseo: PaseoApi, chairId: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      this.enqueue(chairId, async () => {
+        try {
+          const state = await this.load(paseo, chairId);
+          if (!state) throw new Error("No council in this chat.");
+          if (state.stage !== "positions" && state.stage !== "rebuttals") {
+            resolve(state.stage === "synthesis" ? "The chair is already deciding." : "This council has finished.");
+            return;
+          }
+          const round = state.stage === "positions" ? 0 : 1;
+          const heard = state.members.some((m) => (m.rounds[round] && !m.rounds[round]!.failed) || (round === 1 && m.rounds[0] && !m.rounds[0].failed));
+          if (!heard) throw new Error("Nobody has answered yet. Wait for one member at least.");
+          const silent = state.members.filter((m) => !m.rounds[round]);
+          for (const m of silent) m.rounds[round] = { stance: null, confidence: null, vote: null, failed: true };
+          state.forced = true;
+          await this.save(paseo, state);
+          await this.advance(paseo, state, round);
+          resolve(silent.length ? `The chair decides without ${silent.length === 1 ? "one member" : `${silent.length} members`}.` : "The chair is deciding.");
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+  }
+
+  /** The council's question and the chair's latest answer, once it has decided. */
+  async decision(paseo: PaseoApi, chairId: string): Promise<{ state: CouncilState; text: string }> {
+    const state = await this.load(paseo, chairId);
+    if (!state) throw new Error("No council in this chat.");
+    if (state.stage !== "done") throw new Error("The council hasn't decided yet.");
+    const text = await latestAnswer(paseo, chairId);
+    if (!text) throw new Error("The chair's decision couldn't be read.");
+    return { state, text };
+  }
+
   forget(agentId: string): void {
-    for (const [id, s] of this.states) if (s.chairId === agentId) this.states.delete(id);
+    for (const s of [...this.states.values()]) if (s.chairId === agentId) this.release(s);
+    this.queues.delete(agentId);
   }
 }

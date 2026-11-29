@@ -435,6 +435,27 @@ export function horseEffort(lane: Lane, globs: string[] | undefined): string | n
 const WORKHORSE_KINDS = new Set<TaskKind>(["build", "explore", "quick"]);
 
 /** Lanes worth offering by hand: the newest of each family, nothing experimental. */
+/**
+ * Two starting profiles when the user configured none: the strongest current model and the best
+ * one tier down, preferring one vendor so the pair reads as "deep" and "fast". Built from what the
+ * host runs, so it never names a model that isn't there.
+ */
+export function fallbackProfiles(lanes: Lane[]): Array<{ id: string; name: string; provider: string; thinkingOptionId: string | null; modeId: null }> {
+  const rank = (t: Tier) => ["ultra", "max", "std", "fast"].indexOf(t);
+  const pool = currentLanes(lanes.filter((l) => l.model)).sort((a, b) => rank(a.tier) - rank(b.tier) || Number(b.isDefault) - Number(a.isDefault));
+  const first = pool[0];
+  if (!first) return [];
+  const second = pool.find((l) => l.vendor === first.vendor && rank(l.tier) > rank(first.tier)) ?? pool.find((l) => l.key !== first.key);
+  const effort = (l: Lane) => (l.thinkingOptions.includes("medium") ? "medium" : l.defaultThinking);
+  return [first, second].filter((l): l is Lane => !!l).map((l, i) => ({
+    id: i === 0 ? "faro-default" : "faro-second",
+    name: [l.providerLabel, l.modelLabel ?? l.model].filter(Boolean).join(" "),
+    provider: l.key,
+    thinkingOptionId: effort(l),
+    modeId: null,
+  }));
+}
+
 export function currentLanes(lanes: Lane[]): Lane[] {
   const notes = laneNotes(lanes);
   return lanes.filter((l) => {

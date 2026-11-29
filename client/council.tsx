@@ -1,14 +1,14 @@
-import { useAgent, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
+import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Animated, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
-import { COUNCIL_META, type councilCard, type councilStep } from "../shared/contracts";
+import { COUNCIL_META, councilAction, type councilCard, type councilStep } from "../shared/contracts";
 import { readCouncil, shifted, type CouncilMember, type CouncilStage, type CouncilState } from "../shared/council";
 import { vendorColor } from "./fleet";
-import { openAgentRef } from "./nav";
+import { openAgent, openAgentRef } from "./nav";
 import { SANS, T, agentBucket, alpha, type Colors, type Hover } from "./tokens";
-import { Dot, Elapsed, Enter, Glyph, PixelLoader, Sheen, liquid, useEase, useGlide } from "./ui";
+import { Chip, Dot, Elapsed, Enter, Glyph, PixelLoader, Sheen, liquid, useEase, useGlide } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -157,10 +157,94 @@ function footer(state: CouncilState): string {
   }
 }
 
+/** Some members answered this round and some haven't: the user may stop waiting on the rest. */
+export function canForce(state: CouncilState): boolean {
+  const round = state.stage === "positions" ? 0 : state.stage === "rebuttals" ? 1 : -1;
+  if (round < 0) return false;
+  const pending = state.members.some((m) => !m.rounds[round]);
+  const heard = state.members.some((m) => (m.rounds[round] && !m.rounds[round]!.failed) || (round === 1 && m.rounds[0] && !m.rounds[0].failed));
+  return pending && heard;
+}
+
+type CouncilVerb = "force" | "implement" | "captain" | "adr";
+
+/** The card's buttons: stop waiting while it debates, or carry the decision on once it's made. */
+function CouncilActions({ c, state, convened }: { c: Colors; state: CouncilState; convened: boolean }) {
+  const act = useRpc(councilAction);
+  const toast = useToast();
+  const [busy, setBusy] = useState<CouncilVerb | null>(null);
+  const [saved, setSaved] = useState(false);
+  // Each follow-up runs once: a second Implement would start a second build of the same decision.
+  const [built, setBuilt] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  const run = async (action: CouncilVerb) => {
+    setBusy(action);
+    try {
+      const result = await act({ chairId: state.chairId, action });
+      toast.show(result.message);
+      if (action === "adr") setSaved(true);
+      if (action === "captain") setSent(true);
+      if (action === "implement" && result.agentId) {
+        setBuilt(result.agentId);
+        openAgent(result.agentId);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (state.stage === "done") {
+    return (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
+        {built ? (
+          <Chip c={c} icon="ArrowUpRight" label="Open build" accessibilityLabel="Open the agent building the decision" onPress={() => openAgent(built)} />
+        ) : (
+          <Chip c={c} icon="Hammer" label="Implement" accessibilityLabel="Implement the decision in a new agent" busy={busy === "implement"} disabled={!!busy} onPress={() => void run("implement")} />
+        )}
+        {convened ? (
+          <Chip
+            c={c}
+            icon={sent ? "Check" : "Send"}
+            label={sent ? "Sent to captain" : "Send to captain"}
+            busy={busy === "captain"}
+            disabled={!!busy || sent}
+            onPress={() => void run("captain")}
+          />
+        ) : null}
+        <Chip
+          c={c}
+          icon={saved ? "Check" : "FileText"}
+          label={saved ? "Saved as ADR" : "Save as ADR"}
+          accessibilityLabel="Save the decision to docs/adr"
+          busy={busy === "adr"}
+          disabled={!!busy || saved}
+          onPress={() => void run("adr")}
+        />
+      </View>
+    );
+  }
+  if (!canForce(state)) return null;
+  return (
+    <View style={{ flexDirection: "row", paddingHorizontal: 14, paddingBottom: 12 }}>
+      <Chip
+        c={c}
+        icon="FastForward"
+        label="Decide without the rest"
+        accessibilityLabel="Force the synthesis now: members still thinking count as silent"
+        busy={busy === "force"}
+        disabled={!!busy}
+        onPress={() => void run("force")}
+      />
+    </View>
+  );
+}
+
 /** The council at a glance, in the chair's chat: the question, where the debate is, and each seat. */
 export function CouncilCard({ theme, agentId }: PluginTimelineItemProps<z.output<typeof councilCard>>) {
   const c = theme.colors;
   const raw = useAgent(agentId, (a) => a.metadata[COUNCIL_META.state]);
+  const convened = useAgent(agentId, (a) => !!(a as { parentAgentId?: string | null }).parentAgentId) ?? false;
   const state = readCouncil({ [COUNCIL_META.state]: raw });
   if (!state) return null;
   const live = state.stage !== "done" && state.stage !== "failed";
@@ -198,6 +282,9 @@ export function CouncilCard({ theme, agentId }: PluginTimelineItemProps<z.output
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: alpha(c.foreground, 0.025) }}>
           {state.stage === "synthesis" ? <PixelLoader color={c.accent} size={2} /> : <Icon name={state.stage === "done" ? "ArrowDown" : "Info"} size={12} color={c.foregroundMuted} />}
           <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>{footer(state)}</Text>
+        </View>
+        <View style={{ backgroundColor: alpha(c.foreground, 0.025) }}>
+          <CouncilActions c={c} state={state} convened={convened} />
         </View>
       </View>
     </Enter>

@@ -1,5 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { DISPLAY } from "./tokens";
+import { DISPLAY, channels } from "./tokens";
 
 export type FaroThemeKey = "atardecer" | "lavanda" | "matcha" | "aurora" | "brasa" | "pixel" | "grafito";
 
@@ -264,10 +264,27 @@ export const FARO_THEMES: ReadonlyArray<FaroTheme> = [
   },
 ];
 
-/** The Faro theme whose background is this surface colour, if any. */
+/**
+ * The Faro theme whose background is this surface colour, if any. Any notation works (#rgb,
+ * #rrggbbaa, rgb()), and a host that rounds or tints the colour slightly still matches: the nearest
+ * background within a small distance wins. The closest two Faro backgrounds sit ~3.7 apart, so the
+ * tolerance stays under half that.
+ */
 export function themeForSurface(surface0: string): FaroTheme | null {
-  const s = surface0.trim().toLowerCase();
-  return FARO_THEMES.find((t) => t.colors.background.toLowerCase() === s) ?? null;
+  const rgb = channels(surface0);
+  if (!rgb) return null;
+  let best: FaroTheme | null = null;
+  let bestDist = Infinity;
+  for (const t of FARO_THEMES) {
+    const bg = channels(t.colors.background);
+    if (!bg) continue;
+    const d = Math.hypot(rgb[0] - bg[0], rgb[1] - bg[1], rgb[2] - bg[2]);
+    if (d < bestDist) {
+      bestDist = d;
+      best = t;
+    }
+  }
+  return bestDist <= 1.8 ? best : null;
 }
 
 export function addFaroThemes(client: PluginClientContext): Array<() => void> {
