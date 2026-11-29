@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
-const { checkCommand, checkNote } = await import(pathToFileURL(root + "/server/check.ts").href);
+const { checkCommand, checkNote, fullCheckCommand, invalidateCheck } = await import(pathToFileURL(root + "/server/check.ts").href);
 
 let t = 0;
 async function dir(files) {
@@ -51,9 +51,24 @@ assert.equal(await checkCommand(join(tmpdir(), "faro-no-such-dir-xyz"), now()), 
 const d = await dir({ "package.json": pkg({ scripts: { test: "vitest" } }) });
 const at = now();
 assert.equal((await checkCommand(d, at)).command, "npm test");
-await writeFile(join(d, "package.json"), pkg({ scripts: { verify: "x" } }));
-assert.equal((await checkCommand(d, at + 1000)).command, "npm test", "cached within 2 min");
-assert.equal((await checkCommand(d, at + 3 * 60_000)).command, "npm run verify", "re-read after the cache");
+assert.equal((await checkCommand(d, at + 1000)).command, "npm test", "cached while nothing changed");
+// A new verify script (or .faro/check from the Verify template) is seen at once, not in 2 minutes.
+await writeFile(join(d, "package.json"), pkg({ scripts: { test: "vitest", verify: "tsc && vitest" } }));
+assert.equal((await checkCommand(d, at + 2000)).command, "npm run verify", "an edited package.json drops the cache");
+await mkdir(join(d, ".faro"), { recursive: true });
+await writeFile(join(d, ".faro", "check"), "make quick");
+assert.equal((await checkCommand(d, at + 3000)).command, "make quick", "a new .faro/check drops the cache");
+// .faro/config.json beats .faro/check; fullCheck is separate.
+await writeFile(join(d, ".faro", "config.json"), JSON.stringify({ check: "pnpm typecheck", fullCheck: "pnpm test" }));
+assert.equal((await checkCommand(d, at + 4000)).command, "pnpm typecheck");
+assert.equal(await fullCheckCommand(d), "pnpm test");
+await writeFile(join(d, ".faro", "config.json"), "{ broken");
+assert.equal((await checkCommand(d, at + 5000)).command, "make quick", "a malformed config is ignored");
+invalidateCheck(d);
+// Monorepos prefer the fast script over a repo-wide test run, unless verify/check exist.
+assert.equal(await cmd({ "package.json": pkg({ workspaces: ["packages/*"], scripts: { test: "turbo test", typecheck: "turbo typecheck" } }) }), "npm run typecheck");
+assert.equal(await cmd({ "package.json": pkg({ scripts: { test: "nx run-many -t test", lint: "nx run-many -t lint" } }), "nx.json": "{}" }), "npm run lint");
+assert.equal(await cmd({ "package.json": pkg({ scripts: { test: "turbo test", check: "turbo check" } }), "turbo.json": "{}" }), "npm run check");
 // Note.
 const note = checkNote({ command: "npm test", source: "package.json → test" });
 assert.ok(note.startsWith("## Project check\n`npm test` (from package.json → test)."), note);

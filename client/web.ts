@@ -594,6 +594,38 @@ const ALPHA: Record<GlassLevel, { main: number; side: number; home: number }> = 
   low: { main: 0.86, side: 0.6, home: 0.36 },
 };
 
+/** The painting as a blob: URL, so the stylesheet holds a short link, not the whole image in base64. */
+let sceneryBlob: { source: string; url: string } | null = null;
+
+/** Exported for tests. A data URL becomes a blob: URL (cached per source); anything else is kept. */
+export function blobUrlFor(source: string): string {
+  if (!source.startsWith("data:") || typeof URL === "undefined" || typeof URL.createObjectURL !== "function" || typeof atob !== "function") return source;
+  if (sceneryBlob?.source === source) return sceneryBlob.url;
+  const comma = source.indexOf(",");
+  const head = source.slice(5, comma);
+  if (comma < 0 || !head.endsWith(";base64")) return source;
+  try {
+    const bin = atob(source.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes as unknown as Blob], { type: head.slice(0, -";base64".length), lastModified: 0 }));
+    const previous = sceneryBlob;
+    sceneryBlob = { source, url };
+    // The old image is released only after the stylesheet stops pointing at it (next frame).
+    if (previous) setTimeout(() => URL.revokeObjectURL(previous.url), 0);
+    return url;
+  } catch {
+    return source;
+  }
+}
+
+function releaseSceneryBlob(): void {
+  if (!sceneryBlob) return;
+  const { url } = sceneryBlob;
+  sceneryBlob = null;
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 export function applyScenery(config: SceneryConfig | null): void {
   if (!isWeb()) return;
   claimLook();
@@ -601,6 +633,7 @@ export function applyScenery(config: SceneryConfig | null): void {
   const existing = document.getElementById(SCENERY_ID);
   if (!config) {
     existing?.remove();
+    releaseSceneryBlob();
     for (const el of Array.from(document.querySelectorAll(`[${GLASS}]`))) el.removeAttribute(GLASS);
     syncLoop();
     return;
@@ -609,8 +642,9 @@ export function applyScenery(config: SceneryConfig | null): void {
   const bump = config.light ? 0 : 0.06;
   const style = existing ?? document.createElement("style");
   style.id = SCENERY_ID;
+  const image = blobUrlFor(config.image);
   style.textContent = `
-html, body { background: ${config.canvas} url("${config.image}") center / cover no-repeat fixed !important; }
+html, body { background: ${config.canvas} url("${image}") center / cover no-repeat fixed !important; }
 :root:root { --colors-surface-sidebar: ${alpha(config.side, a.side + bump)} !important; }
 [${GLASS}="side"] { -webkit-backdrop-filter: blur(26px) saturate(1.5); backdrop-filter: blur(26px) saturate(1.5); }
 [${GLASS}="main"] {

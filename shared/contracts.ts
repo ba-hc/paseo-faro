@@ -67,6 +67,15 @@ export const faroSettings = defineSettings({
     routeDecider: z.enum(["go", "gemini", "off"]).default("off"),
     /** When an agent hits a quota limit, send "continue" once the window resets. */
     autoResume: z.boolean().default(true),
+    /**
+     * Unattended mode: when an agent runs out of quota, hand it to another vendor with quota at
+     * once instead of waiting for a click or the reset. "subagents": only threads Faro delegated.
+     */
+    autoHandoff: z.enum(["off", "subagents", "all"]).default("off"),
+    /** Who commits from the Overview panel: a short-lived fast model with only the diff, or the main agent. */
+    commitWith: z.enum(["fast", "lead"]).default("fast"),
+    /** Who writes the progress file on Restart fresh: the agent itself, or a fast model from its last messages and the diff. */
+    restartDistill: z.enum(["agent", "fast"]).default("agent"),
     /** Push once when a subscription window is on course to run dry before it resets. */
     notifyPace: z.boolean().default(true),
     /** Riso-style film grain over atmospheric themes. */
@@ -226,21 +235,127 @@ export const gitSummary = defineRpc({
     commits: z.array(z.object({ hash: z.string(), subject: z.string(), relative: z.string() })),
     /** The project's own check command (`npm test`, `make verify`…), when Faro can name it. */
     check: z.string().nullable().optional(),
+    /** `fullCheck` from .faro/config.json: the one to run before a PR. */
+    fullCheck: z.string().nullable().optional(),
+    /** Changes that look out of scope: sensitive files, and files the plan in .faro/plan.md never names. */
+    drift: z
+      .object({ sensitive: z.array(z.string()), unplanned: z.array(z.string()), planned: z.number() })
+      .nullable()
+      .optional(),
   }),
+});
+
+const checkRunOut = z.object({
+  command: z.string().nullable(),
+  ok: z.boolean(),
+  code: z.number().nullable(),
+  output: z.string(),
+  ms: z.number(),
+  timedOut: z.boolean(),
 });
 
 /** Runs the project's check on the daemon, without a model, and returns pass/fail with the output's tail. */
 export const runCheck = defineRpc({
   name: "faro.run-check",
   input: z.object({ cwd: z.string() }),
+  output: checkRunOut,
+});
+
+/**
+ * Verify without waking a model: the daemon runs the check. A pass is recorded on the agent as
+ * evidence and costs nothing; only a failure goes to `agentId`, as the command and the lines that
+ * matter. With no check to run, the agent is asked to verify as before.
+ */
+export const verifyWorkspace = defineRpc({
+  name: "faro.verify",
+  input: z.object({ cwd: z.string(), agentId: z.string().nullable().optional() }),
+  output: checkRunOut.extend({ sent: z.boolean(), message: z.string() }),
+});
+/** Evidence of the latest local check on an agent: `{ ok, command, ms, at }`. */
+export const CHECK_META = "faro.check.last";
+
+/** Commit in a short-lived fast agent that gets only the diff and the repo's recent messages. */
+export const quickCommit = defineRpc({
+  name: "faro.quick-commit",
+  input: z.object({ workspaceId: z.string(), cwd: z.string(), parentAgentId: z.string().nullable().optional() }),
+  output: z.object({ agentId: z.string().nullable(), message: z.string() }),
+});
+
+/** Text for the composer's Tools: the current diff, or the last failed check's output. */
+export const attachContext = defineRpc({
+  name: "faro.attach",
+  input: z.object({ cwd: z.string(), what: z.enum(["diff", "failure"]) }),
+  output: z.object({ text: z.string().nullable(), message: z.string() }),
+});
+
+/** What the repo's .faro/config.json adds to the Tools sheet, and whether a failed check is on file. */
+export const projectTools = defineRpc({
+  name: "faro.project-tools",
+  input: z.object({ cwd: z.string() }),
   output: z.object({
-    command: z.string().nullable(),
-    ok: z.boolean(),
-    code: z.number().nullable(),
-    output: z.string(),
-    ms: z.number(),
-    timedOut: z.boolean(),
+    snippets: z.array(z.object({ label: z.string(), text: z.string(), steer: z.boolean() })),
+    lastFailure: z.boolean(),
+    changed: z.number(),
   }),
+});
+/** Where an agent works, stamped on it so the composer (which has no cwd) can find its repo. */
+export const CWD_META = "faro.cwd";
+
+// ── Worktree GC ──────────────────────────────────────────────────────────────────────────────
+
+export const worktreeInfo = z.object({
+  id: z.string(),
+  name: z.string(),
+  path: z.string(),
+  branch: z.string().nullable(),
+  changed: z.number(),
+  ahead: z.number(),
+  /** Its branch is already in the base it was cut from. */
+  merged: z.boolean(),
+  idleDays: z.number(),
+  /** Nothing uncommitted and nothing that isn't merged: archiving it loses nothing. */
+  safe: z.boolean(),
+});
+export const listWorktrees = defineRpc({
+  name: "faro.worktrees",
+  input: z.object({}),
+  output: z.object({ worktrees: z.array(worktreeInfo) }),
+});
+/** Archives worktree workspaces. Each is checked again first; one that isn't safe is skipped. */
+export const archiveWorktrees = defineRpc({
+  name: "faro.worktrees-archive",
+  input: z.object({ ids: z.array(z.string()).max(200) }),
+  output: z.object({ archived: z.array(z.string()), skipped: z.array(z.object({ id: z.string(), why: z.string() })) }),
+});
+
+// ── Insights and doctor ──────────────────────────────────────────────────────────────────────
+
+export const insightCounts = z.object({
+  delegations: z.number(),
+  workhorse: z.number(),
+  localChecks: z.number(),
+  localPasses: z.number(),
+  verifySaved: z.number(),
+  handoffs: z.number(),
+  autoHandoffs: z.number(),
+  councilSkips: z.number(),
+  fastCommits: z.number(),
+  fastDistills: z.number(),
+});
+export type InsightCounts = z.output<typeof insightCounts>;
+/** What Faro saved over the last seven days. */
+export const readInsights = defineRpc({
+  name: "faro.insights",
+  input: z.object({ days: z.number().int().min(1).max(28).optional() }),
+  output: z.object({ days: z.number(), counts: insightCounts }),
+});
+
+export const doctorItem = z.object({ area: z.string(), ok: z.boolean(), warn: z.boolean().optional(), detail: z.string() });
+/** A one-second audit of the setup: CLIs, quotas, decider key, paintings, the project's check. */
+export const runDoctor = defineRpc({
+  name: "faro.doctor",
+  input: z.object({ cwd: z.string().optional() }),
+  output: z.object({ items: z.array(doctorItem) }),
 });
 
 // ── Wallpaper ─────────────────────────────────────────────────────────────────────────────────

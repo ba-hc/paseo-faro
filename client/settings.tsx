@@ -11,9 +11,10 @@ import {
   type SettingsInputHandle,
 } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Text } from "react-native";
-import { ROUTE_META, faroSettings, sweepWorkspaces } from "../shared/contracts";
+import { ROUTE_META, archiveWorktrees, faroSettings, listWorktrees, readInsights, runDoctor, sweepWorkspaces } from "../shared/contracts";
+import { insightLine } from "../shared/insights";
 import { ago } from "./tokens";
 import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
 import { useFleet } from "./fleet";
@@ -159,6 +160,106 @@ function RoutingLog() {
         <RoutingRow key={ref.id} agentRef={ref} />
       ))}
       {routed.length > 5 ? <SettingsAction label="" actionLabel={all ? "Show fewer" : `Show ${routed.length - 5} more`} onPress={() => setAll((v) => !v)} /> : null}
+    </>
+  );
+}
+
+/** What Faro saved this week, counted on the daemon. Nothing leaves the machine. */
+function Insights() {
+  const read = useRpc(readInsights);
+  const [line, setLine] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    read({ days: 7 }).then(
+      (r) => live && setLine(insightLine(r.counts) || "Nothing counted yet. Delegations, local checks and handoffs show here."),
+      () => live && setLine("Couldn't read the counters."),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return <SettingsRow label="Last 7 days" hint={line ?? "Reading…"} />;
+}
+
+/** /doctor: setup checks with no model call. */
+function Doctor() {
+  const check = useRpc(runDoctor);
+  const toast = useToast();
+  const [items, setItems] = useState<Array<{ area: string; ok: boolean; warn?: boolean; detail: string }> | null>(null);
+  const [running, setRunning] = useState(false);
+  const go = async () => {
+    if (running) return;
+    setRunning(true);
+    try {
+      setItems((await check({})).items);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRunning(false);
+    }
+  };
+  const bad = items?.filter((i) => !i.ok).length ?? 0;
+  return (
+    <>
+      <SettingsAction
+        label="Doctor"
+        hint={items ? (bad ? `${bad} to look at` : "All good.") : "CLIs, quotas, decider key, paintings. No model call."}
+        actionLabel={running ? "Checking…" : items ? "Again" : "Run"}
+        onPress={() => void go()}
+      />
+      {items?.map((i) => <SettingsRow key={i.area} label={`${i.ok ? (i.warn ? "◐" : "✓") : "✕"} ${i.area}`} hint={i.detail} />)}
+    </>
+  );
+}
+
+/** Worktrees left by arenas and the Worktree toggle; only the ones that lose nothing get archived. */
+function WorktreeGC() {
+  const list = useRpc(listWorktrees);
+  const archive = useRpc(archiveWorktrees);
+  const toast = useToast();
+  const [rows, setRows] = useState<Awaited<ReturnType<typeof list>>["worktrees"] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const scan = async () => {
+    setBusy(true);
+    try {
+      setRows((await list({})).worktrees);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const safe = rows?.filter((w) => w.safe) ?? [];
+  const sweep = async () => {
+    if (!safe.length || busy) return;
+    setBusy(true);
+    try {
+      const result = await archive({ ids: safe.map((w) => w.id) });
+      toast.show(`Archived ${result.archived.length}${result.skipped.length ? `, skipped ${result.skipped.length}` : ""}.`);
+      setRows((await list({})).worktrees);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <SettingsAction
+        label="Worktrees"
+        hint={rows ? `${rows.length} open, ${safe.length} safe to archive (merged, nothing uncommitted).` : "Lists worktrees with their git state."}
+        actionLabel={busy ? "Reading…" : rows ? "Refresh" : "Scan"}
+        onPress={() => void scan()}
+      />
+      {rows?.slice(0, 12).map((w) => (
+        <SettingsRow
+          key={w.id}
+          label={`${w.safe ? "✓" : "•"} ${w.name}`}
+          hint={[w.branch, w.changed ? `${w.changed} uncommitted` : null, w.ahead ? `${w.ahead} commits not merged` : null, `${w.idleDays}d idle`].filter(Boolean).join(" · ")}
+        />
+      ))}
+      {safe.length ? <SettingsAction label={`Archive ${safe.length} safe`} hint="Deletes their folders. Each is checked again first." actionLabel="Archive" onPress={() => void sweep()} /> : null}
     </>
   );
 }
@@ -363,6 +464,44 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             value={values.autoResume}
             onValueChange={(autoResume) => patch({ autoResume })}
           />
+          <SettingsSelect
+            label="Hand off on quota"
+            hint="Continue on another vendor at once instead of waiting for the reset. Council seats never move."
+            value={values.autoHandoff}
+            options={[
+              { label: "Ask me", value: "off" },
+              { label: "Subagents only", value: "subagents" },
+              { label: "Every agent", value: "all" },
+            ]}
+            onValueChange={(v) => patch({ autoHandoff: v as typeof values.autoHandoff })}
+          />
+          <SettingsSelect
+            label="Commit with"
+            hint="Overview's Commit. A fast model sees only the diff and recent messages."
+            value={values.commitWith}
+            options={[
+              { label: "Fast model", value: "fast" },
+              { label: "Main agent", value: "lead" },
+            ]}
+            onValueChange={(v) => patch({ commitWith: v as typeof values.commitWith })}
+          />
+          <SettingsSelect
+            label="Restart fresh writes"
+            hint="Who writes .faro/progress.md before the new session."
+            value={values.restartDistill}
+            options={[
+              { label: "The agent itself", value: "agent" },
+              { label: "A fast model", value: "fast" },
+            ]}
+            onValueChange={(v) => patch({ restartDistill: v as typeof values.restartDistill })}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Insights">
+        <SettingsCard>
+          <Insights />
+          <Doctor />
         </SettingsCard>
       </SettingsSection>
 
@@ -423,6 +562,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
           />
           <SettingsAction label="Preview" hint={preview ?? undefined} actionLabel="Check" onPress={() => void run(true)} />
           <SettingsAction label="Archive now" actionLabel="Archive" onPress={() => void run(false)} />
+          <WorktreeGC />
         </SettingsCard>
       </SettingsSection>
 

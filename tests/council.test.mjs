@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const { Councils } = await import(pathToFileURL(root + "/server/council.ts").href);
-const { stanceOf, shifted, readCouncil, voteOf, unanimous } = await import(pathToFileURL(root + "/shared/council.ts").href);
+const { stanceOf, shifted, readCouncil, voteOf, unanimous, positionOf } = await import(pathToFileURL(root + "/shared/council.ts").href);
 
 const lane = (vendor, provider, model) => ({
   lane: { key: `${provider}/${model}`, provider, providerLabel: provider, vendor, model, modelLabel: model, tier: "top", thinkingOptions: [], defaultThinking: null, isDefault: false },
@@ -74,8 +74,15 @@ const r = (vote, confidence, failed = false) => ({ rounds: [{ vote, confidence, 
 assert.equal(unanimous([r("A", 85), r("A", 90)]), true);
 assert.equal(unanimous([r("A", 85), r("A", 70)]), false, "low confidence keeps the rebuttal");
 assert.equal(unanimous([r("A", 85), r("B", 90)]), false);
-assert.equal(unanimous([r("otra: x", 90), r("otra: x", 90)]), false, "free-text votes never skip");
+assert.equal(unanimous([r("otra: Esperar un mes.", 90), r("other: esperar un mes", 88)]), true, "same free-text vote once normalised");
+assert.equal(unanimous([r("otra: esperar", 90), r("otra: migrar ya", 90)]), false, "different free-text votes");
+assert.equal(unanimous([r("A", 95), r("A", 78)]), true, "same vote, mean confidence 86.5");
 assert.equal(unanimous([r("A", 85), r("A", 90, true)]), false);
+const s = (stance, confidence) => ({ rounds: [{ vote: null, confidence, failed: false, stance }] });
+assert.equal(unanimous([s("Use Postgres.", 85), s("use postgres", 80)]), true, "same stance, no votes");
+assert.equal(unanimous([s("Use Postgres", 85), s("Use SQLite", 90)]), false);
+assert.equal(positionOf("I looked at a lot of files...\n\nVote: B\nStance: go"), "Vote: B\nStance: go");
+assert.equal(positionOf("x".repeat(5000)).length, 2200);
 console.log("ok: stance, vote and unanimity parsing");
 
 // 1. Convening: chair first without a prompt, members under it with a lens each.

@@ -18,6 +18,7 @@ import {
 } from "../shared/contracts";
 import { COUNCIL_LENSES } from "../shared/council";
 import { classify } from "../shared/router";
+import { slugify } from "../shared/slug";
 import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, Search, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
 import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
 import { useNeedsYou } from "./sidebar";
@@ -96,14 +97,14 @@ function greeting(): string {
   return "Good evening";
 }
 
-function slugPreview(name: string): string {
-  return name
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[-.]+|[-.]+$/g, "")
-    .slice(0, 60);
+/** `value`, once it has stopped changing for `ms`. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(id);
+  }, [value, ms]);
+  return settled;
 }
 
 function useAppQueryClient() {
@@ -311,7 +312,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const arenaPicks = arenaIds.map((id) => launchOf(id, models.options, list)).filter((l): l is Launch => !!l);
   const arenaAuto = mode === "swarm" && arenaIds.length === 0;
   const council = mode === "council";
-  const typed = useMemo(() => classify(prompt), [prompt]);
+  // Classified once typing pauses: the Auto pill doesn't flicker and no route RPC fires per keystroke.
+  // Launching re-routes from the full text, so the pause never decides the model.
+  const settled = useDebounced(prompt, 350);
+  const typed = useMemo(() => classify(settled), [settled]);
   const kind = council ? "plan" : typed;
   const routeCount = mode === "swarm" ? 3 : council ? councilSize : 1;
   const routing = useQuery({
@@ -337,7 +341,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const project = projects.find((p) => p.projectId === projectId) ?? projects[0] ?? null;
   const isGit = (project as { projectKind?: string } | null)?.projectKind !== "non_git";
   const projectsDir = (settings.status === "ready" && settings.values.projectsDir.trim()) || "~/Work";
-  const slug = slugPreview(name);
+  const chatsDir = (settings.status === "ready" && settings.values.chatsDir.trim()) || "~/Paseo/Chats";
+  const slug = slugify(name);
 
   const needsProject = mode === "project" || mode === "swarm";
   const blocker = submitBlocker({
@@ -541,7 +546,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       ? `${projectsDir}/${slug}`
       : (needsProject || (council && councilInProject)) && project
         ? project.projectRootPath
-        : `${host.label}  ·  ~/Paseo/Chats`;
+        : `${host.label}  ·  ${chatsDir}`;
 
   return (
     <View testID="faro-home" style={{ flex: 1, backgroundColor: "transparent" }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>

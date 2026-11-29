@@ -18,7 +18,7 @@ const EMPTY = {
 /** Git's empty tree: what a repo with no commit yet is compared against. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[]): Promise<string> {
   // Paths as they are (no octal escapes for "diseño.ts"), and no pager or colour.
   const { stdout } = await run("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], {
     cwd,
@@ -128,7 +128,7 @@ export async function gitHead(cwd: string): Promise<string | null> {
 export async function dirtyPaths(cwd: string): Promise<string[]> {
   if (!isAbsolute(cwd)) return [];
   try {
-    return parseStatus(await git(cwd, ["status", "--porcelain=v1", "-z", "-uall"])).entries.map((e) => e.path);
+    return parseStatus(await git(cwd, ["status", "--porcelain=v1", "-z", "-unormal"])).entries.map((e) => e.path);
   } catch {
     return [];
   }
@@ -146,8 +146,10 @@ export async function gitSummary(cwd: string) {
 
   // A repo made by "New" has no commit yet: compare against the empty tree instead of HEAD.
   const base = (await hasHead(cwd)) ? "HEAD" : EMPTY_TREE;
+  // -unormal: an untracked folder is one line ("dist/"), not every file in it. With -uall a
+  // missing .gitignore for a build or dataset folder made status walk it until the timeout.
   const [status, numstat, log] = await Promise.all([
-    git(cwd, ["status", "--porcelain=v1", "--branch", "-z", "-uall"]).catch(() => ""),
+    git(cwd, ["status", "--porcelain=v1", "--branch", "-z", "-unormal"]).catch(() => ""),
     git(cwd, ["diff", base, "--numstat", "-z", "-M"]).catch(() => ""),
     base === "HEAD" ? git(cwd, ["log", "-6", "--pretty=format:%h%x1f%s%x1f%cr"]).catch(() => "") : Promise.resolve(""),
   ]);

@@ -5,6 +5,49 @@ import { nativeShadow } from "./logic";
 import { R, SANS, T, alpha, isLight, markFor, type Colors, type Hover } from "./tokens";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
+const WEB = Platform.OS === "web";
+
+/**
+ * Loops that run forever (the breathing dot, the pixel loader) are CSS animations on web: the
+ * compositor runs them, so forty working agents cost the JS thread nothing. Native keeps Animated
+ * on the native driver. The rules are injected once; the elements opt in with a data attribute.
+ */
+/** The few DOM calls the motion styles need; the app's TS config has no DOM lib. */
+declare const document: {
+  getElementById(id: string): unknown;
+  createElement(tag: "style"): { id: string; textContent: string };
+  head: { appendChild(node: unknown): void };
+};
+const MOTION_ID = "faro-motion";
+const PIXEL_ORDER = [0, 1, 2, 5, 4, 3];
+const PIXEL_MS = 1100;
+
+function ensureMotionCss(): void {
+  if (!WEB || typeof document === "undefined" || document.getElementById(MOTION_ID)) return;
+  const style = document.createElement("style");
+  style.id = MOTION_ID;
+  const steps = PIXEL_ORDER.map(
+    (cell, step) => `[data-faro-px="${cell}"] { animation-delay: ${Math.round((step * PIXEL_MS) / 6 - PIXEL_MS)}ms; }`,
+  ).join("\n");
+  style.textContent = `
+@keyframes faro-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes faro-px { 0% { opacity: 0.25; } 8.3% { opacity: 1; } 26.7% { opacity: 0.25; } 100% { opacity: 0.25; } }
+[data-faro-pulse] { animation: faro-pulse 1.5s ease-in-out infinite; will-change: opacity; }
+[data-faro-px] { opacity: 0.25; animation: faro-px ${PIXEL_MS}ms linear infinite; }
+${steps}
+@media (prefers-reduced-motion: reduce) {
+  [data-faro-pulse] { animation: none; }
+  [data-faro-px] { animation: none; opacity: 0.6; }
+}`;
+  document.head.appendChild(style);
+}
+
+/** A ref that sets one data attribute on the DOM node a View renders on web. */
+function dataAttr(name: string, value: string) {
+  return (node: unknown) => {
+    (node as { setAttribute?: (k: string, v: string) => void } | null)?.setAttribute?.(name, value);
+  };
+}
 
 export function useReducedMotion(): boolean {
   const [reduce, setReduce] = useState(false);
@@ -45,6 +88,10 @@ export function Dot({ color, live = false, size = 7 }: { color: string; live?: b
   const reduce = useReducedMotion();
   const v = useRef(new Animated.Value(1)).current;
   useEffect(() => {
+    if (WEB) {
+      if (live) ensureMotionCss();
+      return;
+    }
     if (!live || reduce) {
       v.setValue(1);
       return;
@@ -58,13 +105,10 @@ export function Dot({ color, live = false, size = 7 }: { color: string; live?: b
     loop.start();
     return () => loop.stop();
   }, [live, reduce, v]);
+  const halo = { position: "absolute", width: size + 6, height: size + 6, borderRadius: size, backgroundColor: alpha(color, 0.22) } as const;
   return (
     <View style={{ width: size + 6, height: size + 6, alignItems: "center", justifyContent: "center" }}>
-      {live ? (
-        <Animated.View
-          style={{ position: "absolute", width: size + 6, height: size + 6, borderRadius: size, backgroundColor: alpha(color, 0.22), opacity: v }}
-        />
-      ) : null}
+      {live ? WEB ? <View ref={reduce ? undefined : dataAttr("data-faro-pulse", "")} style={halo} /> : <Animated.View style={[halo, { opacity: v }]} /> : null}
       <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />
     </View>
   );
@@ -354,6 +398,16 @@ export function liquid(c: Colors, tone: "fill" | "soft" = "fill", blur = 22): Vi
 }
 
 /**
+ * Glass for cards inside a scrolling list (chat cards, council rows): the same fill and edge with
+ * no backdrop-filter. A blurred card in a scroller makes the GPU re-sample what is behind it on
+ * every scrolled frame; behind the window's own glass, the opaque-enough fill reads the same.
+ */
+export function listGlass(c: Colors): ViewStyle {
+  const g = glass(c);
+  return { backgroundColor: g.fill, ...edge(g.edge) } as ViewStyle;
+}
+
+/**
  * A CSS box-shadow on web; on iOS and Android its nearest native form (a hairline border and one
  * soft shadow), since stacked and inset shadows aren't drawn there on every architecture.
  */
@@ -396,22 +450,26 @@ export function DiffStat({ c, add, del, size = 12 }: { c: Colors; add: number; d
 /** A thin progress bar whose fill glides to each new value. */
 export function Progress({ c, value, color }: { c: Colors; value: number; color?: string }) {
   const pct = Math.max(0, Math.min(1, value));
-  const width = useGlide(pct);
+  const fill = useGlide(pct);
   return (
     <View style={{ height: 4, borderRadius: 2, backgroundColor: c.surface2, overflow: "hidden" }}>
-      <Animated.View
-        style={{
-          width: width.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
-          height: 4,
-          borderRadius: 2,
-          backgroundColor: color ?? c.accent,
-        }}
-      />
+      <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: color ?? c.accent }]} />
     </View>
   );
 }
 
-/** An animated value that eases to `target` whenever it changes (instantly with reduced motion). */
+/**
+ * The fill of a bar driven by `useGlide`: full width, scaled from the left edge. A transform moves
+ * on the compositor; animating `width` laid the page out again on every frame.
+ */
+export function glideFill(v: Animated.Value): Animated.WithAnimatedObject<ViewStyle> {
+  return { width: "100%", transform: [{ scaleX: v }], transformOrigin: "left" } as Animated.WithAnimatedObject<ViewStyle>;
+}
+
+/**
+ * An animated value that eases to `target` whenever it changes (instantly with reduced motion).
+ * Drive a transform with it (see `glideFill`): it runs on the native driver.
+ */
 export function useGlide(target: number, duration = 420): Animated.Value {
   const reduce = useReducedMotion();
   const v = useRef(new Animated.Value(target)).current;
@@ -420,7 +478,7 @@ export function useGlide(target: number, duration = 420): Animated.Value {
       v.setValue(target);
       return;
     }
-    const anim = Animated.timing(v, { toValue: target, duration, easing: Easing.out(Easing.cubic), useNativeDriver: false });
+    const anim = Animated.timing(v, { toValue: target, duration, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER });
     anim.start();
     return () => anim.stop();
   }, [reduce, v, target, duration]);
@@ -564,19 +622,37 @@ export function PixelLoader({ color, size = 3 }: { color: string; size?: number 
   const reduce = useReducedMotion();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
+    if (WEB) {
+      ensureMotionCss();
+      return;
+    }
     if (reduce) {
       v.setValue(2.5);
       return;
     }
-    const loop = Animated.loop(Animated.timing(v, { toValue: 6, duration: 1100, easing: Easing.linear, useNativeDriver: NATIVE_DRIVER }));
+    const loop = Animated.loop(Animated.timing(v, { toValue: 6, duration: PIXEL_MS, easing: Easing.linear, useNativeDriver: NATIVE_DRIVER }));
     loop.start();
     return () => loop.stop();
   }, [reduce, v]);
-  const order = [0, 1, 2, 5, 4, 3];
+  const cells = [0, 1, 2, 3, 4, 5];
+  if (WEB) {
+    // CSS keyframes (see ensureMotionCss): no Animated values, no per-frame work on the JS thread.
+    return (
+      <View style={{ width: size * 3 + 2, flexDirection: "row", flexWrap: "wrap", gap: 1 }}>
+        {cells.map((cell) => (
+          <View
+            key={cell}
+            ref={reduce ? undefined : dataAttr("data-faro-px", String(cell))}
+            style={{ width: size, height: size, borderRadius: 0.5, backgroundColor: color, opacity: reduce ? 0.6 : undefined }}
+          />
+        ))}
+      </View>
+    );
+  }
   return (
     <View style={{ width: size * 3 + 2, flexDirection: "row", flexWrap: "wrap", gap: 1 }}>
-      {[0, 1, 2, 3, 4, 5].map((cell) => {
-        const step = order.indexOf(cell);
+      {cells.map((cell) => {
+        const step = PIXEL_ORDER.indexOf(cell);
         const opacity = v.interpolate({
           inputRange: [0, step, step + 0.5, step + 1.6, 6],
           outputRange: [0.25, 0.25, 1, 0.25, 0.25],

@@ -80,12 +80,42 @@ export function voteOf(text: string): string | null {
   return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
 }
 
-/** Round one ended with everyone on the same lettered option at 80 % or more: no rebuttal needed. */
+/** "other: rewrite it in Go" and "Other — rewrite it in Go" are the same vote. */
+const voteKey = (vote: string) => norm(vote.replace(/^\s*(?:other|otra|otro)\s*[:：—-]\s*/i, "").replace(/…$/, ""));
+
+/**
+ * Round one ended in agreement, so a rebuttal would only add more of it. Any of:
+ * - the same lettered option, everyone at 80 % or more;
+ * - the same vote once normalised (letters or free text), with mean confidence 85 % or more;
+ * - the same stance once normalised, everyone at 80 % or more.
+ */
 export function unanimous(members: readonly CouncilMember[]): boolean {
   if (members.length < 2) return false;
   const first = members.map((m) => m.rounds[0]);
-  if (first.some((r) => !r || r.failed || !r.vote || !/^[A-H]$/.test(r.vote) || (r.confidence ?? 0) < 80)) return false;
-  return new Set(first.map((r) => r!.vote)).size === 1;
+  if (first.some((r) => !r || r.failed)) return false;
+  const rounds = first as CouncilRound[];
+  const conf = rounds.map((r) => r.confidence ?? 0);
+  const everyone80 = conf.every((x) => x >= 80);
+  const mean = conf.reduce((a, b) => a + b, 0) / conf.length;
+  const same = (keys: string[]) => keys.every((k) => !!k) && new Set(keys).size === 1;
+  if (rounds.every((r) => r.vote)) {
+    const keys = rounds.map((r) => voteKey(r.vote!));
+    if (same(keys) && (everyone80 || mean >= 85)) return true;
+    // Different votes are disagreement, whatever the stances say.
+    if (!same(keys)) return false;
+  }
+  return rounds.every((r) => r.stance) && same(rounds.map((r) => norm(r.stance!))) && everyone80;
+}
+
+/**
+ * What another member reads of a position: from its Vote or Stance line on (no preamble, no tool
+ * logs before the answer), at most `max` characters. Round two used to carry up to 6,000
+ * characters per member; this keeps it near the 250 words round one asks for.
+ */
+export function positionOf(text: string, max = 2200): string {
+  const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Vote|Voto|Stance|Postura)(?:\*\*|__)?\s*[:：]/im.exec(text);
+  const from = (m ? text.slice(m.index) : text).trim();
+  return from.length > max ? `${from.slice(0, max - 1).trimEnd()}…` : from;
 }
 
 export function readCouncil(metadata: Readonly<Record<string, unknown>> | null | undefined): CouncilState | null {

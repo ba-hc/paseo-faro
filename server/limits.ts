@@ -3,6 +3,8 @@ import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND,
 import { KIND_LABEL, classify, healthByProvider, laneLabel, pickConfig, subscriptionOf, vendorOf, type TaskKind } from "../shared/router";
 import { DELEGATED_BY, readFleet, routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
+import { firstRequest, latestExchange } from "./timeline";
+import { insights } from "./insights";
 
 /**
  * Provider errors that mean "this subscription is out of quota for now". Strong phrases are enough
@@ -40,6 +42,19 @@ type AgentLike = {
   labels?: Record<string, string> | null;
   modeId?: string | null;
 };
+
+/**
+ * Whether the autoHandoff setting lets Faro move this agent to another vendor without asking.
+ * "subagents" covers delegated and child agents; council seats and arena candidates never move,
+ * since their vendor is the point of them.
+ */
+export function autoHandoffFor(mode: FaroValues["autoHandoff"] | undefined, agent: AgentLike, pinned = false): boolean {
+  if (!mode || mode === "off" || pinned) return false;
+  const role = agent.metadata["faro.role"];
+  if (role === "council" || role === "council-chair" || role === "judge") return false;
+  if (mode === "all") return true;
+  return typeof agent.metadata[DELEGATED_BY] === "string" || !!agent.parentAgentId;
+}
 
 /** When the provider's tightest window resets, from Paseo's usage reports. */
 async function resetFor(paseo: PaseoApi, provider: string): Promise<string | null> {
@@ -97,12 +112,12 @@ export function handoffContext(items: ReadonlyArray<{ type: string; text?: strin
   return { goal, request: latest && latest !== goal ? latest : null, answer };
 }
 
-async function contextOf(paseo: PaseoApi, agentId: string): Promise<HandoffContext> {
+export async function contextOf(paseo: PaseoApi, agentId: string): Promise<HandoffContext> {
   try {
-    // A wide tail reaches back to the first request in all but the longest chats.
-    const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1000 });
-    const items = page.entries.map((e) => e.item as { type: string; text?: string });
-    return handoffContext(items);
+    // The last two turns for the latest exchange, then the head of the chat for the goal.
+    const { request, answer, page } = await latestExchange(paseo, agentId);
+    const goal = (await firstRequest(paseo, agentId, page)) ?? request;
+    return { goal, request: request && request !== goal ? request : null, answer };
   } catch (error) {
     console.error("Faro: handoff timeline:", error);
     return { goal: null, request: null, answer: null };
@@ -147,7 +162,7 @@ export class Limits {
   }
 
   /** Called when a turn failed on a quota error. Adds a card, notifies and schedules a resume. */
-  async onLimit(paseo: PaseoApi, agent: AgentLike, message: string, values: FaroValues | null): Promise<void> {
+  async onLimit(paseo: PaseoApi, agent: AgentLike, message: string, values: FaroValues | null, pinned = false): Promise<void> {
     const vendor = vendorOf(agent.provider, agent.model ?? null);
     const kind = kindOf(agent);
     const [resetsAt, alternative, resumedBy] = await Promise.all([
@@ -184,6 +199,21 @@ export class Limits {
       });
     } catch (error) {
       console.error("Faro: limit card:", error);
+    }
+    // Unattended mode: continue on the other vendor now instead of waiting for the reset.
+    if (alternative && alternative.score > -5 && autoHandoffFor(values?.autoHandoff, agent, pinned)) {
+      try {
+        const moved = await this.handoff(paseo, agent, values, true);
+        await this.notify({
+          title: `${agent.title ?? "An agent"} ran out of quota`,
+          body: `Continued on ${moved.lane} on its own.`,
+          key: `limit:${agent.id}`,
+          agentId: moved.agentId,
+        }).catch(() => undefined);
+        return;
+      } catch (error) {
+        console.error("Faro: auto handoff:", error);
+      }
     }
     if (auto && resetsAt) await this.schedule(paseo, agent.id, resetsAt);
     await this.notify({
@@ -297,7 +327,7 @@ export class Limits {
    * Starts a fresh agent on another vendor with the stuck agent's goal, latest exchange and changed
    * files, under the same parent and role, and leaves a card in the stuck agent's chat.
    */
-  async handoff(paseo: PaseoApi, agent: AgentLike, values: FaroValues | null): Promise<{ agentId: string; lane: string }> {
+  async handoff(paseo: PaseoApi, agent: AgentLike, values: FaroValues | null, automatic = false): Promise<{ agentId: string; lane: string }> {
     this.cancel(agent.id, paseo);
     const kind = kindOf(agent);
     const result = await routeNow(paseo, values, { kind, avoidVendors: [vendorOf(agent.provider, agent.model ?? null)] });
@@ -341,11 +371,19 @@ export class Limits {
         id: `handoff-${child.id}`,
         kind: DELEGATION_KIND,
         version: 1,
-        data: { childId: child.id, title: `Continued on ${lane}`, provider: config.provider, role: role ?? null, route: "Handoff after the quota ran out" },
+        data: {
+          childId: child.id,
+          title: `Continued on ${lane}`,
+          provider: config.provider,
+          role: role ?? null,
+          route: automatic ? "Automatic handoff after the quota ran out" : "Handoff after the quota ran out",
+        },
       });
     } catch (error) {
       console.error("Faro: handoff card:", error);
     }
+    insights.record("handoffs");
+    if (automatic) insights.record("autoHandoffs");
     return { agentId: child.id, lane };
   }
 

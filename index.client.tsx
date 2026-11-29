@@ -192,6 +192,13 @@ export default function contribute(client: PluginClientContext) {
       },
     }),
     client.addSlashCommand({
+      name: "doctor",
+      description: "Check Faro's setup (Settings → Insights → Doctor)",
+      argumentHint: "",
+      context: "workspace",
+      onSubmit: ({ openSettings }) => openSettings("faro"),
+    }),
+    client.addSlashCommand({
       name: "mission",
       description: "Open Mission Control",
       argumentHint: "",

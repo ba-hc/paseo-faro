@@ -3,6 +3,7 @@ import {
   useAgents,
   usePaseo,
   useRpc,
+  useSettings,
   useWorkspace,
   type AgentRef,
   type PluginWorkspacePanelProps,
@@ -11,7 +12,8 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { LABEL_ROLE, ROLE_CRITIC, ROUTE_META, gitSummary, listProfiles, routeTask, runCheck } from "../shared/contracts";
+import { LABEL_ROLE, ROLE_CRITIC, ROUTE_META, faroSettings, gitSummary, listProfiles, quickCommit, routeTask, runCheck, verifyWorkspace } from "../shared/contracts";
+import { failureExcerpt } from "../shared/clean";
 import { vendorOf } from "../shared/router";
 import { MONO, R, T, agentBucket, ago, alpha, bucketTone, modelLabel, type Colors, type Hover } from "./tokens";
 import { shareNavigation } from "./nav";
@@ -57,6 +59,28 @@ function AgentLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onO
   );
 }
 
+const QUICK_MAX_FILES = 8;
+
+type Summary = { branch: string | null; files: Array<{ status: string; path: string }>; check?: string | null; additions: number; deletions: number };
+
+/** Branch, changed files and the check, so a critic starts reviewing instead of exploring. */
+function criticBrief(data: Summary | null): string {
+  if (!data) return "";
+  const nl = String.fromCharCode(10);
+  const files = data.files.slice(0, 40).map((f) => `- ${f.status} ${f.path}`);
+  return [
+    "",
+    "",
+    "## Context from Faro",
+    data.branch ? `Branch: ${data.branch} (+${data.additions} −${data.deletions})` : "",
+    files.length ? `Changed files (${data.files.length}):${nl}${files.join(nl)}${data.files.length > 40 ? `${nl}- …` : ""}` : "",
+    data.check ? `Check: \`${data.check}\` (run it; quote the result)` : "",
+    "Read the diff with git, not the whole tree.",
+  ]
+    .filter(Boolean)
+    .join(nl);
+}
+
 export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWorkspacePanelProps) {
   const c = theme.colors;
   useEffect(() => shareNavigation(navigation), [navigation]);
@@ -73,12 +97,20 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const git = useRpc(gitSummary);
   const fetchProfiles = useRpc(listProfiles);
   const fetchRoute = useRpc(routeTask);
+  const verifyHere = useRpc(verifyWorkspace);
+  const commitFast = useRpc(quickCommit);
+  const settings = useSettings(faroSettings);
+  const commitWith = settings.status === "ready" ? settings.values.commitWith : "fast";
   const agents = useAgents({
     where: (a) => a.workspaceId === workspaceId && !a.background,
     orderBy: (a, b) => (a.parentAgentId ? 1 : 0) - (b.parentAgentId ? 1 : 0) || b.lastActivityAt.localeCompare(a.lastActivityAt),
   });
   const lead = useAgents({ where: (a) => a.workspaceId === workspaceId && !a.background && !a.parentAgentId, orderBy: ["lastActivityAt", "desc"] })[0];
   const leadProvider = useAgent(lead ?? "", (a) => a.provider);
+  const leadKind = useAgent(lead ?? "", (a) => {
+    const kind = (a.metadata as Record<string, unknown> | null | undefined)?.[ROUTE_META.kind];
+    return typeof kind === "string" ? kind : null;
+  });
   const cwd = ws?.directory ?? "";
   const busy = useAgents({ where: (a) => a.workspaceId === workspaceId && a.status === "running" }).length > 0;
 
@@ -156,15 +188,17 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         }));
       }
       const name = ws?.title ?? ws?.name ?? "workspace";
+      // What the critic would spend its first turns finding out, handed over up front.
+      const brief = criticBrief(summary.data ?? null);
       for (const p of picked) {
         await paseo.workspaces.ref(workspaceId).agents.create({
           config: p.config,
           title: `${count === 2 ? "Cross-exam" : "Critic"} · ${p.name} · ${name}`.slice(0, 70),
           ...(lead ? { parent: lead.id } : {}),
           prompt:
-            count === 2
+            (count === 2
               ? "Cross-examine this workspace's changes; another vendor's critic does the same on its own."
-              : "Review this workspace's changes.",
+              : "Review this workspace's changes.") + brief,
           labels: { [LABEL_ROLE]: ROLE_CRITIC },
           metadata: { ...p.metadata, "faro.role": ROLE_CRITIC },
         });
@@ -192,11 +226,56 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     }
   };
 
+  /** Verify on the daemon first: a pass costs no model turn; only a failure wakes the agent. */
+  const verify = async () => {
+    try {
+      setChecking(true);
+      const result = await verifyHere({ cwd, agentId: lead?.id ?? null });
+      if (result.command) {
+        setCheckRun(result);
+        setShowOutput(!result.ok);
+      }
+      toast.show(result.message);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  /** Commit in a short-lived fast agent that only sees the diff; the main agent when set so. */
+  const commit = async () => {
+    const ask = "Review the diff and commit with a conventional message. Don't push.";
+    if (commitWith === "lead") return send(ask, "Sent");
+    try {
+      const result = await commitFast({ workspaceId, cwd, parentAgentId: lead?.id ?? null });
+      toast.show(result.message);
+    } catch (e) {
+      if (!lead) {
+        toast.error(e instanceof Error ? e.message : String(e));
+        return;
+      }
+      await send(ask, "No fast model free: sent to the main agent");
+    }
+  };
+
   const data = summary.data;
   const files = useMemo(() => (allFiles ? data?.files ?? [] : data?.files.slice(0, FILES_SHOWN) ?? []), [data, allFiles]);
   // Nothing to commit, and nothing to push either: Commit and Open PR have nothing to work on.
   const clean = !!data?.isRepo && data.files.length === 0;
   const nothingToShip = clean && (data?.ahead ?? 0) === 0;
+  // Out-of-scope signals: secrets, a lockfile on its own, files the plan never names, or a
+  // "quick" task that touched many files.
+  const drift = data?.drift ?? null;
+  const sprawl = leadKind === "quick" && (data?.files.length ?? 0) > QUICK_MAX_FILES;
+  const driftFiles = [...(drift?.sensitive ?? []), ...(drift?.unplanned ?? [])];
+  const driftNote = [
+    drift?.sensitive.length ? `Sensitive: ${drift.sensitive.slice(0, 4).join(", ")}${drift.sensitive.length > 4 ? "…" : ""}.` : "",
+    drift?.unplanned.length ? `${drift.unplanned.length} files not in .faro/plan.md.` : "",
+    sprawl ? `A quick task changed ${data?.files.length} files.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   const pad = 14;
 
   if (!ws) {
@@ -253,25 +332,17 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             icon="FlaskConical"
             label="Verify"
             busy={busyAction === "verify"}
-            disabled={!!busyAction || !lead}
-            onPress={() =>
-              void guarded("verify", () =>
-                send(
-                  data?.check
-                    ? `Run \`${data.check}\`, fix what your changes broke, and quote the output.`
-                    : "Run the tests, typecheck and lint, fix what fails, and quote the output.",
-                  "Sent",
-                ),
-              )
-            }
+            disabled={!!busyAction || checking || (!lead && !data?.check)}
+            onPress={() => void guarded("verify", verify)}
+            accessibilityLabel={data?.check ? `Verify: run ${data.check} here; only a failure goes to the agent` : "Verify"}
           />
           <Chip
             c={c}
             icon="GitCommitHorizontal"
             label="Commit"
             busy={busyAction === "commit"}
-            disabled={!!busyAction || !lead || clean}
-            onPress={() => void guarded("commit", () => send("Review the diff and commit with a conventional message. Don't push.", "Sent"))}
+            disabled={!!busyAction || (!lead && commitWith === "lead") || clean}
+            onPress={() => void guarded("commit", commit)}
             accessibilityLabel={clean ? "Commit: nothing to commit" : "Commit"}
           />
           <Chip
@@ -280,7 +351,16 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             label="Open PR"
             busy={busyAction === "pr"}
             disabled={!!busyAction || !lead || nothingToShip}
-            onPress={() => void guarded("pr", () => send("Push the branch and open a PR saying what changed, why, and how it was tested.", "Sent"))}
+            onPress={() =>
+              void guarded("pr", () =>
+                send(
+                  data?.fullCheck
+                    ? `Run the full check \`${data.fullCheck}\` first and fix what fails. Then push the branch and open a PR saying what changed, why, and how it was tested.`
+                    : "Push the branch and open a PR saying what changed, why, and how it was tested.",
+                  "Sent",
+                ),
+              )
+            }
             accessibilityLabel={nothingToShip ? "Open PR: nothing to push" : "Open PR"}
           />
         </View>
@@ -320,7 +400,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
                   onPress={() =>
                     void guarded("failure", () =>
                       send(
-                        `\`${checkRun.command}\` fails. Fix what your changes broke and run it again, quoting the output.\n\n\`\`\`text\n${checkRun.output.slice(-3000)}\n\`\`\``,
+                        `\`${checkRun.command}\` fails. Fix what your changes broke and run it again, quoting the output.\n\n\`\`\`text\n${failureExcerpt(checkRun.output, 2500)}\n\`\`\``,
                         "Sent to the agent",
                       ),
                     )
@@ -340,6 +420,35 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
           </View>
         ) : null}
       </View>
+
+      {driftNote ? (
+        <View style={{ gap: 8, padding: 10, borderRadius: R.control, backgroundColor: alpha(c.statusWarning, 0.1) }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Icon name="TriangleAlert" size={14} color={c.statusWarning} />
+            <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>Scope drift?</Text>
+          </View>
+          <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17 }}>{driftNote}</Text>
+          {lead ? (
+            <View style={{ flexDirection: "row" }}>
+              <Chip
+                c={c}
+                icon="Undo2"
+                label="Only what I asked"
+                busy={busyAction === "scope"}
+                disabled={!!busyAction}
+                onPress={() =>
+                  void guarded("scope", () =>
+                    send(
+                      `Stay within what I asked. Revert changes outside the task${driftFiles.length ? ` (${driftFiles.slice(0, 12).join(", ")})` : ""} unless they're needed for it, and say which you kept and why.`,
+                      "Sent",
+                    ),
+                  )
+                }
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
 
       {/* Agents */}
       <View style={{ gap: 4 }}>

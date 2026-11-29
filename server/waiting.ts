@@ -1,5 +1,6 @@
 import type { PaseoApi } from "./paseo";
 import { RECAP_META, readRecap, waitsOnAnswer } from "../shared/recap";
+import { inBatches } from "./batch";
 import { WAITING_META, pickWaiting, readWaiting, sameWaiting, type Waiting } from "../shared/waiting";
 
 type Request = { id: string; kind?: string | null; title?: string | null };
@@ -14,6 +15,8 @@ type Listed = {
   metadata?: Record<string, unknown> | null;
   pendingPermissions?: Request[] | null;
 };
+
+const RECONCILE_CONCURRENCY = 5;
 
 /**
  * Keeps `faro.waiting` in step with each agent's open permission requests. The hooks keep it
@@ -79,7 +82,9 @@ export class Waits {
       for (const entry of page.entries) agents.push(entry.agent as Listed);
       cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
     } while (cursor);
-    const changed: string[] = [];
+    // State is settled first, in order; the writes then go out a few at a time. Each agent has
+    // one write here and its own queue, so running them side by side can't reorder an agent's marks.
+    const jobs: Array<() => Promise<string | null>> = [];
     for (const a of agents) {
       if (a.archivedAt) continue;
       const pending = a.pendingPermissions ?? [];
@@ -90,23 +95,30 @@ export class Waits {
       if (want && have?.at && !this.since.has(a.id)) this.since.set(a.id, have.at);
       if (sameWaiting(want, have) && !(announce && want)) {
         if (!announce || !waitsOnAnswer(a)) continue;
-        try {
-          // Same value, so nothing changes but the app hears about it.
-          await paseo.agents.ref(a.id).setMetadata({ [RECAP_META]: readRecap(a.metadata) });
-          changed.push(a.id);
-        } catch (error) {
-          console.error(`Faro: recap ${a.id.slice(0, 8)}:`, error);
-        }
+        jobs.push(async () => {
+          try {
+            // Same value, so nothing changes but the app hears about it.
+            await paseo.agents.ref(a.id).setMetadata({ [RECAP_META]: readRecap(a.metadata) });
+            return a.id;
+          } catch (error) {
+            console.error(`Faro: recap ${a.id.slice(0, 8)}:`, error);
+            return null;
+          }
+        });
         continue;
       }
-      try {
-        await this.write(paseo, a.id);
-        changed.push(a.id);
-      } catch (error) {
-        console.error(`Faro: waiting mark ${a.id.slice(0, 8)}:`, error);
-      }
+      jobs.push(async () => {
+        try {
+          await this.write(paseo, a.id);
+          return a.id;
+        } catch (error) {
+          console.error(`Faro: waiting mark ${a.id.slice(0, 8)}:`, error);
+          return null;
+        }
+      });
     }
-    return changed;
+    const results = await inBatches(jobs, RECONCILE_CONCURRENCY);
+    return results.filter((id): id is string => !!id);
   }
 
   private async writeNow(paseo: PaseoApi, agentId: string): Promise<void> {

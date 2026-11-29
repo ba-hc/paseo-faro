@@ -55,7 +55,10 @@ async function keyFor(mode: Exclude<Decider, "off">): Promise<string | null> {
     key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || null;
   } else {
     key = process.env.OPENCODE_API_KEY || null;
-    const roots = [process.env.XDG_DATA_HOME, join(homedir(), ".local", "share")].filter((d): d is string => !!d);
+    // OpenCode under WSL or Git Bash uses the XDG paths; a native Windows install uses AppData.
+    const roots = [process.env.XDG_DATA_HOME, join(homedir(), ".local", "share"), process.env.LOCALAPPDATA, process.env.APPDATA].filter(
+      (d): d is string => !!d,
+    );
     for (const root of key ? [] : roots) {
       try {
         const auth = JSON.parse(await readFile(join(root, "opencode", "auth.json"), "utf8")) as Record<string, { key?: unknown }>;
@@ -153,4 +156,9 @@ export async function decideKind(text: string, values: FaroValues | null): Promi
     if (!(error instanceof Timeout)) downUntil[mode] = Date.now() + BACKOFF_MS;
     return fallback;
   }
+}
+
+/** Whether a key for `mode` is on this machine (env or OpenCode's own login). No network call. */
+export async function hasDeciderKey(mode: Exclude<Decider, "off">): Promise<boolean> {
+  return !!(await keyFor(mode));
 }

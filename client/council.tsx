@@ -8,7 +8,7 @@ import { readCouncil, shifted, type CouncilMember, type CouncilStage, type Counc
 import { vendorColor } from "./fleet";
 import { openAgent, openAgentRef } from "./nav";
 import { SANS, T, agentBucket, alpha, type Colors, type Hover } from "./tokens";
-import { Chip, Dot, Elapsed, Enter, Glyph, PixelLoader, Sheen, liquid, useEase, useGlide } from "./ui";
+import { Chip, Dot, Elapsed, Enter, Glyph, PixelLoader, Sheen, glideFill, listGlass, useEase, useGlide } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -48,11 +48,11 @@ function Stepper({ c, stage, unanimous }: { c: Colors; stage: CouncilStage; unan
 }
 
 function Confidence({ c, value }: { c: Colors; value: number }) {
-  const width = useGlide(value / 100);
+  const fill = useGlide(value / 100);
   return (
     <View accessibilityLabel={`Confidence ${value}%`} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
       <View style={{ width: 34, height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.1), overflow: "hidden" }}>
-        <Animated.View style={{ height: 4, borderRadius: 2, backgroundColor: c.foreground, opacity: 0.75, width: width.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }) }} />
+        <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: c.foreground, opacity: 0.75 }]} />
       </View>
       <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], minWidth: 26 }}>{`${value}%`}</Text>
     </View>
@@ -250,7 +250,7 @@ export function CouncilCard({ theme, agentId }: PluginTimelineItemProps<z.output
   const live = state.stage !== "done" && state.stage !== "failed";
   return (
     <Enter style={{ ...COLUMN, paddingVertical: 8 }}>
-      <View style={[liquid(c, "fill", 24), { borderRadius: 20, overflow: "hidden" }]}>
+      <View style={[listGlass(c), { borderRadius: 20, overflow: "hidden" }]}>
         <Sheen c={c} />
         <View style={{ padding: 14, paddingBottom: 12, gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
@@ -317,7 +317,7 @@ export function CouncilStepLine({ item, theme }: PluginTimelineItemProps<z.outpu
       </Pressable>
       {open ? (
         <Enter>
-          <View style={[liquid(c, "soft", 16), { borderRadius: 16, padding: 14, overflow: "hidden" }]}>
+          <View style={[listGlass(c), { borderRadius: 16, padding: 14, overflow: "hidden" }]}>
             <Sheen c={c} />
             <Markdown>{item.data.text}</Markdown>
           </View>

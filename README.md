@@ -170,8 +170,10 @@ A tab in the Explorer of every workspace:
 - the project check (see below);
 - **Critic**: one or two reviewers from other vendors read the diff;
 - **Cross-examine**: two critics from different vendors review the same changes on their own, so their blind spots differ;
-- **Verify**: run the check and report;
-- **Commit** and **Open PR**.
+- **Verify**: Faro runs the check itself; a pass costs no tokens and only a failure goes to the agent, trimmed to the lines that matter;
+- **Commit**: a fast model gets only the diff and recent commit subjects (or the main agent, if you prefer);
+- **Open PR**, which asks for the repo's full check first when `.faro/config.json` sets one;
+- a **Scope drift** card when the changes touch secrets, a lone lockfile, files the plan doesn't name, or too many files for a quick task, with an "Only what I asked" steer.
 
 <br clear="right">
 
@@ -191,6 +193,7 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 - **Sharpen** (after poteto's `/sharpen`) asks the agent for a deeper version of the task, not a bigger one.
 - **Steer**, in a chat, puts a common course correction before your message: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong. With an empty box they come first; with a draft, Structure and Sharpen do.
 - **Yours**: save the composer text as your own template or steer, and remove it with the ×. Structure and Sharpen can be undone with **Revert prompt**.
+- **This repo**: Attach git diff, Attach last check failure, and the snippets in the repo's `.faro/config.json`.
 - **Templates** add a work pattern: Brainstorm, Prototypes, Written plan, Run the plan, Strict TDD, Debug, Competing hypotheses, Verify first, Cold review, Progress file, Lock in the lesson, Verify script, Wrap up.
 
 ### Smaller things
@@ -391,6 +394,11 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 | Faro discipline | on | Working rules for every agent. |
 | Full access by default | on | New agents skip permission prompts. |
 | Theme | Sunset | Seven themes. |
+| Hand off on quota | ask me | Or subagents only, or every agent: continue on another vendor at once. |
+| Commit with | fast model | Or the main agent. |
+| Restart fresh writes | the agent | Or a fast model, from the last messages and the diff. |
+
+Per repo, `.faro/config.json` can set `check`, `fullCheck`, `rules` (added to every agent's instructions), `route` (`overrides`, `workhorses`) and `snippets` for Tools. Every field is optional; a malformed file is ignored.
 
 ---
 
@@ -406,6 +414,7 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 | `/next` | Open the next agent waiting (`Ctrl+Shift+.`). |
 | `/digest` | Push what waits on you now. |
 | `/mission` | Open Mission Control. |
+| `/doctor` | Check the setup: CLIs, quotas, decider key, paintings, project check. |
 
 Command Center: Home, Arena, Council, New project, Mission Control, Next agent waiting, Overview, Restart fresh, Toggle light / dark, Faro settings.
 
@@ -512,7 +521,7 @@ Client rules that keep it working on phones: React Native primitives only, every
 - Recaps, choices, the unverified check, the project check and the digest run locally with no model call.
 - By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the text of an **unclear** task goes to it so it can name the task kind.
 - Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
-- No telemetry and no accounts. The optional decision model is Faro's only network call of its own.
+- No telemetry and no accounts. **Insights** are counters kept on your machine (`~/.paseo/faro-insights.json`) and never sent. The optional decision model is Faro's only network call of its own.
 
 ---
 
