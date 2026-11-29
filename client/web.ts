@@ -236,6 +236,7 @@ export function releaseLook(): void {
   owners.delete(OWNER);
   chromeState = null;
   sceneryState = null;
+  mainPane = null;
   lastAtmosphere = null;
   syncLoop();
   for (const [id, owner] of [...owners].sort((a, b) => b[1].at - a[1].at)) {
@@ -963,10 +964,8 @@ function glassify(): void {
   if (!main) main = document.querySelector('[data-testid="wide-shell"]');
   if (!main) return;
   mark(main, "main");
-  // Paseo keeps screens mounted while hidden, so "Home is in the pane" isn't "Home is on screen":
-  // the glass follows the screen you see.
-  const screen = onScreen(main, '[data-testid="faro-home"]') ? "home" : onScreen(main, '[data-testid="faro-mission"]') ? "mission" : "chat";
-  if (main.getAttribute(SCREEN) !== screen) main.setAttribute(SCREEN, screen);
+  mainPane = main;
+  markScreen(main);
 
   // Everything that holds the sidebar and the main pane together goes clear.
   for (let node = row ?? main.parentElement; node && node !== document.body; node = node.parentElement) {
@@ -1002,6 +1001,37 @@ function glassify(): void {
       if (getComputedStyle(el).backgroundColor !== TRANSPARENT) mark(el, "clear");
     }
   }
+}
+
+/** The main pane the last full pass found: the screen mark follows navigation on it between passes. */
+let mainPane: FaroElement | null = null;
+
+/**
+ * Which screen the main pane shows. Paseo keeps screens mounted while hidden, so "Home is in the
+ * pane" isn't "Home is on screen": the glass follows the screen you see.
+ */
+function markScreen(main: FaroElement): void {
+  const screen = onScreen(main, '[data-testid="faro-home"]') ? "home" : onScreen(main, '[data-testid="faro-mission"]') ? "mission" : "chat";
+  if (main.getAttribute(SCREEN) !== screen) main.setAttribute(SCREEN, screen);
+}
+
+let screenFrame = false;
+
+/**
+ * The screen mark alone, on the next frame after any change. The full pass waits up to 350 ms,
+ * and meanwhile a new screen painted under the old one's glass (Home's clear pane over a chat).
+ * It is two lookups in the pane, at most once a frame.
+ */
+function scheduleScreen(): void {
+  const raf = (globalThis as { requestAnimationFrame?: (fn: () => void) => number }).requestAnimationFrame;
+  if (screenFrame || !raf || !sceneryState) return;
+  screenFrame = true;
+  raf(() => {
+    screenFrame = false;
+    const main = mainPane;
+    // A pane React replaced is the full pass's to find again.
+    if (main && document.body.contains(main)) safely(() => markScreen(main));
+  });
 }
 
 /** An element matching `selector` inside `root` that is laid out, visible and in the window. */
@@ -1131,6 +1161,7 @@ function onMutations(records?: ArrayLike<FaroMutation>): void {
       bubblesSeen.delete(r.target);
     }
   }
+  scheduleScreen();
   scheduleSync();
 }
 

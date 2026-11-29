@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.9.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.9.2** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -100,7 +100,9 @@ One composer, five modes.
 | **Arena** | Same task to 2–4 models in separate worktrees, then a judge. |
 | **Council** | 2–4 models from different vendors debate a decision. |
 
-With **Auto** on, Faro picks provider, model and effort for the task. The model pill shows its pick; open it to see why, or to choose a profile or any current model and its effort, Low to Max. Arena takes Auto or 2–4 models of your choice. **Plan first** starts the agent in plan mode. Starters: Fix a bug, Feature, Review repo, Write tests, Polish UI. Below, the recent agents.
+With **Auto** on, Faro picks provider, model and effort for the task. The model pill shows its pick and the effort as rising bars; open it to see why, or to choose a profile or any current model. Each model is one line: the vendor's mark, the name, how it's paid for and what's left of its quota. Buttons beside the search keep one vendor; profiles are chips above the models. The effort is a slider under the list (Low to Max, Alt+←/→ from the search), so choosing it never moves the list. Arena takes Auto or 2–4 models of your choice.
+
+- **How it's paid for.** **Plan**: included in a subscription you sign in with (Claude, Codex). **Go**: included in OpenCode Go. **Per use**: billed per token (OpenCode Zen). **Extra**: bills extra credits (Fable). **Free**: a free preview, whose terms may let the provider keep prompts. Per use and Extra are amber, here and on the pill. Paseo sends no prices, so Faro shows none: a table of rates would go stale. A model on your own key or an unknown provider has no badge. **Plan first** starts the agent in plan mode. Starters: Fix a bug, Feature, Review repo, Write tests, Polish UI. Below, the recent agents.
 
 - **Issue intake.** Paste a GitHub issue URL and press **Import issue**: Faro reads it with the GitHub CLI on the host (title, body without template comments, the latest comments, labels) and writes a clean brief. The labels suggest the mode (a bug routes as debug work) while the brief is unchanged.
 - **Dictate** (web and desktop): speech becomes text, sorted into Goal, Limits ("don't…") and Done when ("make sure…"). A short dictation stays as you said it.
@@ -221,7 +223,7 @@ A tab in the Explorer of every workspace:
 |---|---|
 | ![Model sheet](docs/screenshots/chat-model.png) | ![Tools sheet](docs/screenshots/chat-tools.png) |
 
-In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the model and effort; open it for the provider's models and their effort, Low to Max. A running chat keeps its provider. In a narrow composer Paseo folds plugin controls into its overflow menu and keeps its own picker.
+In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the model and its effort as bars; open it for the provider's models, with the effort on a slider that applies when you let go. A running chat keeps its provider. In a narrow composer Paseo folds plugin controls into its overflow menu and keeps its own picker.
 
 **Tools**, the wand, holds everything Faro adds to a prompt, with search:
 
@@ -410,7 +412,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.9.1
+paseo plugin install git:ba-hc/paseo-faro --ref v1.9.2
 ```
 
 Or from a checkout:

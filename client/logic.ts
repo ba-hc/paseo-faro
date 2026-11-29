@@ -332,3 +332,36 @@ export function editorUrl(scheme: string, path: string, line?: number | null): s
   if (scheme === "zed") return `zed://file${lead}${encodeURI(abs)}${line ? `:${line}` : ""}`;
   return `${scheme}://file${lead}${encodeURI(abs)}${line ? `:${line}` : ""}`;
 }
+
+/** How long the row press that rides along with an inner button's click can lag behind it. */
+const SAME_CLICK_MS = 120;
+
+/**
+ * Whether a row's press is the one that came with a button inside it (`at`, when that button was
+ * pressed): only within the same click. A later click is the user's own, even on the next row.
+ */
+export function bubbledPress(now: number, at: number): boolean {
+  return at > 0 && now - at >= 0 && now - at < SAME_CLICK_MS;
+}
+
+/**
+ * How many of `bars` bars the model trigger lights for an effort: one for the lowest stop, all of
+ * them for the highest, spread evenly between. None when there's nothing to pick from.
+ */
+export function effortBars(options: readonly string[], value: string | null | undefined, bars = 4): number {
+  if (!value || options.length < 2 || bars < 1) return 0;
+  const i = options.indexOf(value);
+  if (i < 0) return 0;
+  return 1 + Math.round((i / (options.length - 1)) * (bars - 1));
+}
+
+/** The stop nearest a point along a slider (0 at the left end, 1 at the right) with `stops` stops. */
+export function snapStop(fraction: number, stops: number): number {
+  if (stops < 2 || !Number.isFinite(fraction)) return 0;
+  return Math.round(Math.min(1, Math.max(0, fraction)) * (stops - 1));
+}
+
+/** The vendors in a list, once each, in the order they first appear. */
+export function vendorsOf(vendors: readonly string[]): string[] {
+  return [...new Set(vendors.filter(Boolean))];
+}

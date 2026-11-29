@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.9.2 — 2026-11-29
+
+A compact model picker that says how each model is paid for, and four fixes from an outside review.
+
+### Model picker
+- **One line per model**, about 34 px: the vendor's mark in its colour with no tile behind it, the name, a bolt for a workhorse, then how it's paid for and a small quota bar with the share left. Where the same name comes from two places (two Claude accounts, Go and Zen), the provider follows it.
+- **How it's paid for**, as a badge: **Plan** (in a subscription you sign in with), **Go** (OpenCode Go), **Per use** (OpenCode Zen, billed per token), **Extra** (Fable's extra credits), **Free** (a free preview, whose terms may let the provider keep prompts). Per use and Extra are amber. Hover, or a screen reader, gives the sentence. No prices: Paseo sends none and a table of rates would go stale. A model on your own key shows no badge.
+- **Vendor buttons** beside the search keep one vendor's models (and profiles). **Profiles** are a row of chips above the models; hover shows the model and effort.
+- **Effort on a slider** in a dock under the list, one stop per option, that snaps and commits when you let go. The list never moves when you pick an effort. Picking a model with several efforts keeps the panel open for the slider; **Done**, Enter or a second tap on the model closes it. Alt+←/→ from the search steps it. For Auto or a profile the slider shows the effort it will run at, dimmed.
+- **The pill** is shorter: the mark, the name, the effort as four rising bars (its name on hover), and an amber badge when the pick costs money on top, Auto's pick included. In a chat the effort applies on release, not at every stop.
+- Arena uses the same lines, chips and filters.
+
+### Fixes
+- The timeline's delegation rows, council seats and the empty Next view showed the Pixel theme's block glyph in every theme; they use the theme's own mark now.
+- Home's **Mission Control** link had two chevrons.
+- The screen mark that gives Home and Mission their glass waited for the full pass (up to 350 ms), so a new screen briefly painted under the old one's glass. It follows on the next frame now.
+- The sidebar's guard against a row press riding along with its inner button blocked any row tap for 300 ms after any button; it only drops the press that came with the same click now.
+
 ## 1.9.1 — 2026-11-29
 
 An audit release: every confirmed finding from two outside reviews, fixed and tested. Safer defaults, trust that covers what actually runs, Rewind and worktree cleanup that can't lose work, and the small things that were wrong.

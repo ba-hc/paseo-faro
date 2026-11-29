@@ -5,7 +5,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import { isMarkedRead, openFaro, useReadMarks } from "./nav";
 import { useT } from "./i18n";
 import { SANS, agentBucket, isListed, isUnread, type Hover } from "./tokens";
-import { Enter, Glyph, Loading } from "./ui";
+import { Enter, Loading, Sigil } from "./ui";
 
 /**
  * "Next": the shortcut, Command Center and /next open this screen. It opens the agent that has
@@ -71,7 +71,7 @@ export function NextScreen({ params, navigation, host, theme, layout }: PluginSc
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: layout.compact ? 16 : 24 }}>
       <Enter style={{ alignItems: "center", gap: 12, maxWidth: 360 }}>
-        <Glyph seed="faro-calm" size={44} />
+        <Sigil seed="faro-calm" size={44} />
         <Text style={{ color: c.foreground, fontSize: 18, fontWeight: "600", fontFamily: SANS, letterSpacing: -0.3 }}>
           {mode === "unread" ? t("Nothing unread") : t("Nothing waiting")}
         </Text>

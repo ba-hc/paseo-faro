@@ -1,7 +1,8 @@
 import { useComposer, useRpc, useSettings, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View, type GestureResponderEvent, type ViewStyle } from "react-native";
+import { BILLING_BADGE, BILLING_HINT, billingOf, costsExtra, type Billing } from "../shared/billing";
 import { faroSettings, readFleet, type FaroProfile, type RoutePickOut } from "../shared/contracts";
 import {
   VENDOR_LABEL,
@@ -17,18 +18,23 @@ import {
   type QuotaInfo,
 } from "../shared/router";
 import { hasVendorMark, VendorMark } from "./art";
-import { modelStem } from "./logic";
+import { effortBars, modelStem, snapStop, vendorsOf } from "./logic";
 import { useFleet, vendorColor } from "./fleet";
 import { useT } from "./i18n";
-import { Chevron, Collapse, Fold } from "./motion";
-import { R, SANS, alpha, hairline, isLight, modelLabel, type Colors, type Hover } from "./tokens";
-import { Chip, PixelLoader, Segmented, useEase } from "./ui";
+import { Chevron, useTooltip } from "./motion";
+import { MONO, R, SANS, alpha, hairline, isLight, isStepped, modelLabel, type Colors, type Hover } from "./tokens";
+import { Chip, PixelLoader, useEase } from "./ui";
 import { holdNativePicker } from "./web";
 
 /**
  * The model picker in the Home composer: Auto, your Paseo profiles, or any current model with
  * its effort. In an arena it picks two to four.
+ *
+ * Models sit one to a 34px line: the vendor's mark, the name, how it's paid for and what's left of
+ * its quota. The effort lives in a dock under the list, so choosing one never moves a row.
  */
+
+const WEB = Platform.OS === "web";
 
 export type ModelChoice = { kind: "auto" } | { kind: "profile"; id: string } | { kind: "lane"; key: string; effort: string | null };
 export type Launch = { name: string; config: { provider: string; thinkingOptionId?: string; modeId?: string } };
@@ -42,8 +48,8 @@ export type ModelOption = {
   horse: boolean;
   /** The effort a hand pick starts at: the workhorse pin, else the model's default. */
   effort: string | null;
-  /** Fable and friends bill extra credits. */
-  extra: boolean;
+  /** How it's paid for: in a plan you already have, or money on top (Fable's extra credits, Zen). */
+  billing: Billing | null;
 };
 
 export type RouteState = { pick: RoutePickOut | null; picks: RoutePickOut[]; blocked: string[]; loading: boolean };
@@ -95,7 +101,7 @@ export function useModels(hostId: string): { loading: boolean; options: ModelOpt
         left: h && !h.problem ? Math.min(h.remaining, ...scoped) : null,
         horse: isWorkhorse(lane, horses),
         effort: startEffort(lane, horses),
-        extra: lane.tier === "ultra",
+        billing: billingOf(lane),
       };
     };
     const providers = data.providers as ProviderInfo[];
@@ -184,6 +190,563 @@ export function Quota({ c, left }: { c: Colors; left: number | null }) {
   if (left == null) return null;
   const tone = left < 0.15 ? c.statusDanger : left < 0.35 ? c.statusWarning : c.foregroundMuted;
   return <Text style={{ color: tone, fontSize: 12, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${Math.round(left * 100)}%`}</Text>;
+}
+
+/**
+ * Vendor colours are chosen for dark glass. On a light surface the pale ones (OpenCode's amber)
+ * deepen so the mark still reads; the rest are mid-tones that read on both.
+ */
+function markInk(color: string, lightSurface: boolean): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(color);
+  if (!lightSurface || !m) return color;
+  const n = parseInt(m[1]!, 16);
+  const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const;
+  if ((0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255 < 0.66) return color;
+  return `#${rgb.map((v) => Math.round(v * 0.62).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * A model's vendor as its mark in the vendor's colour, with no tile behind it, so the name leads.
+ * Auto is a sparkle; `icon` draws any other glyph (an arena of several models).
+ */
+export function ModelMark({ c, vendor, size = 15, auto, icon }: { c: Colors; vendor?: string | null; size?: number; auto?: boolean; icon?: string }) {
+  const box: ViewStyle = { width: size + 3, height: size + 3, alignItems: "center", justifyContent: "center" };
+  if (icon) return <View style={box}><Icon name={icon} size={size} color={c.foregroundMuted} /></View>;
+  if (auto || !vendor) return <View style={box}><Icon name="Sparkles" size={size} color={c.accent} /></View>;
+  const color = markInk(vendorColor(vendor), isLight(c.surface0));
+  return (
+    <View style={box}>
+      {hasVendorMark(vendor) ? (
+        <VendorMark vendor={vendor} size={size} color={color} />
+      ) : (
+        <Text style={{ color, fontSize: Math.round(size * 0.92), lineHeight: size + 3, fontWeight: "800", fontFamily: SANS }}>
+          {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+/**
+ * How a model is paid for, in a word: Plan, Go, Per use, Extra or Free. The ones that cost money
+ * on top are amber, Free is green, the rest stay quiet. Hover (and screen readers) get the sentence.
+ * A tap on it is a tap on its row.
+ */
+export function BillingBadge({ c, billing, onPress }: { c: Colors; billing: Billing | null; onPress?: () => void }) {
+  const t = useT();
+  const tip = useTooltip(c, billing ? t(BILLING_HINT[billing]) : null);
+  if (!billing) return null;
+  const loud = costsExtra(billing) || billing === "free";
+  const tone = costsExtra(billing) ? c.statusWarning : billing === "free" ? c.statusSuccess : c.foregroundMuted;
+  return (
+    <Pressable
+      {...tip}
+      accessible={false}
+      focusable={false}
+      onPress={onPress}
+      style={{ height: 17, paddingHorizontal: 5, borderRadius: R.badge, justifyContent: "center", backgroundColor: alpha(tone, loud ? 0.14 : 0.09) }}
+    >
+      <Text numberOfLines={1} style={{ color: tone, fontSize: 10.5, lineHeight: 13, fontWeight: "600", letterSpacing: 0.2, fontFamily: MONO }}>
+        {t(BILLING_BADGE[billing])}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** Width of a quota bar and its share, so rows without one keep the column. */
+const QUOTA_W = 53;
+
+/** What's left of a model's tightest window: an 18×3 bar and the share, amber then red as it runs low. */
+export function QuotaBar({ c, left, reserve = false }: { c: Colors; left: number | null; reserve?: boolean }) {
+  if (left == null) return reserve ? <View style={{ width: QUOTA_W }} /> : null;
+  const pct = Math.round(Math.max(0, Math.min(1, left)) * 100);
+  const tone = left < 0.15 ? c.statusDanger : left < 0.35 ? c.statusWarning : null;
+  return (
+    <View style={{ width: QUOTA_W, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 5 }}>
+      <View style={{ width: 18, height: 3, borderRadius: isStepped() ? 0 : 2, backgroundColor: alpha(c.foreground, 0.12), overflow: "hidden" }}>
+        <View style={{ width: `${pct}%`, minWidth: pct > 0 ? 2 : 0, height: 3, backgroundColor: tone ?? alpha(c.foreground, 0.5) }} />
+      </View>
+      <Text style={{ width: 30, textAlign: "right", color: tone ?? c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${pct}%`}</Text>
+    </View>
+  );
+}
+
+/** The effort at a glance, for a trigger: rising bars lit up to the pick (logic.effortBars). */
+export function EffortBars({ c, lit, bars = 4 }: { c: Colors; lit: number; bars?: number }) {
+  const square = isStepped();
+  return (
+    <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 1.5, height: 11 }}>
+      {Array.from({ length: bars }, (_, i) => (
+        <View
+          key={i}
+          style={{ width: 2.5, height: Math.round(4 + (i * 7) / Math.max(1, bars - 1)), borderRadius: square ? 0 : 1, backgroundColor: i < lit ? alpha(c.foreground, 0.78) : alpha(c.foreground, 0.18) }}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** Half the thumb: the first and last stops sit this far inside the track's ends. */
+const THUMB = 7;
+
+/**
+ * The effort as a slider with one stop per option. Drag or tap and it snaps; it commits on
+ * release, so a chat sets its effort once rather than at every stop the thumb crosses. Arrow keys
+ * (and screen readers' increment/decrement) step it. Off (dimmed) when there's nothing to pick.
+ */
+export function EffortSlider({
+  c,
+  options,
+  value,
+  onChange,
+  disabled = false,
+  label,
+}: {
+  c: Colors;
+  options: string[];
+  value: string | null;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+  label: string;
+}) {
+  const t = useT();
+  const [w, setW] = useState(0);
+  const [drag, setDrag] = useState<number | null>(null);
+  /** The track's left edge in page coordinates, taken when a drag starts. */
+  const left = useRef(0);
+  const ease = useEase("left, width", 140);
+  const n = options.length;
+  const at = value ? options.indexOf(value) : -1;
+  const shown = drag ?? (at >= 0 ? at : null);
+  const live = n >= 2 && !disabled;
+  const span = Math.max(0, w - THUMB * 2);
+  const stopAt = (x: number) => snapStop(span > 0 ? (x - THUMB) / span : 0, n);
+  const xOf = (i: number) => THUMB + (n > 1 ? (span * i) / (n - 1) : 0);
+  const commit = (i: number) => {
+    setDrag(null);
+    const id = options[i];
+    if (id && id !== value) onChange(id);
+  };
+  const step = (d: 1 | -1) => {
+    if (live) commit(Math.max(0, Math.min(n - 1, (at < 0 ? 0 : at) + d)));
+  };
+  const keys = WEB
+    ? {
+        onKeyDown: (e: { key: string; preventDefault: () => void }) => {
+          const d = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
+          if (!d) return;
+          e.preventDefault();
+          step(d);
+        },
+      }
+    : {};
+  const web = WEB ? ({ cursor: live ? "pointer" : "default", userSelect: "none", touchAction: "pan-y" } as unknown as ViewStyle) : null;
+  const fill = shown != null && w > 0 ? xOf(shown) : 0;
+  return (
+    <View
+      onLayout={(e) => setW(e.nativeEvent.layout.width)}
+      accessible
+      focusable={live}
+      accessibilityRole="adjustable"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !live }}
+      accessibilityValue={shown != null && options[shown] ? { text: t(effortLabel(options[shown]!)) } : undefined}
+      accessibilityActions={live ? [{ name: "increment" }, { name: "decrement" }] : undefined}
+      onAccessibilityAction={(e) => step(e.nativeEvent.actionName === "increment" ? 1 : -1)}
+      {...(keys as object)}
+      onStartShouldSetResponder={() => live}
+      onMoveShouldSetResponder={() => live}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={(e: GestureResponderEvent) => {
+        // The track's parts ignore the pointer, so the press lands here and locationX is ours.
+        left.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
+        setDrag(stopAt(e.nativeEvent.locationX));
+      }}
+      onResponderMove={(e: GestureResponderEvent) => setDrag(stopAt(e.nativeEvent.pageX - left.current))}
+      onResponderRelease={(e: GestureResponderEvent) => commit(stopAt(e.nativeEvent.pageX - left.current))}
+      onResponderTerminate={() => setDrag(null)}
+      style={[{ flex: 1, minWidth: 90, height: 28, justifyContent: "center", opacity: live ? 1 : 0.4 }, web]}
+    >
+      <View pointerEvents="none" style={{ position: "absolute", left: THUMB, right: THUMB, top: 12, height: 4, borderRadius: isStepped() ? 0 : 2, backgroundColor: alpha(c.foreground, 0.12) }} />
+      {w > 0 && shown != null ? (
+        <View pointerEvents="none" style={[{ position: "absolute", left: THUMB, top: 12, height: 4, width: Math.max(0, fill - THUMB), borderRadius: isStepped() ? 0 : 2, backgroundColor: c.accent }, drag === null ? ease : null]} />
+      ) : null}
+      {w > 0 && n > 1
+        ? options.map((id, i) => (
+            <View
+              key={id}
+              pointerEvents="none"
+              style={{ position: "absolute", left: xOf(i) - 1, top: 10, width: 2, height: 8, borderRadius: 1, backgroundColor: shown != null && i <= shown ? c.accent : alpha(c.foreground, 0.28) }}
+            />
+          ))
+        : null}
+      {w > 0 && shown != null ? (
+        <View
+          pointerEvents="none"
+          style={[
+            {
+              position: "absolute",
+              top: 7,
+              left: fill - THUMB,
+              width: THUMB * 2,
+              height: THUMB * 2,
+              borderRadius: isStepped() ? 2 : THUMB,
+              backgroundColor: c.accent,
+              borderWidth: 2,
+              borderColor: c.accentForeground,
+            },
+            drag === null ? ease : null,
+          ]}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/** A square filter button: All, or one vendor's mark. */
+function FilterChip({ c, on, label, onPress, children }: { c: Colors; on: boolean; label: string; onPress: () => void; children: ReactNode }) {
+  const tip = useTooltip(c, label);
+  const ease = useEase("background-color, border-color", 120);
+  return (
+    <Pressable
+      {...tip}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: on }}
+      onPress={onPress}
+      style={(st) => [{
+        minWidth: 26,
+        height: 26,
+        paddingHorizontal: 5,
+        borderRadius: Math.min(R.control, 8),
+        alignItems: "center",
+        justifyContent: "center",
+        borderWidth: 1,
+        borderColor: on ? alpha(c.accent, 0.55) : "transparent",
+        backgroundColor: on ? alpha(c.accent, 0.12) : (st as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
+      } as ViewStyle, ease]}
+    >
+      {children}
+    </Pressable>
+  );
+}
+
+/** One button per vendor in the list, and All. Hidden when the list has a single vendor. */
+export function VendorFilter({ c, vendors, value, onChange }: { c: Colors; vendors: string[]; value: string | null; onChange: (v: string | null) => void }) {
+  const t = useT();
+  if (vendors.length < 2) return null;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+      <FilterChip c={c} on={value === null} label={t("All vendors")} onPress={() => onChange(null)}>
+        <Text style={{ color: value === null ? c.accent : c.foregroundMuted, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{t("All")}</Text>
+      </FilterChip>
+      {vendors.map((v) => (
+        <FilterChip key={v} c={c} on={value === v} label={t("Only {vendor}", { vendor: VENDOR_LABEL[v] ?? v })} onPress={() => onChange(value === v ? null : v)}>
+          <ModelMark c={c} vendor={v} size={13} />
+        </FilterChip>
+      ))}
+    </View>
+  );
+}
+
+/** Search, with the vendor filter beside it (it wraps under the field on a narrow screen). */
+function Finder({
+  c,
+  query,
+  onQuery,
+  vendors,
+  vendor,
+  onVendor,
+  onMove,
+  onSubmit,
+  onEffort,
+}: {
+  c: Colors;
+  query: string;
+  onQuery: (q: string) => void;
+  vendors: string[];
+  vendor: string | null;
+  onVendor: (v: string | null) => void;
+  onMove: (d: 1 | -1) => void;
+  onSubmit: () => void;
+  onEffort?: (d: 1 | -1) => void;
+}) {
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 6, rowGap: 4, marginBottom: 2 }}>
+      <View style={{ flexGrow: 1, flexBasis: 160 }}>
+        <Search c={c} value={query} onChange={onQuery} onMove={onMove} onSubmit={onSubmit} onEffort={onEffort} />
+      </View>
+      <VendorFilter c={c} vendors={vendors} value={vendor} onChange={onVendor} />
+    </View>
+  );
+}
+
+/**
+ * A 34px line in the picker: a mark, a title and a muted note after it, whatever goes on the right,
+ * and the check. Model rows and Auto share it, so the list reads as one column.
+ */
+function Line({
+  c,
+  mark,
+  title,
+  note,
+  after,
+  trailing,
+  selected,
+  highlighted,
+  multi = false,
+  dim = false,
+  label,
+  onPress,
+}: {
+  c: Colors;
+  mark: ReactNode;
+  title: string;
+  note?: string | null;
+  /** Right after the title and note: the workhorse bolt. */
+  after?: ReactNode;
+  trailing?: ReactNode;
+  selected: boolean;
+  highlighted: boolean;
+  multi?: boolean;
+  dim?: boolean;
+  label: string;
+  onPress: () => void;
+}) {
+  const ease = useEase("background-color", 110);
+  const ref = useRef<unknown>(null);
+  // Arrowing through a list that scrolls keeps the highlighted line in view.
+  useEffect(() => {
+    if (highlighted && WEB) (ref.current as { scrollIntoView?: (o: object) => void } | null)?.scrollIntoView?.({ block: "nearest" });
+  }, [highlighted]);
+  return (
+    <Pressable
+      ref={ref as never}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected }}
+      onPress={onPress}
+      style={(st) => [{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        height: 34,
+        paddingHorizontal: 8,
+        borderRadius: R.control,
+        opacity: dim ? 0.45 : 1,
+        backgroundColor: (st as Hover).pressed
+          ? alpha(c.foreground, 0.08)
+          : highlighted
+            ? alpha(c.accent, 0.13)
+            : (st as Hover).hovered
+              ? alpha(c.foreground, 0.05)
+              : "transparent",
+      } as ViewStyle, ease]}
+    >
+      {mark}
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13, fontWeight: selected ? "600" : "500", letterSpacing: -0.1, fontFamily: SANS }}>
+        {title}
+      </Text>
+      {note ? (
+        <Text numberOfLines={1} style={{ flexShrink: 2, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
+          {note}
+        </Text>
+      ) : null}
+      {after}
+      <View style={{ flex: 1, minWidth: 4 }} />
+      {trailing}
+      <Check c={c} on={selected} multi={multi} />
+    </Pressable>
+  );
+}
+
+/**
+ * One model on one line: mark, name (and who serves it, when the same name comes from more than
+ * one place), a bolt for a workhorse; how it's paid for and what's left of its quota on the right.
+ */
+function ModelRow({
+  c,
+  o,
+  maker,
+  reserve,
+  onPress,
+  ...rest
+}: {
+  c: Colors;
+  o: ModelOption;
+  maker: string | null;
+  selected: boolean;
+  highlighted: boolean;
+  multi?: boolean;
+  dim?: boolean;
+  /** Keep the quota column when this row has none, so the badges line up. */
+  reserve: boolean;
+  label: string;
+  onPress: () => void;
+}) {
+  return (
+    <Line
+      c={c}
+      {...rest}
+      onPress={onPress}
+      mark={<ModelMark c={c} vendor={o.lane.vendor} />}
+      title={o.name}
+      note={maker}
+      after={o.horse ? <Icon name="Zap" size={11} color={c.foregroundMuted} /> : null}
+      trailing={
+        <>
+          <BillingBadge c={c} billing={o.billing} onPress={onPress} />
+          <QuotaBar c={c} left={o.left} reserve={reserve} />
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * The effort for the chosen model, under the list: a slider, its value, and Done. It stays put
+ * whatever is chosen (dimmed for Auto, a profile or a one-effort model) so the list never moves.
+ */
+function EffortDock({
+  c,
+  efforts,
+  value,
+  live,
+  why,
+  name,
+  onChange,
+  onDone,
+}: {
+  c: Colors;
+  efforts: string[];
+  value: string | null;
+  live: boolean;
+  /** English: why it's dimmed, on hover and for screen readers. */
+  why: string | null;
+  name: string | null;
+  onChange: (id: string) => void;
+  onDone: () => void;
+}) {
+  const t = useT();
+  const tip = useTooltip(c, live || !why ? null : t(why));
+  return (
+    <Pressable
+      {...tip}
+      accessible={false}
+      focusable={false}
+      style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 42, paddingHorizontal: 10, marginTop: 4, borderTopWidth: 1, borderTopColor: hairline(c) }}
+    >
+      <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{t("Effort")}</Text>
+      <EffortSlider
+        c={c}
+        options={efforts}
+        value={value}
+        onChange={onChange}
+        disabled={!live}
+        label={name ? t("{model} effort", { model: name }) : t("Effort")}
+      />
+      <Text numberOfLines={1} style={{ minWidth: 48, textAlign: "right", color: live ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>
+        {value ? t(effortLabel(value)) : "—"}
+      </Text>
+      {live ? <Chip c={c} flat label={t("Done")} onPress={onDone} /> : null}
+    </Pressable>
+  );
+}
+
+/** Names that come from more than one provider (two Claude accounts, a model on Go and on Zen). */
+function sharedNames(options: ModelOption[]): Set<string> {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const o of options) (seen.has(o.name) ? twice : seen).add(o.name);
+  return twice;
+}
+
+/** What a screen reader hears for a model row, after the action ("Use Opus 5.5 on Claude"). */
+function modelSpoken(t: ReturnType<typeof useT>, o: ModelOption): string {
+  return [
+    o.left != null ? t(", {pct}% left", { pct: Math.round(o.left * 100) }) : "",
+    o.horse ? t(", workhorse") : "",
+    o.billing ? `, ${t(BILLING_HINT[o.billing])}` : "",
+  ].join("");
+}
+
+/** A profile as a chip: its vendor's mark and name; the model and effort show on hover. */
+function ProfileChip({
+  c,
+  p,
+  on,
+  highlighted,
+  multi = false,
+  dim = false,
+  label,
+  onPress,
+}: {
+  c: Colors;
+  p: FaroProfile;
+  on: boolean;
+  highlighted: boolean;
+  multi?: boolean;
+  dim?: boolean;
+  label: string;
+  onPress: () => void;
+}) {
+  const t = useT();
+  const tip = useTooltip(c, [modelLabel(p.provider), p.thinkingOptionId ? t(effortLabel(p.thinkingOptionId)) : null].filter(Boolean).join(" · "));
+  const ease = useEase("background-color, border-color", 120);
+  const own = useRef<unknown>(null);
+  useEffect(() => {
+    if (highlighted && WEB) (own.current as { scrollIntoView?: (o: object) => void } | null)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [highlighted]);
+  const setRef = (node: unknown) => {
+    own.current = node;
+    if ("ref" in tip) tip.ref(node);
+  };
+  return (
+    <Pressable
+      {...tip}
+      ref={setRef as never}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: on }}
+      onPress={onPress}
+      style={(st) => [{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        height: 28,
+        paddingLeft: 6,
+        paddingRight: 10,
+        borderRadius: R.chip,
+        borderWidth: 1,
+        opacity: dim ? 0.45 : 1,
+        borderColor: on || highlighted ? alpha(c.accent, 0.6) : hairline(c),
+        backgroundColor: highlighted
+          ? alpha(c.accent, 0.16)
+          : on
+            ? alpha(c.accent, 0.1)
+            : (st as Hover).hovered
+              ? alpha(c.foreground, 0.05)
+              : "transparent",
+      } as ViewStyle, ease]}
+    >
+      <ModelMark c={c} vendor={profileVendor(p)} size={12} />
+      <Text numberOfLines={1} style={{ maxWidth: 160, color: on ? c.accent : c.foreground, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>
+        {p.name}
+      </Text>
+      {multi && on ? <Icon name="Check" size={11} color={c.accent} /> : null}
+    </Pressable>
+  );
+}
+
+/** Profiles as a row of chips that scrolls sideways, under a small heading. */
+function ProfileChips({ c, children }: { c: Colors; children: ReactNode }) {
+  return (
+    <Section c={c} title="Profiles">
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 6, paddingHorizontal: 8, paddingTop: 3, paddingBottom: 4 }}>
+        {children}
+      </ScrollView>
+    </Section>
+  );
 }
 
 /**
@@ -331,6 +894,7 @@ export function Search({
   placeholder = "Search models",
   onSubmit,
   onMove,
+  onEffort,
 }: {
   c: Colors;
   value: string;
@@ -341,6 +905,8 @@ export function Search({
   onSubmit?: () => void;
   /** ArrowUp/ArrowDown move the list's highlight; with it, Enter also works on an empty query. */
   onMove?: (d: 1 | -1) => void;
+  /** Alt+ArrowLeft/Right step the chosen model's effort (plain arrows still move the caret). */
+  onEffort?: (d: 1 | -1) => void;
 }) {
   const t = useT();
   const hint = t(placeholder);
@@ -361,6 +927,7 @@ export function Search({
         submitBehavior={onMove ? "submit" : undefined}
         onKeyPress={(e) => {
           const key = e.nativeEvent.key;
+          const alt = !!(e.nativeEvent as { altKey?: boolean }).altKey;
           const ev = e as unknown as { preventDefault?: () => void; stopPropagation?: () => void };
           // Escape clears the query first; a second Escape reaches the sheet and closes it.
           if (key === "Escape" && value) {
@@ -369,6 +936,9 @@ export function Search({
           } else if (onMove && (key === "ArrowDown" || key === "ArrowUp")) {
             ev.preventDefault?.();
             onMove(key === "ArrowDown" ? 1 : -1);
+          } else if (onEffort && alt && (key === "ArrowLeft" || key === "ArrowRight")) {
+            ev.preventDefault?.();
+            onEffort(key === "ArrowRight" ? 1 : -1);
           }
         }}
         style={{ flex: 1, color: c.foreground, fontSize: 13, fontFamily: SANS, outlineWidth: 0, borderWidth: 0, paddingVertical: 0 }}
@@ -386,7 +956,10 @@ export const matches = (q: string, ...parts: Array<string | null | undefined>) =
 
 // ── Trigger ───────────────────────────────────────────────────────────────────────────────────
 
-/** The pill in the composer toolbar: what will run, and a chevron. */
+/**
+ * The pill in the composer toolbar: the vendor's mark, what will run, its effort as rising bars,
+ * an amber badge when it costs money on top, and a chevron. The effort's name shows on hover.
+ */
 export function ModelTrigger({
   c,
   open,
@@ -398,6 +971,9 @@ export function ModelTrigger({
   testID,
   titleMax,
   focusRef,
+  effort = null,
+  efforts = [],
+  billing = null,
 }: {
   c: Colors;
   open: boolean;
@@ -410,69 +986,115 @@ export function ModelTrigger({
   titleMax?: number;
   /** Gets the button, so closing its panel with Escape can put focus back on it. */
   focusRef?: { current: { focus?: () => void } | null };
+  /** The effort and the model's options, for the bars. */
+  effort?: string | null;
+  efforts?: string[];
+  billing?: Billing | null;
 }) {
+  const t = useT();
   const light = isLight(c.surface0);
   const ease = useEase("background-color, transform", 140);
+  const lit = effortBars(efforts, effort);
+  const extra = costsExtra(billing) && billing ? billing : null;
+  const tip = useTooltip(c, [lit > 0 && effort ? t("Effort: {effort}", { effort: t(effortLabel(effort)) }) : null, extra ? t(BILLING_HINT[extra]) : null].filter(Boolean).join(" · "));
+  const setRef = (node: unknown) => {
+    if (focusRef) focusRef.current = node as { focus?: () => void } | null;
+    if ("ref" in tip) tip.ref(node);
+  };
   return (
     <Pressable
+      {...tip}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ expanded: open }}
-      ref={focusRef as never}
+      ref={setRef as never}
       onPress={onPress}
       style={(st) => [{
         flexDirection: "row",
         alignItems: "center",
-        gap: 7,
-        height: 30,
+        gap: 6,
+        height: 28,
         maxWidth: "100%",
-        paddingLeft: 6,
-        paddingRight: 10,
+        paddingLeft: 7,
+        paddingRight: 9,
         borderRadius: R.chip,
         backgroundColor: alpha(c.foreground, open || (st as Hover).hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07),
         transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
       } as ViewStyle, ease]}
     >
       {tile}
-      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS, maxWidth: titleMax, flexShrink: titleMax ? 1 : 0 }}>
+      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS, maxWidth: titleMax, flexShrink: titleMax ? 1 : 0 }}>
         {title}
       </Text>
       {detail ? (
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS, flexShrink: 1 }}>
+        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS, flexShrink: 1 }}>
           {detail}
         </Text>
       ) : null}
-      <Chevron open={open} color={c.foregroundMuted} size={13} />
+      {lit > 0 ? <EffortBars c={c} lit={lit} /> : null}
+      {extra ? <BillingBadge c={c} billing={extra} onPress={onPress} /> : null}
+      <Chevron open={open} color={c.foregroundMuted} size={12} />
     </Pressable>
   );
 }
 
-/** Tile, title and detail for the trigger, from the current choice. */
-export function triggerFor(
-  choice: ModelChoice,
-  route: RouteState,
-  options: ModelOption[],
-  profiles: FaroProfile[],
-): { vendor: string | null; title: string; detail: string | null } {
+export type TriggerInfo = {
+  vendor: string | null;
+  title: string;
+  detail: string | null;
+  /** The effort that will run, and the options it's one of (for the trigger's bars). */
+  effort: string | null;
+  efforts: string[];
+  billing: Billing | null;
+};
+
+/** What the trigger shows for the current choice: who, what, at which effort, and how it's paid. */
+export function triggerFor(choice: ModelChoice, route: RouteState, options: ModelOption[], profiles: FaroProfile[]): TriggerInfo {
+  const lane = (key: string | undefined) => (key ? options.find((x) => x.lane.key === key) : undefined);
   if (choice.kind === "profile") {
     const p = profiles.find((x) => x.id === choice.id);
-    return { vendor: p ? profileVendor(p) : null, title: p?.name ?? "Profile", detail: null };
+    const o = lane(p?.provider);
+    return { vendor: p ? profileVendor(p) : null, title: p?.name ?? "Profile", detail: null, effort: p?.thinkingOptionId ?? null, efforts: o?.lane.thinkingOptions ?? [], billing: o?.billing ?? null };
   }
   if (choice.kind === "lane") {
-    const o = options.find((x) => x.lane.key === choice.key);
-    return { vendor: o?.lane.vendor ?? null, title: o?.name ?? "Model", detail: choice.effort ? effortLabel(choice.effort) : null };
+    const o = lane(choice.key);
+    // A model with one effort (or one Faro no longer lists) names it in words, as before.
+    const bars = !!o && o.lane.thinkingOptions.length >= 2;
+    return {
+      vendor: o?.lane.vendor ?? null,
+      title: o?.name ?? "Model",
+      detail: !bars && choice.effort ? effortLabel(choice.effort) : null,
+      effort: choice.effort,
+      efforts: o?.lane.thinkingOptions ?? [],
+      billing: o?.billing ?? null,
+    };
   }
-  if (route.loading && !route.pick) return { vendor: null, title: "Auto", detail: null };
-  return { vendor: null, title: "Auto", detail: route.pick ? pickName(route.pick) : "nothing free" };
+  const none = { vendor: null, title: "Auto", effort: null, efforts: [], billing: null };
+  if (route.loading && !route.pick) return { ...none, detail: null };
+  if (!route.pick) return { ...none, detail: "nothing free" };
+  const pick = route.pick;
+  return { ...none, detail: pickName(pick), effort: pick.thinking, efforts: lane(pick.key)?.lane.thinkingOptions ?? [], billing: billingOf(pick) };
+}
+
+/** The trigger's spoken label: "Opus 5.5, High, bills extra credits". English parts are translated. */
+export function triggerSpoken(t: ReturnType<typeof useT>, info: TriggerInfo): string {
+  return [
+    t(info.title),
+    info.detail ? t(info.detail) : null,
+    info.effort && !info.detail?.includes(effortLabel(info.effort)) ? t(effortLabel(info.effort)) : null,
+    info.billing && costsExtra(info.billing) ? t(BILLING_HINT[info.billing]) : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 // ── Panels ────────────────────────────────────────────────────────────────────────────────────
 
+/** The list scrolls on its own, so the effort dock under it stays in place, in a modal too. */
 function List({ bare, children }: { bare: boolean; children: ReactNode }) {
-  if (bare) return <View style={{ paddingBottom: 2 }}>{children}</View>;
   return (
-    <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ paddingBottom: 2 }} keyboardShouldPersistTaps="handled">
+    <ScrollView style={{ maxHeight: bare ? 360 : 380 }} contentContainerStyle={{ paddingBottom: 2 }} keyboardShouldPersistTaps="handled">
       {children}
     </ScrollView>
   );
@@ -485,7 +1107,33 @@ export const panelStyle = (c: Colors): ViewStyle => ({
   paddingTop: 8,
 });
 
-/** One model for a turn: Auto, a profile, or a model with its effort. */
+/** Search and the vendor filter show once the list is long enough to need them. */
+const FINDER_AT = 8;
+
+/** The vendor filter and the query, shared by both panels. */
+function useFinder(options: ModelOption[]) {
+  const [query, setQuery] = useState("");
+  const [vendor, setVendor] = useState<string | null>(null);
+  const vendors = useMemo(() => vendorsOf(options.map((o) => o.lane.vendor)), [options]);
+  // A filter for a vendor that left the list (a refresh, a provider switched off) lets go.
+  const shown = vendor && vendors.includes(vendor) ? vendor : null;
+  const q = query.trim().toLowerCase();
+  const twice = useMemo(() => sharedNames(options), [options]);
+  return {
+    query,
+    setQuery,
+    q,
+    vendor: shown,
+    setVendor,
+    vendors,
+    /** The maker after a model's name, only where two rows share the name. */
+    makerOf: (o: ModelOption) => (twice.has(o.name) ? o.maker : null),
+    profileShows: (p: FaroProfile) => (!shown || profileVendor(p) === shown) && matches(q, p.name, p.provider),
+    modelShows: (o: ModelOption) => (!shown || o.lane.vendor === shown) && matches(q, o.name, o.maker, o.lane.key),
+  };
+}
+
+/** One model for a turn: Auto, a profile, or a model, with its effort in a dock under the list. */
 export function ModelPanel({
   c,
   choice,
@@ -507,7 +1155,7 @@ export function ModelPanel({
   models: { loading: boolean; options: ModelOption[] };
   /** Without a route there is no Auto row: a running chat already has its model. */
   route?: RouteState;
-  /** In a modal, which scrolls and sizes itself: no divider, no inner scroll. */
+  /** In a modal: no divider above it. */
   bare?: boolean;
   note?: string | null;
   /** The models section's title. */
@@ -517,10 +1165,11 @@ export function ModelPanel({
   refreshing?: boolean;
 }) {
   const t = useT();
-  const [query, setQuery] = useState("");
-  const q = query.trim().toLowerCase();
-  const shownProfiles = profiles.filter((p) => matches(q, p.name, p.provider));
-  const shownModels = models.loading ? [] : models.options.filter((o) => matches(q, o.name, o.maker, o.lane.key));
+  const find = useFinder(models.options);
+  const { q } = find;
+  const shownProfiles = profiles.filter(find.profileShows);
+  const shownModels = models.loading ? [] : models.options.filter(find.modelShows);
+  const reserve = shownModels.some((o) => o.left != null);
   const pick = route?.pick ?? null;
   const autoDetail = !route
     ? null
@@ -532,35 +1181,66 @@ export function ModelPanel({
   const showAuto = !!route && matches(q, "auto");
   // Nothing free, or no model at all: a quota may have reset since the last read.
   const dry = !!onRefresh && ((!!route && !route.loading && !pick) || (!models.loading && models.options.length === 0));
+
+  // The dock follows the choice: a model's own efforts; for Auto or a profile, the effort it will
+  // run at, dimmed, since that isn't picked here.
+  const laneOf = (key: string | null | undefined) => (key ? models.options.find((o) => o.lane.key === key) : undefined);
+  const chosen = choice.kind === "lane" ? laneOf(choice.key) : undefined;
+  const profile = choice.kind === "profile" ? profiles.find((p) => p.id === choice.id) : undefined;
+  const dockLane = chosen ?? laneOf(profile?.provider) ?? (choice.kind === "auto" ? laneOf(pick?.key) : undefined);
+  const efforts = dockLane?.lane.thinkingOptions ?? [];
+  const effortNow = choice.kind === "lane" ? choice.effort : choice.kind === "profile" ? (profile?.thinkingOptionId ?? null) : (pick?.thinking ?? null);
+  const live = !!chosen && efforts.length >= 2;
+  const why = choice.kind === "auto" ? (route ? "Auto picks the effort" : null) : choice.kind === "profile" ? "The profile sets the effort" : chosen ? "This model has one effort" : null;
+  const dock = !models.loading && models.options.some((o) => o.lane.thinkingOptions.length >= 2);
+  const setEffort = (id: string) => {
+    if (choice.kind === "lane") onChoose({ kind: "lane", key: choice.key, effort: id }, false);
+  };
+  const stepEffort = (d: 1 | -1) => {
+    if (!live || choice.kind !== "lane") return;
+    const at = choice.effort ? efforts.indexOf(choice.effort) : -1;
+    const next = efforts[Math.max(0, Math.min(efforts.length - 1, (at < 0 ? 0 : at) + d))];
+    if (next && next !== choice.effort) setEffort(next);
+  };
+  /** The chosen model keeps its effort; another starts at its own. */
+  const effortFor = (o: ModelOption) => (choice.kind === "lane" && choice.key === o.lane.key ? choice.effort : o.effort);
+
   // The keyboard's rows, in the order they show: Auto, profiles, models.
   const nav: Array<{ key: string; pick: () => void }> = [
     ...(showAuto ? [{ key: "auto", pick: () => onChoose({ kind: "auto" }, true) }] : []),
     ...shownProfiles.map((p) => ({ key: `profile:${p.id}`, pick: () => onChoose({ kind: "profile", id: p.id }, true) })),
-    ...shownModels.map((o) => ({ key: `lane:${o.lane.key}`, pick: () => onChoose({ kind: "lane", key: o.lane.key, effort: o.effort }, true) })),
+    ...shownModels.map((o) => ({ key: `lane:${o.lane.key}`, pick: () => onChoose({ kind: "lane", key: o.lane.key, effort: effortFor(o) }, true) })),
   ];
   // Typing lands on the first profile or model, as Enter always did; Auto only when nothing else matches.
   const { hi, move } = useHighlight(nav.length, q, showAuto && nav.length > 1 ? 1 : 0);
   const lit = hi === null ? null : (nav[hi]?.key ?? null);
   return (
     <View style={bare ? { paddingTop: 2 } : panelStyle(c)}>
-      {profiles.length + models.options.length > 7 ? (
-        <Search
+      {profiles.length + models.options.length >= FINDER_AT ? (
+        <Finder
           c={c}
-          value={query}
-          onChange={setQuery}
+          query={find.query}
+          onQuery={find.setQuery}
+          vendors={find.vendors}
+          vendor={find.vendor}
+          onVendor={find.setVendor}
           onMove={move}
           onSubmit={() => {
             if (hi !== null) nav[hi]?.pick();
+            // Nothing highlighted while the dock is live: Enter is Done.
+            else if (live) onChoose(choice, true);
           }}
+          onEffort={live ? stepEffort : undefined}
         />
       ) : null}
       <List bare={bare}>
         {showAuto ? (
-          <Row
+          <Line
             c={c}
-            tile={<ModelTile c={c} auto />}
+            mark={<ModelMark c={c} auto />}
             title={t("Auto")}
-            detail={autoDetail}
+            note={autoDetail}
+            trailing={pick && costsExtra(billingOf(pick)) ? <BillingBadge c={c} billing={billingOf(pick)} onPress={() => onChoose({ kind: "auto" }, true)} /> : null}
             selected={choice.kind === "auto"}
             highlighted={lit === "auto"}
             label={pick ? t("Auto: Faro picks by task and quota, now {model}", { model: pickName(pick) }) : t("Auto: Faro picks by task and quota")}
@@ -581,21 +1261,19 @@ export function ModelPanel({
           </View>
         ) : null}
         {shownProfiles.length > 0 ? (
-          <Section c={c} title="Profiles">
+          <ProfileChips c={c}>
             {shownProfiles.map((p) => (
-              <Row
+              <ProfileChip
                 key={p.id}
                 c={c}
-                tile={<ModelTile c={c} vendor={profileVendor(p)} />}
-                title={p.name}
-                detail={[modelLabel(p.provider), p.thinkingOptionId ? t(effortLabel(p.thinkingOptionId)) : null].filter(Boolean).join(" · ")}
-                selected={choice.kind === "profile" && choice.id === p.id}
+                p={p}
+                on={choice.kind === "profile" && choice.id === p.id}
                 highlighted={lit === `profile:${p.id}`}
                 label={t("Use profile {name}", { name: p.name })}
                 onPress={() => onChoose({ kind: "profile", id: p.id }, true)}
               />
             ))}
-          </Section>
+          </ProfileChips>
         ) : null}
         <Section c={c} title={title ?? "Models"}>
           {models.loading ? (
@@ -603,43 +1281,41 @@ export function ModelPanel({
               <PixelLoader color={c.foregroundMuted} size={2.5} />
             </View>
           ) : shownModels.length === 0 ? (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, fontFamily: SANS }}>{q ? t("No match.") : t("No models on this host.")}</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, fontFamily: SANS }}>{q || find.vendor ? t("No match.") : t("No models on this host.")}</Text>
           ) : (
             shownModels.map((o) => {
               const on = choice.kind === "lane" && choice.key === o.lane.key;
-              const effort = on && choice.kind === "lane" ? choice.effort : o.effort;
-              const efforts = o.lane.thinkingOptions;
-              const left = o.left != null ? t(", {pct}% left", { pct: Math.round(o.left * 100) }) : "";
               return (
-                <View key={o.lane.key}>
-                  <Row
-                    c={c}
-                    tile={<ModelTile c={c} vendor={o.lane.vendor} />}
-                    title={o.name}
-                    detail={[o.maker, o.horse ? t("Workhorse") : null, o.extra ? t("Extra credits") : null].filter(Boolean).join(" · ")}
-                    trailing={<Quota c={c} left={o.left} />}
-                    selected={on}
-                    highlighted={lit === `lane:${o.lane.key}`}
-                    label={`${t("Use {model} on {maker}", { model: o.name, maker: o.maker })}${left}${o.extra ? t(", bills extra credits") : ""}`}
-                    onPress={() => onChoose({ kind: "lane", key: o.lane.key, effort }, efforts.length < 2)}
-                  />
-                  <Collapse open={on && efforts.length >= 2}>
-                    <View style={{ paddingHorizontal: 8, paddingBottom: 8, paddingTop: 2 }}>
-                      <Segmented
-                        c={c}
-                        label={t("{model} effort", { model: o.name })}
-                        options={efforts.map((id) => ({ key: id, label: t(effortShort(id)) }))}
-                        value={effort}
-                        onChange={(id) => onChoose({ kind: "lane", key: o.lane.key, effort: id }, true)}
-                      />
-                    </View>
-                  </Collapse>
-                </View>
+                <ModelRow
+                  key={o.lane.key}
+                  c={c}
+                  o={o}
+                  maker={find.makerOf(o)}
+                  reserve={reserve}
+                  selected={on}
+                  highlighted={lit === `lane:${o.lane.key}`}
+                  label={`${t("Use {model} on {maker}", { model: o.name, maker: o.maker })}${modelSpoken(t, o)}`}
+                  // A model with efforts stays open for the dock; a second tap on it, or one
+                  // without efforts, is the whole choice.
+                  onPress={() => onChoose({ kind: "lane", key: o.lane.key, effort: effortFor(o) }, on || o.lane.thinkingOptions.length < 2)}
+                />
               );
             })
           )}
         </Section>
       </List>
+      {dock ? (
+        <EffortDock
+          c={c}
+          efforts={efforts}
+          value={effortNow}
+          live={live}
+          why={why}
+          name={chosen?.name ?? null}
+          onChange={setEffort}
+          onDone={() => onChoose(choice, true)}
+        />
+      ) : null}
       {note ? <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingTop: 8, fontFamily: SANS }}>{t(note)}</Text> : null}
     </View>
   );
@@ -692,6 +1368,8 @@ export function ChatModel({ theme, host }: PluginComposerItemProps) {
   const vendor = current?.lane.vendor ?? (a.provider ? vendorOf(a.provider, a.model) : null);
   const title = current?.name ?? (a.model ? modelLabel(a.provider ?? "", a.model) : t("Default model"));
   const others = locked && models.options.some((o) => o.lane.provider !== a.provider);
+  const efforts = current?.lane.thinkingOptions ?? [];
+  const bars = effortBars(efforts, a.thinking) > 0;
 
   const choose = async (next: ModelChoice, done: boolean) => {
     if (next.kind !== "lane" || busy.current) return;
@@ -720,11 +1398,17 @@ export function ChatModel({ theme, host }: PluginComposerItemProps) {
         testID="faro-chat-model"
         open={open}
         onPress={() => setOpen(true)}
-        tile={<ModelTile c={c} vendor={vendor ?? undefined} size={20} />}
+        tile={<ModelMark c={c} vendor={vendor} size={14} />}
         title={title}
         titleMax={116}
-        detail={a.thinking ? t(effortShort(a.thinking)) : null}
-        label={t("Model: {model}. Change", { model: a.thinking ? `${title}, ${t(effortLabel(a.thinking))}` : title })}
+        // Bars where the model's efforts are known; its name in words where they aren't.
+        detail={a.thinking && !bars ? t(effortShort(a.thinking)) : null}
+        effort={a.thinking}
+        efforts={efforts}
+        billing={current?.billing ?? null}
+        label={t("Model: {model}. Change", {
+          model: [title, a.thinking ? t(effortLabel(a.thinking)) : null, current?.billing && costsExtra(current.billing) ? t(BILLING_HINT[current.billing]) : null].filter(Boolean).join(", "),
+        })}
       />
       <Modal title={t("Model")} open={open} onOpenChange={setOpen}>
         <Modal.Content contentContainerStyle={SHEET}>
@@ -745,7 +1429,7 @@ export function ChatModel({ theme, host }: PluginComposerItemProps) {
 
 export const ARENA_MAX = 4;
 
-/** Two to four models for an arena, or Auto. */
+/** Two to four models for an arena, or Auto. Each runs at its own starting effort. */
 export function ArenaPanel({
   c,
   ids,
@@ -762,40 +1446,44 @@ export function ArenaPanel({
   route: RouteState;
 }) {
   const t = useT();
-  const [query, setQuery] = useState("");
-  const q = query.trim().toLowerCase();
+  const find = useFinder(models.options);
+  const { q } = find;
   const full = ids.length >= ARENA_MAX;
   const toggle = (id: string) => onChange(ids.includes(id) ? ids.filter((x) => x !== id) : full ? ids : [...ids, id]);
   const autoDetail = route.loading && route.picks.length === 0 ? t("Picking…") : route.picks.map(pickName).join(", ") || (route.blocked[0] ?? t("Nothing available"));
-  const shownProfiles = profiles.filter((p) => matches(q, p.name, p.provider));
-  const shownModels = models.loading ? [] : models.options.filter((o) => matches(q, o.name, o.maker, o.lane.key));
+  const shownProfiles = profiles.filter(find.profileShows);
+  const shownModels = models.loading ? [] : models.options.filter(find.modelShows);
+  const reserve = shownModels.some((o) => o.left != null);
   // The keyboard's rows, in the order they show. Auto always shows; typing lands on the first match after it.
   const nav = ["auto", ...shownProfiles.map((p) => `profile:${p.id}`), ...shownModels.map((o) => `lane:${o.lane.key}`)];
   const { hi, move } = useHighlight(nav.length, q, nav.length > 1 ? 1 : 0);
   const lit = hi === null ? null : (nav[hi] ?? null);
   return (
     <View style={panelStyle(c)}>
-      {profiles.length + models.options.length > 7 ? (
-        <Search
+      {profiles.length + models.options.length >= FINDER_AT ? (
+        <Finder
           c={c}
-          value={query}
-          onChange={setQuery}
+          query={find.query}
+          onQuery={find.setQuery}
+          vendors={find.vendors}
+          vendor={find.vendor}
+          onVendor={find.setVendor}
           onMove={move}
           onSubmit={() => {
             const id = hi === null ? null : nav[hi];
             if (id === "auto") onChange([]);
             else if (id) toggle(id);
             // A typed search starts over after each pick; arrowing through the full list keeps its place.
-            if (q) setQuery("");
+            if (q) find.setQuery("");
           }}
         />
       ) : null}
       <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ paddingBottom: 2 }} keyboardShouldPersistTaps="handled">
-        <Row
+        <Line
           c={c}
-          tile={<ModelTile c={c} auto />}
+          mark={<ModelMark c={c} auto />}
           title={t("Auto")}
-          detail={autoDetail}
+          note={autoDetail}
           selected={ids.length === 0}
           highlighted={lit === "auto"}
           multi
@@ -803,50 +1491,50 @@ export function ArenaPanel({
           onPress={() => onChange([])}
         />
         {shownProfiles.length > 0 ? (
-          <Section c={c} title="Profiles">
+          <ProfileChips c={c}>
             {shownProfiles.map((p) => {
               const id = `profile:${p.id}`;
               const on = ids.includes(id);
               return (
-                <Row
+                <ProfileChip
                   key={id}
                   c={c}
-                  tile={<ModelTile c={c} vendor={profileVendor(p)} />}
-                  title={p.name}
-                  detail={modelLabel(p.provider)}
-                  selected={on}
-                  highlighted={lit === id}
+                  p={p}
+                  on={on}
                   multi
                   dim={full && !on}
+                  highlighted={lit === id}
                   label={on ? t("Remove profile {name}", { name: p.name }) : t("Add profile {name}", { name: p.name })}
                   onPress={() => toggle(id)}
                 />
               );
             })}
-          </Section>
+          </ProfileChips>
         ) : null}
         <Section c={c} title="Models">
           {models.loading ? (
             <View style={{ padding: 12 }}>
               <PixelLoader color={c.foregroundMuted} size={2.5} />
             </View>
+          ) : shownModels.length === 0 ? (
+            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, fontFamily: SANS }}>{q || find.vendor ? t("No match.") : t("No models on this host.")}</Text>
           ) : (
             shownModels.map((o) => {
               const id = `lane:${o.lane.key}`;
               const on = ids.includes(id);
+              const spoken = `${on ? t("Remove {model} on {maker}", { model: o.name, maker: o.maker }) : t("Add {model} on {maker}", { model: o.name, maker: o.maker })}${o.effort ? `, ${t(effortLabel(o.effort))}` : ""}${modelSpoken(t, o)}`;
               return (
-                <Row
+                <ModelRow
                   key={id}
                   c={c}
-                  tile={<ModelTile c={c} vendor={o.lane.vendor} />}
-                  title={o.name}
-                  detail={[o.maker, o.effort ? t(effortLabel(o.effort)) : null, o.extra ? t("Extra credits") : null].filter(Boolean).join(" · ")}
-                  trailing={<Quota c={c} left={o.left} />}
+                  o={o}
+                  maker={find.makerOf(o)}
+                  reserve={reserve}
                   selected={on}
                   highlighted={lit === id}
                   multi
                   dim={full && !on}
-                  label={on ? t("Remove {model} on {maker}", { model: o.name, maker: o.maker }) : t("Add {model} on {maker}", { model: o.name, maker: o.maker })}
+                  label={spoken}
                   onPress={() => toggle(id)}
                 />
               );

@@ -11,7 +11,7 @@ import { useT, type Translate } from "./i18n";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { openAgent, openAgentRef } from "./nav";
 import { R, SANS, T, agentBucket, alpha, hairline, type Colors, type Hover } from "./tokens";
-import { Chip, Dot, Elapsed, Enter, Glyph, PixelLoader, Sheen, glideFill, listGlass, useEase, useGlide } from "./ui";
+import { Chip, Dot, Elapsed, Enter, PixelLoader, Sheen, Sigil, glideFill, listGlass, useEase, useGlide } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -142,7 +142,7 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
           ]}
         >
           <View style={{ paddingTop: 1 }}>
-            <Glyph seed={member.id} size={24} dim={failed} />
+            <Sigil seed={member.id} size={24} role="council" dim={failed} />
           </View>
           <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
