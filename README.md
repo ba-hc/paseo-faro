@@ -77,7 +77,7 @@ Select it in **Settings → Sidebar → View → Faro**.
 
 ![Mission Control](docs/screenshots/mission-control.jpg)
 
-Every agent on the host in three columns, **Needs you**, **Working** and **Done**, or as a list. Needs you cards say what the agent waits on (Plan approval, Question, Permission or Failed) and take a reply inline. Threads sit under the agent that started them. Cards show the model, the next step, thread count and context use; chats past 60% context get a "restart fresh" hint. Search filters by title, project or provider.
+Every agent on the host: **Needs you** across the top, then **Working** and **Done** side by side, or all as a list. Needs you cards say what the agent waits on (Plan approval, Question, Permission or Failed) and take a reply inline. Threads sit under the agent that started them. Cards show the model, the next step, thread count and context use; chats past 60% context get a "restart fresh" hint. Search filters by title, project or provider.
 
 On top sits the **Captain**: a long-lived orchestrator agent. It writes `.faro/plan.md`, keeps a ledger, delegates one task per agent, reviews each result and checks the whole branch at the end. Shortcuts: Status, Review done, Unblock, Plan today.
 
@@ -176,6 +176,12 @@ A tab in the Explorer of every workspace:
 <br clear="right">
 
 ### Composer
+
+![Chat](docs/screenshots/chat.jpg)
+
+| Model | Tools |
+|---|---|
+| ![Model sheet](docs/screenshots/chat-model.png) | ![Tools sheet](docs/screenshots/chat-tools.png) |
 
 In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the model and effort; open it for the provider's models and their effort, Low to Max. A running chat keeps its provider. In a narrow composer Paseo folds plugin controls into its overflow menu and keeps its own picker.
 
