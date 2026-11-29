@@ -173,7 +173,7 @@ export function CouncilCard({ theme, agentId }: PluginTimelineItemProps<z.output
             <View style={{ width: 24, height: 24, borderRadius: 7, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}>
               <Icon name="Scale" size={14} color={c.accentForeground} />
             </View>
-            <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "600", letterSpacing: 0.8, textTransform: "uppercase" }}>
+            <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
               {`Council · ${state.members.length} members`}
             </Text>
             <View style={{ flex: 1 }} />

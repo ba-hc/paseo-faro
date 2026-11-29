@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.1.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.2.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -93,7 +93,7 @@ One composer, five modes.
 | **Arena** | Same task to 2–4 models in separate worktrees, then a judge. |
 | **Council** | 2–4 models from different vendors debate a decision. |
 
-With **Auto** on, Faro picks provider, model and effort for the task and shows why (the chip under the composer). **Plan first** starts the agent in plan mode. Starters: Fix a bug, Feature, Review repo, Write tests, Polish UI. Below, the recent agents.
+With **Auto** on, Faro picks provider, model and effort for the task. The model pill shows its pick; open it to see why, or to choose a profile or any current model and its effort, Low to Max. Arena takes Auto or 2–4 models of your choice. **Plan first** starts the agent in plan mode. Starters: Fix a bug, Feature, Review repo, Write tests, Polish UI. Below, the recent agents.
 
 | Arena | Council |
 |---|---|
@@ -342,7 +342,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.1.1
+paseo plugin install git:ba-hc/paseo-faro --ref v1.2.0
 ```
 
 Or from a checkout:
@@ -436,7 +436,8 @@ paseo-faro/
 │  ├─ council.tsx         the live council card
 │  ├─ choices.tsx         one-tap answer buttons
 │  ├─ composer.tsx        Templates, Steer, Structure, Sharpen
-│  ├─ fleet.tsx           quota dock and route chips
+│  ├─ fleet.tsx           quota dock and vendor colours
+│  ├─ picker.tsx          the model picker: Auto, profiles, models and effort
 │  ├─ settings.tsx        the settings screen
 │  ├─ next.tsx            "next agent waiting"
 │  ├─ themes.ts           seven themes and their palettes

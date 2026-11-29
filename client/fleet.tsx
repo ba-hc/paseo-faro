@@ -4,8 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Animated, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
-import { readFleet, type RoutePickOut, type providerInfo, type quotaInfo } from "../shared/contracts";
-import { KIND_LABEL, vendorOf, windowPace, type TaskKind } from "../shared/router";
+import { readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
+import { vendorOf, windowPace } from "../shared/router";
 import { alpha, type Colors, type Hover } from "./tokens";
 import { Enter, PixelLoader, StatusSquare, useGlide } from "./ui";
 
@@ -21,6 +21,8 @@ export function vendorColor(vendor: string): string {
       return "#10A37F";
     case "google":
       return "#4C8DF6";
+    case "deepseek":
+      return "#4D6BFE";
     case "opencode":
       return "#F6C951";
     default:
@@ -136,8 +138,8 @@ function FleetRow({ c, row }: { c: Colors; row: Row }) {
           {row.label}
         </Text>
         {row.plan ? (
-          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.4 }}>
-            {row.plan}
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
+            {row.plan.charAt(0).toUpperCase() + row.plan.slice(1)}
           </Text>
         ) : null}
       </View>
@@ -234,57 +236,6 @@ export function FleetDock({ c }: { c: Colors }) {
             </Enter>
           ))}
         </View>
-      ) : null}
-    </View>
-  );
-}
-
-/** "→ Codex · gpt-6.1 · high" with the reason underneath, for the launcher. */
-export function RouteChip({
-  c,
-  kind,
-  pick,
-  blocked,
-  loading,
-}: {
-  c: Colors;
-  kind: TaskKind | null;
-  pick: RoutePickOut | null;
-  blocked: string[];
-  loading: boolean;
-}) {
-  if (loading && !pick) {
-    return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
-        <PixelLoader color={c.foregroundMuted} size={2} />
-        <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>Picking a model…</Text>
-      </View>
-    );
-  }
-  if (!pick) {
-    return (
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 7, paddingHorizontal: 4 }}>
-        <Icon name="TriangleAlert" size={13} color={c.statusWarning} />
-        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, flex: 1 }}>
-          {blocked.length ? `No provider available. ${blocked.slice(0, 3).join(" · ")}` : "No provider available."}
-        </Text>
-      </View>
-    );
-  }
-  const color = vendorColor(pick.vendor);
-  const why = pick.reasons.slice(0, 2).join(" · ");
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, flexWrap: "wrap" }}>
-      <StatusSquare color={color} size={7} />
-      <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500" }}>{pick.label}</Text>
-      {kind ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{KIND_LABEL[kind]}</Text> : null}
-      {pick.quota ? (
-        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"] }}>{`${Math.round(pick.quota.remaining * 100)}% left`}</Text>
-      ) : null}
-      {why ? (
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, flexShrink: 1 }}>
-          {why}
-        </Text>
       ) : null}
     </View>
   );

@@ -18,10 +18,10 @@ import { LABEL_ROLE, ROLE_CAPTAIN, ROLE_CRITIC, ROUTE_META, captainHome, faroDev
 import { vendorOf } from "../shared/router";
 import {
   BUCKETS,
-  R,
   SANS,
   T,
   agentBucket,
+  alpha,
   isUnread,
   ago,
   bucketTone,
@@ -36,7 +36,7 @@ import {
   type Hover,
 } from "./tokens";
 import { shareNavigation } from "./nav";
-import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, glass, useEase } from "./ui";
+import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, glass, liquid, useEase } from "./ui";
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
 import { asksUser, readRecap } from "../shared/recap";
 import { WAITING_LABEL, readWaiting } from "../shared/waiting";
@@ -135,8 +135,8 @@ function AgentCard({
             {agent.parentAgentId ? "↳ " : ""}
             {title}
           </Text>
-          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
-            {[project, modelLabel(agent.provider, agent.model), roleLabel(role)].filter(Boolean).join("  ·  ")}
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
+            {[project, modelLabel(agent.provider, agent.model), roleLabel(role)].filter(Boolean).join(" · ")}
           </Text>
         </View>
         {bucket !== "rest" ? <Dot color={tone.color} live={bucket === "running"} /> : isUnread(agent) ? <Dot color={c.accent} size={6} /> : null}
@@ -206,25 +206,24 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
     }
   };
   return (
-    <View style={{ backgroundColor: c.surface1, borderRadius: R.card, borderWidth: 1, borderColor: c.border, padding: 12, gap: 10 }}>
+    <View style={[liquid(c, "fill", 18), { borderRadius: 18, padding: 14, gap: 10 }]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <Mark seed={agent.id} size={24} />
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: "600", letterSpacing: -0.15, fontFamily: SANS }}>
             {agent.title?.trim() || "Untitled"}
           </Text>
-          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
             {/* Faro re-sends marks when the app opens, which moves lastActivityAt; the marks keep the real start. */}
-            {`${folderName(agent.cwd)}  ·  waiting ${ago(waiting?.at ?? (recap && asksUser(recap) ? recap.at : agent.lastActivityAt))}`}
+            {`${folderName(agent.cwd)} · waiting ${ago(waiting?.at ?? (recap && asksUser(recap) ? recap.at : agent.lastActivityAt))}`}
           </Text>
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, height: 24, borderRadius: 999, backgroundColor: tone + "22" }}>
-          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone }} />
-          <Text style={{ color: c.foreground, fontSize: 11.5, fontWeight: "600" }}>{reason}</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 9, height: 22, borderRadius: 999, backgroundColor: alpha(tone, 0.14) }}>
+          <Text style={{ color: tone, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{reason}</Text>
         </View>
       </View>
       {said ? (
-        <Text numberOfLines={3} style={{ color: c.foreground, fontSize: 13, lineHeight: 18 }}>
+        <Text numberOfLines={3} style={{ color: c.foreground, fontSize: 13.5, lineHeight: 19, fontFamily: SANS }}>
           {said}
         </Text>
       ) : null}
@@ -239,13 +238,15 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
           onSubmitEditing={() => void send()}
           style={{
             flex: 1,
-            height: 34,
+            height: 36,
             paddingHorizontal: 12,
-            borderRadius: R.control,
-            backgroundColor: c.surface2,
+            borderRadius: 10,
+            backgroundColor: alpha(c.foreground, 0.05),
             color: c.foreground,
-            fontSize: 13,
+            fontSize: 13.5,
+            fontFamily: SANS,
             outlineWidth: 0,
+            borderWidth: 0,
           }}
         />
         <IconButton c={c} icon="ArrowUp" busy={sending} label="Send" filled size={30} disabled={!text.trim()} onPress={() => void send()} />
@@ -284,7 +285,7 @@ function CaptainReply({ agentRef, c }: { agentRef: AgentRef; c: Colors }) {
 
   if (working) {
     return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: c.border }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: alpha(c.foreground, 0.07) }}>
         <Dot color={c.accent} live />
         <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>Captain is working…</Text>
       </View>
@@ -292,9 +293,9 @@ function CaptainReply({ agentRef, c }: { agentRef: AgentRef; c: Colors }) {
   }
   if (!reply) return null;
   return (
-    <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 10, gap: 6 }}>
+    <View style={{ borderTopWidth: 1, borderTopColor: alpha(c.foreground, 0.07), paddingTop: 10, gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center" }}>
-        <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, flex: 1 }}>{`Last reply  ·  ${ago(stamp)}`}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, flex: 1, fontFamily: SANS }}>{`Last reply · ${ago(stamp)}`}</Text>
         <IconButton
           c={c}
           icon="Copy"
@@ -472,8 +473,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           {meta.title}
         </Label>
         {refs.length === 0 ? (
-          <View style={{ borderRadius: R.card, borderWidth: 1, borderStyle: "dashed", borderColor: c.border, padding: 14, alignItems: "center" }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{meta.hint}</Text>
+          <View style={[liquid(c, "soft", 14), { borderRadius: 16, paddingVertical: 18, paddingHorizontal: 14, alignItems: "center" }]}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>{key === "running" ? "Nothing running." : "Nothing finished yet."}</Text>
           </View>
         ) : (
           // Keyed per agent: a card that changes column fades and lifts into its new place.
@@ -495,17 +496,17 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           {/* Header */}
           <Enter style={{ flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <View style={{ flex: 1, minWidth: 220, gap: 2 }}>
-              <Text style={{ color: c.foreground, fontSize: layout.compact ? 22 : 26, fontWeight: "600", letterSpacing: -0.8, fontFamily: SANS }}>
+              <Text style={{ color: c.foreground, fontSize: layout.compact ? 26 : 30, fontWeight: "700", letterSpacing: -0.9, fontFamily: SANS }}>
                 Mission Control
               </Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>
+              <Text style={{ color: c.foregroundMuted, fontSize: 14, fontFamily: SANS }}>
                 {total === 0
                   ? "No active agents."
-                  : [`${total} agents`, `${items("running").length} working`, needs.length ? `${needs.length} need you` : null].filter(Boolean).join("  ·  ")}
+                  : [`${total} agents`, `${items("running").length} working`, needs.length ? `${needs.length} need you` : null].filter(Boolean).join(" · ")}
               </Text>
             </View>
             <View
-              style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 34, paddingHorizontal: 10, borderRadius: R.control, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, minWidth: 200 }}
+              style={[liquid(c, "soft", 16), { flexDirection: "row", alignItems: "center", gap: 6, height: 34, paddingHorizontal: 11, borderRadius: 10, minWidth: 200 }]}
             >
               <Icon name="Search" size={14} color={c.foregroundMuted} />
               <TextInput
@@ -514,13 +515,34 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                 placeholder="Search"
                 placeholderTextColor={c.foregroundMuted}
                 accessibilityLabel="Search agents"
-                style={{ flex: 1, color: c.foreground, fontSize: 13, outlineWidth: 0 }}
+                style={{ flex: 1, color: c.foreground, fontSize: 13.5, fontFamily: SANS, outlineWidth: 0, borderWidth: 0 }}
               />
             </View>
             {!layout.compact ? (
-              <View style={{ flexDirection: "row", padding: 2, borderRadius: R.control, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1 }}>
-                <IconButton c={c} icon="Columns3" label="Board" size={28} tone={board ? c.foreground : undefined} onPress={() => setLayoutPref("board")} />
-                <IconButton c={c} icon="Rows3" label="List" size={28} tone={!board ? c.foreground : undefined} onPress={() => setLayoutPref("list")} />
+              <View style={[liquid(c, "soft", 16), { flexDirection: "row", padding: 2, gap: 2, borderRadius: 10 }]}>
+                {(["board", "list"] as const).map((key) => {
+                  const on = (key === "board") === board;
+                  return (
+                    <Pressable
+                      key={key}
+                      accessibilityRole="radio"
+                      accessibilityLabel={key === "board" ? "Board" : "List"}
+                      accessibilityState={{ checked: on }}
+                      onPress={() => setLayoutPref(key)}
+                      style={(st) => ({
+                        width: 32,
+                        height: 30,
+                        borderRadius: 8,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: on ? glass(c).fill : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+                        boxShadow: on ? "0 1px 3px rgba(0, 0, 0, 0.1)" : "none",
+                      })}
+                    >
+                      <Icon name={key === "board" ? "Columns3" : "Rows3"} size={15} color={on ? c.foreground : c.foregroundMuted} />
+                    </Pressable>
+                  );
+                })}
               </View>
             ) : null}
           </Enter>
@@ -529,21 +551,21 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           <Enter delay={40}>
             <Card c={c} style={{ gap: 12 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <Mark seed="captain" size={26} bg={c.foreground} fg={c.surface0} />
+                <Mark seed="captain" size={28} bg={c.accent} fg={c.accentForeground} />
                 <View style={{ flex: 1 }}>
-                  <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>Captain</Text>
-                  <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
+                  <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600", letterSpacing: -0.2, fontFamily: SANS }}>Captain</Text>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>
                     {captain ? "Splits, delegates, asks only for decisions." : "Your first task creates one."}
                   </Text>
                 </View>
                 {captain ? (
                   <>
-                    <Chip c={c} label="New" icon="RotateCcw" active={fresh} onPress={() => setFresh((v) => !v)} accessibilityLabel="Start a new captain" />
+                    <Chip c={c} flat label="New" icon="RotateCcw" active={fresh} onPress={() => setFresh((v) => !v)} accessibilityLabel="Start a new captain" />
                     <IconButton c={c} icon="ArrowUpRight" label="Open captain" onPress={() => navigation?.openAgent({ agentId: captain.id, serverId: captain.hostId })} />
                   </>
                 ) : null}
               </View>
-              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, backgroundColor: c.surface2, borderRadius: R.control + 4, paddingLeft: 14, paddingRight: 6, paddingVertical: 6 }}>
+              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, backgroundColor: alpha(c.foreground, 0.05), borderRadius: 16, paddingLeft: 14, paddingRight: 6, paddingVertical: 6 }}>
                 <TextInput
                   ref={inputRef as never}
                   value={draft}
@@ -552,7 +574,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                   placeholder="Ask the captain…"
                   placeholderTextColor={c.foregroundMuted}
                   accessibilityLabel="Task for the captain"
-                  style={{ flex: 1, minHeight: 36, maxHeight: 160, paddingVertical: 8, color: c.foreground, fontSize: 14, lineHeight: 20, outlineWidth: 0 }}
+                  style={{ flex: 1, minHeight: 36, maxHeight: 160, paddingVertical: 8, color: c.foreground, fontSize: 14, lineHeight: 20, fontFamily: SANS, outlineWidth: 0, borderWidth: 0 }}
                   onKeyPress={(event) => {
                     const native = event.nativeEvent as { key: string; shiftKey?: boolean };
                     if (native.key === "Enter" && !native.shiftKey) {
@@ -566,7 +588,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               {!draft.trim() ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                   {QUICK_ORDERS.map((o) => (
-                    <Chip key={o.label} c={c} icon={o.icon} label={o.label} onPress={() => setDraft(o.text)} />
+                    <Chip key={o.label} c={c} flat icon={o.icon} label={o.label} onPress={() => setDraft(o.text)} />
                   ))}
                 </View>
               ) : null}
@@ -602,9 +624,9 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => setShowAllRest((v) => !v)}
-                  style={(s) => ({ alignItems: "center", paddingVertical: 8, borderRadius: R.control, backgroundColor: (s as Hover).hovered ? c.surface2 : "transparent" })}
+                  style={(s) => ({ alignItems: "center", paddingVertical: 8, borderRadius: 10, opacity: (s as Hover).hovered ? 0.7 : 1 })}
                 >
-                  <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{showAllRest ? "Show less" : `${rest.length - REST_LIMIT} more`}</Text>
+                  <Text style={{ color: c.accent, fontSize: 13, fontWeight: "500", fontFamily: SANS }}>{showAllRest ? "Show less" : `${rest.length - REST_LIMIT} more`}</Text>
                 </Pressable>
               ) : undefined,
             )}

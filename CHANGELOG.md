@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 — 2026-11-28
+
+- A new model picker in the Home composer. The pill shows what will run, such as "Auto · Sonnet 5.5". Open it for Auto with its current pick and why, your Paseo profiles, and every current model on the host with the quota it has left. Pick a model, then its effort from Low to Max, in two taps. Workhorses and models that bill extra credits are marked.
+- Arena uses the same picker: Auto, or any 2–4 models or profiles. It's no longer limited to profiles.
+- A cleaner look. Section labels in sentence case, chips without borders that tint with the accent when on, an accent send button, segmented controls for effort and council size, inset separators in Recent, glass Needs you cards and plain empty states. The keyboard hints and the route line under the composer are gone; the picker says the same.
+- Home fits narrow panes, not only phones: the title and mode tabs shrink, and the send button stays bottom-right when the controls wrap.
+- Fix: Auto arenas stored their size as 0, so the judge could start once two of three models had finished.
+
 ## 1.1.1 — 2026-11-28
 
 - A workhorse can keep a fixed effort: `deepseek-*-flash@max` runs DeepSeek Flash at max for every job it takes. Settings has an effort picker under each workhorse; Auto still follows the task kind.

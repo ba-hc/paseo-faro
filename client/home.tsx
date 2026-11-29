@@ -17,11 +17,11 @@ import {
   type RoutePickOut,
 } from "../shared/contracts";
 import { COUNCIL_LENSES } from "../shared/council";
-import { KIND_LABEL, classify } from "../shared/router";
-import { RouteChip, vendorColor } from "./fleet";
+import { classify } from "../shared/router";
+import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, launchOf, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
-import { R, SANS, T, agentBucket, ago, bucketTone, folderName, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
-import { Card, Chip, Dot, Enter, IconButton, Kbd, Label, Loading, Mark, Sheen, liquid, useEase } from "./ui";
+import { R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
+import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Loading, Mark, Segmented, Sheen, liquid, useEase } from "./ui";
 import { openFaro, shareNavigation } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
 
@@ -109,8 +109,6 @@ function useAppQueryClient() {
   }
 }
 
-const AUTO = "auto";
-
 /** The config and metadata for an agent Faro routed. */
 function routedAgent(pick: RoutePickOut, kind: string) {
   return {
@@ -123,14 +121,6 @@ function routedAgent(pick: RoutePickOut, kind: string) {
   };
 }
 
-function agentConfig(p: FaroProfile) {
-  return {
-    provider: p.provider,
-    ...(p.thinkingOptionId ? { thinkingOptionId: p.thinkingOptionId } : {}),
-    ...(p.modeId ? { modeId: p.modeId } : {}),
-  };
-}
-
 // ── Recent thread row ─────────────────────────────────────────────────────────────────────────
 
 function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colors; first: boolean; onOpen: (id: string, host: string) => void }) {
@@ -139,35 +129,37 @@ function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colo
   const bucket = agentBucket(agent);
   const tone = bucketTone(bucket, c, agent.status === "error");
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${agent.title ?? "thread"}`}
-      onPress={() => onOpen(agent.id, agent.hostId)}
-      style={(s) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 11,
-        paddingVertical: 10,
-        paddingHorizontal: 14,
-        borderTopWidth: first ? 0 : 1,
-        borderTopColor: c.border,
-        backgroundColor: (s as Hover).hovered ? c.surface2 : "transparent",
-      })}
-    >
-      <Mark seed={agent.id} size={22} />
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: isUnread(agent) ? "600" : "500", fontFamily: SANS }}>
-          {agent.title?.trim() || "Untitled"}
+    <View>
+      {first ? null : <View style={{ height: 1, marginLeft: 47, backgroundColor: alpha(c.foreground, 0.06) }} />}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${agent.title ?? "thread"}`}
+        onPress={() => onOpen(agent.id, agent.hostId)}
+        style={(s) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 11,
+          minHeight: 52,
+          paddingVertical: 9,
+          paddingHorizontal: 14,
+          backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.04) : "transparent",
+        })}
+      >
+        <Mark seed={agent.id} size={22} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: isUnread(agent) ? "600" : "500", fontFamily: SANS }}>
+            {agent.title?.trim() || "Untitled"}
+          </Text>
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 1, fontFamily: SANS }}>
+            {`${folderName(agent.cwd)} · ${modelLabel(agent.provider, agent.model)}`}
+          </Text>
+        </View>
+        {bucket !== "rest" ? <Dot color={tone.color} live={bucket === "running"} /> : isUnread(agent) ? <Dot color={c.accent} size={6} /> : null}
+        <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, fontVariant: ["tabular-nums"], minWidth: 34, textAlign: "right" }}>
+          {ago(agent.lastActivityAt)}
         </Text>
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, marginTop: 1 }}>
-          {`${folderName(agent.cwd)}  ·  ${modelLabel(agent.provider, agent.model)}`}
-        </Text>
-      </View>
-      {bucket !== "rest" ? <Dot color={tone.color} live={bucket === "running"} /> : isUnread(agent) ? <Dot color={c.accent} size={6} /> : null}
-      <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, fontVariant: ["tabular-nums"], minWidth: 34, textAlign: "right" }}>
-        {ago(agent.lastActivityAt)}
-      </Text>
-    </Pressable>
+      </Pressable>
+    </View>
   );
 }
 
@@ -197,9 +189,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [mode, setMode] = useState<Mode>(initialMode);
   const [name, setName] = useState(params.name ?? "");
   const [prompt, setPrompt] = useState(params.prompt ?? "");
-  const [profileId, setProfileId] = useState<string | null>(null);
-  const [swarmIds, setSwarmIds] = useState<string[]>([]);
-  const [arenaManual, setArenaManual] = useState(false);
+  const [choice, setChoice] = useState<ModelChoice | null>(null);
+  const [arenaIds, setArenaIds] = useState<string[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [isolate, setIsolate] = useState(false);
   const [planFirst, setPlanFirst] = useState(false);
@@ -208,6 +199,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [themeKey, setThemeKey] = useState<FaroThemeKey | null>(() => currentThemeKey());
   const [councilSize, setCouncilSize] = useState(3);
   const [councilInProject, setCouncilInProject] = useState(false);
+  // Paseo's compact flag only knows the window; a side pane can be narrow on a wide screen.
+  const [width, setWidth] = useState<number | null>(null);
+  const narrow = layout.compact || (width !== null && width < 640);
   const convene = useRpc(startCouncil);
 
   const recent = useAgents({ where: isListed, orderBy: ["lastActivityAt", "desc"] }).slice(0, 5);
@@ -216,23 +210,38 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
   const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
   const projectsQuery = useQuery({ queryKey: ["faro-projects", host.id], queryFn: () => paseo.projects.list() });
-  const list = profiles.data?.profiles ?? [];
+  const list: FaroProfile[] = profiles.data?.profiles ?? [];
+  const models = useModels();
   const autoDefault = settings.status === "ready" ? settings.values.autoRoute : true;
-  const auto = profileId === AUTO || (profileId === null && autoDefault);
-  const selected = list.find((p) => p.id === (profileId ?? profiles.data?.defaultId)) ?? list[0];
-  const swarm = list.filter((p) => swarmIds.includes(p.id));
-  const arenaAuto = mode === "swarm" && !arenaManual;
+  const fallback = list.find((p) => p.id === profiles.data?.defaultId) ?? list[0];
+  const current: ModelChoice = choice ?? (autoDefault || !fallback ? { kind: "auto" } : { kind: "profile", id: fallback.id });
+  const auto = current.kind === "auto";
+  const manual: Launch | null = (() => {
+    if (current.kind === "profile") {
+      const p = list.find((x) => x.id === current.id);
+      return p ? profileLaunch(p) : null;
+    }
+    if (current.kind === "lane") {
+      const o = models.options.find((x) => x.lane.key === current.key);
+      return o ? optionLaunch(o, current.effort) : null;
+    }
+    return null;
+  })();
+  const arenaPicks = arenaIds.map((id) => launchOf(id, models.options, list)).filter((l): l is Launch => !!l);
+  const arenaAuto = mode === "swarm" && arenaIds.length === 0;
   const council = mode === "council";
   const typed = useMemo(() => classify(prompt), [prompt]);
   const kind = council ? "plan" : typed;
-  const routeCount = arenaAuto ? 3 : council ? councilSize : 1;
+  const routeCount = mode === "swarm" ? 3 : council ? councilSize : 1;
   const routing = useQuery({
     queryKey: ["faro-route", host.id, kind, routeCount],
     queryFn: () => fetchRoute({ kind, count: routeCount }),
-    enabled: (auto && mode !== "swarm") || arenaAuto || council,
+    enabled: (auto && mode !== "swarm") || arenaAuto || council || picking,
     staleTime: 30_000,
   });
   const routePick = routing.data?.picks[0] ?? null;
+  const route = { pick: routePick, picks: routing.data?.picks ?? [], blocked: routing.data?.blocked ?? [], loading: routing.isLoading };
+  const trigger = triggerFor(current, route, models.options, list);
   const projects = projectsQuery.data?.projects ?? [];
   const project = projects.find((p) => p.projectId === projectId) ?? projects[0] ?? null;
   const isGit = (project as { projectKind?: string } | null)?.projectKind !== "non_git";
@@ -244,7 +253,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     !busy &&
     prompt.trim().length > (council ? 2 : 0) &&
     (!council || (routing.data?.picks.length ?? 0) >= 2) &&
-    (council || (mode === "swarm" ? (arenaAuto ? (routing.data?.picks.length ?? 0) >= 2 : swarm.length >= 2) && !!project : auto ? !!routePick : !!selected)) &&
+    (council || (mode === "swarm" ? (arenaAuto ? (routing.data?.picks.length ?? 0) >= 2 : arenaPicks.length >= 2) && !!project : auto ? !!routePick : !!manual)) &&
     (!needsProject || !!project) &&
     (mode !== "new" || slug.length > 0);
 
@@ -276,7 +285,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         const routed = arenaAuto ? await fetchRoute({ text: prompt.trim().slice(0, 8000), count: 3 }) : null;
         const lanes = routed
           ? routed.picks.map((p) => ({ name: p.label, ...routedAgent(p, routed.kind) }))
-          : swarm.map((p) => ({ name: p.name, config: agentConfig(p), metadata: {} as Record<string, string> }));
+          : arenaPicks.map((p) => ({ ...p, metadata: {} as Record<string, string> }));
         if (lanes.length < 2) throw new Error("Arena needs at least two models.");
         for (const p of lanes) {
           const ws = await paseo.workspaces.create({
@@ -291,7 +300,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               ...p.metadata,
               [SWARM_META.title]: firstLine,
               [SWARM_META.id]: swarmId,
-              [SWARM_META.size]: String(swarm.length),
+              [SWARM_META.size]: String(lanes.length),
               [SWARM_META.prompt]: text.slice(0, 4000),
               [SWARM_META.root]: project.projectRootPath,
               [SWARM_META.project]: project.projectId,
@@ -314,8 +323,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         if (!pick) throw new Error(fresh.blocked[0] ?? "No provider available.");
         launch = routedAgent(pick, fresh.kind);
       } else {
-        if (!selected) throw new Error("No agent profiles.");
-        launch = { config: agentConfig(selected) };
+        if (!manual) throw new Error("Pick a model.");
+        launch = { config: manual.config };
       }
       let workspace;
       if (mode === "project" && project) {
@@ -369,7 +378,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         color: c.foreground,
         fontSize: 15,
         lineHeight: 23,
-        minHeight: layout.compact ? 72 : 88,
+        minHeight: narrow ? 64 : 84,
         textAlignVertical: "top" as const,
         outlineWidth: 0,
         borderWidth: 0,
@@ -377,7 +386,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       },
       toolbar: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6, flexWrap: "wrap" as const },
     }),
-    [c, layout.compact, glassFill, glassEdge],
+    [c, narrow, glassFill, glassEdge],
   );
 
   const placeholder =
@@ -399,19 +408,17 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         : `${host.label}  ·  ~/Paseo/Chats`;
 
   return (
-    <View testID="faro-home" style={{ flex: 1, backgroundColor: "transparent" }}>
+    <View testID="faro-home" style={{ flex: 1, backgroundColor: "transparent" }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <ScrollView
-        contentContainerStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center", padding: layout.compact ? 16 : 40, paddingBottom: 56 }}
+        contentContainerStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center", padding: narrow ? 16 : 40, paddingBottom: 56 }}
         keyboardShouldPersistTaps="handled"
       >
         <View style={{ width: "100%", maxWidth: 700, gap: 18 }}>
           {/* Hero */}
           <Enter style={{ alignItems: "center", gap: 6 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 4 }}>
-              <Mark seed="faro" size={22} bg={c.accent} fg={c.accentForeground} />
-              <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", letterSpacing: 1.4, textTransform: "uppercase" }}>
-                {`${greeting()}  ·  ${host.label}`}
-              </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 2 }}>
+              <Mark seed="faro" size={20} bg={c.accent} fg={c.accentForeground} />
+              <Text style={{ color: c.foregroundMuted, fontSize: 14, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>{greeting()}</Text>
             </View>
             <Text
               style={{
@@ -419,8 +426,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 fontFamily: display.family,
                 fontStyle: display.italic ? "italic" : "normal",
                 fontWeight: display.weight,
-                fontSize: layout.compact ? 36 : 56,
-                lineHeight: layout.compact ? 42 : 62,
+                fontSize: narrow ? 36 : 56,
+                lineHeight: narrow ? 42 : 62,
                 letterSpacing: display.tracking,
                 textAlign: "center",
                 textShadowColor: heroShadow,
@@ -439,7 +446,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
           {/* Mode tabs: one glass capsule, active mode raised */}
           <Enter delay={40} style={{ alignItems: "center" }}>
-            <View style={[liquid(c, "soft", 20), { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 2, padding: 3, borderRadius: 999 }]}>
+            <View style={[liquid(c, "soft", 20), { flexDirection: "row", justifyContent: "center", gap: 2, padding: 3, borderRadius: 999 }]}>
             {MODES.map((m) => {
               const active = mode === m.key;
               return (
@@ -455,7 +462,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       alignItems: "center",
                       gap: 6,
                       height: 30,
-                      paddingHorizontal: layout.compact ? 10 : 13,
+                      paddingHorizontal: narrow ? 11 : 13,
                       borderRadius: R.chip,
                       backgroundColor: active ? glassFill : (st as Hover).hovered ? glassSoft : "transparent",
                       borderWidth: 0,
@@ -464,8 +471,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     tabEase,
                   ]}
                 >
-                  <Icon name={m.icon} size={13} color={active ? c.foreground : c.foregroundMuted} />
-                  <Text style={{ color: active ? c.foreground : c.foregroundMuted, fontSize: 12.5, fontWeight: active ? "600" : "500" }}>{m.label}</Text>
+                  {narrow ? null : <Icon name={m.icon} size={13} color={active ? c.foreground : c.foregroundMuted} />}
+                  <Text style={{ color: active ? c.foreground : c.foregroundMuted, fontSize: 13, fontWeight: active ? "600" : "500", letterSpacing: -0.1, fontFamily: SANS }}>{m.label}</Text>
                 </Pressable>
               );
             })}
@@ -497,11 +504,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
               {council ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                  <Chip c={c} icon="MessageCircle" label="No project" active={!councilInProject} onPress={() => setCouncilInProject(false)} />
+                  <Chip c={c} flat icon="MessageCircle" label="No project" active={!councilInProject} onPress={() => setCouncilInProject(false)} />
                   {projects.slice(0, 12).map((p) => (
                     <Chip
                       key={p.projectId}
                       c={c}
+                      flat
                       icon="Folder"
                       label={p.projectDisplayName}
                       active={councilInProject && p.projectId === project?.projectId}
@@ -526,6 +534,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       <Chip
                         key={p.projectId}
                         c={c}
+                        flat
                         icon="Folder"
                         label={p.projectDisplayName}
                         active={p.projectId === project?.projectId}
@@ -557,10 +566,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               {council ? (
                 <View style={{ gap: 4 }}>
                   {(routing.data?.picks ?? []).slice(0, councilSize).map((p, i) => (
-                    <View key={`${p.key}-${i}`} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
-                      <View style={{ width: 7, height: 7, borderRadius: 1.5, backgroundColor: vendorColor(p.vendor) }} />
-                      <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "600", minWidth: 128 }}>{COUNCIL_LENSES[i % COUNCIL_LENSES.length]!.split(":")[0]}</Text>
-                      <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, flex: 1 }}>{p.label}</Text>
+                    <View key={`${p.key}-${i}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 2, minHeight: 28 }}>
+                      <ModelTile c={c} vendor={p.vendor} size={22} />
+                      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500", minWidth: narrow ? 0 : 140, fontFamily: SANS }}>
+                        {COUNCIL_LENSES[i % COUNCIL_LENSES.length]!.split(":")[0]}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12.5, flex: 1, fontFamily: SANS }}>{p.modelLabel ?? p.label}</Text>
                     </View>
                   ))}
                   {routing.isLoading ? <Loading c={c} /> : null}
@@ -576,83 +587,51 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 </View>
               ) : null}
 
-              {mode === "swarm" ? (
-                <View style={{ gap: 6 }}>
-                  <View style={s.toolbar}>
-                    <Chip c={c} icon="Sparkles" label="Auto" active={!arenaManual} onPress={() => setArenaManual(false)} />
-                    <Chip c={c} icon="ListChecks" label="Manual" active={arenaManual} onPress={() => setArenaManual(true)} />
-                  </View>
-                  {!arenaManual ? (
-                    <View style={{ gap: 4 }}>
-                      {(routing.data?.picks ?? []).map((p) => (
-                        <View key={p.key} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
-                          <View style={{ width: 7, height: 7, borderRadius: 1.5, backgroundColor: vendorColor(p.vendor) }} />
-                          <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500" }}>{p.label}</Text>
-                          {p.quota ? (
-                            <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{`${Math.round(p.quota.remaining * 100)}% left`}</Text>
-                          ) : null}
-                        </View>
-                      ))}
-                      {routing.data && routing.data.picks.length < 2 ? (
-                        <Text style={{ color: c.statusWarning, fontSize: 11.5, paddingHorizontal: 4 }}>
-                          {`Only ${routing.data.picks.length} model available. ${routing.data.blocked.slice(0, 2).join(" · ")}`}
-                        </Text>
-                      ) : null}
+              {/* Send stays bottom-right while the controls wrap beside it. */}
+              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
+                <View style={[s.toolbar, { flex: 1, minWidth: 0 }]}>
+                  {council ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Segmented
+                        c={c}
+                        stretch={false}
+                        label="Council members"
+                        options={[2, 3, 4].map((n) => ({ key: String(n), label: String(n) }))}
+                        value={String(councilSize)}
+                        onChange={(n) => setCouncilSize(Number(n))}
+                      />
+                      <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>members</Text>
                     </View>
-                  ) : (
-                    <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>Pick 2 to 4 models.</Text>
-                  )}
-                  {arenaManual ? (
-                  <View style={s.toolbar}>
-                    {list.map((p) => {
-                      const on = swarmIds.includes(p.id);
-                      return (
-                        <Chip
-                          key={p.id}
-                          c={c}
-                          icon={on ? "Check" : "Plus"}
-                          label={p.name}
-                          active={on}
-                          onPress={() =>
-                            setSwarmIds((ids) => (on ? ids.filter((id) => id !== p.id) : ids.length >= 4 ? ids : [...ids, p.id]))
-                          }
-                        />
-                      );
-                    })}
-                  </View>
-                  ) : null}
-                </View>
-              ) : null}
-
-              <View style={s.toolbar}>
-                {council ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                    {[2, 3, 4].map((n) => (
-                      <Chip key={n} c={c} label={String(n)} active={councilSize === n} onPress={() => setCouncilSize(n)} accessibilityLabel={`${n} members`} />
-                    ))}
-                    <Text style={{ color: c.foregroundMuted, fontSize: 12, marginLeft: 2 }}>members</Text>
-                  </View>
-                ) : mode !== "swarm" ? (
-                  profiles.isLoading ? (
-                    <Loading c={c} />
-                  ) : (
-                    <Chip
+                  ) : mode === "swarm" ? (
+                    <ModelTrigger
                       c={c}
-                      icon={auto ? "Sparkles" : "Cpu"}
-                      label={auto ? "Auto" : selected ? selected.name : "No profiles"}
+                      open={picking}
                       onPress={() => setPicking((v) => !v)}
-                      accessibilityLabel={`Model: ${auto ? "auto" : (selected?.name ?? "")}. Change`}
+                      tile={<ModelTile c={c} auto={arenaAuto} vendor={arenaAuto ? undefined : "other"} size={20} />}
+                      title={arenaAuto ? "Auto" : `${arenaPicks.length} ${arenaPicks.length === 1 ? "model" : "models"}`}
+                      detail={arenaAuto ? `${route.picks.length || 3} models` : arenaPicks.map((p) => p.name).join(", ")}
+                      label="Arena models. Change"
                     />
-                  )
-                ) : null}
-                {mode === "project" && isGit ? (
-                  <Chip c={c} icon="GitBranch" label="Worktree" active={isolate} onPress={() => setIsolate((v) => !v)} accessibilityLabel="Use a worktree" />
-                ) : null}
-                {!council ? <Chip c={c} icon="ListChecks" label="Plan first" active={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
-                <View style={{ flex: 1 }} />
+                  ) : (
+                    <ModelTrigger
+                      c={c}
+                      open={picking}
+                      onPress={() => setPicking((v) => !v)}
+                      tile={<ModelTile c={c} auto={!trigger.vendor} vendor={trigger.vendor ?? undefined} size={20} />}
+                      title={trigger.title}
+                      detail={trigger.detail}
+                      label={`Model: ${trigger.title}${trigger.detail ? `, ${trigger.detail}` : ""}. Change`}
+                    />
+                  )}
+                  {mode === "project" && isGit ? (
+                    <Chip c={c} flat icon="GitBranch" label="Worktree" active={isolate} onPress={() => setIsolate((v) => !v)} accessibilityLabel="Use a worktree" />
+                  ) : null}
+                  {!council ? <Chip c={c} flat icon="ListChecks" label="Plan first" active={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
+                </View>
                 <IconButton
                   c={c}
-                  icon="ArrowUp" busy={busy}
+                  icon="ArrowUp"
+                  busy={busy}
                   label={mode === "swarm" ? "Start arena" : council ? "Start council" : "Start"}
                   onPress={() => void submit()}
                   filled
@@ -661,80 +640,28 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 />
               </View>
 
-              {auto && mode !== "swarm" && !council ? (
-                <RouteChip c={c} kind={prompt.trim() ? kind : null} pick={routePick} blocked={routing.data?.blocked ?? []} loading={routing.isLoading} />
-              ) : null}
-
-              {picking && mode !== "swarm" && !council ? (
-                <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 6, gap: 1 }}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Let Faro pick the model"
-                    accessibilityState={{ selected: auto }}
-                    onPress={() => {
-                      setProfileId(AUTO);
-                      setPicking(false);
-                    }}
-                    style={(st) => ({
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 10,
-                      paddingVertical: 7,
-                      paddingHorizontal: 8,
-                      borderRadius: R.control,
-                      backgroundColor: (st as Hover).hovered ? c.surface2 : "transparent",
-                    })}
-                  >
-                    <View style={{ width: 14 }}>{auto ? <Icon name="Check" size={14} color={c.foreground} /> : null}</View>
-                    <Text style={{ color: c.foreground, fontSize: 13, flex: 1 }}>Auto</Text>
-                    <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{`By task and quota · ${KIND_LABEL[kind].toLowerCase()}`}</Text>
-                  </Pressable>
-                  {list.map((p) => {
-                    const active = !auto && p.id === selected?.id;
-                    return (
-                      <Pressable
-                        key={p.id}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Use ${p.name}`}
-                        accessibilityState={{ selected: active }}
-                        onPress={() => {
-                          setProfileId(p.id);
-                          setPicking(false);
-                        }}
-                        style={(st) => ({
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 10,
-                          paddingVertical: 7,
-                          paddingHorizontal: 8,
-                          borderRadius: R.control,
-                          backgroundColor: (st as Hover).hovered ? c.surface2 : "transparent",
-                        })}
-                      >
-                        <View style={{ width: 14 }}>{active ? <Icon name="Check" size={14} color={c.foreground} /> : null}</View>
-                        <Text style={{ color: c.foreground, fontSize: 13, flex: 1 }}>{p.name}</Text>
-                        <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{modelLabel(p.provider)}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+              {picking && mode === "swarm" ? (
+                <ArenaPanel c={c} ids={arenaIds} onChange={setArenaIds} profiles={list} models={models} route={route} />
+              ) : picking && !council ? (
+                <ModelPanel
+                  c={c}
+                  choice={current}
+                  onChoose={(next, done) => {
+                    setChoice(next);
+                    if (done) setPicking(false);
+                  }}
+                  profiles={list}
+                  models={models}
+                  route={route}
+                />
               ) : null}
             </View>
 
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 8, paddingTop: 8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 12, paddingTop: 10 }}>
               <Icon name={needsProject || mode === "new" || (council && councilInProject) ? "FolderOpen" : "Server"} size={12} color={c.foregroundMuted} />
-              <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: T.micro + 0.5 }}>
+              <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
                 {pathHint}
               </Text>
-              {!layout.compact ? (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <Kbd c={c}>⏎</Kbd>
-                  <Text style={{ color: c.foregroundMuted, fontSize: T.micro }}>send</Text>
-                  <View style={{ width: 6 }} />
-                  <Kbd c={c}>⇧⏎</Kbd>
-                  <Text style={{ color: c.foregroundMuted, fontSize: T.micro }}>newline</Text>
-                </View>
-              ) : null}
             </View>
           </Enter>
 
@@ -750,7 +677,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           {/* Recent */}
           {recent.length > 0 ? (
             <Enter delay={160} style={{ gap: 8, marginTop: 6 }}>
-              <Label c={c} trailing={<Chip c={c} label="Mission Control" icon="LayoutGrid" onPress={() => openFaro("mission")} />}>
+              <Label c={c} trailing={<LinkButton c={c} label="Mission Control" onPress={() => openFaro("mission")} />}>
                 Recent
               </Label>
               <Card c={c} padded={false}>
@@ -779,12 +706,11 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     }}
                     style={(st) => ({
                       flexGrow: 1,
-                      flexBasis: layout.compact ? "46%" : "22%",
+                      flexBasis: narrow ? "46%" : "22%",
                       gap: 8,
                       padding: 10,
                       borderRadius: R.card,
-                      borderWidth: active ? 2 : 1,
-                      borderColor: active ? c.accent : "transparent",
+                      boxShadow: active ? `0 0 0 2px ${c.accent}` : "none",
                       backgroundColor: (st as Hover).hovered ? glassFill : glassSoft,
                     })}
                   >

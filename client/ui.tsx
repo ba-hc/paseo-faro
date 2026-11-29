@@ -95,15 +95,13 @@ export function Mark({ seed, size = 22, bg, fg }: { seed: string; size?: number;
   );
 }
 
-/** Uppercase section label with tracking, plus an optional count and trailing slot. */
+/** Section label in sentence case, plus an optional count and trailing slot. */
 export function Label({ c, children, count, trailing }: { c: Colors; children: string; count?: number; trailing?: ReactNode }) {
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 22 }}>
-      <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "600", letterSpacing: 0.7, textTransform: "uppercase" }}>
-        {children}
-      </Text>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 2 }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{children}</Text>
       {count !== undefined ? (
-        <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], opacity: 0.7 }}>{count}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 13, fontVariant: ["tabular-nums"], opacity: 0.6 }}>{count}</Text>
       ) : null}
       <View style={{ flex: 1 }} />
       {trailing}
@@ -111,7 +109,10 @@ export function Label({ c, children, count, trailing }: { c: Colors; children: s
   );
 }
 
-/** A pill chip. `active` fills it; `onPress` makes it a button. */
+/**
+ * A pill chip. `active` tints it with the accent; `onPress` makes it a button. `flat` is for chips
+ * that sit on a glass surface already, like the composer: a soft tint instead of more glass.
+ */
 export function Chip({
   c,
   label,
@@ -121,6 +122,7 @@ export function Chip({
   dot,
   count,
   mono,
+  flat,
   accessibilityLabel,
 }: {
   c: Colors;
@@ -131,38 +133,47 @@ export function Chip({
   dot?: string;
   count?: number;
   mono?: boolean;
+  flat?: boolean;
   accessibilityLabel?: string;
 }) {
-  const ease = useEase("background-color, border-color, color");
+  const ease = useEase("background-color, box-shadow, color");
+  const light = isLight(c.surface0);
+  const ink = active ? c.accent : c.foreground;
   const body = (hovered: boolean) => (
     <View
       style={[{
         flexDirection: "row",
         alignItems: "center",
         gap: 6,
-        height: 28,
-        paddingHorizontal: 11,
+        height: 30,
+        paddingHorizontal: 12,
         borderRadius: R.chip,
-        backgroundColor: active ? c.foreground : hovered ? glass(c).fill : glass(c).soft,
-        borderWidth: 1,
-        borderColor: active ? c.foreground : isLight(c.surface0) ? "rgba(22, 26, 34, 0.08)" : "rgba(255, 255, 255, 0.08)",
-      }, ease]}
+        backgroundColor: active
+          ? alpha(c.accent, light ? 0.12 : 0.22)
+          : flat
+            ? alpha(c.foreground, hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07)
+            : hovered
+              ? glass(c).fill
+              : glass(c).soft,
+        boxShadow: active || flat ? "none" : light ? "0 0 0 0.5px rgba(22, 26, 34, 0.07), 0 1px 2px rgba(22, 26, 34, 0.04)" : "0 0 0 0.5px rgba(255, 255, 255, 0.08)",
+      } as ViewStyle, ease]}
     >
       {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
-      {icon ? <Icon name={icon} size={13} color={active ? c.surface0 : c.foregroundMuted} /> : null}
+      {icon ? <Icon name={icon} size={13} color={active ? c.accent : c.foregroundMuted} /> : null}
       <Text
         numberOfLines={1}
         style={{
-          color: active ? c.surface0 : c.foreground,
-          fontSize: 12.5,
-          fontWeight: "500",
+          color: ink,
+          fontSize: 13,
+          fontWeight: active ? "600" : "500",
+          letterSpacing: -0.1,
           fontFamily: mono ? undefined : SANS,
         }}
       >
         {label}
       </Text>
       {count !== undefined ? (
-        <Text style={{ color: active ? c.surface0 : c.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{count}</Text>
+        <Text style={{ color: active ? c.accent : c.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{count}</Text>
       ) : null}
     </View>
   );
@@ -175,6 +186,77 @@ export function Chip({
       onPress={onPress}
     >
       {(state) => body(!!(state as Hover).hovered)}
+    </Pressable>
+  );
+}
+
+/** An iOS-style segmented control: the chosen segment rises out of a soft track. */
+export function Segmented<K extends string>({
+  c,
+  options,
+  value,
+  onChange,
+  label,
+  stretch = true,
+}: {
+  c: Colors;
+  options: ReadonlyArray<{ key: K; label: string }>;
+  value: K | null;
+  onChange: (key: K) => void;
+  label: string;
+  stretch?: boolean;
+}) {
+  const light = isLight(c.surface0);
+  const ease = useEase("background-color, box-shadow", 180);
+  return (
+    <View
+      accessibilityRole="radiogroup"
+      accessibilityLabel={label}
+      style={{ flexDirection: "row", alignSelf: stretch ? "stretch" : "flex-start", padding: 2, gap: 2, borderRadius: 9, backgroundColor: alpha(c.foreground, light ? 0.06 : 0.1) }}
+    >
+      {options.map((o) => {
+        const on = o.key === value;
+        return (
+          <Pressable
+            key={o.key}
+            accessibilityRole="radio"
+            accessibilityLabel={o.label}
+            accessibilityState={{ checked: on }}
+            onPress={() => onChange(o.key)}
+            style={(st) => [{
+              flexGrow: stretch ? 1 : 0,
+              flexBasis: stretch ? 0 : "auto",
+              height: 26,
+              paddingHorizontal: stretch ? 4 : 10,
+              borderRadius: 7,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: on ? (light ? "rgba(255, 255, 255, 0.98)" : "rgba(255, 255, 255, 0.15)") : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+              boxShadow: on ? (light ? "0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04)" : "0 1px 3px rgba(0, 0, 0, 0.4)") : "none",
+            } as ViewStyle, ease]}
+          >
+            <Text numberOfLines={1} style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: on ? "600" : "500", fontFamily: SANS }}>
+              {o.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** A plain accent text button with a chevron, like "See all" on iOS. */
+export function LinkButton({ c, label, onPress, accessibilityLabel }: { c: Colors; label: string; onPress: () => void; accessibilityLabel?: string }) {
+  const ease = useEase("opacity", 120);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      onPress={onPress}
+      style={(st) => [{ flexDirection: "row", alignItems: "center", gap: 1, paddingVertical: 4, opacity: (st as Hover).pressed ? 0.45 : (st as Hover).hovered ? 0.7 : 1 } as ViewStyle, ease]}
+    >
+      <Text style={{ color: c.accent, fontSize: 13, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>{label}</Text>
+      <Icon name="ChevronRight" size={14} color={c.accent} />
     </Pressable>
   );
 }
@@ -215,21 +297,20 @@ export function IconButton({
         borderRadius: filled ? size / 2 : R.control,
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: filled ? (disabled ? c.surface2 : c.foreground) : (state as Hover).hovered ? c.surface2 : "transparent",
+        backgroundColor: filled ? (disabled ? alpha(c.foreground, 0.08) : c.accent) : (state as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
         opacity: disabled && !filled ? 0.4 : 1,
         transform: [{ scale: (state as { pressed?: boolean }).pressed && !disabled ? 0.92 : 1 }],
       }, ease]}
     >
       {busy ? (
-        <PixelLoader color={filled ? (disabled ? c.foregroundMuted : c.surface0) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
+        <PixelLoader color={filled ? (disabled ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
       ) : (
-        <Icon name={icon} size={Math.round(size * 0.5)} color={filled ? (disabled ? c.foregroundMuted : c.surface0) : (tone ?? c.foregroundMuted)} />
+        <Icon name={icon} size={Math.round(size * 0.5)} color={filled ? (disabled ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} />
       )}
     </Pressable>
   );
 }
 
-/** A hairline card. */
 /** Clonk-style glass: a translucent fill with a light top edge and a hairline ring. */
 export function glass(c: Colors): { fill: string; soft: string; edge: string } {
   const light = isLight(c.surface0);
