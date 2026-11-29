@@ -8,8 +8,8 @@ export const faroSettings = defineSettings({
   scope: "host",
   version: 1,
   schema: z.object({
-    /** Archive idle, unpinned, non-worktree workspaces after `archiveAfterDays` without activity. */
-    autoArchive: z.boolean().default(true),
+    /** Archive idle, unpinned, non-worktree workspaces after `archiveAfterDays` without activity. Off by default. */
+    autoArchive: z.boolean().default(false),
     archiveAfterDays: z.number().int().min(1).max(90).default(3),
     /** Archive threads faro_delegate started once they have been quiet this many hours (0 = never). */
     archiveThreadsAfterHours: z.number().int().min(0).max(168).default(12),
@@ -21,19 +21,26 @@ export const faroSettings = defineSettings({
     chatsDir: z.string().default(""),
     /** Parent folder for new projects. Empty means ~/Work. */
     projectsDir: z.string().default(""),
-    /** New agents without an explicit mode (or Claude's "default") start without permission prompts. */
-    bypassByDefault: z.boolean().default(true),
+    /**
+     * New agents without an explicit mode start without permission prompts. Claude's "default"
+     * counts as no mode here: it is what Paseo sends when nothing was picked, so it is upgraded
+     * too. Read-only helpers (judge, council, critic) never are. Off by default.
+     */
+    bypassByDefault: z.boolean().default(false),
     /** Push a notification when every thread a captain dispatched has finished. */
     notifySwarmDone: z.boolean().default(true),
     /** Push a notification when an agent asks for permission or a question. */
     notifyNeedsYou: z.boolean().default(true),
     /** Push a notification with the summary when a top-level agent finishes a turn. */
     notifyDone: z.boolean().default(true),
+    /** Language of Faro's pushes. Set with the interface language (which is per device); agents' text is never translated. */
+    pushLanguage: z.enum(["en", "es"]).default("en"),
     /** Finishes wait ~12 s and go out as one push, and none go out while Paseo has focus. */
     calmPush: z.boolean().default(true),
     /**
      * A silent git checkpoint before each turn (Rewind), and quiet cards when an agent goes in
-     * circles, a delegated thread is stuck, or two agents edit the same files.
+     * circles, a delegated thread is stuck, or two agents edit the same files. On by default:
+     * it only reads, and the checkpoints are dangling git objects that git's own gc removes.
      */
     guardTurns: z.boolean().default(true),
     /** A roll-up push of what waits on you at most every this many hours, only when it changed (0 = off). */
@@ -72,8 +79,8 @@ export const faroSettings = defineSettings({
     routeOpencode: z.enum(["deepseek-go", "go", "all"]).default("deepseek-go"),
     /** Who settles the task kind when the keyword rules are unsure: Gemini Decision 1 through Go or Google, or nobody. Off by default: it sends the task text out. */
     routeDecider: z.enum(["go", "gemini", "off"]).default("off"),
-    /** When an agent hits a quota limit, send "continue" once the window resets. */
-    autoResume: z.boolean().default(true),
+    /** When an agent hits a quota limit, send "continue" once the window resets. Off by default. */
+    autoResume: z.boolean().default(false),
     /**
      * Unattended mode: when an agent runs out of quota, hand it to another vendor with quota at
      * once instead of waiting for a click or the reset. "subagents": only threads Faro delegated.
@@ -175,6 +182,19 @@ export const BYPASS_MODES: Readonly<Record<string, string>> = {
   opencode: "build",
 };
 
+/**
+ * The mode a read-only helper starts in, per provider: reading is free, edits and commands ask
+ * you (Codex has no read-only mode in Paseo; its default sandbox keeps writes inside the folder).
+ * Never a plan mode that ends in a plan approval: the helper's answer is its last message.
+ */
+export const ASK_MODES: Readonly<Record<string, string>> = {
+  claude: "default",
+  codex: "auto",
+  opencode: "plan",
+  copilot: "https://agentclientprotocol.com/protocol/session-modes#plan",
+  omp: "ask",
+};
+
 /** Labels Faro puts on agents so hooks can recognise their role. */
 export const LABEL_ROLE = "faro/role";
 export const ROLE_CAPTAIN = "captain";
@@ -183,6 +203,26 @@ export const ROLE_SWARM = "swarm";
 export const ROLE_JUDGE = "judge";
 export const ROLE_COUNCIL = "council";
 export const ROLE_COUNCIL_CHAIR = "council-chair";
+/** Helpers that only read and report: they never start in full access. */
+export const READ_ONLY_ROLES: ReadonlySet<string> = new Set([ROLE_CRITIC, ROLE_JUDGE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR]);
+
+/**
+ * The mode a new agent starts in, or undefined to leave the request as it is. A judge, council
+ * seat or critic reads and reports: it never starts in full access, even when a handoff carried
+ * the mode over or the provider's own default is looser. Anyone else gets full access only with
+ * "Full access by default" on and no mode picked (Claude's "default" is what Paseo sends when
+ * nothing was picked, so it counts as none).
+ */
+export function startMode(provider: string, current: string | null | undefined, role: unknown, bypassByDefault: boolean): string | undefined {
+  const base = provider.split("/")[0] ?? "";
+  const bypass = BYPASS_MODES[base];
+  if (typeof role === "string" && READ_ONLY_ROLES.has(role)) {
+    const ask = ASK_MODES[base];
+    return ask && (!current || current === bypass) ? ask : undefined;
+  }
+  if (!bypassByDefault || !bypass) return undefined;
+  return !current || (base === "claude" && current === "default") ? bypass : undefined;
+}
 
 /** Metadata key on agents that faro_delegate started: the id of the agent that delegated. */
 export const DELEGATED_BY = "faro.delegatedBy";
@@ -219,14 +259,14 @@ export const listProfiles = defineRpc({
   name: "faro.profiles",
   input: z.object({}),
   /** `configured` is false when the host has no agent profiles and the list is only a fallback. */
-  output: z.object({ profiles: z.array(profile), defaultId: z.string().nullable(), configured: z.boolean() }),
+  output: z.object({ profiles: z.array(profile), defaultId: z.string().nullable(), configured: z.boolean(), captainId: z.string().nullable().optional() }),
 });
 
 /** The captain's home folder and the profile it starts with (null when the host has none). */
 export const captainHome = defineRpc({
   name: "faro.captain-home",
   input: z.object({}),
-  output: z.object({ path: z.string(), profile: profile.nullable() }),
+  output: z.object({ path: z.string(), profile: profile.nullable(), pinned: z.boolean().default(false) }),
 });
 
 export const prepareFolder = defineRpc({
@@ -287,19 +327,33 @@ export const gitSummary = defineRpc({
       .object({ sensitive: z.array(z.string()), unplanned: z.array(z.string()), planned: z.number() })
       .nullable()
       .optional(),
-    /** What the repo's .faro/check or .faro/config.json asks for while you haven't trusted it. */
+    /**
+     * What waits for your OK: the repo's .faro/check or .faro/config.json while you haven't trusted
+     * them (every command they hold in `commands`), or a check Faro detected (`detected`: where).
+     */
     untrusted: z
-      .object({ check: z.string().nullable(), fullCheck: z.string().nullable(), rules: z.number(), snippets: z.number() })
+      .object({
+        check: z.string().nullable(),
+        fullCheck: z.string().nullable(),
+        rules: z.number(),
+        snippets: z.number(),
+        commands: z.array(z.string()).optional(),
+        tooBig: z.array(z.string()).optional(),
+        detected: z.string().nullable().optional(),
+      })
       .nullable()
       .optional(),
   }),
 });
 
-/** Trust (or stop trusting) the repo's own .faro/check and .faro/config.json, as they are now. */
+/**
+ * Trust (or stop trusting) the repo's own .faro/check and .faro/config.json, as they are now; or,
+ * with `check`, let Faro run the check it detected (exactly that command) on its own.
+ */
 export const trustProject = defineRpc({
   name: "faro.trust",
   /** `hash`: the files as the trust card showed them; when they changed since, nothing is trusted. */
-  input: z.object({ cwd: z.string(), trust: z.boolean(), hash: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
+  input: z.object({ cwd: z.string(), trust: z.boolean(), hash: z.string().regex(/^[0-9a-f]{64}$/).optional(), check: z.string().max(500).optional() }),
   output: z.object({ files: z.array(z.string()) }),
 });
 

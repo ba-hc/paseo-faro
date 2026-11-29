@@ -1,5 +1,5 @@
-import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import type { GitFile } from "../shared/contracts";
 import { run } from "./faro";
 
@@ -18,12 +18,15 @@ const EMPTY = {
 /** Git's empty tree: what a repo with no commit yet is compared against. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-export async function git(cwd: string, args: string[]): Promise<string> {
+/** How long a commit may take: it runs the repo's own hooks (lint, tests), which can be slow. */
+export const COMMIT_TIMEOUT_MS = 10 * 60_000;
+
+export async function git(cwd: string, args: string[], opts: { timeout?: number } = {}): Promise<string> {
   // Paths as they are (no octal escapes for "diseño.ts"), and no pager or colour.
   const { stdout } = await run("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], {
     cwd,
     maxBuffer: 4 * 1024 * 1024,
-    timeout: 8000,
+    timeout: opts.timeout ?? 8000,
     windowsHide: true,
   });
   return stdout;
@@ -134,6 +137,37 @@ export async function dirtyPaths(cwd: string): Promise<string[]> {
   }
 }
 
+const EXPAND_DIRS = 10;
+const EXPAND_FILES = 200;
+
+/**
+ * An untracked folder's files, so a new `src/feature/` shows what's in it instead of one line.
+ * At most 10 folders and 200 files, each listing capped at 3 s: a build or dataset folder with no
+ * .gitignore stays one line rather than walking until the timeout.
+ */
+async function expandUntracked<E extends { path: string; code: string }>(cwd: string, entries: E[]): Promise<E[]> {
+  const out: E[] = [];
+  let budget = EXPAND_FILES;
+  let dirs = 0;
+  for (const e of entries) {
+    if (e.code !== "??" || !e.path.endsWith("/") || dirs >= EXPAND_DIRS || budget <= 0) {
+      out.push(e);
+      continue;
+    }
+    dirs++;
+    // Status paths are from the repo's top; so are these, wherever in it `cwd` is.
+    const raw = await git(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", `:(top)${e.path}`], { timeout: 3000 }).catch(() => null);
+    const paths = raw ? raw.split("\0").filter(Boolean) : [];
+    if (paths.length === 0 || paths.length > budget) {
+      out.push(e);
+      continue;
+    }
+    budget -= paths.length;
+    out.push(...paths.map((path) => ({ ...e, path })));
+  }
+  return out;
+}
+
 /** Branch, divergence, changed files with line counts, and the latest commits of `cwd`. */
 export async function gitSummary(cwd: string) {
   if (!isAbsolute(cwd)) return EMPTY;
@@ -154,7 +188,8 @@ export async function gitSummary(cwd: string) {
     base === "HEAD" ? git(cwd, ["log", "-6", "--pretty=format:%h%x1f%s%x1f%cr"]).catch(() => "") : Promise.resolve(""),
   ]);
 
-  const { head, entries } = parseStatus(status);
+  const { head, entries: listed } = parseStatus(status);
+  const entries = await expandUntracked(cwd, listed);
   const counts = parseNumstat(numstat);
   const untracked = entries.filter((e) => e.code === "??" && !counts.has(e.path)).slice(0, 40);
   await Promise.all(untracked.map(async (e) => counts.set(e.path, { additions: await lineCount(cwd, e.path), deletions: 0 })));
@@ -186,4 +221,59 @@ export async function gitSummary(cwd: string) {
     deletions: files.reduce((sum, f) => sum + f.deletions, 0),
     commits,
   };
+}
+
+type Summary = Awaited<ReturnType<typeof gitSummary>>;
+const SHARED_MS = 2000;
+const shared = new Map<string, { value: Promise<Summary>; doneAt: number | null }>();
+
+/**
+ * gitSummary for the panels. Several screens and devices poll the same folder: asks while a read
+ * runs share it, and a finished read serves for 2 s. Anything that acts on the answer (archiving,
+ * committing) calls gitSummary itself, fresh.
+ */
+export function sharedGitSummary(cwd: string): Promise<Summary> {
+  const hit = shared.get(cwd);
+  if (hit && (hit.doneAt === null || Date.now() - hit.doneAt < SHARED_MS)) return hit.value;
+  const entry: { value: Promise<Summary>; doneAt: number | null } = { value: gitSummary(cwd), doneAt: null };
+  shared.set(cwd, entry);
+  if (shared.size > 100) shared.delete(shared.keys().next().value as string);
+  entry.value.then(
+    () => {
+      entry.doneAt = Date.now();
+    },
+    () => {
+      if (shared.get(cwd) === entry) shared.delete(cwd);
+    },
+  );
+  return entry.value;
+}
+
+/** Faro's own scratch, at any depth: screenshots, Restart fresh notes, a captain's ledger. */
+export const SCRATCH_PATTERNS = [".faro/shots/", ".faro/progress.md", ".faro/progress-*.md", ".faro/ledger.md"];
+const excluded = new Set<string>();
+
+/**
+ * Keeps Faro's scratch out of `git status` and `git add -A` for this clone only, through
+ * `.git/info/exclude` (never a .gitignore you'd have to commit). Adds only the lines it lacks,
+ * once per folder per daemon run.
+ */
+export async function excludeScratch(cwd: string): Promise<void> {
+  if (!isAbsolute(cwd) || excluded.has(cwd)) return;
+  excluded.add(cwd);
+  try {
+    // --git-path follows worktrees to the shared info/exclude.
+    const rel = (await git(cwd, ["rev-parse", "--git-path", "info/exclude"])).trim();
+    if (!rel) return;
+    const file = isAbsolute(rel) ? rel : join(cwd, rel);
+    const current = await readFile(file, "utf8").catch(() => "");
+    const have = new Set(current.split(/\r?\n/).map((l) => l.trim()));
+    const missing = SCRATCH_PATTERNS.filter((p) => !have.has(p));
+    if (missing.length === 0) return;
+    await mkdir(dirname(file), { recursive: true });
+    const lead = current && !current.endsWith("\n") ? "\n" : "";
+    await appendFile(file, `${lead}# Faro scratch (local only)\n${missing.join("\n")}\n`);
+  } catch {
+    // Not a repo, or read-only: nothing to keep out.
+  }
 }

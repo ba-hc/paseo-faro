@@ -45,6 +45,7 @@ declare function getComputedStyle(el: FaroElement): { backgroundColor: string; v
 declare const localStorage: {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem(key: string): void;
 };
 declare const location: { reload(): void };
 type FaroMutation = { type: string; target: FaroElement };
@@ -307,23 +308,23 @@ export function toggledTheme(): FaroThemeKey {
 
 // ── App preset ────────────────────────────────────────────────────────────────────────────────
 
-const PRESET_LEVEL_KEY = "faro:preset-level";
 const RELOAD_AT_KEY = "faro:preset-reload-at";
-/** Bump to re-apply on every client. */
-const PRESET_VERSION = 4;
+/** Your Paseo layout as it was before "Apply Faro layout", so Restore can put it back. */
+const LAYOUT_BACKUP_KEY = "faro:layout-backup";
 
 const NAV_ORDER = ["plugin:faro:home", "plugin:faro:mission", "new-workspace", "search", "history", "schedules"];
 
 /**
- * One-time layout so Faro feels like one product: Faro theme and fonts, collapsed tool turns,
- * a calm 760px reading column, and a sidebar nav with Inicio and Mission Control first.
+ * The Faro layout, applied only from Settings: Faro theme and fonts, collapsed tool turns, a calm
+ * 680 px reading column, and Home and Mission Control first in the sidebar. It reorders the
+ * sidebar but keeps what you hid hidden, and never touches another plugin's items.
  */
 function preset(current: Record<string, unknown>): Record<string, unknown> {
   type Item = { key: string; visible: boolean };
   const items = (value: unknown): Item[] => (Array.isArray(value) ? (value as Item[]) : []);
-  const hideDesk = (list: Item[]) =>
-    list.map((item) => (item.key.startsWith("plugin:paseo-desk:") ? { ...item, visible: false } : item));
-  const nav = hideDesk(items(current.sidebarNavItems)).filter((item) => !NAV_ORDER.includes(item.key));
+  const had = items(current.sidebarNavItems);
+  const nav = had.filter((item) => !NAV_ORDER.includes(item.key));
+  const first = NAV_ORDER.map((key) => ({ key, visible: had.find((item) => item.key === key)?.visible ?? true }));
   const sidePane = (current.openInSidePane as Record<string, boolean> | undefined) ?? {};
   const pluginTheme = String(current.pluginThemeId ?? "");
   return {
@@ -342,8 +343,7 @@ function preset(current: Record<string, unknown>): Record<string, unknown> {
     contentMaxWidth: 680,
     contentFontSize: 15,
     openInSidePane: { ...sidePane, chatFiles: true, diffFiles: true, diffs: true },
-    sidebarNavItems: [...NAV_ORDER.map((key) => ({ key, visible: true })), ...nav],
-    sidebarFooterItems: hideDesk(items(current.sidebarFooterItems)),
+    sidebarNavItems: [...first, ...nav],
   };
 }
 
@@ -411,22 +411,58 @@ export function holdNativePicker(): () => void {
   };
 }
 
-export function applyPresetOnce(): boolean {
+type LayoutBackup = { at: string; values: Record<string, unknown>; absent: string[] };
+
+/** True when "Apply Faro layout" saved your layout and Restore can bring it back. */
+export function hasLayoutBackup(): boolean {
   if (!isWeb() || typeof localStorage === "undefined") return false;
   try {
-    if (Number(localStorage.getItem(PRESET_LEVEL_KEY) ?? 0) >= PRESET_VERSION) return false;
-    const current = readJson<Record<string, unknown>>(APP_SETTINGS_KEY, {});
-    localStorage.setItem(PRESET_LEVEL_KEY, String(PRESET_VERSION));
-    const patch = preset(current);
-    const changed = Object.entries(patch).some(([key, value]) => JSON.stringify(current[key]) !== JSON.stringify(value));
-    if (!changed) return false;
-    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...current, ...patch }));
-    // The preset carries the current fonts, so the font step has nothing left to do.
-    localStorage.setItem(FONT_LEVEL_KEY, String(FONT_VERSION));
-    return reloadSoon();
+    return !!localStorage.getItem(LAYOUT_BACKUP_KEY);
   } catch {
     return false;
   }
+}
+
+/**
+ * Applies the Faro layout to Paseo's own settings and reloads. Nothing changes until you ask: the
+ * first apply saves the keys it touches, exactly as they were, so Restore puts them back.
+ * Returns false when there was nothing to change.
+ */
+export function applyFaroLayout(): boolean {
+  if (!isWeb() || typeof localStorage === "undefined") return false;
+  const current = readJson<Record<string, unknown>>(APP_SETTINGS_KEY, {});
+  const patch = preset(current);
+  const changed = Object.entries(patch).some(([key, value]) => JSON.stringify(current[key]) !== JSON.stringify(value));
+  if (!changed) return false;
+  // Keep the first backup: applying twice must not overwrite your layout with Faro's.
+  if (!localStorage.getItem(LAYOUT_BACKUP_KEY)) {
+    const keys = Object.keys(patch);
+    const backup: LayoutBackup = {
+      at: new Date().toISOString(),
+      values: Object.fromEntries(keys.filter((k) => k in current).map((k) => [k, current[k]])),
+      absent: keys.filter((k) => !(k in current)),
+    };
+    localStorage.setItem(LAYOUT_BACKUP_KEY, JSON.stringify(backup));
+  }
+  localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...current, ...patch }));
+  // The layout carries the current fonts, so the font step has nothing left to do.
+  localStorage.setItem(FONT_LEVEL_KEY, String(FONT_VERSION));
+  setTimeout(() => location.reload(), 300);
+  return true;
+}
+
+/** Puts back the layout saved by the first "Apply Faro layout", and reloads. */
+export function restoreLayout(): boolean {
+  if (!isWeb() || typeof localStorage === "undefined") return false;
+  const backup = readJson<LayoutBackup | null>(LAYOUT_BACKUP_KEY, null);
+  if (!backup || typeof backup !== "object" || !backup.values) return false;
+  const current = readJson<Record<string, unknown>>(APP_SETTINGS_KEY, {});
+  const next: Record<string, unknown> = { ...current, ...backup.values };
+  for (const key of backup.absent ?? []) delete next[key];
+  localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
+  localStorage.removeItem(LAYOUT_BACKUP_KEY);
+  setTimeout(() => location.reload(), 300);
+  return true;
 }
 
 // ── Chrome: Clonk-style chat, composer and panels (desktop and web only) ──────────────────────

@@ -6,8 +6,9 @@
  */
 import type { PaseoApi } from "./paseo";
 import { failureExcerpt } from "../shared/clean";
-import { gh } from "./shell";
+import { GH_MISSING, gh } from "./shell";
 import { faroState } from "./state";
+import { normPath } from "../shared/path";
 
 export type CheckSummary = { passing: number; failing: number; pending: number; failed: string[] };
 export type ReviewThread = { path: string; line: number | null; author: string; body: string };
@@ -84,8 +85,8 @@ export async function prStatus(cwd: string): Promise<PrStatus> {
   const watching = watch ? { attempts: watch.attempts, max: watch.max } : null;
   if (!view.ok) {
     const err = view.stderr;
-    const reason = /ENOENT|not found|is not recognized/i.test(err)
-      ? "The GitHub CLI (gh) isn't installed on this host."
+    const reason = view.missing
+      ? GH_MISSING
       : /auth|login/i.test(err)
         ? "gh isn't signed in: run gh auth login on the host."
         : /no pull requests? found/i.test(err)
@@ -175,10 +176,7 @@ type Watch = { cwd: string; agentId: string; attempts: number; max: number; fixe
 /** Fix CI couldn't reach the agent this many ticks in a row: stop and say so instead of retrying forever. */
 const MAX_SEND_ERRORS = 3;
 const WATCH_KEY = "prWatch";
-const norm = (p: string) => {
-  const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
-  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
-};
+const norm = normPath;
 function watches(): Record<string, Watch> {
   return { ...((faroState.get(WATCH_KEY) as unknown as Record<string, Watch> | undefined) ?? {}) };
 }
@@ -291,13 +289,20 @@ export class PrWatch {
   }
 }
 
-/** Squash-merges the PR. */
+/**
+ * Squash-merges the PR, only as it was shown: open, not a draft, no conflicts, no check failing
+ * or still running, and the head commit the status was read at (a push in between refuses).
+ */
 export async function mergePr(cwd: string): Promise<string> {
   const s = await prStatus(cwd);
   if (!s.pr) return s.reason ?? "No pull request for this branch.";
   if (s.pr.state !== "OPEN") return `PR #${s.pr.number} is ${s.pr.state.toLowerCase()}.`;
+  if (s.pr.draft) throw new Error(`PR #${s.pr.number} is a draft. Mark it ready for review first.`);
+  if (s.pr.mergeable === "CONFLICTING") throw new Error(`PR #${s.pr.number} has conflicts with its base.`);
   if (s.checks.failing) throw new Error(`${s.checks.failing} check${s.checks.failing === 1 ? " is" : "s are"} failing.`);
-  const res = await gh(cwd, ["pr", "merge", String(s.pr.number), "--squash"], 60_000);
+  if (s.checks.pending) throw new Error(`${s.checks.pending} check${s.checks.pending === 1 ? " is" : "s are"} still running.`);
+  const pinned = /^[0-9a-f]{40}$/i.test(s.pr.head) ? ["--match-head-commit", s.pr.head] : [];
+  const res = await gh(cwd, ["pr", "merge", String(s.pr.number), "--squash", ...pinned], 60_000);
   if (!res.ok) throw new Error(res.stderr.split("\n")[0]?.slice(0, 300) || "gh couldn't merge it.");
   return `Merged PR #${s.pr.number}.`;
 }

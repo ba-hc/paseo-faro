@@ -226,21 +226,27 @@ const KIND_PATTERNS: Array<[TaskKind, RegExp]> = [
   ["review", /\b(revis|review|audit|critic|interrog|pr #?\d|pull request)/i],
   ["debug", /\b(bug|error|falla|fallo|crash|roto|rompe|no funciona|broken|fix|arregl|depur|debug|stack ?trace|excepci)/i],
   ["plan", /\b(plan|dise[ñn]a|arquitect|propuesta|spec|estrategia|roadmap|brainstorm|enfoque)/i],
-  ["ui", /\b(ui|ux|interfaz|pantalla|css|estilo|layout|tema|bot[oó]n|componente|frontend|animaci|responsive)/i],
-  ["explore", /\b(expl[ií]ca|d[oó]nde|c[oó]mo funciona|entiende|investiga|busca|lee|resume|qu[eé] hace|explore|find)/i],
+  // "tema" alone is a topic ("el tema de pagos"), not a theme.
+  ["ui", /\b(ui|ux|interfaz|pantalla|css|estilo|layout|tema (?:claro|oscuro|visual|de colou?r)|modo (?:claro|oscuro)|dark mode|theme|bot[oó]n|componente|frontend|animaci|responsive)/i],
+  // "resume" alone is English for "continue"; the Spanish asks name what to summarize.
+  ["explore", /\b(expl[ií]ca|d[oó]nde|c[oó]mo funciona|entiende|investiga|busca|lee|res[uú]me(?:lo|me|n de)\b|haz un resumen|summari[sz]e|qu[eé] hace|explore|find)/i],
   ["quick", /\b(renombra|typo|traduce|formatea|rename|bump|actualiza la versi)/i],
 ];
 
 /**
  * The rules' guess, the kinds whose keywords matched, and whether that settles it: exactly one
  * kind matched. No keyword, or keywords of two kinds, is a guess worth asking a model about.
+ * With no keyword, a task is build work: a short one ("add a CSV export") still writes code. Only
+ * a few words with nothing to make ("hola", "thanks") go to the quick lane.
  */
 export function classifyDetail(text: string): { kind: TaskKind; hits: TaskKind[]; sure: boolean } {
   const head = text.slice(0, 600);
   const hits = KIND_PATTERNS.filter(([, pattern]) => pattern.test(head)).map(([kind]) => kind);
-  const kind = hits[0] ?? (text.trim().length < 80 ? "quick" : "build");
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const kind = hits[0] ?? (words <= 3 && !BUILD_VERB.test(head) ? "quick" : "build");
   return { kind, hits, sure: hits.length === 1 };
 }
+const BUILD_VERB = /\b(a[ñn]ade|agrega|crea|implementa|haz|escribe|migra|refactoriza|add|create|implement|build|make|write|migrate|refactor)\b/i;
 
 // ── Pace per window ───────────────────────────────────────────────────────────────────────────
 

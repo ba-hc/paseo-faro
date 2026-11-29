@@ -33,6 +33,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |
 | `digestQuiet` | `true` | Quiet at night: from 22:00 to 08:00 no digest, and finishes, thread groups, arenas and council decisions wait for the morning digest. Questions, permissions and failures still push. |
 | `timeZone` | `""` | Your IANA time zone, filled in by the first device that opens Faro. Empty means the server's. |
+| `pushLanguage` | `"en"` | Language of Faro's own pushes: `en` or `es`. Set with the interface language in Settings → Appearance; agents' text inside a push stays as written. |
 
 ### Routing
 
@@ -46,7 +47,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `routeWorkhorses` | `["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"]` | Globs over lane keys for the models that take build, explore and quick jobs. `@effort` makes that workhorse always run at that effort, when the model offers it. |
 | `routeOpencode` | `"deepseek-go"` | OpenCode lanes the router may use: DeepSeek on Go only, all of Go (`go`), or Zen too (`all`, billed per use). |
 | `routeDecider` | `"off"` | Who settles the task kind when the keyword rules are unsure: rules only (`off`), or Gemini Decision 1 through OpenCode Go (`go`) or Google (`gemini`), which receive the task text. |
-| `autoResume` | `true` | When an agent hits a quota limit, send "continue" once the window resets. |
+| `autoResume` | `false` | When an agent hits a quota limit, send "continue" once the window resets. |
 
 ### Agents
 
@@ -54,7 +55,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 |---|---|---|
 | `discipline` | `true` | Append Faro's working rules to every agent. |
 | `autoJudge` | `true` | When every model in an arena finishes, start a read-only judge from another vendor. |
-| `bypassByDefault` | `true` | New agents without an explicit mode start in full access (Claude `bypassPermissions`, Codex `full-access`, OpenCode `build`). |
+| `bypassByDefault` | `false` | New agents without an explicit mode start in full access (Claude `bypassPermissions`, Codex `full-access`, OpenCode `build`). Claude's `default` (Always Ask) counts as no mode, since it's what Paseo sends when nothing was picked. Judges, council seats and critics never get full access: they start in Claude `default`, Codex `auto`, OpenCode `plan`. |
 | `claudeCompactAt` | `400` | Claude Code compacts at this many thousand tokens. `0` keeps its default. |
 | `claudeReadCap` | `10` | Largest single Read for Claude Code, in thousands of tokens. `0` keeps its default (25). |
 | `verifyResults` | `true` | Check a subagent's `faro-result` block against git and the project check before the parent reads it. |
@@ -75,7 +76,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 
 | Key | Default | Meaning |
 |---|---|---|
-| `autoArchive` | `true` | Archive idle, unpinned plain-folder workspaces. Worktrees are never touched. |
+| `autoArchive` | `false` | Archive idle, unpinned plain-folder workspaces. Worktrees are never touched. |
 | `archiveAfterDays` | `3` | Days without activity before that. 1–90. |
 | `archiveThreadsAfterHours` | `12` | Archive delegated threads quiet this many hours. `0` = never. |
 | `chatsDir` | `""` | Folder for quick chats. Empty means `~/Paseo/Chats`. |
@@ -172,8 +173,8 @@ Client → daemon, all under `faro.*`.
 
 | RPC | Purpose |
 |---|---|
-| `faro.profiles` | Agent profiles on the host, or a fallback list. |
-| `faro.captain-home` | The Captain's folder and the profile it starts with. |
+| `faro.profiles` | Agent profiles on the host, or a fallback list. Notes tags: `[faro:default]` marks the profile new chats start with (else the first), `[faro:captain]` the Captain's, `[faro:hidden]` or `[subagent]` keeps one out of the pickers. |
+| `faro.captain-home` | The Captain's folder and the profile it starts with; `pinned` when a `[faro:captain]` profile fixes it, else the Captain is routed. |
 | `faro.prepare-folder` | Create a chat or project folder (`git init` for projects). |
 | `faro.sweep` | Archive idle plain-folder workspaces, or list them with `dryRun`. |
 | `faro.auto-sweep` | Run the sweep if it's due. The sidebar calls it when the app opens, so it also re-sends wait marks. |
@@ -284,7 +285,7 @@ Plugin timeline items Faro appends and draws.
 
 ## Files Faro writes
 
-All inside the project, under `.faro/`. Add it to `.gitignore` if you don't want it committed.
+All inside the project, under `.faro/`. Faro adds its scratch (`.faro/shots/`, `.faro/progress*.md`, `.faro/ledger.md`) to the clone's `.git/info/exclude`, never to a `.gitignore`; add `.faro/` to `.gitignore` yourself if you want none of it committed.
 
 | File | Written by | |
 |---|---|---|

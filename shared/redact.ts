@@ -31,6 +31,14 @@ const PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b[A-Za-z0-9+/_-]{48,}={0,2}(?=\s|$|["'),;])/g, "[blob]"],
 ];
 
+const SECRET_PATH = /(?:^|\/)\.env(?:\.[\w.-]+)?$|(?:^|\/)(?:id_rsa|id_ed25519)[^/]*$|\.(?:pem|key|p12|pfx)$|(?:^|\/)(?:credentials|secrets?)(?:\.[\w]+)?$/i;
+
+/**
+ * An env file, a private key or a credentials file: flagged as drift, and never read into a
+ * prompt (a council's snapshot names it at most). Errs on the side of hiding: .env.example too.
+ */
+export const isSecretPath = (path: string): boolean => SECRET_PATH.test(path.replace(/\\/g, "/"));
+
 export function redactSecrets(text: string): string {
   let out = text;
   for (const [re, to] of PATTERNS) out = out.replace(re, to);

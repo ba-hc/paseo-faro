@@ -4,7 +4,6 @@ import type { PaseoApi } from "./server/paseo";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   ARENA_KIND,
-  BYPASS_MODES,
   COUNCIL_META,
   CWD_META,
   archiveWorktrees,
@@ -46,6 +45,7 @@ import {
   wallpaperKey,
   worktreeStatus,
   worktreeSetup,
+  startMode,
   readPr,
   prAction,
   autorunAction,
@@ -65,7 +65,8 @@ import {
   type FaroValues,
 } from "./shared/contracts";
 import * as faro from "./server/faro";
-import { gitSummary as readGitSummary } from "./server/git";
+import { excludeScratch, sharedGitSummary } from "./server/git";
+import { pushBody, pushTitle } from "./shared/push-i18n";
 import { Arenas, startJudge, type Arena } from "./server/arena";
 import { decideKind, resetDecider } from "./server/decider";
 import { Limits, isLimitError } from "./server/limits";
@@ -88,7 +89,7 @@ import { saveAdr } from "./server/adr";
 import { pickConfig, laneLabel } from "./shared/router";
 import { readSceneryImage } from "./server/scenery";
 import { checkCommand, checkNote, fullCheckCommand, invalidateCheck, pendingRepoCommands, runCheck as runProjectCheck } from "./server/check";
-import { enableTrust, forgetTrust, trustIfUnchanged, trustRepo } from "./server/trust";
+import { allowCheck, enableTrust, forgetTrust, trustIfUnchanged, trustRepo } from "./server/trust";
 import { faroState } from "./server/state";
 import { capture, recentLogs } from "./server/log";
 import { Restarts } from "./server/restart";
@@ -111,6 +112,7 @@ import { nextTask, planProgress } from "./shared/plan";
 import { configureRepo as writeRepoConfig, trustPreview as readTrustPreview } from "./server/repofiles";
 import { turnChanges as readTurnChanges, turnFileDiff as readTurnFileDiff } from "./server/lastturn";
 import { readFile } from "node:fs/promises";
+import { normPath } from "./shared/path";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -158,10 +160,7 @@ function inChatsFolder(cwd: string, values: FaroValues | null): boolean {
   if (!values || !cwd) return false;
   try {
     const chats = faro.chatsFolder(values);
-    const norm = (p: string) => {
-      const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
-      return process.platform === "win32" ? slashed.toLowerCase() : slashed;
-    };
+    const norm = normPath;
     const a = norm(cwd);
     const b = norm(chats);
     return a === b || a.startsWith(`${b}/`);
@@ -170,7 +169,29 @@ function inChatsFolder(cwd: string, values: FaroValues | null): boolean {
   }
 }
 
-export default function contribute(server: PluginServerContext) {
+export default function contribute(host: PluginServerContext) {
+  // Timers (schedules, the PR watch, the digest) have no context of their own: they use the API
+  // from the latest hook or RPC. Every handler records it, so a daemon restart followed by any
+  // activity (a panel poll, an agent opening) wakes them, not only the few that used to.
+  let lastPaseo: PaseoApi | null = null;
+  const remember = (context: unknown) => {
+    const paseo = (context as { paseo?: PaseoApi } | null | undefined)?.paseo;
+    if (paseo) lastPaseo = paseo;
+  };
+  const wrap =
+    (fn: (...args: never[]) => unknown) =>
+    (...args: unknown[]) => {
+      remember(args[1]);
+      return (fn as (...a: unknown[]) => unknown)(...args);
+    };
+  const server = new Proxy(host, {
+    get(target, prop) {
+      if (prop === "handle") return (contract: unknown, handler: (...args: never[]) => unknown) => target.handle(contract as never, wrap(handler) as never);
+      if (prop === "addHook") return (name: unknown, handler: (...args: never[]) => unknown) => target.addHook(name as never, wrap(handler) as never);
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
   // Faro's console lines also go to an in-memory ring that Settings → Diagnostics reads.
   const releaseLogs = capture();
   /** Paseo 0.18 added plugin notifications; on an older daemon Faro just skips them. */
@@ -178,7 +199,10 @@ export default function contribute(server: PluginServerContext) {
     const notifications = (server as Partial<PluginServerContext>).notifications;
     // Paseo refuses titles over 160 characters and bodies over 500.
     const fit = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
-    if (notifications) await notifications.send({ ...note, title: fit(note.title, 160), body: fit(note.body, 500) });
+    if (!notifications) return;
+    // In the language you picked: Faro's words translate, an agent's stay as written.
+    const lang = (await valuesOrNull())?.pushLanguage ?? "en";
+    await notifications.send({ ...note, title: fit(pushTitle(lang, note.title), 160), body: fit(pushBody(lang, note.body), 500) });
   }
 
   const settings = server.registerSettings(faroSettings);
@@ -206,9 +230,6 @@ export default function contribute(server: PluginServerContext) {
 
   /** Night in the user's zone: news that can wait (finishes, threads, arenas) waits for the morning digest. */
   const quietNow = (current: FaroValues | null) => current?.digestQuiet !== false && isNight(Date.now(), current?.timeZone ?? "");
-
-  // Timers have no context of their own; they use the API from the latest hook or RPC.
-  let lastPaseo: PaseoApi | null = null;
 
   // ── Auto-archive, throttled, run from hook and RPC contexts ──
   let lastSweep = 0;
@@ -263,7 +284,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(gitSummary, async ({ cwd }) => {
     const [summary, check, full, plan, untrusted] = await Promise.all([
-      readGitSummary(cwd),
+      sharedGitSummary(cwd),
       checkCommand(cwd).catch(() => null),
       fullCheckCommand(cwd).catch(() => null),
       actions.readPlan(cwd).catch(() => null),
@@ -275,11 +296,17 @@ export default function contribute(server: PluginServerContext) {
     );
     return { ...summary, check: check?.command ?? null, fullCheck: full, drift, untrusted };
   });
-  server.handle(trustProject, async ({ cwd, trust, hash }) => {
+  server.handle(trustProject, async ({ cwd, trust, hash, check }) => {
     if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
     let files: string[] = [];
     if (!trust) await forgetTrust(cwd);
-    else if (hash) {
+    else if (check) {
+      // Exactly the command the card showed, detected again here: never one the client names.
+      invalidateCheck(cwd);
+      const found = await checkCommand(cwd);
+      if (!found?.detected || found.command !== check) throw new Error("The check changed since it was shown. Look at it again before allowing it.");
+      await allowCheck(cwd, check);
+    } else if (hash) {
       // Only what the card showed: an edit since then (an agent rewriting .faro/check) isn't trusted.
       const done = await trustIfUnchanged(cwd, hash);
       if (!done) throw new Error("The .faro files changed since they were shown. Look at them again before trusting.");
@@ -290,7 +317,8 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(runCheck, async ({ cwd }) => {
     if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
-    const run = await runProjectCheck(cwd);
+    // You pressed Run check with the command in view.
+    const run = await runProjectCheck(cwd, { asked: true });
     if (run.command) {
       insights.record("localChecks");
       if (run.ok) insights.record("localPasses");
@@ -611,18 +639,17 @@ export default function contribute(server: PluginServerContext) {
 
   const removers: Array<() => void> = [];
 
-  // ── New agents start in full access unless a mode was picked on purpose ──
+  // ── Modes: read-only helpers ask before acting; others get full access only when you chose it ──
   removers.push(
     server.addHook("agent.create.before", async ({ request }) => {
       // A worktree with its own ports: the agent's processes see them from the start.
       const ports = portEnv(String(request.config.cwd ?? ""));
+      // Screenshots, progress notes and ledgers this agent may write stay out of git status.
+      if (request.config.cwd) void excludeScratch(String(request.config.cwd));
       const withPorts = Object.keys(ports).length ? { ...request, env: { ...(request.env ?? {}), ...ports } } : request;
-      if (!(await valuesOrNull())?.bypassByDefault) return withPorts;
-      const provider = String(request.config.provider).split("/")[0] ?? "";
-      const bypass = BYPASS_MODES[provider];
-      const current = request.config.modeId;
-      if (!bypass || (current && !(provider === "claude" && current === "default"))) return withPorts;
-      return { ...withPorts, config: { ...request.config, modeId: bypass } };
+      const bypassByDefault = !!(await valuesOrNull())?.bypassByDefault;
+      const modeId = startMode(String(request.config.provider), request.config.modeId, request.metadata?.["faro.role"], bypassByDefault);
+      return modeId ? { ...withPorts, config: { ...request.config, modeId } } : withPorts;
     }),
   );
 

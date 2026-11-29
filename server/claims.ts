@@ -5,15 +5,13 @@
  */
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { normPath } from "../shared/path";
 
 const TTL_MS = 2 * 60 * 60_000;
 
 export type Claim = { path: string; agentId: string; title: string; at: number };
 
-const norm = (p: string) => {
-  const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
-  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
-};
+const norm = normPath;
 const clean = (p: string) => p.trim().replace(/\\/g, "/").replace(/^\.\//, "");
 
 /** Does a claim on `a` cover `b` (same file, or `a` is a folder holding `b`), or the other way round? */
@@ -74,11 +72,6 @@ export class Claims {
 
   board(cwd: string): Claim[] {
     return [...this.live(cwd)].sort((a, b) => a.at - b.at);
-  }
-
-  /** Claims another agent holds that overlap these paths: for the guard's overlap card. */
-  heldBy(cwd: string, agentId: string, paths: readonly string[]): Claim[] {
-    return this.live(cwd).filter((c) => c.agentId !== agentId && paths.some((p) => overlapsPath(c.path, p)));
   }
 }
 

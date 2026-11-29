@@ -43,21 +43,40 @@ function clip(text: string, max: number): string {
 
 const folder = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 
+/** What a scheduled run left, once Faro checked it (no change: archived, never listed). */
+type ScheduleResult = { commits?: number; dirty?: number; verdict?: string };
+function scheduleResult(a: DigestAgent): ScheduleResult | null {
+  const raw = a.metadata?.["faro.schedule.result"];
+  return raw && typeof raw === "object" ? (raw as ScheduleResult) : null;
+}
+
 function kindOf(a: DigestAgent, now: number): Kind | null {
   if (a.status === "error" || a.attentionReason === "error") return "failed";
   if ((a.pendingPermissions?.length ?? 0) > 0 || a.attentionReason === "permission" || waitsOnAnswer(a)) return "needs";
   if (!a.requiresAttention || a.attentionReason !== "finished") return null;
   const at = Date.parse(a.attentionTimestamp ?? a.updatedAt ?? "");
   if (Number.isFinite(at) && now - at > DONE_WINDOW_MS) return null;
+  // Scheduled jobs push nothing when they finish: the digest is where their changes show up.
+  const scheduled = scheduleResult(a);
+  if (scheduled) return scheduled.verdict === "check fails" ? "failed" : "done";
   const quiet = quietFinish({ parentAgentId: a.parentAgentId ?? null, background: !!a.background, metadata: a.metadata ?? {} });
   return quiet ? null : "done";
 }
 
+function scheduleLine(r: ScheduleResult): string {
+  const commits = r.commits ?? 0;
+  const dirty = r.dirty ?? 0;
+  const work = [commits ? `${commits} commit${commits === 1 ? "" : "s"}` : null, dirty ? `${dirty} uncommitted` : null].filter(Boolean).join(", ");
+  return `${work || "changes"} on its branch, ${r.verdict ?? "not checked"}`;
+}
+
 function itemOf(a: DigestAgent, kind: Kind): Item {
   const recap = readRecap(a.metadata ?? null);
+  const scheduled = kind !== "needs" ? scheduleResult(a) : null;
   const name = `${a.title?.trim() || "Agent"} · ${folder(a.cwd)}`;
-  const what =
-    kind === "failed"
+  const what = scheduled
+    ? scheduleLine(scheduled)
+    : kind === "failed"
       ? "failed"
       : kind === "needs"
         ? recap?.question ?? ((a.pendingPermissions?.length ?? 0) > 0 || a.attentionReason === "permission" ? "wants permission" : "asks you to choose")

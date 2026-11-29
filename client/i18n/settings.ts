@@ -6,7 +6,6 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
 
   // Appearance
   Language: "Idioma",
-  "Faro's own screens. What agents write stays as they wrote it.": "Las pantallas de Faro. Lo que escriben los agentes queda tal cual.",
   Theme: "Tema",
   Background: "Fondo",
   Painting: "Pintura",
@@ -42,7 +41,6 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   "Arena judge": "Juez de arena",
   "Another vendor scores the arena when it ends.": "Otro proveedor puntúa la arena al terminar.",
   "Full access by default": "Acceso total por defecto",
-  "New agents skip permission prompts.": "Los agentes nuevos no piden permisos.",
   "Turn guard": "Guardia de turno",
   "A silent git checkpoint before each turn (Rewind in the panel), and a quiet card when an agent loops, a thread is stuck, or two agents edit the same files.":
     "Un punto de control git silencioso antes de cada turno (Rebobinar en el panel) y una tarjeta discreta cuando un agente da vueltas, un hilo se atasca o dos agentes editan los mismos archivos.",
@@ -265,4 +263,16 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   "Overwrite {n} settings?": "¿Sobrescribir {n} ajustes?",
   Overwrite: "Sobrescribir",
   "Imported {n} settings.": "{n} ajustes importados.",
+  // 1.9.1: the Faro layout is a button with a backup; helpers always ask.
+  "Faro's own screens and pushes. What agents write stays as they wrote it.": "Las pantallas y los avisos de Faro. Lo que escriben los agentes queda tal cual.",
+  "Faro layout": "Diseño de Faro",
+  "Changes Paseo's own settings: Faro theme and fonts, a 680 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.":
+    "Cambia ajustes propios de Paseo: tema y fuentes de Faro, una columna de lectura de 680 px, turnos de herramientas plegados, e Inicio y Mission Control primero en la barra lateral. Antes se guarda tu diseño, y la página se recarga.",
+  Apply: "Aplicar",
+  "Already using the Faro layout.": "Ya usas el diseño de Faro.",
+  "Your layout from before": "Tu diseño de antes",
+  "Puts back the Paseo settings the Faro layout changed, and reloads.": "Devuelve los ajustes de Paseo que cambió el diseño de Faro, y recarga.",
+  Restore: "Restaurar",
+  "New agents skip permission prompts unless you picked a mode. Claude's Always Ask counts as no mode, since it's what Paseo sends by default. Judges, councils and critics always ask.":
+    "Los agentes nuevos no piden permisos salvo que elijas un modo. «Preguntar siempre» de Claude cuenta como ningún modo, porque es lo que Paseo envía por defecto. Jueces, consejos y críticos siempre preguntan.",
 };

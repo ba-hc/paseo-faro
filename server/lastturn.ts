@@ -8,18 +8,16 @@
 import { isAbsolute } from "node:path";
 import type { PaseoApi } from "./paseo";
 import { CHECKPOINT_META, type GitFile } from "../shared/contracts";
-import { cleanOutput } from "../shared/clean";
+import { stripAnsi } from "../shared/clean";
 import { git, parseNumstat } from "./git";
 import { readCheckpoint } from "./guard";
 import { isSha } from "./handback";
+import { normPath } from "../shared/path";
 
 const DIFF_MAX = 12_000;
 const MAX_FILES = 500;
 
-const norm = (p: string) => {
-  const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
-  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
-};
+const norm = normPath;
 
 /**
  * Parses `git diff --name-status -z`: "M\0path\0", and for renames and copies "R087\0old\0new\0".
@@ -69,7 +67,8 @@ export async function changesSince(cwd: string, base: string): Promise<{ files: 
 export async function diffSince(cwd: string, base: string, path: string): Promise<{ diff: string; cut: boolean }> {
   const { files } = await changesSince(cwd, base);
   if (!files.some((f) => f.path === path)) throw new Error("That file has no changes since the checkpoint.");
-  const diff = cleanOutput((await git(cwd, ["diff", base, "-M", "--", path]).catch(() => "")).trim()) || "(binary or mode change only)";
+  // As git prints it: cleanOutput would fold repeated or passing-looking lines of the diff into one.
+  const diff = stripAnsi((await git(cwd, ["diff", "--no-color", base, "-M", "--", path]).catch(() => "")).trim()) || "(binary or mode change only)";
   return diff.length > DIFF_MAX ? { diff: diff.slice(0, DIFF_MAX), cut: true } : { diff, cut: false };
 }
 

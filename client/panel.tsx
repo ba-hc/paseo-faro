@@ -889,11 +889,46 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
 
       {cwd ? <HandoverRow c={c} cwd={cwd} leadId={lead?.id ?? null} editor={editor} file={openFile?.path ?? null} leadRunning={leadRunning} /> : null}
 
-      {data?.untrusted ? (
+      {data?.untrusted?.detected && data.untrusted.check ? (
+        // A check Faro found in the repo's build files: agents hear about it either way, but the
+        // daemon runs a cloned repo's own code only once you said so.
+        <Notice c={c} tone={c.statusWarning} icon="ShieldQuestion" title={t("Let Faro run this repo's check?")}>
+          <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
+            {t("Faro found it in {source}. With your OK it runs it on its own: on subagent results, Auto-Run, Arena and Schedules. Run check and Verify work either way.", { source: data.untrusted.detected })}
+          </Text>
+          <Text selectable style={{ color: c.foreground, fontSize: 11.5, fontFamily: MONO }}>
+            {data.untrusted.check}
+          </Text>
+          <View style={{ flexDirection: "row" }}>
+            <Chip
+              c={c}
+              icon="ShieldCheck"
+              label={t("Allow")}
+              busy={busyAction === "trust"}
+              disabled={!!busyAction}
+              onPress={() =>
+                void guarded("trust", async () => {
+                  const command = data.untrusted?.check ?? "";
+                  try {
+                    await setTrust({ cwd, trust: true, check: command });
+                    toast.show(t("Faro can run {command} here.", { command }));
+                    await summary.refetch();
+                  } catch (e) {
+                    toast.error(errText(e));
+                    void summary.refetch();
+                  }
+                })
+              }
+              accessibilityLabel={t("Let Faro run {command} in this repo on its own", { command: data.untrusted.check })}
+            />
+          </View>
+        </Notice>
+      ) : data?.untrusted ? (
         <Notice c={c} tone={c.statusWarning} icon="ShieldQuestion" title={t("Trust this repo's .faro files?")}>
           <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
             {[
               data.untrusted.check ? t("A check command (below) that agents would run.") : "",
+              data.untrusted.commands?.length ? t("{n} more commands Faro would run (below).", { n: data.untrusted.commands.length }) : "",
               data.untrusted.rules ? t("{n} rules for agents.", { n: data.untrusted.rules }) : "",
               data.untrusted.snippets ? t("{n} snippets.", { n: data.untrusted.snippets }) : "",
             ]
@@ -901,10 +936,20 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               .join(" ") || t("Its .faro/config.json.")}{" "}
             {t("Ignored until you trust them; any edit asks again.")}
           </Text>
-          {data.untrusted.check ? (
+          {data.untrusted.check || data.untrusted.commands?.length ? (
             <Text selectable style={{ color: c.foreground, fontSize: 11.5, fontFamily: MONO }}>
-              {data.untrusted.check}
-              {data.untrusted.fullCheck ? `\n${t("Before a PR: {command}", { command: data.untrusted.fullCheck })}` : ""}
+              {[
+                data.untrusted.check ?? "",
+                data.untrusted.fullCheck ? t("Before a PR: {command}", { command: data.untrusted.fullCheck }) : "",
+                ...(data.untrusted.commands ?? []),
+              ]
+                .filter(Boolean)
+                .join("\n")}
+            </Text>
+          ) : null}
+          {data.untrusted.tooBig?.length ? (
+            <Text style={{ color: c.statusDanger, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
+              {t("{files} is over 64 KB: Faro ignores it until it's shorter.", { files: data.untrusted.tooBig.join(", ") })}
             </Text>
           ) : null}
           {/* What Trust would trust, word for word: the same files its hash covers. */}

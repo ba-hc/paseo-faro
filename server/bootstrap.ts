@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { projectConfig, type WorktreeSetup } from "./project";
 import { runShell, type ShellRun } from "./shell";
 import { faroState } from "./state";
+import { normPath } from "../shared/path";
 
 const STATE_KEY = "worktrees";
 const PORT_BASE = 4100;
@@ -38,10 +39,7 @@ export type WorktreeRecord = {
   createdAt: string;
 };
 
-const norm = (p: string) => {
-  const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
-  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
-};
+const norm = normPath;
 
 function records(): Record<string, WorktreeRecord> {
   return { ...((faroState.get(STATE_KEY) as unknown as Record<string, WorktreeRecord> | undefined) ?? {}) };
@@ -51,15 +49,44 @@ function save(all: Record<string, WorktreeRecord>): void {
   faroState.set(STATE_KEY, JSON.parse(JSON.stringify(all)));
 }
 
-/** A stable slot for a path, probing past slots other worktrees hold. Exported for tests. */
-export function portFor(path: string, taken: ReadonlySet<number>): number | null {
+/** Ports other tools usually hold (Vite, Postgres, Redis, the usual 8000s): a block with one is skipped. */
+const WELL_KNOWN = [4200, 4321, 4443, 5000, 5001, 5173, 5432, 5500, 5672, 5900, 6006, 6379, 6443, 7000, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9001, 9090];
+const holdsWellKnown = (port: number) => WELL_KNOWN.some((p) => p >= port && p < port + PORT_BLOCK);
+
+/**
+ * A stable slot for a path, probing past slots other worktrees hold, blocks with a well-known
+ * port, and `skip` (blocks found busy). Exported for tests.
+ */
+export function portFor(path: string, taken: ReadonlySet<number>, skip: ReadonlySet<number> = new Set()): number | null {
   let h = 2166136261;
   for (const ch of norm(path)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
   for (let i = 0; i < PORT_SLOTS; i++) {
     const port = PORT_BASE + ((h + i) % PORT_SLOTS) * PORT_BLOCK;
-    if (!taken.has(port)) return port;
+    if (!taken.has(port) && !skip.has(port) && !holdsWellKnown(port)) return port;
   }
   return null;
+}
+
+/** True when nothing on this machine listens on `port`. */
+export async function portFree(port: number): Promise<boolean> {
+  const { createServer } = await import("node:net");
+  return await new Promise((done) => {
+    const server = createServer();
+    server.once("error", () => done(false));
+    // No host: the wildcard address, so a server on any interface makes it busy.
+    server.listen({ port, exclusive: true }, () => server.close(() => done(true)));
+  });
+}
+
+/** portFor, past blocks whose first port something outside Faro already listens on. */
+export async function freePortFor(path: string, taken: ReadonlySet<number>): Promise<number | null> {
+  const busy = new Set<number>();
+  for (let tries = 0; tries < 20; tries++) {
+    const port = portFor(path, taken, busy);
+    if (port === null || (await portFree(port))) return port;
+    busy.add(port);
+  }
+  return portFor(path, taken, busy);
 }
 
 /** The record for a folder: the worktree itself or a folder inside it. */
@@ -114,15 +141,20 @@ export class Bootstrap {
     const config = await projectConfig(worktree.sourceCheckout).catch(() => null);
     const setup: WorktreeSetup | null = config?.worktree ?? null;
     if (!setup) return null;
-    const all = records();
     const key = norm(worktree.path);
-    const taken = new Set(Object.entries(all).filter(([k]) => k !== key).map(([, r]) => r.port).filter((p): p is number => typeof p === "number"));
+    const takenIn = (all: Record<string, WorktreeRecord>) =>
+      new Set(Object.entries(all).filter(([k]) => k !== key).map(([, r]) => r.port).filter((p): p is number => typeof p === "number"));
     const { copied, missing } = await copyListed(worktree.sourceCheckout, worktree.path, setup.copyFiles);
+    let port = setup.ports ? await freePortFor(worktree.path, takenIn(records())) : null;
+    // Read the records again after the awaits: another worktree made meanwhile keeps its record
+    // and its block, and nothing between here and the save yields.
+    const all = records();
+    if (port !== null && takenIn(all).has(port)) port = portFor(worktree.path, takenIn(all));
     const rec: WorktreeRecord = {
       path: worktree.path,
       source: worktree.sourceCheckout,
       branch: worktree.branch,
-      port: setup.ports ? portFor(worktree.path, taken) : null,
+      port,
       copied,
       missing,
       setup: null,

@@ -116,8 +116,8 @@ if (hasGit) {
     const p = await trustPreview(dir);
     assert.deepEqual(p.files.map((f) => f.path), [".faro/check", ".faro/config.json"]);
     assert.equal(p.files[0].text, "make verify\n");
-    assert.equal(p.files[1].cut, true, "long files are cut");
-    assert.ok(p.files[1].text.length <= 16 * 1024);
+    // The card shows every byte trust covers (64 KB), so nothing trusted goes unseen.
+    assert.equal(p.files[1].cut, false, "a 20 KB config is shown whole");
     assert.ok(p.files[1].text.includes("Don't touch main."));
     assert.equal(p.trusted, false);
     assert.equal(p.hasConfig, true);

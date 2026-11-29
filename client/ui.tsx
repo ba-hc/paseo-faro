@@ -668,10 +668,6 @@ const SHAPES = [
 
 const hash = seedHash;
 
-export function crewColor(seed: string): string {
-  return CREW[hash(seed) % CREW.length]!;
-}
-
 /** A rounded tile in the session's colour holding a dark pixel invader. */
 const glyphPaths = new Map<readonly string[], string>();
 

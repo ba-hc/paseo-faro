@@ -7,6 +7,7 @@
  */
 import { readFile, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join, normalize, relative } from "node:path";
+import { isSecretPath, redactSecrets } from "../shared/redact";
 import { checkCommand } from "./check";
 import { gitSummary } from "./git";
 
@@ -59,9 +60,11 @@ async function tree(cwd: string): Promise<string[]> {
 /** Relative paths a question names that exist in the repo (never outside it). */
 async function mentioned(cwd: string, question: string): Promise<string[]> {
   const found: string[] = [];
-  for (const m of question.matchAll(/(?:^|[\s`"'(])((?:[\w.@-]+\/)*[\w.@-]+\.[A-Za-z0-9]{1,8})(?::\d+)?(?=$|[\s`"'),:])/g)) {
+  for (const m of question.matchAll(/(?:^|[\s`"'(])((?:[\w.@-]+\/)*[\w.@-]+\.[A-Za-z0-9]{1,8})(?::\d+)?(?=$|[\s`"'),:;?!.])/g)) {
     const rel = normalize(m[1]!);
     if (isAbsolute(rel) || rel.startsWith("..") || found.includes(rel)) continue;
+    // .env.local and keys stay on disk: the snapshot goes to other vendors' models.
+    if (isSecretPath(rel)) continue;
     const full = join(cwd, rel);
     if (relative(cwd, full).startsWith("..")) continue;
     try {
@@ -80,7 +83,7 @@ async function head(cwd: string, rel: string): Promise<string> {
     const text = await readFile(join(cwd, rel), "utf8");
     if (text.includes("\0")) return `### ${rel}\n(binary)`;
     const lines = text.split(/\r?\n/);
-    const shown = lines.slice(0, FILE_LINES).join("\n");
+    const shown = redactSecrets(lines.slice(0, FILE_LINES).join("\n"));
     return `### ${rel} (${lines.length} lines${lines.length > FILE_LINES ? `, first ${FILE_LINES}` : ""})\n\`\`\`\n${shown}\n\`\`\``;
   } catch {
     return "";

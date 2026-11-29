@@ -3,8 +3,8 @@
  * went out and what it said. Kept in Faro's own folder (`~/.paseo/faro-state.json`), never in a
  * repo. Until `enable` runs (tests), it is memory only.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { writeFileAtomic } from "./atomic";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
@@ -44,8 +44,7 @@ class FaroState {
   private async save(): Promise<void> {
     if (!this.file) return;
     try {
-      await mkdir(dirname(this.file), { recursive: true });
-      await writeFile(this.file, JSON.stringify(this.data), "utf8");
+      await writeFileAtomic(this.file, JSON.stringify(this.data));
     } catch (error) {
       console.error("Faro: state:", error);
     }

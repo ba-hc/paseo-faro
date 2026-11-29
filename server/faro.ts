@@ -55,14 +55,25 @@ export async function prepareFolder(values: FaroValues, kind: "chat" | "project"
   return { path, created: true };
 }
 
-export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroProfile[]; defaultId: string | null; configured: boolean }> {
+/**
+ * Tags in a Paseo profile's notes that Faro reads: `[faro:hidden]` keeps a profile a router hands
+ * work to out of the pickers (`[subagent]` too), `[faro:default]` makes it the one new chats start
+ * with, `[faro:captain]` the captain's.
+ */
+const HIDDEN_TAG = /\[(?:faro:hidden|subagent|subagente)\]/i;
+const DEFAULT_TAG = /\[faro:default\]/i;
+const CAPTAIN_TAG = /\[faro:captain\]/i;
+
+export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroProfile[]; defaultId: string | null; configured: boolean; captainId: string | null }> {
   const { config } = (await paseo.config.get()) as { config?: Record<string, any> };
   const source = config?.agentProfiles ?? config?.daemon?.agentProfiles;
   const raw: any[] = Array.isArray(source) ? source : [];
-  const profiles: FaroProfile[] = raw
-    .filter((p) => typeof p?.id === "string" && typeof p?.provider === "string" && typeof p?.model === "string")
+  const usable = raw.filter((p) => typeof p?.id === "string" && typeof p?.provider === "string" && typeof p?.model === "string");
+  const notes = (p: any) => String(p?.notes ?? "");
+  const tagged = (tag: RegExp) => (usable.find((p) => tag.test(notes(p)))?.id as string | undefined) ?? null;
+  const profiles: FaroProfile[] = usable
     // Profiles a router hands work to are not for starting a chat by hand.
-    .filter((p) => !String(p?.notes ?? "").startsWith("[SUBAGENTE]"))
+    .filter((p) => !HIDDEN_TAG.test(notes(p)))
     .map((p) => ({
       id: p.id as string,
       name: typeof p.name === "string" ? p.name : p.id,
@@ -77,11 +88,12 @@ export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroPro
     const fleet = await readFleet(paseo).catch(() => null);
     profiles.push(...fallbackProfiles(fleet ? usableLanes(fleet.providers, {}) : []));
   }
-  const preferred = profiles.find((p) => p.id === "claude-opus-medium") ?? profiles[0];
-  return { profiles, defaultId: preferred?.id ?? null, configured };
+  // Paseo has no default profile of its own: the tagged one, else the first in its list.
+  const marked = tagged(DEFAULT_TAG);
+  const preferred = profiles.find((p) => p.id === marked) ?? profiles[0];
+  const captain = tagged(CAPTAIN_TAG) ?? (profiles.some((p) => p.id === "captain") ? "captain" : null);
+  return { profiles, defaultId: preferred?.id ?? null, configured, captainId: captain };
 }
-
-const CAPTAIN_PROFILES = ["claude-orquestador", "claude-capitan", "captain"];
 
 /** Where the captain lived before its folder followed the chats setting; kept when it exists. */
 const LEGACY_CAPTAIN = join(homedir(), "Paseo", "Orquestador");
@@ -96,13 +108,14 @@ export async function captainFolder(values: Pick<FaroValues, "chatsDir"> | null)
 }
 
 /** The captain gets a folder of its own, so its sessions never mix with a project's. */
-export async function captainHome(paseo: PaseoApi, values: FaroValues | null = null): Promise<{ path: string; profile: FaroProfile | null }> {
+export async function captainHome(paseo: PaseoApi, values: FaroValues | null = null): Promise<{ path: string; profile: FaroProfile | null; pinned: boolean }> {
   const path = await captainFolder(values);
-  const { profiles, defaultId } = await readProfiles(paseo);
-  const profile =
-    profiles.find((p) => CAPTAIN_PROFILES.includes(p.id)) ?? profiles.find((p) => p.id === defaultId) ?? profiles[0] ?? null;
+  const { profiles, defaultId, captainId } = await readProfiles(paseo);
+  const own = profiles.find((p) => p.id === captainId) ?? null;
+  const profile = own ?? profiles.find((p) => p.id === defaultId) ?? profiles[0] ?? null;
   if (profile) await mkdir(path, { recursive: true });
-  return { path, profile };
+  // `pinned`: a profile tagged for the captain wins over routing; otherwise the captain is routed.
+  return { path, profile, pinned: !!own };
 }
 
 export async function sweep(paseo: PaseoApi, values: FaroValues, dryRun: boolean) {

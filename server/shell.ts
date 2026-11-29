@@ -32,7 +32,13 @@ function killTree(pid: number | undefined, win: boolean): void {
 }
 
 /** Runs `command` in `cwd`. Refuses anything `safeCommand` refuses (multi-line, backticks, control characters). */
-export async function runShell(cwd: string, command: string, options: { timeoutMs?: number; env?: Record<string, string> } = {}): Promise<ShellRun> {
+export async function runShell(
+  cwd: string,
+  command: string,
+  options: { timeoutMs?: number; env?: Record<string, string>; keep?: number; tail?: number } = {},
+): Promise<ShellRun> {
+  const keep = options.keep ?? KEEP;
+  const tail = options.tail ?? TAIL;
   const line = safeCommand(command);
   if (!line) return { command, ok: false, code: null, output: "Refused: the command must be one line with no backticks.", ms: 0, timedOut: false };
   const started = Date.now();
@@ -49,7 +55,7 @@ export async function runShell(cwd: string, command: string, options: { timeoutM
     let raw = "";
     const add = (chunk: Buffer) => {
       raw += chunk.toString("utf8");
-      if (raw.length > KEEP) raw = raw.slice(-KEEP);
+      if (raw.length > keep) raw = raw.slice(-keep);
     };
     child.stdout?.on("data", add);
     child.stderr?.on("data", add);
@@ -63,7 +69,7 @@ export async function runShell(cwd: string, command: string, options: { timeoutM
       child.stdout?.destroy();
       child.stderr?.destroy();
       const clean = cleanOutput(raw);
-      const output = clean.length > TAIL ? `…\n${clean.slice(-TAIL)}` : clean;
+      const output = clean.length > tail ? `…\n${clean.slice(-tail)}` : clean;
       const ok = code === 0 && !timedOut && !failure;
       done({ command: line, ok, code, output: output.trim() || failure || (ok ? "(no output)" : `Exited with code ${code ?? "?"}`), ms: Date.now() - started, timedOut });
     };
@@ -79,12 +85,20 @@ export async function runShell(cwd: string, command: string, options: { timeoutM
   });
 }
 
-/** `gh` with arguments (no shell), for PR, CI and issue reads. Null when gh is missing or fails. */
-export async function gh(cwd: string, args: string[], timeoutMs = 20_000): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+export const GH_MISSING = "The GitHub CLI (gh) isn't installed on this host.";
+
+/**
+ * `gh` with arguments (no shell), for PR, CI and issue reads. `missing` when there is no gh to
+ * run: then stderr is empty and only the spawn error says so, which a "not found" in gh's own
+ * answer (an issue that doesn't exist) must not be mistaken for.
+ */
+export async function gh(cwd: string, args: string[], timeoutMs = 20_000): Promise<{ ok: boolean; stdout: string; stderr: string; missing: boolean }> {
   const { execFile } = await import("node:child_process");
   return await new Promise((done) => {
     execFile("gh", args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } }, (error, stdout, stderr) => {
-      done({ ok: !error, stdout: String(stdout ?? ""), stderr: String(stderr ?? (error instanceof Error ? error.message : "")) });
+      const missing = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+      const message = error instanceof Error ? error.message : "";
+      done({ ok: !error, stdout: String(stdout ?? ""), stderr: missing ? GH_MISSING : String(stderr || message), missing });
     });
   });
 }
