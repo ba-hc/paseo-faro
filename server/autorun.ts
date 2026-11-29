@@ -1,0 +1,205 @@
+/**
+ * Auto-Run: the daemon works through `.faro/plan.md` itself, with no model in the control loop.
+ * For each open `- [ ]` task it starts a fresh agent with a clean context, waits for it, runs the
+ * project check, and on a pass commits and ticks the line. A failing task gets a new agent with
+ * the failure, up to the retry limit; then the run pauses and pushes. `[HUMAN]` lines pause it too.
+ */
+import type { PaseoApi } from "./paseo";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { FaroValues } from "../shared/contracts";
+import { failureExcerpt } from "../shared/clean";
+import { nextTask, planProgress, tickTask, type PlanTask } from "../shared/plan";
+import { pickConfig, laneLabel } from "../shared/router";
+import { checkCommand, runCheck } from "./check";
+import { routeMeta, routeNow } from "./fleet";
+import { dirtyPaths, git } from "./git";
+import { faroState } from "./state";
+
+export const AUTORUN_META = "faro.autorun";
+const STATE_KEY = "autorun";
+const AGENT_WAIT_MS = 60 * 60_000;
+
+export type AutoRunState = {
+  cwd: string;
+  workspaceId: string;
+  state: "running" | "paused" | "done" | "stopped" | "failed";
+  task: string | null;
+  agentId: string | null;
+  attempt: number;
+  done: number;
+  total: number;
+  message: string;
+  log: Array<{ at: string; text: string }>;
+  startedAt: string;
+};
+
+export type AutoRunNotice = { title: string; body: string; key: string; agentId: string | null };
+
+const norm = (p: string) => {
+  const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
+  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
+};
+
+/** The brief one task's agent gets. Exported for tests. */
+export function autorunPrompt(plan: string, task: PlanTask, check: string, failure: string | null): string {
+  return [
+    "You are running one task of an automated plan (.faro/plan.md). A fresh agent does each task; Faro runs the check and commits when it passes.",
+    "",
+    "## The plan (context only)",
+    plan.length > 6000 ? `${plan.slice(0, 6000)}\n…` : plan,
+    "",
+    "## Your task",
+    task.text,
+    "",
+    `Do only this task. Don't edit the checklist, don't commit, don't push. Run the project check (\`${check}\`) before you finish and fix what fails.`,
+    ...(failure ? ["", "## The last attempt failed the check", "```", failure, "```", "Start from what is there: find why it fails before changing anything else."] : []),
+  ].join("\n");
+}
+
+export class AutoRun {
+  private stops = new Set<string>();
+  private live = new Set<string>();
+
+  private readonly notify: (note: AutoRunNotice) => Promise<void>;
+
+  constructor(notify: (note: AutoRunNotice) => Promise<void>) {
+    this.notify = notify;
+  }
+
+  status(cwd: string): AutoRunState | null {
+    return this.all()[norm(cwd)] ?? null;
+  }
+
+  stop(cwd: string): boolean {
+    if (!this.live.has(norm(cwd))) return false;
+    this.stops.add(norm(cwd));
+    this.update(cwd, { message: "Stopping after the current task." });
+    return true;
+  }
+
+  /** Starts the run in the background; throws when it can't start. */
+  async start(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, retries: number): Promise<AutoRunState> {
+    const key = norm(cwd);
+    if (this.live.has(key)) throw new Error("Auto-Run is already running here.");
+    const check = await checkCommand(cwd);
+    if (!check) throw new Error("Auto-Run needs a project check: it decides when a task is done.");
+    const plan = await readFile(join(cwd, ".faro", "plan.md"), "utf8").catch(() => null);
+    if (!plan || !nextTask(plan)) throw new Error("No open tasks in .faro/plan.md (lines like - [ ] …).");
+    const dirty = (await dirtyPaths(cwd)).filter((p) => !p.startsWith(".faro/"));
+    if (dirty.length) throw new Error(`Commit or stash your ${dirty.length} changed file${dirty.length === 1 ? "" : "s"} first: Auto-Run commits after each task.`);
+    const { done, total } = planProgress(plan);
+    const state: AutoRunState = { cwd, workspaceId, state: "running", task: null, agentId: null, attempt: 0, done, total, message: "Starting.", log: [], startedAt: new Date().toISOString() };
+    this.put(key, state);
+    this.live.add(key);
+    this.stops.delete(key);
+    void this.loop(paseo, values, cwd, workspaceId, check.command, Math.max(0, Math.min(5, retries)))
+      .catch((error) => {
+        this.update(cwd, { state: "failed", message: error instanceof Error ? error.message : String(error) });
+        void this.notify({ title: "Auto-Run stopped", body: error instanceof Error ? error.message : String(error), key: `autorun:${key}:error`, agentId: null });
+      })
+      .finally(() => {
+        this.live.delete(key);
+        this.stops.delete(key);
+      });
+    return state;
+  }
+
+  private async loop(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, check: string, retries: number): Promise<void> {
+    const key = norm(cwd);
+    const planPath = join(cwd, ".faro", "plan.md");
+    for (;;) {
+      if (this.stops.has(key)) {
+        this.update(cwd, { state: "stopped", agentId: null, message: "Stopped." });
+        return;
+      }
+      const plan = await readFile(planPath, "utf8");
+      const task = nextTask(plan);
+      const { done, total } = planProgress(plan);
+      if (!task) {
+        this.update(cwd, { state: "done", task: null, agentId: null, done, total, message: `All ${total} tasks done.` });
+        await this.notify({ title: "Auto-Run finished", body: `${total} tasks done in ${cwd.split(/[\\/]/).pop()}.`, key: `autorun:${key}:done`, agentId: null });
+        return;
+      }
+      if (task.human) {
+        this.update(cwd, { state: "paused", task: task.text, agentId: null, done, total, message: "Waiting for you at a [HUMAN] checkpoint. Tick it and start again." });
+        await this.notify({ title: "Auto-Run needs you", body: task.text, key: `autorun:${key}:human:${task.line}`, agentId: null });
+        return;
+      }
+      let failure: string | null = null;
+      let passed = false;
+      for (let attempt = 1; attempt <= retries + 1 && !passed; attempt++) {
+        const pick = (await routeNow(paseo, values, { kind: "build", escalate: attempt >= 3 }, cwd)).picks[0];
+        if (!pick || pick.score <= -5) throw new Error("No model has quota for the next task.");
+        const agent = await paseo.workspaces.ref(workspaceId).agents.create({
+          config: pickConfig(pick),
+          prompt: autorunPrompt(plan, task, check, failure),
+          title: `▶ ${task.text}`.slice(0, 70),
+          metadata: { ...routeMeta(pick, "build"), [AUTORUN_META]: cwd },
+        });
+        this.update(cwd, { task: task.text, agentId: agent.id, attempt, done, total, message: `Task ${done + 1}/${total} on ${laneLabel(pick)}${attempt > 1 ? `, attempt ${attempt}` : ""}.` });
+        this.log(cwd, `${task.text}: started on ${laneLabel(pick)}${attempt > 1 ? ` (attempt ${attempt})` : ""}`);
+        const handle = paseo.agents.ref(agent.id);
+        let result = await handle.waitForFinish(AGENT_WAIT_MS);
+        while (result.status === "timeout" && !this.stops.has(key)) result = await handle.waitForFinish(AGENT_WAIT_MS);
+        if (result.status === "permission") {
+          this.update(cwd, { state: "paused", message: "The agent is waiting for a permission. Answer it, then start Auto-Run again." });
+          await this.notify({ title: "Auto-Run waits on a permission", body: task.text, key: `autorun:${key}:perm`, agentId: agent.id });
+          return;
+        }
+        const run = await runCheck(cwd);
+        if (run.ok) {
+          passed = true;
+          const fresh = await readFile(planPath, "utf8");
+          await writeFile(planPath, tickTask(fresh, task.line), "utf8");
+          await git(cwd, ["add", "-A"]);
+          await git(cwd, ["commit", "-q", "-m", `Auto-Run: ${task.text}`.slice(0, 200)]).catch((error: unknown) => {
+            throw new Error(`The check passed but git couldn't commit: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+          });
+          this.log(cwd, `${task.text}: check passed, committed`);
+        } else {
+          failure = failureExcerpt(run.output, 2500);
+          this.log(cwd, `${task.text}: check failed (attempt ${attempt})`);
+        }
+      }
+      if (!passed) {
+        this.update(cwd, { state: "paused", message: `"${task.text}" failed the check ${retries + 1} time${retries ? "s" : ""}. It needs you.` });
+        await this.notify({ title: "Auto-Run is stuck", body: `${task.text}: the check still fails.`, key: `autorun:${key}:stuck:${task.line}`, agentId: this.status(cwd)?.agentId ?? null });
+        return;
+      }
+    }
+  }
+
+  private all(): Record<string, AutoRunState> {
+    return { ...((faroState.get(STATE_KEY) as unknown as Record<string, AutoRunState> | undefined) ?? {}) };
+  }
+
+  private put(key: string, state: AutoRunState): void {
+    const all = this.all();
+    all[key] = state;
+    faroState.set(STATE_KEY, JSON.parse(JSON.stringify(all)));
+  }
+
+  private update(cwd: string, patch: Partial<AutoRunState>): void {
+    const cur = this.status(cwd);
+    if (cur) this.put(norm(cwd), { ...cur, ...patch });
+  }
+
+  private log(cwd: string, text: string): void {
+    const cur = this.status(cwd);
+    if (cur) this.put(norm(cwd), { ...cur, log: [...cur.log, { at: new Date().toISOString(), text }].slice(-20) });
+  }
+
+  /** After a daemon restart nothing is running: a "running" record is stale. */
+  recover(): void {
+    const all = this.all();
+    let changed = false;
+    for (const [k, s] of Object.entries(all)) {
+      if (s.state === "running" && !this.live.has(k)) {
+        all[k] = { ...s, state: "stopped", message: "The daemon restarted. Start it again to continue." };
+        changed = true;
+      }
+    }
+    if (changed) faroState.set(STATE_KEY, JSON.parse(JSON.stringify(all)));
+  }
+}

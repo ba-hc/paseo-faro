@@ -1,0 +1,90 @@
+/**
+ * One trusted shell command, run on the daemon with no model: worktree setup and teardown, repo
+ * hooks, preview captures. Same rules as the project check: the command comes from a trusted
+ * `.faro/config.json` (never from a client), runs in its own process tree, is stopped on timeout,
+ * and only the cleaned tail of its output is kept.
+ */
+import { cleanOutput } from "../shared/clean";
+import { safeCommand } from "./trust";
+
+export type ShellRun = { command: string; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean };
+
+const KEEP = 128 * 1024;
+const TAIL = 4000;
+
+function killTree(pid: number | undefined, win: boolean): void {
+  if (!pid) return;
+  if (win) {
+    void import("node:child_process")
+      .then(({ spawn }) => spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => undefined))
+      .catch(() => undefined);
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/** Runs `command` in `cwd`. Refuses anything `safeCommand` refuses (multi-line, backticks, control characters). */
+export async function runShell(cwd: string, command: string, options: { timeoutMs?: number; env?: Record<string, string> } = {}): Promise<ShellRun> {
+  const line = safeCommand(command);
+  if (!line) return { command, ok: false, code: null, output: "Refused: the command must be one line with no backticks.", ms: 0, timedOut: false };
+  const started = Date.now();
+  const { spawn } = await import("node:child_process");
+  const win = process.platform === "win32";
+  return await new Promise<ShellRun>((done) => {
+    const child = spawn(line, {
+      cwd,
+      shell: true,
+      detached: !win,
+      windowsHide: true,
+      env: { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1", ...options.env },
+    });
+    let raw = "";
+    const add = (chunk: Buffer) => {
+      raw += chunk.toString("utf8");
+      if (raw.length > KEEP) raw = raw.slice(-KEEP);
+    };
+    child.stdout?.on("data", add);
+    child.stderr?.on("data", add);
+    let settled = false;
+    let grace: ReturnType<typeof setTimeout> | null = null;
+    const finish = (code: number | null, timedOut: boolean, failure?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (grace) clearTimeout(grace);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      const clean = cleanOutput(raw);
+      const output = clean.length > TAIL ? `…\n${clean.slice(-TAIL)}` : clean;
+      const ok = code === 0 && !timedOut && !failure;
+      done({ command: line, ok, code, output: output.trim() || failure || (ok ? "(no output)" : `Exited with code ${code ?? "?"}`), ms: Date.now() - started, timedOut });
+    };
+    const timer = setTimeout(() => {
+      killTree(child.pid, win);
+      finish(null, true);
+    }, options.timeoutMs ?? 10 * 60_000);
+    child.on("error", (error) => finish(null, false, error.message));
+    child.on("exit", (code) => {
+      grace = setTimeout(() => finish(code, false), 500);
+    });
+    child.on("close", (code) => finish(code, false));
+  });
+}
+
+/** `gh` with arguments (no shell), for PR, CI and issue reads. Null when gh is missing or fails. */
+export async function gh(cwd: string, args: string[], timeoutMs = 20_000): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  const { execFile } = await import("node:child_process");
+  return await new Promise((done) => {
+    execFile("gh", args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } }, (error, stdout, stderr) => {
+      done({ ok: !error, stdout: String(stdout ?? ""), stderr: String(stderr ?? (error instanceof Error ? error.message : "")) });
+    });
+  });
+}

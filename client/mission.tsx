@@ -41,6 +41,8 @@ import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, 
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
 import { asksUser, readRecap } from "../shared/recap";
 import { WAITING_LABEL, readWaiting } from "../shared/waiting";
+import { AgentTree } from "./graph";
+import { useDraft } from "./draft";
 
 const QUICK_ORDERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
   { label: "Status", icon: "Radar", text: "Give me the status of every agent: what's running, what waits on me, what needs review." },
@@ -188,7 +190,8 @@ function AgentCard({
 /** A blocked agent with an inline reply, so most unblocks never leave this screen. */
 function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; actions: Actions }) {
   const agent = useAgent(agentRef);
-  const [text, setText] = useState("");
+  // A half-written reply survives a reload, per agent.
+  const [text, setText] = useDraft(`inbox:${agentRef.id}`);
   const [sending, setSending] = useState(false);
   // The question's time ties this card to the chat's buttons: one answer, wherever it is given.
   const answer = useAnswer(agentRef.id, readRecap(agent?.metadata)?.at);
@@ -347,7 +350,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const captain = captains[0] ?? null;
   const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
 
-  const [draft, setDraft] = useState(params.prompt ?? "");
+  const [draft, setDraft] = useDraft("captain", params.prompt ?? "");
   // A new prompt passed in (Command Center, a link) replaces the draft; reopening with the same one doesn't.
   useEffect(() => {
     if (params.prompt) setDraft(params.prompt);
@@ -359,7 +362,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
 
   const layoutPref = device.status === "ready" ? device.values.missionLayout : "board";
   const board = layoutPref === "board" && !layout.compact;
-  const setLayoutPref = (value: "board" | "list") => {
+  const tree = layoutPref === "tree";
+  const setLayoutPref = (value: "board" | "list" | "tree") => {
     if (device.status === "ready") void device.save({ ...device.values, missionLayout: value }, device.revision).catch(() => undefined);
   };
 
@@ -537,15 +541,15 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                 style={{ flex: 1, color: c.foreground, fontSize: 13.5, fontFamily: SANS, outlineWidth: 0, borderWidth: 0 }}
               />
             </View>
-            {!layout.compact ? (
+            {!layout.compact || tree ? (
               <View style={[liquid(c, "soft", 16), { flexDirection: "row", padding: 2, gap: 2, borderRadius: 10 }]}>
-                {(["board", "list"] as const).map((key) => {
-                  const on = (key === "board") === board;
+                {(["board", "list", "tree"] as const).map((key) => {
+                  const on = key === "tree" ? tree : !tree && (key === "board") === board;
                   return (
                     <Pressable
                       key={key}
                       accessibilityRole="radio"
-                      accessibilityLabel={key === "board" ? "Board" : "List"}
+                      accessibilityLabel={key === "board" ? "Board" : key === "list" ? "List" : "Tree"}
                       accessibilityState={{ checked: on }}
                       onPress={() => setLayoutPref(key)}
                       style={(st) => ({
@@ -558,7 +562,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                         ...edge(on ? "0 1px 3px rgba(0, 0, 0, 0.1)" : "none"),
                       })}
                     >
-                      <Icon name={key === "board" ? "Columns3" : "Rows3"} size={15} color={on ? c.foreground : c.foregroundMuted} />
+                      <Icon name={key === "board" ? "Columns3" : key === "list" ? "Rows3" : "Network"} size={15} color={on ? c.foreground : c.foregroundMuted} />
                     </Pressable>
                   );
                 })}
@@ -634,7 +638,14 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
             </Enter>
           ) : null}
 
-          {q && shown === 0 && total > 0 ? (
+          {tree ? (
+            <Enter delay={120} style={{ gap: 8 }}>
+              <Label c={c} count={total}>
+                Agent tree
+              </Label>
+              <AgentTree c={c} q={q} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
+            </Enter>
+          ) : q && shown === 0 && total > 0 ? (
             <View style={[liquid(c, "soft", 14), { borderRadius: 16, paddingVertical: 22, paddingHorizontal: 14, alignItems: "center", gap: 8 }]}>
               <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600", fontFamily: SANS }}>No matching agents</Text>
               <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{`Nothing matches "${search.trim()}" by title, project or provider.`}</Text>

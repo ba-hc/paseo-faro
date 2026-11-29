@@ -55,6 +55,8 @@ export function quietFinish(agent: DoneAgent): boolean {
   if (typeof agent.metadata[DELEGATED_BY] === "string") return true;
   if (typeof agent.metadata[COUNCIL_META.id] === "string" || typeof agent.metadata[SWARM_META.id] === "string") return true;
   if (agent.metadata[RESTART_META]) return true;
+  // Auto-Run pushes once for the whole plan; scheduled jobs report through the digest.
+  if (agent.metadata["faro.autorun"] || agent.metadata["faro.schedule"]) return true;
   const role = agent.metadata["faro.role"];
   return role === ROLE_COUNCIL || role === ROLE_COUNCIL_CHAIR || role === ROLE_SWARM;
 }

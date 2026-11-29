@@ -6,7 +6,10 @@
  *     "fullCheck": "pnpm test && pnpm e2e", // before a PR
  *     "rules": ["Never use WooCommerce; Next.js + Supabase.", "Don't touch main."],
  *     "route": { "overrides": { "ui": "claude/claude-opus-*" }, "workhorses": ["claude/claude-sonnet-*"] },
- *     "snippets": [{ "label": "Release notes", "text": "Write release notes for…", "steer": false }]
+ *     "snippets": [{ "label": "Release notes", "text": "Write release notes for…", "steer": false }],
+ *     "worktree": { "copyFiles": [".env.local"], "setup": "pnpm install --prefer-offline", "teardown": "docker compose down", "ports": true },
+ *     "hooks": { "onTurnAfter": "pnpm gen:types", "onVerifyFail": "…", "onCouncilDone": "…", "onArenaDone": "…", "onLimit": "…", "webhook": "https://…" },
+ *     "preview": { "url": "http://localhost:$FARO_PORT", "capture": "npx playwright screenshot --full-page $FARO_URL $FARO_OUT" }
  *   }
  *
  * Every field is optional and anything malformed is dropped, never thrown: a typo in a repo file
@@ -17,13 +20,35 @@ import { isAbsolute, join } from "node:path";
 import { isTrusted } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
+/** What a new worktree of this repo needs before an agent can run it. */
+export type WorktreeSetup = { copyFiles: string[]; setup: string | null; teardown: string | null; ports: boolean };
+export const HOOK_EVENTS = ["onTurnAfter", "onVerifyFail", "onCouncilDone", "onArenaDone", "onLimit"] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+export type ProjectHooks = Partial<Record<HookEvent, string>> & { webhook?: string };
+/** How to look at a UI change: the dev server's address and a command that saves a screenshot. */
+export type PreviewConfig = { url: string; capture: string };
 export type ProjectConfig = {
   check: string | null;
   fullCheck: string | null;
   rules: string[];
   route: { overrides: Record<string, string>; workhorses: string[] | null };
   snippets: ProjectSnippet[];
+  worktree: WorktreeSetup | null;
+  hooks: ProjectHooks;
+  preview: PreviewConfig | null;
 };
+
+/** A path inside the repo: relative, no "..", no drive letter. Exported for tests. */
+export function insideRepo(path: string): boolean {
+  const p = path.replace(/\\/g, "/");
+  return !!p && !p.startsWith("/") && !/^[a-zA-Z]:/.test(p) && !p.split("/").includes("..") && !p.includes("\0");
+}
+
+/** An http(s) URL, or null. */
+function url(v: unknown): string | null {
+  const s = str(v, 500);
+  return s && /^https?:\/\/[^\s]+$/.test(s) ? s : null;
+}
 
 export const CONFIG_FILE = ".faro/config.json";
 const MAX_BYTES = 64 * 1024;
@@ -65,7 +90,30 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
         .filter((s): s is ProjectSnippet => !!s)
         .slice(0, 20)
     : [];
+  const wt = d.worktree && typeof d.worktree === "object" ? (d.worktree as Record<string, unknown>) : null;
+  const worktree: WorktreeSetup | null = wt
+    ? {
+        copyFiles: Array.isArray(wt.copyFiles) ? wt.copyFiles.map((f) => str(f, 200)).filter((f): f is string => !!f && insideRepo(f)).slice(0, 30) : [],
+        setup: str(wt.setup, 400),
+        teardown: str(wt.teardown, 400),
+        ports: wt.ports === true,
+      }
+    : null;
+  const rawHooks = d.hooks && typeof d.hooks === "object" ? (d.hooks as Record<string, unknown>) : {};
+  const hooks: ProjectHooks = {};
+  for (const name of HOOK_EVENTS) {
+    const command = str(rawHooks[name], 400);
+    if (command) hooks[name] = command;
+  }
+  const webhook = url(rawHooks.webhook);
+  if (webhook) hooks.webhook = webhook;
+  const pv = d.preview && typeof d.preview === "object" ? (d.preview as Record<string, unknown>) : null;
+  const previewUrl = pv ? str(pv.url, 300) : null;
+  const capture = pv ? str(pv.capture, 400) : null;
   return {
+    worktree: worktree && (worktree.copyFiles.length || worktree.setup || worktree.teardown || worktree.ports) ? worktree : null,
+    hooks,
+    preview: previewUrl && capture ? { url: previewUrl, capture } : null,
     check: str(d.check, 500),
     fullCheck: str(d.fullCheck, 500),
     rules,

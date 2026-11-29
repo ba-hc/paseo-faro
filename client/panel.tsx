@@ -18,6 +18,9 @@ import { vendorOf } from "../shared/router";
 import { MONO, R, T, agentBucket, ago, alpha, bucketTone, modelLabel, type Colors, type Hover } from "./tokens";
 import { shareNavigation } from "./nav";
 import { Chip, DiffStat, Dot, IconButton, Label, Loading, Mark, useArm } from "./ui";
+import { AutoRunSection, ClaimsSection, HandoverRow, PrSection, ReviewBar, ReviewDiff, WorktreeCard, reviewMessage } from "./workbench";
+import type { ReviewNote } from "./logic";
+import { readDraft, writeDraft } from "./draft";
 
 /** How many changed files show before "Show all". */
 const FILES_SHOWN = 40;
@@ -108,6 +111,18 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const [openFile, setOpenFile] = useState<{ path: string; diff: string | null; cut: boolean } | null>(null);
   const settings = useSettings(faroSettings);
   const commitWith = settings.status === "ready" ? settings.values.commitWith : "fast";
+  const editor = settings.status === "ready" ? settings.values.editor : "vscode";
+  /** Line notes on the diff, sent together as one review. Kept on this device until sent. */
+  const reviewKey = `review:${workspaceId}`;
+  const [notes, setNotes] = useState<ReviewNote[]>(() => {
+    try {
+      const raw = JSON.parse(readDraft(reviewKey) || "[]") as unknown;
+      return Array.isArray(raw) ? (raw as ReviewNote[]).slice(0, 50) : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => writeDraft(reviewKey, notes.length ? JSON.stringify(notes) : ""), [reviewKey, notes]);
   const agents = useAgents({
     where: (a) => a.workspaceId === workspaceId && !a.background,
     orderBy: (a, b) => (a.parentAgentId ? 1 : 0) - (b.parentAgentId ? 1 : 0) || b.lastActivityAt.localeCompare(a.lastActivityAt),
@@ -481,6 +496,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         ) : null}
       </View>
 
+      {cwd ? <HandoverRow c={c} cwd={cwd} leadId={lead?.id ?? null} editor={editor} file={openFile?.path ?? null} leadRunning={leadRunning} /> : null}
+
       {data?.untrusted ? (
         <View style={{ gap: 8, padding: 10, borderRadius: R.control, backgroundColor: alpha(c.statusWarning, 0.1) }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -556,6 +573,10 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         </View>
       ) : null}
 
+      {cwd ? <WorktreeCard c={c} cwd={cwd} hostId={host.id} /> : null}
+      {cwd && data?.isRepo ? <PrSection c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} /> : null}
+      {cwd && data?.isRepo ? <AutoRunSection c={c} cwd={cwd} hostId={host.id} workspaceId={workspaceId} /> : null}
+
       {/* Agents */}
       <View style={{ gap: 4 }}>
         <Label c={c} count={agents.length}>
@@ -570,11 +591,30 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         )}
       </View>
 
+      {cwd ? <ClaimsSection c={c} cwd={cwd} hostId={host.id} busy={busy} /> : null}
+
       {/* Changes */}
       <View style={{ gap: 4 }}>
         <Label c={c} count={data?.files.length}>
           Changes
         </Label>
+        <ReviewBar
+          c={c}
+          notes={notes}
+          busy={busyAction === "review"}
+          onRemove={(i) => setNotes((cur) => cur.filter((_, j) => j !== i))}
+          onClear={() => setNotes([])}
+          onSend={() =>
+            void guarded("review", async () => {
+              if (!lead) {
+                toast.error("No main agent here");
+                return;
+              }
+              await send(reviewMessage(notes), `Review sent (${notes.length})`);
+              setNotes([]);
+            })
+          }
+        />
         {summary.isLoading ? (
           <Loading c={c} />
         ) : !data?.isRepo ? (
@@ -637,24 +677,16 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
                     {openFile.diff === null ? (
                       <Loading c={c} />
                     ) : (
-                      // Vertical scroll outside, horizontal inside: a long diff scrolls down instead of being clipped.
-                      <ScrollView style={{ maxHeight: 320 }} nestedScrollEnabled>
-                        <ScrollView horizontal nestedScrollEnabled>
-                          <Text selectable style={{ fontFamily: MONO, fontSize: 11, lineHeight: 15 }}>
-                            {openFile.diff.split("\n").map((line, i) => (
-                              <Text
-                                key={i}
-                                style={{
-                                  color: line.startsWith("+") && !line.startsWith("+++") ? c.statusSuccess : line.startsWith("-") && !line.startsWith("---") ? c.statusDanger : line.startsWith("@@") ? c.accent : c.foregroundMuted,
-                                }}
-                              >
-                                {`${line}\n`}
-                              </Text>
-                            ))}
-                            {openFile.cut ? "… (cut)" : ""}
-                          </Text>
-                        </ScrollView>
-                      </ScrollView>
+                      // Tap a line to leave a note; the notes go to the agent together.
+                      <ReviewDiff
+                        c={c}
+                        path={openFile.path}
+                        diff={openFile.diff}
+                        cut={openFile.cut}
+                        notes={notes}
+                        canReview={!!lead}
+                        onAdd={(n) => setNotes((cur) => [...cur, n].slice(0, 50))}
+                      />
                     )}
                   </View>
                 ) : null}

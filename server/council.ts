@@ -184,6 +184,8 @@ export class Councils {
 
   private notify: Notify;
   private routeFn: typeof routeNow;
+  /** Called when a council closes, decided or not, whatever the push settings (event hooks). */
+  onSettled: ((e: { chairId: string; question: string; decided: boolean }) => void) | null = null;
 
   constructor(notify: Notify, routeFn: typeof routeNow = routeNow) {
     this.notify = notify;
@@ -362,6 +364,7 @@ export class Councils {
       if (state.stage !== "synthesis" || outcome.kind === "canceled") return;
       state.stage = outcome.kind === "failed" ? "failed" : "done";
       await this.save(paseo, state);
+      this.onSettled?.({ chairId, question: state.question, decided: state.stage === "done" });
       if (values?.notifySwarmDone !== false) {
         const answer = outcome.kind === "completed" ? await latestAnswer(paseo, chairId, turnId) : null;
         const decision = answer ? stanceOf(answer, "Decision|Decisión").stance : null;

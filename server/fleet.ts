@@ -22,7 +22,10 @@ import {
 } from "../shared/router";
 import { decideKind } from "./decider";
 import { readCouncil, type CouncilState } from "../shared/council";
-import { cleanOutput } from "../shared/clean";
+import { cleanOutput, failureExcerpt } from "../shared/clean";
+import { parseWorkerResult, verifyClaim, type Verified } from "../shared/worker";
+import { runCheck } from "./check";
+import { dirtyPaths, git } from "./git";
 import { latestExchange } from "./timeline";
 import { insights } from "./insights";
 import { projectConfig, type ProjectConfig } from "./project";
@@ -183,8 +186,31 @@ const STATUS_TEXT: Record<string, string> = {
 
 const clipped = (text: string) => (text.length > 8000 ? `${text.slice(0, 8000)}\n…(clipped)` : text);
 
+/** Files changed in `cwd` since `since`: still dirty, or in commits made after it. */
+async function changedSince(cwd: string, since: string | null): Promise<string[]> {
+  const dirty = await dirtyPaths(cwd);
+  const committed = since ? (await git(cwd, ["log", `--since=${since}`, "--name-only", "--format="]).catch(() => "")).split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  return [...new Set([...dirty, ...committed])];
+}
+
+const WRITING_KINDS = new Set(["build", "debug", "ui", "quick"]);
+
+/**
+ * A subagent's claim checked by the daemon: its faro-result block against git, and (for writing
+ * work that says DONE) the project check run here. Null for agents Faro didn't delegate.
+ */
+async function verifyWorker(snap: { cwd: string; metadata?: Record<string, unknown> | null } & Record<string, unknown>, answer: string | null, runIt: boolean): Promise<Verified | null> {
+  if (typeof snap.metadata?.[DELEGATED_BY] !== "string") return null;
+  const kind = typeof snap.metadata?.[ROUTE_META.kind] === "string" ? (snap.metadata[ROUTE_META.kind] as string) : null;
+  const claim = parseWorkerResult(answer);
+  const since = typeof snap.createdAt === "string" ? snap.createdAt : null;
+  const changed = await changedSince(snap.cwd, since).catch(() => []);
+  const run = runIt && claim?.status === "DONE" && !!kind && WRITING_KINDS.has(kind) && changed.length ? await runCheck(snap.cwd).catch(() => null) : null;
+  return verifyClaim(claim, kind, changed, run?.command ? { ok: run.ok, excerpt: failureExcerpt(run.output, 1200) } : null);
+}
+
 /** Waits for a delegated agent and reports its state and last answer. */
-async function collect(paseo: PaseoApi, agentId: string, seconds: number): Promise<{ text: string; status: string; isError: boolean }> {
+async function collect(paseo: PaseoApi, agentId: string, seconds: number, verify = true): Promise<{ text: string; status: string; isError: boolean; verified?: string }> {
   const handle = paseo.agents.ref(agentId);
   const result = await handle.waitForFinish(seconds * 1000);
   // An empty lastMessage is not an answer: read the timeline instead.
@@ -196,8 +222,16 @@ async function collect(paseo: PaseoApi, agentId: string, seconds: number): Promi
   const lines = [`Subagent ${who}: ${STATUS_TEXT[result.status] ?? result.status}.`];
   if (result.error) lines.push(`Error: ${result.error}`);
   if (result.status === "timeout") lines.push(`Call faro_result with agent "${agentId}" again to keep waiting.`);
+  let verified: Verified | null = null;
+  if (result.status === "idle" && snap) {
+    verified = await verifyWorker(snap as never, raw ?? null, verify).catch(() => null);
+    if (verified) {
+      const said = parseWorkerResult(raw)?.status;
+      lines.push(`Faro verified: ${verified.status}${said && said !== verified.status ? ` (it said ${said})` : ""}.`, ...verified.notes.map((n) => `- ${n}`));
+    }
+  }
   if (answer) lines.push("", "## Last answer", clipped(answer));
-  return { text: lines.join("\n"), status: result.status, isError: result.status === "error" };
+  return { text: lines.join("\n"), status: result.status, isError: result.status === "error", ...(verified ? { verified: verified.status } : {}) };
 }
 
 const KIND_HELP = "plan, build, debug, review, ui, explore or quick. Faro infers it if omitted.";
@@ -313,7 +347,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
           const text = `${head}\nCollect it with faro_result (agent "${child.id}").`;
           return { text, structuredContent: { report: text, agentId: child.id, pick: pickOut(pick), kind } };
         }
-        const done = await collect(paseo, child.id, wait_seconds ?? 600);
+        const done = await collect(paseo, child.id, wait_seconds ?? 600, current?.verifyResults !== false);
         const text = `${head}\n\n${done.text}`;
         return { text, isError: done.isError, structuredContent: { report: text, agentId: child.id, pick: pickOut(pick), kind, status: done.status } };
       },
@@ -328,8 +362,9 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
       }),
       async execute({ agent: id, wait_seconds }, { paseo }) {
         const council = await councilOf(paseo, id);
-        const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? 300) * 1000) : await collect(paseo, id, wait_seconds ?? 300);
-        return { text: done.text, isError: done.isError, structuredContent: { report: done.text, agentId: id, status: done.status } };
+        const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? 300) * 1000) : await collect(paseo, id, wait_seconds ?? 300, (await values())?.verifyResults !== false);
+        const verified = "verified" in done ? done.verified : undefined;
+        return { text: done.text, isError: done.isError, structuredContent: { report: done.text, agentId: id, status: done.status, ...(verified ? { verified } : {}) } };
       },
     }),
     ...(convene

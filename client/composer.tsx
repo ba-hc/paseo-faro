@@ -5,6 +5,8 @@ import { Pressable, Text, View } from "react-native";
 import { CWD_META, attachContext, faroSettings, projectTools } from "../shared/contracts";
 import { guarded } from "./boundary";
 import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches } from "./picker";
+import { QueueItem } from "./queue";
+import { elementPrompt, parseElement } from "./bridge";
 
 type Snippet = { id: string; label: string; description: string; text: string };
 
@@ -263,9 +265,28 @@ function Tools({ theme }: PluginComposerItemProps) {
     close();
   };
 
+  /** The DOM bridge: the bookmarklet's clipboard line, as a brief about that element. */
+  const pasteElement = async () => {
+    try {
+      const clip = (globalThis as { navigator?: { clipboard?: { readText?: () => Promise<string> } } }).navigator?.clipboard;
+      const text = clip?.readText ? await clip.readText() : "";
+      const el = parseElement(text);
+      if (!el) {
+        toast.show("No picked element on the clipboard. Use the Faro bookmarklet on your page first (Settings → Faro → DOM bridge).");
+        return;
+      }
+      const current = composer.prompt.trimEnd();
+      composer.setPrompt(current ? `${current}\n\n${elementPrompt(el)}` : elementPrompt(el));
+      close();
+      void focus();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
   const tools = [
     { id: "structure" as const, label: "Structure", description: "Goal, context, done when, check", icon: "ListChecks" },
     { id: "sharpen" as const, label: "Sharpen", description: "A deeper version of the task", icon: "Sparkles" },
+    { id: "element" as const, label: "Paste element", description: "From the DOM bridge bookmarklet", icon: "MousePointerClick" },
   ].filter((t) => matches(q, t.label, t.description));
   const steers = steering ? STEERS.filter((t) => matches(q, t.label, t.description)) : [];
   const templates = TEMPLATES.filter((t) => matches(q, t.label, t.description));
@@ -386,13 +407,13 @@ function Tools({ theme }: PluginComposerItemProps) {
             key={t.id}
             c={c}
             check={false}
-            dim={empty}
+            dim={empty && t.id !== "element"}
             tile={<GlyphTile c={c} icon={t.icon} />}
             title={t.label}
-            detail={empty ? "Write the task first" : t.description}
+            detail={empty && t.id !== "element" ? "Write the task first" : t.description}
             selected={false}
             label={t.label}
-            onPress={() => shape(t.id)}
+            onPress={() => (t.id === "element" ? void pasteElement() : shape(t.id))}
           />
         ))}
       </Section>
@@ -429,7 +450,8 @@ function Tools({ theme }: PluginComposerItemProps) {
             placeholder="Search tools"
             onSubmit={() => {
               const tool = tools[0];
-              if (tool && !empty) shape(tool.id);
+              if (tool?.id === "element") void pasteElement();
+              else if (tool && !empty) shape(tool.id);
               else if (steers[0]) insert(steers[0], true);
               // Then "This repo", in the order its rows show.
               else if (attachRows.find((t) => !t.off)) void attach(attachRows.find((t) => !t.off)!.id);
@@ -458,5 +480,6 @@ export function addComposerItems(client: PluginClientContext): Array<() => void>
   return [
     client.addComposerItem({ id: "model", Component: guarded("model picker", ChatModel) }),
     client.addComposerItem({ id: "tools", Component: guarded("Tools button", Tools) }),
+    client.addComposerItem({ id: "queue", Component: guarded("Queue button", QueueItem) }),
   ];
 }
