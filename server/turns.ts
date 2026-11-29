@@ -11,12 +11,18 @@ import { DELEGATED_BY } from "./fleet";
 
 type HookAgent = { id: string; background: boolean; parentAgentId: string | null };
 
-/** The final answer of this turn, or null when a newer turn already started. */
-async function finalAnswer(paseo: PaseoApi, agentId: string, turnId: string | null): Promise<string | null> {
+export type TurnEntry = { item: { type: string; text?: string; status?: string; detail?: Record<string, any> }; turnId?: string | null };
+
+/** This turn's timeline entries; empty when a newer turn already started. One read serves the recap and the guard. */
+export async function turnEntries(paseo: PaseoApi, agentId: string, turnId: string | null): Promise<TurnEntry[]> {
   const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
-  const entries = page.entries as Array<{ item: { type: string; text?: string }; turnId?: string | null }>;
-  const mine = turnId ? entries.filter((e) => e.turnId === undefined || e.turnId === turnId) : entries;
-  const last = [...mine].reverse().find((e) => e.item.type === "assistant_message");
+  const entries = page.entries as TurnEntry[];
+  return turnId ? entries.filter((e) => e.turnId === undefined || e.turnId === turnId) : entries;
+}
+
+/** The final answer of this turn, or null when a newer turn already started. */
+function finalAnswer(entries: readonly TurnEntry[]): string | null {
+  const last = [...entries].reverse().find((e) => e.item.type === "assistant_message");
   return last?.item.text?.trim() || null;
 }
 
@@ -33,8 +39,14 @@ async function contextShare(paseo: PaseoApi, agentId: string): Promise<number | 
 }
 
 /** Recap on the agent; a row of options in the chat when the answer ends on a lettered question. */
-export async function recordTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, values: FaroValues | null): Promise<Recap | null> {
-  const text = await finalAnswer(paseo, agent.id, turnId);
+export async function recordTurn(
+  paseo: PaseoApi,
+  agent: HookAgent,
+  turnId: string | null,
+  values: FaroValues | null,
+  entries?: readonly TurnEntry[],
+): Promise<Recap | null> {
+  const text = finalAnswer(entries ?? (await turnEntries(paseo, agent.id, turnId)));
   if (!text) return null;
   const recap = recapOf(text, agent.id, await contextShare(paseo, agent.id));
   const ref = paseo.agents.ref(agent.id);

@@ -7,7 +7,8 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { cleanOutput } from "../shared/clean";
-import { CONFIG_FILE, projectConfig } from "./project";
+import { CONFIG_FILE, projectConfig, readProjectConfig } from "./project";
+import { isTrusted, safeCommand } from "./trust";
 
 export type Check = { command: string; source: string };
 
@@ -44,6 +45,12 @@ const WATCHED = [
   "pyproject.toml",
   "pytest.ini",
   "uv.lock",
+  "pubspec.yaml",
+  "pom.xml",
+  "gradlew",
+  "build.gradle",
+  "build.gradle.kts",
+  "composer.json",
   ...MONOREPO_FILES,
 ];
 
@@ -103,23 +110,56 @@ async function packageManager(cwd: string, declared: unknown): Promise<string> {
   return "npm";
 }
 
-function runScript(manager: string, script: string): string {
-  if (script === "test") return manager === "bun" ? "bun run test" : `${manager} test`;
-  return manager === "yarn" ? `yarn ${script}` : `${manager} run ${script}`;
+function runScript(manager: string, script: string, args = ""): string {
+  const base = script === "test" ? (manager === "bun" ? "bun run test" : `${manager} test`) : manager === "yarn" ? `yarn ${script}` : `${manager} run ${script}`;
+  if (!args) return base;
+  // npm needs `--` before the script's own flags; pnpm, yarn and bun pass them through.
+  return manager === "npm" ? `${base} -- ${args}` : `${base} ${args}`;
+}
+
+/** A script that starts a watcher never exits: an agent running it waits until the timeout. */
+export function watches(script: string): boolean {
+  if (/--watch(?:All)?(?:=false)?\b/.test(script) && !/--watch(?:All)?=false|--no-watch/.test(script)) return true;
+  return /(?:^|[\s&;|])(?:nodemon|chokidar|tsc\s+(?:-w|--watch))\b/.test(script) || /\bwatch\b/.test(script.replace(/--watch(?:All)?=false|--no-watch/g, ""));
+}
+
+/** Bare `vitest` watches when it thinks someone is looking; `--run` makes it run once. */
+export function needsRunFlag(script: string): boolean {
+  // Flags go to the end of the script, so only when vitest is its last command.
+  const last = script.split(/&&|\|\||;/).pop()?.trim() ?? "";
+  return /^(?:npx\s+)?vitest(?:\s|$)/.test(last) && !/^(?:npx\s+)?vitest\s+(?:run|bench|related)\b|--run\b|--watch\b/.test(last);
+}
+
+/** The first command line of `.faro/check`, whether or not it is trusted. */
+async function fileCommand(cwd: string): Promise<string | null> {
+  const raw = await text(join(cwd, ".faro", "check"));
+  return (
+    raw
+      ?.split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith("#")) ?? null
+  );
 }
 
 async function fromFile(cwd: string): Promise<Check | null> {
-  const raw = await text(join(cwd, ".faro", "check"));
-  const line = raw
-    ?.split(/\r?\n/)
-    .map((l) => l.trim())
-    .find((l) => l && !l.startsWith("#"));
-  return line ? { command: line, source: ".faro/check" } : null;
+  const command = safeCommand(await fileCommand(cwd));
+  if (!command || !(await isTrusted(cwd))) return null;
+  return { command, source: ".faro/check" };
 }
 
 async function fromConfig(cwd: string): Promise<Check | null> {
-  const config = await projectConfig(cwd);
-  return config?.check ? { command: config.check, source: CONFIG_FILE } : null;
+  const command = safeCommand((await projectConfig(cwd))?.check);
+  return command ? { command, source: CONFIG_FILE } : null;
+}
+
+/**
+ * What the repo's own files ask to run while you haven't trusted them: shown on the trust card
+ * so you see the command before saying yes. Null when there is nothing waiting.
+ */
+export async function pendingRepoCommands(cwd: string): Promise<{ check: string | null; fullCheck: string | null; rules: number; snippets: number } | null> {
+  if (!cwd || !isAbsolute(cwd) || (await isTrusted(cwd))) return null;
+  const [file, config] = await Promise.all([fileCommand(cwd), readProjectConfig(cwd).catch(() => null)]);
+  return { check: config?.check ?? file, fullCheck: config?.fullCheck ?? null, rules: config?.rules.length ?? 0, snippets: config?.snippets.length ?? 0 };
 }
 
 async function isMonorepo(cwd: string, pkg: { workspaces?: unknown }): Promise<boolean> {
@@ -139,12 +179,14 @@ async function fromPackage(cwd: string): Promise<Check | null> {
   }
   const scripts = pkg.scripts ?? {};
   const mono = await isMonorepo(cwd, pkg);
-  const name = (mono ? MONOREPO_ORDER : SCRIPT_ORDER).find((s) => typeof scripts[s] === "string" && !placeholder(scripts[s] as string));
+  const usable = (s: string) => typeof scripts[s] === "string" && !placeholder(scripts[s] as string) && !watches(scripts[s] as string);
+  const name = (mono ? MONOREPO_ORDER : SCRIPT_ORDER).find(usable) ?? (usable("test:ci") ? "test:ci" : undefined);
   if (!name) return null;
   const fast = mono && !["verify", "check", "validate"].includes(name);
+  const once = needsRunFlag(scripts[name] as string);
   return {
-    command: runScript(await packageManager(cwd, pkg.packageManager), name),
-    source: `package.json → ${name}${fast ? " (monorepo: fast check)" : ""}`,
+    command: runScript(await packageManager(cwd, pkg.packageManager), name, once ? "--run" : ""),
+    source: `package.json → ${name}${fast ? " (monorepo: fast check)" : ""}${once ? " (vitest, run once)" : ""}`,
   };
 }
 
@@ -168,14 +210,30 @@ async function fromTargets(cwd: string): Promise<Check | null> {
 async function fromLanguage(cwd: string): Promise<Check | null> {
   if (await exists(join(cwd, "Cargo.toml"))) return { command: "cargo test", source: "Cargo.toml" };
   if (await exists(join(cwd, "go.mod"))) return { command: "go test ./...", source: "go.mod" };
+  const pubspec = await text(join(cwd, "pubspec.yaml"));
+  if (pubspec !== null) return /^\s*flutter\s*:/m.test(pubspec) ? { command: "flutter test", source: "pubspec.yaml" } : { command: "dart test", source: "pubspec.yaml" };
+  if (await exists(join(cwd, "gradlew"))) return { command: process.platform === "win32" ? "gradlew.bat test" : "./gradlew test", source: "gradlew" };
+  if (await exists(join(cwd, "pom.xml"))) return { command: "mvn -q test", source: "pom.xml" };
+  if ((await exists(join(cwd, "build.gradle"))) || (await exists(join(cwd, "build.gradle.kts")))) return { command: "gradle test", source: "build.gradle" };
+  const composer = await text(join(cwd, "composer.json"));
+  if (composer !== null) {
+    try {
+      const scripts = (JSON.parse(composer) as { scripts?: Record<string, unknown> }).scripts ?? {};
+      if (scripts.test) return { command: "composer test", source: "composer.json → test" };
+    } catch {
+      // Malformed: no check from it.
+    }
+  }
+  let names: string[] = [];
+  try {
+    names = await readdir(cwd);
+  } catch {
+    // Unreadable folder.
+  }
+  if (names.some((n) => /\.(?:sln|csproj|fsproj)$/i.test(n))) return { command: "dotnet test", source: names.find((n) => /\.(?:sln|csproj|fsproj)$/i.test(n))! };
   const pyproject = await text(join(cwd, "pyproject.toml"));
   const pytestConfig = (await exists(join(cwd, "pytest.ini"))) || /\[tool\.pytest/.test(pyproject ?? "") || /\bpytest\b/.test(pyproject ?? "");
-  let testsDir = false;
-  try {
-    testsDir = (await readdir(cwd)).some((n) => n === "tests" || n === "test");
-  } catch {
-    // Unreadable folder: no tests dir.
-  }
+  const testsDir = names.some((n) => n === "tests" || n === "test");
   if (pyproject !== null || pytestConfig) {
     if (!pytestConfig && !testsDir) return null;
     const uv = await exists(join(cwd, "uv.lock"));
@@ -211,7 +269,7 @@ export async function checkCommand(cwd: string, now = Date.now()): Promise<Check
 
 /** The check to run before a PR: `fullCheck` in .faro/config.json, else none beyond the usual one. */
 export async function fullCheckCommand(cwd: string): Promise<string | null> {
-  return (await projectConfig(cwd))?.fullCheck ?? null;
+  return safeCommand((await projectConfig(cwd))?.fullCheck);
 }
 
 /** The system prompt section that names the check (and the full one before a PR, when set). */
@@ -219,6 +277,7 @@ export function checkNote(check: Check, full: string | null = null): string {
   return [
     "## Project check",
     `\`${check.command}\` (from ${check.source}). Run it before calling anything done and quote the result, unless the task asks for another check. If it fails for reasons unrelated to your change, say so.`,
+    "Run checks non-interactively (CI=1, no watch mode or pager).",
     ...(full && full !== check.command ? [`Before a PR, also run the full check: \`${full}\`.`] : []),
   ].join("\n");
 }

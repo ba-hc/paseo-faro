@@ -1,5 +1,5 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import { nativeShadow } from "./logic";
 import { R, SANS, T, alpha, isLight, markFor, type Colors, type Hover } from "./tokens";
@@ -49,20 +49,42 @@ function dataAttr(name: string, value: string) {
   };
 }
 
+/**
+ * One subscription to the OS setting for the whole app. Every Dot, Chip and Row reads it; each
+ * used to register its own query and listener, a hundred of them on a busy screen.
+ */
+const motion = (() => {
+  let reduce = false;
+  const listeners = new Set<() => void>();
+  let sub: { remove(): void } | undefined;
+  const set = (value: boolean) => {
+    if (value === reduce) return;
+    reduce = value;
+    for (const l of listeners) l();
+  };
+  return {
+    get: () => reduce,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        void AccessibilityInfo.isReduceMotionEnabled()
+          .then(set)
+          .catch(() => undefined);
+        sub = AccessibilityInfo.addEventListener?.("reduceMotionChanged", set);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          sub?.remove();
+          sub = undefined;
+        }
+      };
+    },
+  };
+})();
+
 export function useReducedMotion(): boolean {
-  const [reduce, setReduce] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .then((value) => alive && setReduce(value))
-      .catch(() => undefined);
-    const sub = AccessibilityInfo.addEventListener?.("reduceMotionChanged", setReduce);
-    return () => {
-      alive = false;
-      sub?.remove();
-    };
-  }, []);
-  return reduce;
+  return useSyncExternalStore(motion.subscribe, motion.get, motion.get);
 }
 
 /** Fades and lifts children in once on mount. */
@@ -587,23 +609,53 @@ export function crewColor(seed: string): string {
 }
 
 /** A rounded tile in the session's colour holding a dark pixel invader. */
+const glyphPaths = new Map<readonly string[], string>();
+
+/** The filled cells of a glyph as one SVG path, built once per shape. */
+function glyphPath(shape: readonly string[]): string {
+  let d = glyphPaths.get(shape);
+  if (d) return d;
+  d = shape
+    .flatMap((row, r) =>
+      row
+        .split("")
+        .map((bit, c) => (bit === "1" ? `M${c} ${r}h1v1h-1z` : ""))
+        .filter(Boolean),
+    )
+    .join("");
+  glyphPaths.set(shape, d);
+  return d;
+}
+
 export function Glyph({ seed, size = 20, dim = false }: { seed: string; size?: number; dim?: boolean }) {
   const h = hash(seed);
   const color = CREW[h % CREW.length]!;
   const shape = SHAPES[(h >>> 8) % SHAPES.length]!;
   const px = Math.max(1.5, Math.round((size * 0.11) * 2) / 2);
+  const box = {
+    width: size,
+    height: size,
+    borderRadius: Math.round(size * 0.3),
+    backgroundColor: color,
+    alignItems: "center",
+    justifyContent: "center",
+    opacity: dim ? 0.55 : 1,
+  } as const;
+  if (WEB) {
+    // One vector element instead of a View per pixel (26 nodes per avatar, ~1,000 on a busy sidebar).
+    const cols = shape[0]!.length;
+    return (
+      <View style={box}>
+        {createElement(
+          "svg",
+          { width: px * cols, height: px * shape.length, viewBox: `0 0 ${cols} ${shape.length}`, shapeRendering: "crispEdges", "aria-hidden": true },
+          createElement("path", { d: glyphPath(shape), fill: "rgba(16, 20, 26, 0.82)" }),
+        )}
+      </View>
+    );
+  }
   return (
-    <View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: Math.round(size * 0.3),
-        backgroundColor: color,
-        alignItems: "center",
-        justifyContent: "center",
-        opacity: dim ? 0.55 : 1,
-      }}
-    >
+    <View style={box}>
       <View style={{ gap: 0 }}>
         {shape.map((rowBits, r) => (
           <View key={r} style={{ flexDirection: "row" }}>
@@ -678,8 +730,13 @@ export function Loading({ c, label }: { c: Colors; label?: string }) {
 export function Hop({ when, children }: { when: boolean; children: ReactNode }) {
   const reduce = useReducedMotion();
   const v = useRef(new Animated.Value(0)).current;
+  // Only a change to `when` is news. Mounting already true (a group opened, a view switched) stays
+  // still, so agents that have waited for hours don't all jump at once.
+  const prev = useRef(when);
   useEffect(() => {
-    if (!when || reduce) return;
+    const rose = when && !prev.current;
+    prev.current = when;
+    if (!rose || reduce) return;
     const up = (h: number) =>
       Animated.sequence([
         Animated.timing(v, { toValue: h, duration: 140, easing: Easing.out(Easing.quad), useNativeDriver: NATIVE_DRIVER }),

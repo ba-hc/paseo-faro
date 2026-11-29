@@ -6,7 +6,8 @@ export const WAITING_META = "faro.waiting";
 
 export type WaitingKind = "plan" | "question" | "permission";
 /** `at` is when the wait began; writing metadata moves the agent's own timestamps. */
-export type Waiting = { kind: WaitingKind; title?: string; at?: string };
+/** `v`: schema version in metadata. */
+export type Waiting = { kind: WaitingKind; title?: string; at?: string; v?: 1 };
 
 export const WAITING_LABEL: Record<WaitingKind, string> = { plan: "Plan approval", question: "Question", permission: "Permission" };
 

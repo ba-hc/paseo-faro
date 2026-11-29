@@ -59,8 +59,8 @@ function startEffort(lane: Lane, horses: string[] | undefined): string | null {
  * Current models the host can run, with quota and workhorse marks. `all` adds older, long-context
  * and out-of-scope models, so a chat already on one of them still finds its row.
  */
-export function useModels(): { loading: boolean; options: ModelOption[]; all: ModelOption[] } {
-  const fleet = useFleet();
+export function useModels(hostId: string): { loading: boolean; options: ModelOption[]; all: ModelOption[] } {
+  const fleet = useFleet(hostId);
   const settings = useSettings(faroSettings);
   const values = settings.status === "ready" ? settings.values : null;
   const scope = values?.routeOpencode ?? "deepseek-go";
@@ -310,6 +310,7 @@ export function ModelTrigger({
   label,
   testID,
   titleMax,
+  focusRef,
 }: {
   c: Colors;
   open: boolean;
@@ -320,6 +321,8 @@ export function ModelTrigger({
   label: string;
   testID?: string;
   titleMax?: number;
+  /** Gets the button, so closing its panel with Escape can put focus back on it. */
+  focusRef?: { current: { focus?: () => void } | null };
 }) {
   const light = isLight(c.surface0);
   const ease = useEase("background-color", 140);
@@ -329,6 +332,7 @@ export function ModelTrigger({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ expanded: open }}
+      ref={focusRef as never}
       onPress={onPress}
       style={(st) => [{
         flexDirection: "row",
@@ -536,16 +540,14 @@ function isAlias(alias: string, model: string | null): boolean {
  * The model control in a chat's composer, in place of Paseo's (on web, where Faro can hide it).
  * A running chat keeps its provider, so it offers that provider's models; a new chat offers all.
  */
-export function ChatModel({ theme }: PluginComposerItemProps) {
+export function ChatModel({ theme, host }: PluginComposerItemProps) {
   const composer = useComposer();
   const toast = useToast();
   const c = theme.colors;
-  const models = useModels();
+  const models = useModels(host.id);
   const [open, setOpen] = useState(false);
   const busy = useRef(false);
   const web = Platform.OS === "web";
-  useEffect(() => (web ? holdNativePicker() : undefined), [web]);
-  if (!web) return null;
   const a = composer.agent;
   const locked = composer.context === "agent";
   const exact = a.provider && a.model ? `${a.provider}/${a.model}` : null;
@@ -553,8 +555,12 @@ export function ChatModel({ theme }: PluginComposerItemProps) {
   const alias = (list: ModelOption[]) =>
     a.provider && a.model ? list.find((o) => o.lane.provider === a.provider && isAlias(a.model!, o.lane.model)) : undefined;
   const current = models.all.find((o) => o.lane.key === exact) ?? alias(models.options) ?? alias(models.all) ?? null;
-  // Paseo's own picker stays until Faro can show the chat's model and its effort.
-  if (models.loading || (a.model && !current)) return null;
+  // Paseo's own picker stays until Faro can show the chat's model and its effort. It is hidden only
+  // while this control renders: a failed fleet read or a custom model must never leave the chat
+  // with no model picker at all.
+  const ready = web && !models.loading && models.all.length > 0 && !(a.model && !current);
+  useEffect(() => (ready ? holdNativePicker() : undefined), [ready]);
+  if (!ready) return null;
   const key = current?.lane.key ?? exact;
   const base = locked && a.provider ? models.options.filter((o) => o.lane.provider === a.provider) : models.options;
   // An older model the chat already runs on keeps its row at the top.

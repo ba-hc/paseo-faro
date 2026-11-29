@@ -15,6 +15,10 @@ import {
   readInsights,
   runDoctor,
   verifyWorkspace,
+  trustProject,
+  readLogs,
+  guardAction,
+  reportPresence,
   DELEGATION_KIND,
   LABEL_ROLE,
   ROLE_COUNCIL,
@@ -44,7 +48,7 @@ import {
 import * as faro from "./server/faro";
 import { gitSummary as readGitSummary } from "./server/git";
 import { Arenas, startJudge, type Arena } from "./server/arena";
-import { decideKind } from "./server/decider";
+import { decideKind, resetDecider } from "./server/decider";
 import { Limits, isLimitError } from "./server/limits";
 import * as actions from "./server/actions";
 import { insights } from "./server/insights";
@@ -54,7 +58,9 @@ import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, rout
 import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "./shared/router";
 import { DISCIPLINE, DISCIPLINE_LITE, LITE_KINDS, ROLE_PROMPTS } from "./server/roles";
 import { projectConfig, rulesNote } from "./server/project";
-import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads } from "./server/turns";
+import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads, turnEntries } from "./server/turns";
+import { Guards } from "./server/guards";
+import { Calm } from "./server/guard";
 import { doneNote, failNote, quietFinish } from "./server/done";
 import { Digests, isNight } from "./server/digest";
 import { asksUser } from "./shared/recap";
@@ -62,7 +68,10 @@ import { Councils } from "./server/council";
 import { saveAdr } from "./server/adr";
 import { pickConfig, laneLabel } from "./shared/router";
 import { readSceneryImage } from "./server/scenery";
-import { checkCommand, checkNote, fullCheckCommand, invalidateCheck, runCheck as runProjectCheck } from "./server/check";
+import { checkCommand, checkNote, fullCheckCommand, invalidateCheck, pendingRepoCommands, runCheck as runProjectCheck } from "./server/check";
+import { enableTrust, forgetTrust, trustRepo } from "./server/trust";
+import { faroState } from "./server/state";
+import { capture, recentLogs } from "./server/log";
 import { Restarts } from "./server/restart";
 import { Waits } from "./server/waiting";
 import { PaceWatch } from "./server/pace";
@@ -123,6 +132,8 @@ function inChatsFolder(cwd: string, values: FaroValues | null): boolean {
 }
 
 export default function contribute(server: PluginServerContext) {
+  // Faro's console lines also go to an in-memory ring that Settings → Diagnostics reads.
+  const releaseLogs = capture();
   /** Paseo 0.18 added plugin notifications; on an older daemon Faro just skips them. */
   async function notify(note: Parameters<PluginServerContext["notifications"]["send"]>[0]): Promise<void> {
     const notifications = (server as Partial<PluginServerContext>).notifications;
@@ -132,8 +143,14 @@ export default function contribute(server: PluginServerContext) {
   }
 
   const settings = server.registerSettings(faroSettings);
+  // A changed decider setting (or a key just configured) is picked up at once, not in 5 minutes.
+  const unsubscribeSettings = settings.subscribe(() => resetDecider());
   // Faro Insights: local counters only, never sent anywhere.
-  void insights.enable(join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "faro-insights.json"));
+  const faroHome = process.env.PASEO_HOME || join(homedir(), ".paseo");
+  void insights.enable(join(faroHome, "faro-insights.json"));
+  // Which repos' .faro/check and .faro/config.json you trusted, by content hash. Kept out of the repo.
+  void enableTrust(join(faroHome, "faro-trust.json"));
+  void faroState.enable(join(faroHome, "faro-state.json"));
 
   async function values(): Promise<FaroValues> {
     const current = await settings.read();
@@ -206,17 +223,24 @@ export default function contribute(server: PluginServerContext) {
     return { ran: await maybeSweep(paseo) };
   });
   server.handle(gitSummary, async ({ cwd }) => {
-    const [summary, check, full, plan] = await Promise.all([
+    const [summary, check, full, plan, untrusted] = await Promise.all([
       readGitSummary(cwd),
       checkCommand(cwd).catch(() => null),
       fullCheckCommand(cwd).catch(() => null),
       actions.readPlan(cwd).catch(() => null),
+      pendingRepoCommands(cwd).catch(() => null),
     ]);
     const drift = actions.driftOf(
       summary.files.map((f) => f.path),
       plan,
     );
-    return { ...summary, check: check?.command ?? null, fullCheck: full, drift };
+    return { ...summary, check: check?.command ?? null, fullCheck: full, drift, untrusted };
+  });
+  server.handle(trustProject, async ({ cwd, trust }) => {
+    if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
+    const files = trust ? await trustRepo(cwd) : (await forgetTrust(cwd), []);
+    invalidateCheck(cwd);
+    return { files };
   });
   server.handle(runCheck, async ({ cwd }) => {
     if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
@@ -236,6 +260,15 @@ export default function contribute(server: PluginServerContext) {
   server.handle(readInsights, async ({ days }) => {
     const n = days ?? 7;
     return { days: n, counts: insights.summary(n) };
+  });
+  server.handle(readLogs, async ({ limit }) => ({ entries: recentLogs(limit ?? 50) }));
+  // Checkpoints, loops, stuck threads and overlapping edits; and finishes that wait for a quiet moment.
+  const guards = new Guards();
+  const calm = new Calm((note) => notify(note));
+  server.handle(guardAction, async (input, { paseo }) => guards.act(paseo, input));
+  server.handle(reportPresence, async ({ client, focused }) => {
+    calm.presence(client, focused);
+    return { ok: true };
   });
   server.handle(runDoctor, async ({ cwd }, { paseo }) => ({ items: await doctor(paseo, await valuesOrNull(), cwd) }));
   server.handle(readWallpaper, async () => faro.readWallpaper(await values()));
@@ -347,9 +380,14 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // ── Digest: a roll-up push every few hours, only when something changed ──
-  const digests = new Digests(async (note) => {
-    await notify(note);
-  });
+  const digests = new Digests(
+    async (note) => {
+      await notify(note);
+    },
+    Date.now,
+    faroState,
+  );
+  void faroState.loaded.then(() => digests.restore());
   server.handle(sendDigest, async ({ force }, { paseo }) => {
     lastPaseo = paseo;
     return digests.tick(paseo, await valuesOrNull(), force ?? true);
@@ -359,6 +397,8 @@ export default function contribute(server: PluginServerContext) {
     const paseo = lastPaseo;
     if (!paseo) return;
     reconcileWaits(paseo);
+    // A council whose member died without ending its turn moves on instead of waiting forever.
+    councils.watch(paseo);
     void valuesOrNull()
       .then((current) => digests.tick(paseo, current))
       .catch((error) => console.error("Faro: digest:", error));
@@ -535,6 +575,8 @@ export default function contribute(server: PluginServerContext) {
       void closeQuestion(paseo, agent).catch((error) => console.error("Faro: recap:", error));
       const parent = parentOf.get(agent.id);
       if (parent) threads.get(parent)?.set(agent.id, "running");
+      // A silent checkpoint of the tree, so this turn can be rewound.
+      await guards.before(paseo, agent, await valuesOrNull()).catch((error) => console.error("Faro: checkpoint:", error));
     }),
   );
 
@@ -548,16 +590,29 @@ export default function contribute(server: PluginServerContext) {
       if (outcome.kind === "completed") {
         void valuesOrNull()
           .then(async (current) => {
-            const recap = await recordTurn(paseo, agent, turnId, current);
+            // One timeline read serves the recap and the guard.
+            const entries = await turnEntries(paseo, agent.id, turnId);
+            void guards.after(paseo, agent, outcome, entries, current).catch((error) => console.error("Faro: guard:", error));
+            const recap = await recordTurn(paseo, agent, turnId, current, entries);
             if (!current?.notifyDone || quietFinish(agent)) return;
             // A question needs you now; a plain finish can wait for the morning digest.
-            if (!asksUser(recap) && quietNow(current)) return;
+            const asks = asksUser(recap);
+            if (!asks && quietNow(current)) return;
+            // You are looking at Paseo: it already shows the finish.
+            if (current.calmPush && calm.focused()) return;
             const note = doneNote(agent.title, agent.cwd, recap);
             // Paseo drops a repeated key for 60 s; one key per turn keeps quick follow-ups.
             const key = `done:${agent.id}:${turnId ?? recap?.at ?? Date.now()}`.slice(0, 128);
-            await notify({ ...note, key, open: { type: "agent", agentId: agent.id } });
+            const full = { ...note, key, open: { type: "agent" as const, agentId: agent.id } };
+            // A burst of finishes goes out as one push; a question doesn't wait.
+            if (current.calmPush && !asks) calm.add(full);
+            else await notify(full);
           })
           .catch((error) => console.error("Faro: recap:", error));
+      } else if (outcome.kind === "failed") {
+        void valuesOrNull()
+          .then((current) => guards.after(paseo, agent, outcome, null, current))
+          .catch((error) => console.error("Faro: guard:", error));
       }
       void valuesOrNull().then((current) => councils.onTurn(paseo, agent, turnId, outcome, current));
       // Cheap when nothing is pending: it only looks at an in-memory map and the agent's metadata.
@@ -586,7 +641,7 @@ export default function contribute(server: PluginServerContext) {
       const states = [...siblings.values()];
       if (states.some((s) => s === "running")) return;
       const current = await valuesOrNull();
-      if (!current?.notifySwarmDone || quietNow(current)) return;
+      if (!current?.notifySwarmDone || quietNow(current) || (current.calmPush && calm.focused())) return;
       const failed = states.filter((s) => s === "failed").length;
       const total = states.length;
       try {
@@ -646,12 +701,16 @@ export default function contribute(server: PluginServerContext) {
       limits.cancel(agent.id, paseo);
       councils.forget(agent.id);
       restarts.forget(agent.id);
+      guards.forget(agent.id);
       for (const siblings of threads.values()) siblings.delete(agent.id);
     }),
   );
 
   return () => {
+    releaseLogs();
+    unsubscribeSettings();
     clearInterval(digestTimer);
+    calm.dispose();
     limits.dispose();
     for (const remove of removers) remove();
   };

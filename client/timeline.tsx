@@ -1,3 +1,4 @@
+import { guarded } from "./boundary";
 import { useAgent, useAgents, useRpc, useWorkspace, type AgentRef, type PluginClientContext, type PluginTimelineItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
@@ -12,6 +13,8 @@ import {
   COUNCIL_KIND,
   COUNCIL_STEP_KIND,
   DELEGATION_KIND,
+  GUARD_KIND,
+  guardCard,
   HANDOFF_TO_META,
   LIMIT_KIND,
   LIMIT_OPEN_META,
@@ -28,6 +31,7 @@ import {
 } from "../shared/contracts";
 import { vendorOf } from "../shared/router";
 import { ChoicesCard } from "./choices";
+import { GuardCard } from "./guard";
 import { CouncilCard, CouncilStepLine } from "./council";
 import { councilStepOf } from "../shared/council";
 import { untilLabel, vendorColor } from "./fleet";
@@ -363,14 +367,15 @@ function CompactionDivider({ item, theme }: PluginTimelineItemProps<z.output<typ
 
 export function addTimeline(client: PluginClientContext): Array<() => void> {
   return [
-    client.addTimelineRenderer({ kind: DELEGATION_KIND, version: 1, schema: delegationCard, Component: ThreadCard }),
-    client.addTimelineRenderer({ kind: PLAN_KIND, version: 1, schema: planCard, Component: PlanCard }),
-    client.addTimelineRenderer({ kind: COMPACTION_KIND, version: 1, schema: compactionCard, Component: CompactionDivider }),
-    client.addTimelineRenderer({ kind: LIMIT_KIND, version: 1, schema: limitCard, Component: LimitCard }),
-    client.addTimelineRenderer({ kind: CHOICES_KIND, version: 1, schema: choicesCard, Component: ChoicesCard }),
-    client.addTimelineRenderer({ kind: COUNCIL_KIND, version: 1, schema: councilCard, Component: CouncilCard }),
-    client.addTimelineRenderer({ kind: ARENA_KIND, version: 1, schema: arenaCard, Component: ArenaCard }),
-    client.addTimelineRenderer({ kind: COUNCIL_STEP_KIND, version: 1, schema: councilStep, Component: CouncilStepLine }),
+    client.addTimelineRenderer({ kind: DELEGATION_KIND, version: 1, schema: delegationCard, Component: guarded("thread card", ThreadCard) }),
+    client.addTimelineRenderer({ kind: PLAN_KIND, version: 1, schema: planCard, Component: guarded("plan card", PlanCard) }),
+    client.addTimelineRenderer({ kind: COMPACTION_KIND, version: 1, schema: compactionCard, Component: guarded("divider", CompactionDivider) }),
+    client.addTimelineRenderer({ kind: LIMIT_KIND, version: 1, schema: limitCard, Component: guarded("quota card", LimitCard) }),
+    client.addTimelineRenderer({ kind: CHOICES_KIND, version: 1, schema: choicesCard, Component: guarded("options card", ChoicesCard) }),
+    client.addTimelineRenderer({ kind: COUNCIL_KIND, version: 1, schema: councilCard, Component: guarded("council card", CouncilCard) }),
+    client.addTimelineRenderer({ kind: ARENA_KIND, version: 1, schema: arenaCard, Component: guarded("arena card", ArenaCard) }),
+    client.addTimelineRenderer({ kind: COUNCIL_STEP_KIND, version: 1, schema: councilStep, Component: guarded("council step", CouncilStepLine) }),
+    client.addTimelineRenderer({ kind: GUARD_KIND, version: 1, schema: guardCard, Component: guarded("guard card", GuardCard) }),
     client.addTimelineTransformer({
       id: "council-step",
       query: { itemType: "user_message" },

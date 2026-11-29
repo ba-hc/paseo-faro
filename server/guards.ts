@@ -1,0 +1,185 @@
+import type { PaseoApi } from "./paseo";
+import { CHECKPOINT_META, DELEGATED_BY, GUARD_KIND, type FaroValues } from "../shared/contracts";
+import {
+  STEERS,
+  Strikes,
+  Thrash,
+  coordinatePrompt,
+  escalatePrompt,
+  escalationReason,
+  overlaps,
+  readCheckpoint,
+  rewindTo,
+  statusOf,
+  takeCheckpoint,
+  turnFacts,
+  type Touch,
+  type TurnFacts,
+} from "./guard";
+import { git } from "./git";
+import { invalidateCheck } from "./check";
+import type { TurnEntry } from "./turns";
+
+type HookAgent = {
+  id: string;
+  cwd: string;
+  title: string | null;
+  background: boolean;
+  parentAgentId: string | null;
+  metadata?: Readonly<Record<string, unknown>> | null;
+};
+
+const CHECKPOINT_WAIT_MS = 3_000;
+
+/** Per-daemon memory of turns: streaks, strikes and who touched what. Lost on restart, which is fine. */
+export class Guards {
+  private thrash = new Thrash();
+  private strikes = new Strikes();
+  private touches = new Map<string, Touch>();
+  private raised = new Set<string>();
+
+  /** Threads report to whoever delegated them; Faro's own seats and candidates are left alone. */
+  private parentOf(agent: HookAgent): string | null {
+    const by = agent.metadata?.[DELEGATED_BY];
+    return typeof by === "string" ? by : null;
+  }
+
+  private topLevel(agent: HookAgent): boolean {
+    return !agent.background && !agent.parentAgentId && !this.parentOf(agent);
+  }
+
+  /** Checkpoint before a top-level turn. Waits up to 3 s so the first edit lands after it; a slow repo finishes in the background. */
+  async before(paseo: PaseoApi, agent: HookAgent, values: FaroValues | null): Promise<void> {
+    if (values?.guardTurns === false || !this.topLevel(agent) || !agent.cwd) return;
+    const job = takeCheckpoint(agent.cwd).then(async (cp) => {
+      if (cp) await paseo.agents.ref(agent.id).setMetadata({ [CHECKPOINT_META]: cp });
+    });
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, CHECKPOINT_WAIT_MS).unref?.());
+    await Promise.race([job.catch((error) => console.error("Faro: checkpoint:", error)), timeout]);
+  }
+
+  /** After a turn: escalation for threads; streaks and overlaps for top-level agents. */
+  async after(
+    paseo: PaseoApi,
+    agent: HookAgent,
+    outcome: { kind: string; error?: { message: string } },
+    entries: readonly TurnEntry[] | null,
+    values: FaroValues | null,
+  ): Promise<void> {
+    if (values?.guardTurns === false || agent.background || values?.chatCards === false) return;
+    const facts: TurnFacts = entries ? turnFacts(entries as never, agent.cwd) : { text: null, edited: [], failing: null };
+    const parent = this.parentOf(agent);
+    if (parent) {
+      await this.thread(paseo, agent, parent, outcome, facts);
+      return;
+    }
+    if (agent.parentAgentId || outcome.kind !== "completed") return;
+    const at = new Date().toISOString();
+    if (this.thrash.push(agent.id, facts)) {
+      await this.card(paseo, agent.id, {
+        at,
+        variant: "thrash",
+        title: "Going in circles?",
+        body: `Three turns on the same ${facts.edited.length === 1 ? "file" : `${facts.edited.length} files`} and ${facts.failing && facts.failing !== "(said still failing)" ? `\`${facts.failing}\` still red` : "the check still failing"}.`,
+        files: facts.edited.slice(0, 12),
+        otherId: null,
+      });
+    }
+    if (!facts.edited.length || !agent.cwd) return;
+    const mine: Touch = { agentId: agent.id, title: agent.title ?? agent.id.slice(0, 8), cwd: agent.cwd, files: facts.edited, at: Date.now() };
+    const hits = overlaps(mine, this.touches.values());
+    this.touches.set(agent.id, mine);
+    if (!hits.length) return;
+    const files = [...new Set(hits.flatMap((h) => h.files))].sort();
+    const key = `overlap:${agent.id}:${hits.map((h) => h.agentId).sort().join(",")}:${files.join(",")}`;
+    if (this.raised.has(key)) return;
+    this.raised.add(key);
+    const names = hits.map((h) => `"${h.title}"`).join(", ");
+    await this.card(paseo, agent.id, {
+      at,
+      variant: "overlap",
+      title: `Same files as ${names}`,
+      body: "Both agents edited these in the last half hour, in the same folder. One may overwrite the other.",
+      files: files.slice(0, 12),
+      otherId: hits[0]!.agentId,
+    });
+  }
+
+  private async thread(paseo: PaseoApi, agent: HookAgent, parent: string, outcome: { kind: string; error?: { message: string } }, facts: TurnFacts): Promise<void> {
+    if (outcome.kind === "canceled") return;
+    const failures = outcome.kind === "failed" ? this.strikes.fail(agent.id) : 0;
+    const status = outcome.kind === "completed" ? statusOf(facts.text) : null;
+    if (status === "DONE") this.strikes.clear(agent.id);
+    const reason = escalationReason(status, failures);
+    if (!reason) return;
+    const key = `escalate:${agent.id}:${reason}`;
+    if (this.raised.has(key)) return;
+    this.raised.add(key);
+    const title = agent.title ?? "A thread";
+    const detail = outcome.kind === "failed" ? (outcome.error?.message.split(/\r?\n/)[0] ?? "") : (concerns(facts.text) ?? "");
+    await this.card(paseo, parent, {
+      at: new Date().toISOString(),
+      variant: "escalate",
+      title: `${title} ${reason}`,
+      body: detail || "Send it to the strongest model, with the current diff.",
+      files: facts.edited.slice(0, 12),
+      otherId: agent.id,
+    });
+  }
+
+  private async card(paseo: PaseoApi, agentId: string, data: { at: string; variant: "thrash" | "escalate" | "overlap"; title: string; body: string; files: string[]; otherId: string | null }): Promise<void> {
+    await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: `guard-${data.variant}-${data.at}`, kind: GUARD_KIND, version: 1, data });
+  }
+
+  /** A card's button, or Rewind from the panel. */
+  async act(paseo: PaseoApi, input: { agentId: string; action: "premise" | "rethink" | "escalate" | "coordinate" | "rewind"; otherId?: string | null }): Promise<{ ok: boolean; message: string }> {
+    const ref = paseo.agents.ref(input.agentId);
+    if (input.action === "premise" || input.action === "rethink") {
+      await ref.send(STEERS[input.action], { activeTurnBehavior: "steer" });
+      this.thrash.forget(input.agentId);
+      return { ok: true, message: input.action === "premise" ? "Asked it to attack the premise." : "Asked it to stop and rethink." };
+    }
+    if (input.action === "escalate") {
+      if (!input.otherId) return { ok: false, message: "No thread to escalate." };
+      const thread = (await paseo.agents.ref(input.otherId).refresh())?.agent as { title?: string | null; cwd?: string } | undefined;
+      const stat = thread?.cwd ? await git(thread.cwd, ["diff", "--stat", "HEAD"]).catch(() => "") : "";
+      await ref.send(escalatePrompt(thread?.title ?? input.otherId.slice(0, 8), "needs a stronger model", stat.trim().split("\n").slice(-25).join("\n")), { activeTurnBehavior: "steer" });
+      this.strikes.clear(input.otherId);
+      return { ok: true, message: "Asked it to re-delegate on the strongest model." };
+    }
+    if (input.action === "coordinate") {
+      const other = input.otherId ? this.touches.get(input.otherId) : undefined;
+      const mine = this.touches.get(input.agentId);
+      const shared = other && mine ? other.files.filter((f) => mine.files.includes(f)) : (other?.files ?? []);
+      await ref.send(coordinatePrompt([{ title: other?.title ?? "another agent", files: shared }]), { activeTurnBehavior: "steer" });
+      return { ok: true, message: "Asked it to coordinate before editing those files again." };
+    }
+    const agent = (await ref.refresh())?.agent as { status?: string; metadata?: Record<string, unknown> | null } | undefined;
+    if (agent?.status === "running" || agent?.status === "initializing") return { ok: false, message: "Stop the agent first: it is still working." };
+    const cp = readCheckpoint(agent?.metadata?.[CHECKPOINT_META]);
+    if (!cp) return { ok: false, message: "No checkpoint for this agent yet." };
+    try {
+      const message = await rewindTo(cp);
+      await ref.setMetadata({ [CHECKPOINT_META]: null });
+      invalidateCheck(cp.cwd);
+      this.thrash.forget(input.agentId);
+      return { ok: true, message };
+    } catch (error) {
+      return { ok: false, message: `Rewind failed: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+
+  forget(agentId: string): void {
+    this.thrash.forget(agentId);
+    this.strikes.clear(agentId);
+    this.touches.delete(agentId);
+  }
+}
+
+/** The concerns or blocker a thread wrote after its status, first line only. */
+function concerns(text: string | null): string | null {
+  if (!text) return null;
+  const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Risks?|Concerns?|Blocker|Riesgos?)(?:\*\*|__)?\s*[:：]\s*(.+)$/im.exec(text);
+  const line = m?.[1]?.replace(/\*\*|__|`/g, "").trim();
+  return line ? (line.length > 200 ? `${line.slice(0, 199)}…` : line) : null;
+}

@@ -5,7 +5,12 @@ import type { AgentRef, PluginOpenScreenInput } from "@getpaseo/plugin/client";
  * (which receive no navigation) and transformers (which are synchronous) can use it.
  */
 let open: ((input: PluginOpenScreenInput) => void) | null = null;
-let openAgentFn: ((agentId: string, serverId?: string) => void) | null = null;
+/**
+ * Agent openers by host. With two hosts in one window each surface registers its own, so one host
+ * mounting a screen no longer replaces the other's; an agent opens through its own host's opener.
+ */
+const openers = new Map<string, (agentId: string, serverId?: string) => void>();
+let latestOpener: ((agentId: string, serverId?: string) => void) | null = null;
 let cards = true;
 
 export function setOpenScreen(fn: ((input: PluginOpenScreenInput) => void) | null): void {
@@ -16,13 +21,21 @@ export function openFaro(screenId: "home" | "mission", params?: Record<string, s
   open?.({ screenId, ...(params ? { params } : {}) });
 }
 
-export function setAgentOpener(fn: ((agentId: string, serverId?: string) => void) | null): void {
-  if (fn) openAgentFn = fn;
+/** Registers an opener; the returned function removes it (only if it is still the one registered). */
+export function setAgentOpener(fn: ((agentId: string, serverId?: string) => void) | null, hostId = "default"): () => void {
+  if (!fn) return () => undefined;
+  openers.set(hostId, fn);
+  latestOpener = fn;
+  return () => {
+    if (openers.get(hostId) === fn) openers.delete(hostId);
+    if (latestOpener === fn) latestOpener = [...openers.values()].pop() ?? null;
+  };
 }
 
 export function openAgent(agentId: string, serverId?: string): boolean {
-  if (!openAgentFn) return false;
-  openAgentFn(agentId, serverId);
+  const fn = (serverId ? openers.get(serverId) : undefined) ?? latestOpener;
+  if (!fn) return false;
+  fn(agentId, serverId);
   return true;
 }
 
@@ -36,16 +49,20 @@ export function cardsEnabled(): boolean {
 
 type Navigation = { openAgent: (input: { agentId: string; serverId?: string }) => void } | undefined;
 
-/** Lets surfaces that receive navigation share it with timeline cards. */
-export function shareNavigation(navigation: Navigation): void {
-  if (navigation) setAgentOpener((agentId, serverId) => navigation.openAgent({ agentId, ...(serverId ? { serverId } : {}) }));
+/** Lets surfaces that receive navigation share it with timeline cards. Returns the cleanup. */
+export function shareNavigation(navigation: Navigation, hostId?: string): () => void {
+  if (!navigation) return () => undefined;
+  return setAgentOpener((agentId, serverId) => navigation.openAgent({ agentId, ...(serverId ? { serverId } : {}) }), hostId);
 }
 
 let openRef: ((ref: AgentRef) => void) | null = null;
 
-/** The sidebar view's ref-based navigation, preferred when present. */
-export function setRefOpener(fn: (ref: AgentRef) => void): void {
+/** The sidebar view's ref-based navigation, preferred when present. Returns the cleanup. */
+export function setRefOpener(fn: (ref: AgentRef) => void): () => void {
   openRef = fn;
+  return () => {
+    if (openRef === fn) openRef = null;
+  };
 }
 
 export function openAgentRef(ref: AgentRef): boolean {

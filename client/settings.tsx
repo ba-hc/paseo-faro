@@ -13,7 +13,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Text } from "react-native";
-import { ROUTE_META, archiveWorktrees, faroSettings, listWorktrees, readInsights, runDoctor, sweepWorkspaces } from "../shared/contracts";
+import { ROUTE_META, archiveWorktrees, faroSettings, listWorktrees, readInsights, readLogs, runDoctor, sweepWorkspaces } from "../shared/contracts";
 import { insightLine } from "../shared/insights";
 import { ago } from "./tokens";
 import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
@@ -59,8 +59,8 @@ const HORSE_PRESETS = [
 ];
 
 /** Two slots for the models that take build, explore and quick jobs, each with an optional fixed effort. */
-function Workhorses({ globs, scope, onChange }: { globs: string[]; scope: OpencodeScope; onChange: (next: string[]) => void }) {
-  const fleet = useFleet();
+function Workhorses({ globs, scope, hostId, onChange }: { globs: string[]; scope: OpencodeScope; hostId: string; onChange: (next: string[]) => void }) {
+  const fleet = useFleet(hostId);
   const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope })) : [];
   const options = [...HORSE_PRESETS, ...lanes.map((l) => ({ label: [l.providerLabel, l.modelLabel ?? l.model].filter(Boolean).join(" · "), value: l.key }))];
   const slots = [globs[0] ?? "", globs[1] ?? ""].map(splitHorse);
@@ -99,8 +99,18 @@ function Workhorses({ globs, scope, onChange }: { globs: string[]; scope: Openco
   );
 }
 
-function RouteOverrides({ overrides, scope, onChange }: { overrides: Record<string, string>; scope: OpencodeScope; onChange: (kind: TaskKind, key: string) => void }) {
-  const fleet = useFleet();
+function RouteOverrides({
+  overrides,
+  scope,
+  hostId,
+  onChange,
+}: {
+  overrides: Record<string, string>;
+  scope: OpencodeScope;
+  hostId: string;
+  onChange: (kind: TaskKind, key: string) => void;
+}) {
+  const fleet = useFleet(hostId);
   // Newest of each family only, nothing free or alpha: 155 lanes is not a menu.
   const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope })) : [];
   if (fleet.isLoading) return <SettingsAction label="Pinned models" hint="Loading providers…" actionLabel="…" onPress={() => undefined} />;
@@ -213,6 +223,37 @@ function Doctor() {
   );
 }
 
+/** The daemon's recent Faro log lines, read on demand. */
+function RecentLogs() {
+  const read = useRpc(readLogs);
+  const toast = useToast();
+  const [entries, setEntries] = useState<Awaited<ReturnType<typeof read>>["entries"] | null>(null);
+  const [all, setAll] = useState(false);
+  const load = async () => {
+    try {
+      setEntries((await read({ limit: 100 })).entries);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const errors = entries?.filter((e) => e.level === "error").length ?? 0;
+  const shown = entries ? (all ? entries : entries.slice(0, 12)) : [];
+  return (
+    <>
+      <SettingsAction
+        label="Recent logs"
+        hint={entries ? (entries.length ? `${entries.length} lines, ${errors} errors. Newest first.` : "Nothing logged since the daemon started.") : "Faro's last lines on the daemon, tagged by area."}
+        actionLabel={entries ? "Refresh" : "Show"}
+        onPress={() => void load()}
+      />
+      {shown.map((e, i) => (
+        <SettingsRow key={`${e.at}-${i}`} label={`${e.level === "error" ? "✕" : e.level === "warn" ? "◐" : "·"} [${e.area}] ${e.text.slice(0, 140)}`} hint={ago(e.at)} />
+      ))}
+      {entries && entries.length > 12 ? <SettingsAction label="" actionLabel={all ? "Show fewer" : `Show all ${entries.length}`} onPress={() => setAll((v) => !v)} /> : null}
+    </>
+  );
+}
+
 /** Worktrees left by arenas and the Worktree toggle; only the ones that lose nothing get archived. */
 function WorktreeGC() {
   const list = useRpc(listWorktrees);
@@ -264,7 +305,7 @@ function WorktreeGC() {
   );
 }
 
-export function SettingsScreen({ theme }: PluginSurfaceProps) {
+export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
   const settings = useSettings(faroSettings);
   const sweep = useRpc(sweepWorkspaces);
   const toast = useToast();
@@ -378,6 +419,18 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             value={values.notifyDone}
             onValueChange={(notifyDone) => patch({ notifyDone })}
           />
+          <SettingsSwitch
+            label="Calm pushes"
+            hint="Finishes wait ~12 s and arrive as one push; none while Paseo has focus. Questions don't wait."
+            value={values.calmPush}
+            onValueChange={(calmPush) => patch({ calmPush })}
+          />
+          <SettingsSwitch
+            label="Turn guard"
+            hint="A silent git checkpoint before each turn (Rewind in the panel), and a quiet card when an agent loops, a thread is stuck, or two agents edit the same files."
+            value={values.guardTurns}
+            onValueChange={(guardTurns) => patch({ guardTurns })}
+          />
           <SettingsSelect
             label="Digest"
             hint="What waits on you, only when it changed. /digest sends one now."
@@ -452,7 +505,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             ]}
             onValueChange={(v) => patch({ routeOpencode: v as OpencodeScope })}
           />
-          <Workhorses globs={values.routeWorkhorses ?? DEFAULT_HORSES} scope={values.routeOpencode} onChange={(routeWorkhorses) => patch({ routeWorkhorses })} />
+          <Workhorses globs={values.routeWorkhorses ?? DEFAULT_HORSES} scope={values.routeOpencode} hostId={host.id} onChange={(routeWorkhorses) => patch({ routeWorkhorses })} />
           <SettingsSwitch
             label="Delegation tools"
             hint="The main agent can hand work to workhorses."
@@ -502,6 +555,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
         <SettingsCard>
           <Insights />
           <Doctor />
+          <RecentLogs />
         </SettingsCard>
       </SettingsSection>
 
@@ -516,6 +570,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
           <RouteOverrides
             overrides={values.routeOverrides}
             scope={values.routeOpencode}
+            hostId={host.id}
             onChange={(kind, key) => {
               const next = { ...values.routeOverrides };
               if (key) next[kind] = key;

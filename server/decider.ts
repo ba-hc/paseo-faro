@@ -3,14 +3,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { FaroValues } from "../shared/contracts";
 import { TASK_KINDS, classifyDetail, type TaskKind } from "../shared/router";
+import { classifierText } from "../shared/redact";
 
 /**
  * Task kinds from a decision model when the keyword rules are not sure.
  *
  * The rules settle most prompts for free. A prompt with no keyword, or with keywords of two
  * kinds ("arregla el layout del botón"), goes to Gemini Decision 1: a classifier that answers a
- * multiple-choice question with probabilities in a few hundred milliseconds. Only the task text
- * is sent. Any failure falls back to the rules, so routing never waits on the network for long.
+ * multiple-choice question with probabilities in a few hundred milliseconds. Only the start of
+ * the task's prose is sent, with code blocks dropped and secrets redacted (shared/redact.ts). Any failure falls back to the rules, so routing never waits on the network for long.
  */
 
 export type Decider = "go" | "gemini" | "off";
@@ -49,7 +50,8 @@ let lastError = "";
 
 /** OPENCODE_API_KEY, else the Go key OpenCode itself saved; GEMINI_API_KEY for Google directly. */
 async function keyFor(mode: Exclude<Decider, "off">): Promise<string | null> {
-  if (keys && keys.mode === mode && Date.now() - keys.at < 5 * 60_000) return keys.key;
+  // A found key is kept 5 minutes; a missing one only 15 s, so a key set just now is seen.
+  if (keys && keys.mode === mode && Date.now() - keys.at < (keys.key ? 5 * 60_000 : 15_000)) return keys.key;
   let key: string | null = null;
   if (mode === "gemini") {
     key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || null;
@@ -133,7 +135,7 @@ export async function decideKind(text: string, values: FaroValues | null): Promi
   const rules = classifyDetail(text);
   const fallback: KindDecision = { kind: rules.kind, by: "rules", confidence: null };
   const mode: Decider = values?.routeDecider ?? "off";
-  const trimmed = text.trim().slice(0, 4000);
+  const trimmed = classifierText(text);
   if (mode === "off" || rules.sure || trimmed.length < 12 || Date.now() < downUntil[mode]) return fallback;
   const cacheKey = `${mode}:${trimmed}`;
   const cached = cache.get(cacheKey);
@@ -156,6 +158,13 @@ export async function decideKind(text: string, values: FaroValues | null): Promi
     if (!(error instanceof Timeout)) downUntil[mode] = Date.now() + BACKOFF_MS;
     return fallback;
   }
+}
+
+/** Forget the cached key and any backoff: called when Faro's settings change and by Doctor. */
+export function resetDecider(): void {
+  keys = null;
+  downUntil.go = 0;
+  downUntil.gemini = 0;
 }
 
 /** Whether a key for `mode` is on this machine (env or OpenCode's own login). No network call. */

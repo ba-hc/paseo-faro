@@ -946,3 +946,43 @@ export function applyAtmosphere(theme: FaroTheme | null, level: AtmosphereLevel,
     });
   } else ditherEl.style.display = "none";
 }
+
+type FocusDoc = {
+  hasFocus?: () => boolean;
+  visibilityState?: string;
+  addEventListener: (type: string, fn: () => void) => void;
+  removeEventListener: (type: string, fn: () => void) => void;
+};
+type FocusWin = { addEventListener: (type: string, fn: () => void) => void; removeEventListener: (type: string, fn: () => void) => void };
+
+/**
+ * Tells the daemon while this window has focus, so finishes don't push to your phone while you
+ * are looking at Paseo. Repeats every 45 s while focused; the daemon forgets a silent client
+ * after 90 s, so a crashed tab never mutes pushes for good. Returns the cleanup.
+ */
+export function watchPresence(report: (focused: boolean) => void): () => void {
+  const doc = (globalThis as { document?: FocusDoc }).document;
+  const win = globalThis as unknown as Partial<FocusWin>;
+  if (!doc || typeof win.addEventListener !== "function") return () => undefined;
+  const focused = () => doc.visibilityState !== "hidden" && (doc.hasFocus?.() ?? true);
+  let last: boolean | null = null;
+  const send = (force = false) => {
+    const now = focused();
+    if (!force && now === last) return;
+    last = now;
+    report(now);
+  };
+  const onChange = () => send();
+  win.addEventListener("focus", onChange);
+  win.addEventListener("blur", onChange);
+  doc.addEventListener("visibilitychange", onChange);
+  send(true);
+  const timer = setInterval(() => last && send(true), 45_000);
+  return () => {
+    clearInterval(timer);
+    win.removeEventListener?.("focus", onChange);
+    win.removeEventListener?.("blur", onChange);
+    doc.removeEventListener("visibilitychange", onChange);
+    if (last) report(false);
+  };
+}

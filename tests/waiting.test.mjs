@@ -52,9 +52,9 @@ let { paseo, writes } = fakePaseo();
 let waits = new Waits();
 await waits.request(paseo, "a", { id: "r1", kind: "tool", title: "Bash" });
 await waits.request(paseo, "a", { id: "r2", kind: "plan", title: "Ship" });
-assert.deepEqual(writes.map((w) => w.value), [{ kind: "permission", title: "Bash" }, { kind: "plan", title: "Ship" }]);
+assert.deepEqual(writes.map((w) => w.value), [{ kind: "permission", title: "Bash", v: 1 }, { kind: "plan", title: "Ship", v: 1 }]);
 await waits.resolve(paseo, "a", "r2");
-assert.deepEqual(writes.at(-1), { id: "a", value: { kind: "permission", title: "Bash" } });
+assert.deepEqual(writes.at(-1), { id: "a", value: { kind: "permission", title: "Bash", v: 1 } });
 await waits.resolve(paseo, "a", "r1");
 assert.deepEqual(writes.at(-1), { id: "a", value: null });
 
@@ -81,7 +81,7 @@ assert.deepEqual(writes.at(-1), { id: "stale", value: null });
 waits = new Waits();
 assert.deepEqual(await waits.reconcile(paseo), ["missing", "stale"]);
 assert.deepEqual(writes, [
-  { id: "missing", value: { kind: "plan", title: "Ship" } },
+  { id: "missing", value: { kind: "plan", title: "Ship", v: 1 } },
   { id: "stale", value: null },
 ]);
 // After reconcile the hooks pick up from the daemon's state.
@@ -98,7 +98,7 @@ const began = "2026-11-28T10:00:00.000Z";
 waits = new Waits();
 assert.deepEqual(await waits.reconcile(paseo), []);
 assert.deepEqual(await waits.reconcile(paseo, true), ["agrees"]);
-assert.deepEqual(writes, [{ id: "agrees", value: { kind: "question" } }]);
+assert.deepEqual(writes, [{ id: "agrees", value: { kind: "question", v: 1 } }]);
 assert.deepEqual(paseo.stamps, [{ id: "agrees", at: began }]);
 assert.equal(readWaiting({ [WAITING_META]: { kind: "plan", at: began } }).at, began);
 

@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { restartAgent, sendDigest, startCouncil } from "./shared/contracts";
 import { addComposerItems } from "./client/composer";
+import { guarded } from "./client/boundary";
 import { HomeScreen } from "./client/home";
 import { MissionScreen } from "./client/mission";
 import { NextScreen } from "./client/next";
@@ -26,10 +27,10 @@ export default function contribute(client: PluginClientContext) {
     client.addScreen({
       id: "home",
       title: (params) => (params.mode === "new" ? "New project" : params.mode === "swarm" ? "Arena" : params.mode === "council" ? "Council" : "Home"),
-      Component: HomeScreen,
+      Component: guarded("Home screen", HomeScreen),
     }),
-    client.addScreen({ id: "mission", title: "Mission Control", Component: MissionScreen }),
-    client.addScreen({ id: "next", title: "Next", Component: NextScreen }),
+    client.addScreen({ id: "mission", title: "Mission Control", Component: guarded("Mission Control", MissionScreen) }),
+    client.addScreen({ id: "next", title: "Next", Component: guarded("screen", NextScreen) }),
     installNextShortcut(openNext),
     client.addSidebarHeaderItem({ id: "home", title: "Home", Component: HomeItem }),
     client.addSidebarHeaderItem({ id: "mission", title: "Mission Control", Component: MissionItem }),
@@ -37,10 +38,10 @@ export default function contribute(client: PluginClientContext) {
       id: "faro",
       title: "Faro",
       description: "What needs you on top, then pinned, then each project.",
-      Component: FaroSidebarView,
+      Component: guarded("sidebar", FaroSidebarView),
     }),
-    client.addWorkspacePanel({ id: "overview", title: "Overview", icon: "PanelRight", locations: ["explorer"], Component: OverviewPanel }),
-    client.addSettingsScreen({ id: "faro", title: "Faro", icon: "Sparkle", Component: SettingsScreen }),
+    client.addWorkspacePanel({ id: "overview", title: "Overview", icon: "PanelRight", locations: ["explorer"], Component: guarded("panel", OverviewPanel) }),
+    client.addSettingsScreen({ id: "faro", title: "Faro", icon: "Sparkle", Component: guarded("settings screen", SettingsScreen) }),
 
     // Command Center
     client.addCommandCenterItem({

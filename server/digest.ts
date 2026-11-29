@@ -131,11 +131,28 @@ export class Digests {
   private readonly send: (note: Note) => Promise<void>;
   private readonly now: () => number;
 
-  constructor(send: (note: Note) => Promise<void>, now: () => number = Date.now) {
+  private readonly store: { get(key: string): unknown; set(key: string, value: string | number): void } | null;
+
+  constructor(
+    send: (note: Note) => Promise<void>,
+    now: () => number = Date.now,
+    store: { get(key: string): unknown; set(key: string, value: string | number): void } | null = null,
+  ) {
     this.send = send;
     this.now = now;
-    // No digest right after a reload: the first one waits a full period.
+    this.store = store;
+    // No digest right after a reload: the first one waits a full period. With a store, the last
+    // send survives restarts and sleep, so waking up neither resets the wait nor sends twice.
     this.lastAt = now();
+    this.restore();
+  }
+
+  /** Reads the last send back from the store (call again once it has loaded). */
+  restore(): void {
+    const at = Number(this.store?.get("digest.lastAt"));
+    if (Number.isFinite(at) && at > 0 && at <= this.now()) this.lastAt = at;
+    const print = this.store?.get("digest.lastPrint");
+    if (typeof print === "string") this.lastPrint = print;
   }
 
   async tick(paseo: PaseoApi, values: FaroValues | null, force = false): Promise<DigestResult> {
@@ -160,6 +177,8 @@ export class Digests {
       });
       this.lastAt = at;
       this.lastPrint = digest.fingerprint;
+      this.store?.set("digest.lastAt", at);
+      this.store?.set("digest.lastPrint", digest.fingerprint);
       return { sent: true, message: digest.title };
     } finally {
       this.running = false;

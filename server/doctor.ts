@@ -6,8 +6,8 @@ import type { PaseoApi } from "./paseo";
 import { isAbsolute } from "node:path";
 import type { FaroValues } from "../shared/contracts";
 import { healthByProvider } from "../shared/router";
-import { checkCommand } from "./check";
-import { DECIDER_LABEL, hasDeciderKey } from "./decider";
+import { checkCommand, pendingRepoCommands } from "./check";
+import { DECIDER_LABEL, hasDeciderKey, resetDecider } from "./decider";
 import { readFleet } from "./fleet";
 import { run } from "./faro";
 import { CONFIG_FILE, projectConfig } from "./project";
@@ -62,6 +62,7 @@ export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: s
   const mode = values?.routeDecider ?? "off";
   if (mode === "off") items.push({ area: "Decider", ok: true, detail: "Off: the keyword rules pick the task kind." });
   else {
+    resetDecider();
     const key = await hasDeciderKey(mode);
     items.push({
       area: "Decider",
@@ -82,7 +83,15 @@ export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: s
   );
 
   if (cwd && isAbsolute(cwd)) {
-    const [check, config] = await Promise.all([checkCommand(cwd).catch(() => null), projectConfig(cwd).catch(() => null)]);
+    const [check, config, pending] = await Promise.all([checkCommand(cwd).catch(() => null), projectConfig(cwd).catch(() => null), pendingRepoCommands(cwd).catch(() => null)]);
+    if (pending) {
+      items.push({
+        area: "Repo trust",
+        ok: false,
+        warn: true,
+        detail: `.faro files here aren't trusted yet${pending.check ? ` (check: \`${pending.check}\`)` : ""}. Review them, then Trust in the Overview panel.`,
+      });
+    }
     items.push(
       check
         ? { area: "Project check", ok: true, detail: `\`${check.command}\` from ${check.source}.` }
