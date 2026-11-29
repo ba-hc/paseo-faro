@@ -11,10 +11,11 @@ import { SettingsScreen } from "./client/settings";
 import { FaroSidebarView, HomeItem, MissionItem } from "./client/sidebar";
 import { addFaroThemes } from "./client/themes";
 import { addTimeline } from "./client/timeline";
-import { applyFontOnce, applyPresetOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
+import { applyFontOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
 
 export default function contribute(client: PluginClientContext) {
-  if (!applyPresetOnce()) applyFontOnce();
+  // Only moves fonts an older Faro set; the Faro layout itself is a button in Settings.
+  applyFontOnce();
   setOpenScreen((input) => client.openScreen(input));
   const openNext = () => client.openScreen({ screenId: "next", params: { n: String(Date.now()) } });
   const openUnread = () => client.openScreen({ screenId: "next", params: { unread: "1", n: String(Date.now()) } });

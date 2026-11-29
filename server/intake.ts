@@ -2,7 +2,7 @@
  * Intake from GitHub issues: paste the URL, Faro reads it with the GitHub CLI and writes a clean
  * brief (title, body, the latest comments, labels) with a suggested mode. No OAuth of Faro's own.
  */
-import { gh } from "./shell";
+import { GH_MISSING, gh } from "./shell";
 
 export type Issue = { number: number; url: string; title: string; body: string; labels: string[]; comments: Array<{ author: string; body: string }> };
 type Kind = "plan" | "build" | "debug" | "review" | "ui" | "explore" | "quick";
@@ -55,7 +55,7 @@ export async function readIssue(url: string, cwd: string | undefined): Promise<I
   if (!parseIssueUrl(url)) throw new Error("That isn't a GitHub issue URL.");
   const res = await gh(cwd || process.cwd(), ["issue", "view", url.trim(), "--json", "number,url,title,body,labels,comments"]);
   if (!res.ok) {
-    if (/not found|ENOENT/i.test(res.stderr)) throw new Error("GitHub CLI (gh) isn't installed on this host.");
+    if (res.missing) throw new Error(GH_MISSING);
     if (/auth|login/i.test(res.stderr)) throw new Error("GitHub CLI isn't signed in: run gh auth login on this host.");
     throw new Error(res.stderr.split("\n")[0]?.slice(0, 300) || "gh couldn't read the issue.");
   }

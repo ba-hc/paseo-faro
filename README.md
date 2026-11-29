@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.8.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.9.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -246,7 +246,9 @@ Arrow keys move through the model, arena and Tools lists; Enter picks.
 - **Restart fresh.** A long chat writes its own progress file (`.faro/progress-<id>.md`), then a new agent with an empty context continues from it, on the same model, mode and effort, told which commit and files it started from. `/restart`, or the button on the context meter past 75 %.
 - **Check only.** The Overview panel runs the project check on the host and shows the output; a failure goes to the agent in one tap.
 - **Chime.** Off by default: a soft tone when an agent asks or finishes while Paseo isn't focused. Quiet at night, at most one per 12 s with Calm pushes.
-- **Español.** Settings → Appearance → Language switches Faro's own screens and cards to Spanish. What agents write is never translated.
+- **Español.** Settings → Appearance → Language switches Faro's own screens, cards and pushes to Spanish. What agents write is never translated.
+- **Faro layout.** Off until you tap it: Settings → Appearance → **Faro layout** changes Paseo's own settings (theme and fonts, a 680 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar). Your layout is saved first; **Restore** puts it back.
+- **Profile tags.** Words in a Paseo profile's notes that Faro reads: `[faro:default]` is the profile new chats start with, `[faro:captain]` the Captain's, `[faro:hidden]` (or `[subagent]`) keeps a profile out of the pickers. Untagged, the first profile is the default and the Captain is routed.
 - **Copy summary.** Council and Arena cards copy their result as Markdown, and show how heavy the run was.
 - **Council actions.** Decide without a stuck member, then Implement, Send to captain or Save as ADR (`docs/adr/`).
 - **Presets.** Save a Home setup (mode, models, council size, lens pack, quick round, toggles) and restore it in one tap.
@@ -254,8 +256,8 @@ Arrow keys move through the model, arena and Tools lists; Enter picks.
 - **Quota limits.** When a turn hits a usage limit, a card offers another subscription, resume now, or resume when the window resets. With auto-resume on, Faro sends "continue" after the reset.
 - **Unverified badge.** A quiet mark on answers that claim done without a check.
 - **Claude Code context.** Claude sessions compact at 400K tokens and cap single reads at 10K, so long sessions stay useful.
-- **Full access by default.** New agents skip permission prompts unless you picked a mode. Off in settings if you prefer prompts.
-- **Auto-archive.** Plain-folder workspaces idle for 3 days, and delegated threads quiet for 12 hours, are archived. Never worktrees, never pinned, never deleted.
+- **Full access by default.** Off unless you turn it on. Then new agents skip permission prompts unless you picked a mode (Claude's Always Ask counts as none, since Paseo sends it by default). Judges, council seats and critics always start in a mode that asks before edits and commands (Claude's Always Ask, OpenCode's Plan; Codex has no read-only mode in Paseo, so they get Auto, which keeps writes inside the folder).
+- **Auto-archive.** Off unless you turn it on: plain-folder workspaces idle for 3 days are archived. Delegated threads quiet for 12 hours are archived either way. Never worktrees, never pinned, never deleted.
 - **Next agent.** `Ctrl+Shift+.` or `/next` opens the next agent waiting on you; `Ctrl+Shift+,` the next unread one.
 - **Auto-Run.** In the Overview panel, **Auto-Run plan** works through `.faro/plan.md` with no model in the control loop: a fresh agent for each open `- [ ]` task, the project check as the gate, a commit and a ticked `[x]` for each pass. A failing task gets a new agent with the failure (2 retries by default), then the run pauses and pushes. A `[HUMAN]` line pauses it for you. It refuses to start on uncommitted changes, since it commits.
 - **Worktrees ready to run.** With `worktree` in the repo's trusted `.faro/config.json`, a new worktree gets the ignored files it lists (`.env.local`…), its own block of ten ports as `FARO_PORT` / `PORT` for every agent and terminal in it, a setup command in the background, and a teardown when it's archived.
@@ -408,7 +410,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.6.1
+paseo plugin install git:ba-hc/paseo-faro --ref v1.9.1
 ```
 
 Or from a checkout:
@@ -446,7 +448,9 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 | Minimum reserve | 10% | Below it a subscription is skipped. |
 | Delegation tools | on | `faro_delegate` and friends for the main agent. |
 | Faro discipline | on | Working rules for every agent. |
-| Full access by default | on | New agents skip permission prompts. |
+| Full access by default | off | New agents skip permission prompts. Judges, councils and critics always ask. |
+| Archive idle workspaces | off | Plain folders idle for 3 days. |
+| Resume after quota reset | off | Sends "continue" when the window resets. |
 | Theme | Sunset | Seven themes. |
 | Hand off on quota | ask me | Or subagents only, or every agent: continue on another vendor at once. |
 | Commit with | fast model | Or the main agent. |
@@ -463,7 +467,7 @@ Per repo, once you trust it in the Overview panel, `.faro/config.json` can set `
 }
 ```
 
-Worktrees read the config of the repo they came from, so a fresh worktree doesn't need trusting again. Copied paths must stay inside the repo; commands follow the same one-line rule as the check.
+A worktree shares its repo's trust while its `.faro` files are the same as the main checkout's (or it has none and reads the main checkout's), so a fresh worktree doesn't need trusting again; an edit in the worktree asks again. A check Faro detected itself (`package.json`, Makefile…) runs on its own (subagent results, Auto-Run, Arena, Schedules) only after you allow that command once for the repo. Copied paths must stay inside the repo; commands follow the same one-line rule as the check.
 
 ---
 
@@ -594,7 +598,7 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 18,000 lines of TypeScript, plus 2,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
+About 31,000 lines of TypeScript, plus 4,400 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
 
 ---
 
@@ -603,7 +607,7 @@ About 18,000 lines of TypeScript, plus 2,000 lines of tests. No runtime dependen
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 23 suites with node --test, against the TypeScript sources
+npm test             # 34 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:
@@ -623,9 +627,12 @@ Client rules that keep it working on phones: React Native primitives only, every
 - By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the start of an **unclear** task goes to it so it can name the task kind: at most ~800 characters of prose, with code blocks dropped and keys, tokens and credentials masked first.
 - Repo trust (`~/.paseo/faro-trust.json`), the digest's last send (`~/.paseo/faro-state.json`) and checkpoints (dangling git objects in your repo) stay local.
 - Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
-- The pull request, CI and issue features call the GitHub CLI (`gh`) on the host, with its own login. The webhook, when you set one, gets a short JSON note (event, title, a line of detail, folder) and nothing else.
-- Drafts and unsent review notes live in this device's local storage; screenshots go to the repo's `.faro/shots/`.
-- No telemetry and no accounts. **Insights** are counters kept on your machine (`~/.paseo/faro-insights.json`) and never sent. The optional decision model is Faro's only network call of its own.
+- The decision model's key comes from `GEMINI_API_KEY` / `GOOGLE_API_KEY` or `OPENCODE_API_KEY`, or else from OpenCode's own login file (`opencode/auth.json` under your data folder). Faro only reads it, only when that model is picked, and sends it only to that provider.
+- The pull request, CI and issue features call the GitHub CLI (`gh`) on the host, with its own login. The webhook, when you set one, gets a short JSON note (event, title, a line of detail, folder) and nothing else, with keys and tokens masked.
+- Drafts and unsent review notes live in this device's local storage; screenshots go to the repo's `.faro/shots/`. Faro adds its scratch files (`.faro/progress-*`, `.faro/shots/`, the ledger) to the repo's `.git/info/exclude`, which is never committed, so they stay out of `git status` and commits.
+- **Dictation** on Home uses your browser's speech recognizer. In Chrome and Edge that sends the audio to the browser maker's speech service; Faro never sees the audio, only the text. The native app and Firefox have no dictation button.
+- On desktop and web, Faro's fonts load from Google Fonts (`fonts.googleapis.com`), which sees your IP address and browser like any web font request.
+- No telemetry and no accounts. **Insights** are counters kept on your machine (`~/.paseo/faro-insights.json`) and never sent. Apart from the fonts and the optional decision model, Faro makes no network call of its own.
 
 ---
 
@@ -634,7 +641,7 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **Agent metadata after a reload.** Paseo 0.18's app caches agents without the metadata plugins store on them, so after a reload older agents can lose their recap line and choice buttons until they change again. Faro re-sends waits (permissions, plans, questions) each time the app opens, so Needs you stays right. Reported as [getpaseo/paseo#11250](https://github.com/getpaseo/paseo/issues/11250).
 - **Unread and unarchive.** Paseo 0.18's plugin API can't clear an agent's unread state or unarchive it. **Mark all read** keeps Faro's own marks on this device (Paseo's dot clears when you open the agent), and **Undo** works by waiting 5 s before archiving.
 - **Desktop toasts** need the app to have been active in the last 3 minutes; otherwise Paseo sends the push to your phone instead.
-- **Full access by default** is convenient and risky. Turn it off if your agents touch anything you can't undo.
+- **Full access by default** is convenient and risky, so it's off until you turn it on. Leave it off if your agents touch anything you can't undo.
 - Tested on Paseo 0.18.1 with Claude Code, Codex and OpenCode on Linux and Windows.
 
 ---

@@ -14,8 +14,9 @@ type DayRows = Record<string, { turns: number; ms: number }>;
 export function flowOf(agent: { parentAgentId?: string | null; labels?: Readonly<Record<string, string>> | null; metadata?: Readonly<Record<string, unknown>> | null }): string {
   const m = agent.metadata ?? {};
   const role = agent.labels?.["faro/role"] ?? (typeof m["faro.role"] === "string" ? (m["faro.role"] as string) : null);
-  if (typeof m["faro.autorun"] === "string") return "auto-run";
-  if (typeof m["faro.schedule"] === "string") return "schedule";
+  // Present means part of it: Auto-Run stores a folder, a schedule stores an object.
+  if (m["faro.autorun"] != null) return "auto-run";
+  if (m["faro.schedule"] != null) return "schedule";
   if (typeof m["faro.council.id"] === "string" || role === "council" || role === "council-chair") return "council";
   if (typeof m["faro.swarm.id"] === "string" || role === "swarm" || role === "judge") return "arena";
   if (role === "critic") return "critic";

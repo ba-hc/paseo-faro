@@ -39,7 +39,7 @@ console.log("ok: tie settled by Gemini Decision 1 via Go, cached");
 // A weak answer outside the rules' hits is ignored; inside them it breaks the tie.
 reply = ok("plan", 0.41);
 d = await decideKind("Añade paginación al listado de citas con su test de integración", values("go"));
-assert.deepEqual([d.by, d.kind], ["rules", "quick"], "short with no keyword: the rules say quick");
+assert.deepEqual([d.by, d.kind], ["rules", "build"], "short with no keyword: the rules say build, not quick");
 reply = ok("ui", 0.45);
 d = await decideKind("El tema oscuro falla en la pantalla de ajustes", values("go"));
 assert.deepEqual([d.by, d.kind], ["go", "ui"]);

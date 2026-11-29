@@ -993,10 +993,10 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         }
       }
       if (!delivered) {
-        const { path, profile } = await home({});
-        // The captain plans and manages: Faro routes it like planning work, unless a captain
-        // profile exists on the host.
-        const pinnedProfile = profile && ["claude-orquestador", "claude-capitan", "captain"].includes(profile.id) ? profile : null;
+        const { path, profile, pinned } = await home({});
+        // The captain plans and manages: Faro routes it like planning work, unless a profile on
+        // the host is tagged [faro:captain] (or named "captain").
+        const pinnedProfile = pinned ? profile : null;
         const pick = pinnedProfile ? null : ((await fetchRoute({ kind: "plan" }).catch(() => null))?.picks.find((x) => x.score > -5) ?? null);
         const chosen = pinnedProfile ?? (pick ? null : profile);
         if (!pick && !chosen) throw new Error(t("No provider available for the captain."));

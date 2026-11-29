@@ -6,6 +6,7 @@
  * on them.
  */
 import type { HookEvent } from "./project";
+import { redactSecrets } from "../shared/redact";
 import { configFor } from "./visual";
 import { runShell } from "./shell";
 
@@ -21,10 +22,16 @@ export type FaroEvent = {
 const HOOK_TIMEOUT_MS = 2 * 60_000;
 const WEBHOOK_TIMEOUT_MS = 5_000;
 
-/** Discord wants `content`; everything else reads the plain fields. Exported for tests. */
+/**
+ * Discord wants `content`; everything else reads the plain fields. The title and detail leave the
+ * machine, and a failing check's output can print a token, so both are redacted first. Exported
+ * for tests.
+ */
 export function webhookBody(url: string, e: FaroEvent): Record<string, unknown> {
-  const text = `${e.title}${e.detail ? ` · ${e.detail}` : ""}`.slice(0, 1800);
-  const base = { event: e.event, title: e.title, detail: e.detail ?? null, cwd: e.cwd, agentId: e.agentId ?? null, ok: e.ok ?? null, at: new Date().toISOString() };
+  const title = redactSecrets(e.title);
+  const detail = e.detail ? redactSecrets(e.detail) : null;
+  const text = `${title}${detail ? ` · ${detail}` : ""}`.slice(0, 1800);
+  const base = { event: e.event, title, detail, cwd: e.cwd, agentId: e.agentId ?? null, ok: e.ok ?? null, at: new Date().toISOString() };
   return /discord(app)?\.com\/api\/webhooks\//.test(url) ? { content: `**Faro** ${text}`, ...base } : { text, ...base };
 }
 

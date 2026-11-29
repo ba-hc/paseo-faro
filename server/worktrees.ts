@@ -90,9 +90,14 @@ async function inspect(ws: Listed, now: number): Promise<WorktreeInfo | null> {
   if (!summary?.isRepo) return base;
   const ref = await baseRef(path);
   if (ref) {
-    const ahead = Number((await git(path, ["rev-list", "--count", `${ref}..HEAD`]).catch(() => "")).trim());
-    base.ahead = Number.isFinite(ahead) ? ahead : 0;
-    base.merged = Number.isFinite(ahead) && ahead === 0;
+    // Unknown is not merged: a stale origin/HEAD or a pruned base makes rev-list fail, and an
+    // empty answer must never read as "0 commits ahead, safe to delete".
+    const raw = (await git(path, ["rev-list", "--count", `${ref}..HEAD`]).catch(() => "")).trim();
+    const ahead = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+    if (Number.isFinite(ahead)) {
+      base.ahead = ahead;
+      base.merged = ahead === 0;
+    }
   }
   base.safe = base.changed === 0 && base.merged && ws.status !== "running" && ws.status !== "needs_input";
   return base;

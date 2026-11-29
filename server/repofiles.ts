@@ -11,7 +11,8 @@ import { CONFIG_FILE, readProjectConfig } from "./project";
 import { hashCommandFiles, isTrusted, oversizedCommandFiles, readCommandFiles, safeCommand, trustIfUnchanged, trustedHash } from "./trust";
 
 /** Per file, so a long rules list still shows; the card is for reading, not for diffing. */
-const PREVIEW_MAX = 16 * 1024;
+/** The trust card shows every byte the trust hash covers, so nothing trusted goes unseen. */
+const PREVIEW_MAX = 64 * 1024;
 
 export type RepoFile = { path: string; text: string; cut: boolean };
 

@@ -196,35 +196,66 @@ export function gistOf(text: string): string | null {
 /** A Next line that hands the decision to you: "Next: tell me which one", "Next: dime cuál prefieres". */
 const ASKS_YOU = /^(?:please\s+|por favor,?\s+)?(?:tell me|let me know|choose|pick|decide|dime|ind[ií]came|av[ií]same|elige|escoge|decide|conf[ií]rmame)\b/i;
 
+/** A closing line that says the agent waits on you, with no question mark of its own. */
+const WAITING = /\b(?:waiting (?:for|on) your (?:answer|reply|call|go-ahead|ok|confirmation|decision)|espero tu (?:respuesta|confirmaci[oó]n|ok|visto bueno|decisi[oó]n)|quedo a la espera)\b/i;
+/** Questions nobody answers: "The cache was stale, who knew?". */
+const RHETORICAL = /(?:^|[—–,:;]\s*|\s-\s)¿?(?:who knew|who'd have thought|why not|right|guess what|what could go wrong|go figure|qui[eé]n lo dir[ií]a|por qu[eé] no|verdad)\s*[?？]$/i;
+
+// "Next: **…?**" leaves a closing "**" once the label's opening one is gone.
+const tidy = (line: string) =>
+  plain(line)
+    .replace(/^(?:[-*•]|\d+[.)])\s+/, "")
+    .replace(/(?:\*\*|__)+$/, "")
+    .trim();
+const sentencesOf = (line: string) => line.split(/(?<=[.!?？])\s+/).map((s) => s.trim());
+function asks(sentence: string): boolean {
+  const core = sentence.replace(/\s*\([^)]*\)$/, "").replace(/[\s"'»”]+$/, "");
+  return sentence.length >= 6 && /[?？]$/.test(core) && !RHETORICAL.test(core);
+}
+/** The line's last sentence when it asks ("Shall I push? (recommended)" does). */
+function closingOf(line: string): string | null {
+  const closing = sentencesOf(line)
+    .filter((s) => !/^\([^)]*\)$/.test(s))
+    .pop();
+  return closing && asks(closing) ? clip(closing, 160) : null;
+}
+
 /**
  * The question an answer closes on, without lettered options. The «Next:» line counts if any
- * sentence in it asks, or if it asks you to choose; a plain last line has to end on its question
- * ("Shall I push? (recommended)" does). A question mid-answer is rhetoric, not a wait.
+ * sentence in it asks, or if it asks you to choose; otherwise the question can sit just above it
+ * ("Shall I run it?" then "Next: run the migration once you say so"). A plain last line has to end
+ * on its question, or say it waits for your answer. A question mid-answer is rhetoric, not a wait.
  */
 export function closingQuestion(text: string): string | null {
   const lines = proseLines(text).filter((l) => l.text.trim());
   const last = lines[lines.length - 1]?.text;
   if (!last) return null;
+  const above = lines[lines.length - 2]?.text;
+  const fromAbove = () => (above && !NEXT.test(above) ? closingOf(tidy(above)) : null);
   const next = NEXT.exec(last)?.[1];
-  // "Next: **…?**" leaves a closing "**" once the label's opening one is gone.
-  const line = plain(next ?? last)
-    .replace(/^(?:[-*•]|\d+[.)])\s+/, "")
-    .replace(/(?:\*\*|__)+$/, "")
-    .trim();
-  const sentences = line.split(/(?<=[.!?？])\s+/).map((s) => s.trim());
-  const asks = (s: string) => s.length >= 6 && /[?？]$/.test(s.replace(/\s*\([^)]*\)$/, "").replace(/[\s"'»”]+$/, ""));
+  const line = tidy(next ?? last);
   if (next) {
-    const asked = sentences.find((s) => asks(s.replace(/^\([^)]*\)\s*/, "")));
+    const asked = sentencesOf(line).find((s) => asks(s.replace(/^\([^)]*\)\s*/, "")));
     if (asked) return clip(asked.replace(/^\([^)]*\)\s*/, ""), 160);
-    return ASKS_YOU.test(line) ? clip(line, 160) : null;
+    if (ASKS_YOU.test(line)) return clip(line, 160);
+    return fromAbove();
   }
-  const closing = sentences.filter((s) => !/^\([^)]*\)$/.test(s)).pop() ?? "";
-  return asks(closing) ? clip(closing, 160) : null;
+  const closing = closingOf(line);
+  if (closing) return closing;
+  return WAITING.test(line) ? (fromAbove() ?? clip(line, 160)) : null;
 }
 
 /** The whole recap for one answer. */
 const CLAIMS = /\b(list[oa]s?|hech[oa]s?|termin(?:ado|ada|é)|complet(?:ado|ada|é)|arreglad[oa]s?|resuelt[oa]s?|funciona(?:n)?|pasa(?:n)? (?:los|todos|el)|en verde|done|fixed|works|passing|all tests pass)\b/i;
-const EVIDENCE = /\((?:medido|measured)\)|\b\d+\s*(?:passed|tests? passed|pasan|pasaron|ok\b)|\bexit(?: code)? 0\b|✓|✔|\bPASS\b|\b0 errors?\b|TSC_OK/i;
+/**
+ * A trace of a run: a count with its verb either side ("42 passed", "42 tests pass", "passed: 42",
+ * "pasaron 42"), exit 0, PASS, 0 errors. A tick counts only next to a number, a test file or the
+ * name of a check: "✓ Done" is decoration.
+ */
+const EVIDENCE =
+  /\((?:medido|measured)\)|\b\d+(?:\s*\/\s*\d+)?\s*(?:(?:tests?|specs?|pruebas?)\s+)?(?:passed|passing|pass|pasan|pasaron|ok)\b|\b(?:passed|passing|pasan|pasaron)\s*[:=]?\s*\d+\b|\bexit(?: code)? 0\b|[✓✔]\s*(?:\d|[\w./-]+\.(?:test|spec)\.\w+|(?:tests?|build|lint|typecheck|tsc|check|pruebas?)\b)|\b\d+\s*[✓✔]|\bPASS\b|\b0 errors?\b|TSC_OK/i;
+/** "not done yet", "isn't fixed", "no está listo", "todavía no funciona": a claim it isn't. */
+const NEGATED = /(?:\b(?:not|never|no|nunca|sin)\b|n't\b)[^.!?,;\n]{0,12}$/i;
 /** A fenced block counts as evidence only when it holds a run: a prompt line or a shell/output tag. */
 const FENCE = /```([^\n`]*)\n([\s\S]*?)```/g;
 const RUN_TAG = /^(?:console|shell-session|terminal|output|log|text|sh-session)$/i;
@@ -251,7 +282,8 @@ export function unverifiedClaim(text: string): boolean {
   const prose = proseLines(text)
     .map((l) => l.text)
     .join("\n");
-  if (!CLAIMS.test(prose)) return false;
+  const claims = [...prose.matchAll(new RegExp(CLAIMS.source, "gi"))].filter((m) => !NEGATED.test(prose.slice(Math.max(0, m.index - 24), m.index)));
+  if (claims.length === 0) return false;
   if (READ_ONLY.test(prose) && !CHANGE.test(prose)) return false;
   return !EVIDENCE.test(text.replace(FENCE, " ")) && !ranSomething(text);
 }

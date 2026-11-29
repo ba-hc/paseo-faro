@@ -104,14 +104,6 @@ function kindOf(agent: AgentLike): TaskKind {
 type HandoffContext = { goal: string | null; request: string | null; answer: string | null };
 
 /** The first request (the goal), the latest request when it differs, and the latest answer. */
-export function handoffContext(items: ReadonlyArray<{ type: string; text?: string }>): HandoffContext {
-  const asks = items.filter((i) => i.type === "user_message" && i.text?.trim());
-  const goal = asks[0]?.text?.trim() ?? null;
-  const latest = asks.at(-1)?.text?.trim() ?? null;
-  const answer = [...items].reverse().find((i) => i.type === "assistant_message" && i.text?.trim())?.text?.trim() ?? null;
-  return { goal, request: latest && latest !== goal ? latest : null, answer };
-}
-
 export async function contextOf(paseo: PaseoApi, agentId: string): Promise<HandoffContext> {
   try {
     // The last two turns for the latest exchange, then the head of the chat for the goal.

@@ -62,15 +62,20 @@ export function verifyClaim(claim: WorkerClaim | null, kind: string | null, chan
   }
   let status: Verified["status"] = claim.status;
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "");
-  const actual = new Set(changed.map(norm));
-  if (claim.status === "DONE" && kind && WRITES.has(kind) && actual.size === 0) {
+  const actual = [...new Set(changed.map(norm))];
+  const listed = claim.files.map(norm);
+  const covers = (f: string, a: string) => a === f || a.endsWith(`/${f}`) || (f.endsWith("/") && a.startsWith(f));
+  // Other agents can work in the same folder, and git can't tell whose a change is. When it lists
+  // its files, only those count as its work: a child that did nothing doesn't pass on a sibling's.
+  const own = listed.length ? actual.filter((a) => listed.some((f) => covers(f, a))) : actual;
+  if (claim.status === "DONE" && kind && WRITES.has(kind) && own.length === 0) {
     status = "UNVERIFIED";
-    notes.push("It says DONE but git shows no file changed.");
+    notes.push(listed.length && actual.length ? "It says DONE but none of the files it lists changed." : "It says DONE but git shows no file changed.");
   }
-  const phantom = claim.files.map(norm).filter((f) => !actual.has(f) && ![...actual].some((a) => a.endsWith(`/${f}`)));
-  if (phantom.length && actual.size) notes.push(`It lists ${phantom.slice(0, 5).join(", ")} but git shows no change there.`);
-  const unlisted = [...actual].filter((a) => !claim.files.map(norm).some((f) => a === f || a.endsWith(`/${f}`)));
-  if (claim.files.length && unlisted.length) notes.push(`Also changed, not listed: ${unlisted.slice(0, 5).join(", ")}${unlisted.length > 5 ? "…" : ""}.`);
+  const phantom = listed.filter((f) => !actual.some((a) => covers(f, a)));
+  if (phantom.length && own.length) notes.push(`It lists ${phantom.slice(0, 5).join(", ")} but git shows no change there.`);
+  const unlisted = actual.filter((a) => !listed.some((f) => covers(f, a)));
+  if (listed.length && unlisted.length) notes.push(`Also changed in the folder, not listed (its own or another agent's): ${unlisted.slice(0, 5).join(", ")}${unlisted.length > 5 ? "…" : ""}.`);
   if (check) {
     if (!check.ok) {
       if (status === "DONE") status = "DONE_WITH_CONCERNS";

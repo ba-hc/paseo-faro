@@ -178,4 +178,13 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   "Add note": "Añadir nota",
   "A note for the agent (optional)": "Una nota para el agente (opcional)",
   "Hand back": "Devolver",
+  // 1.9.1: the trust card names every command, and a detected check waits for your OK.
+  "Let Faro run this repo's check?": "¿Dejar que Faro ejecute el check de este repo?",
+  "Faro found it in {source}. With your OK it runs it on its own: on subagent results, Auto-Run, Arena and Schedules. Run check and Verify work either way.":
+    "Faro lo encontró en {source}. Con tu OK lo ejecuta por su cuenta: en los resultados de subagentes, Auto-Run, Arena y Programados. Ejecutar check y Verificar funcionan igualmente.",
+  Allow: "Permitir",
+  "Faro can run {command} here.": "Faro puede ejecutar {command} aquí.",
+  "Let Faro run {command} in this repo on its own": "Dejar que Faro ejecute {command} en este repo por su cuenta",
+  "{n} more commands Faro would run (below).": "{n} comandos más que Faro ejecutaría (abajo).",
+  "{files} is over 64 KB: Faro ignores it until it's shorter.": "{files} pasa de 64 KB: Faro lo ignora hasta que sea más corto.",
 };

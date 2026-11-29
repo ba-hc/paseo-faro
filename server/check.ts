@@ -6,11 +6,16 @@
  */
 import { readFile, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { cleanOutput } from "../shared/clean";
-import { CONFIG_FILE, projectConfig, readProjectConfig } from "./project";
-import { COMMAND_FILE_MAX_BYTES, isTrusted, safeCommand } from "./trust";
+import { runShell } from "./shell";
+import { CONFIG_FILE, parseProjectConfig, projectConfig, type ProjectConfig } from "./project";
+import { COMMAND_FILE_MAX_BYTES, allowedCheck, safeCommand, trustGeneration, trustState, type TrustState } from "./trust";
 
-export type Check = { command: string; source: string };
+/**
+ * `detected`: Faro found it in the repo's own build files (package.json, a Makefile, Cargo.toml…)
+ * rather than in .faro files you trusted. Agents are told about it either way; Faro runs it on its
+ * own only once you allowed it (`runnableCheck`).
+ */
+export type Check = { command: string; source: string; detected?: boolean };
 
 const CACHE_MS = 2 * 60 * 1000;
 /** `stamp`: the size and mtime of every file detection reads, so an edit to one is seen at once. */
@@ -65,7 +70,7 @@ async function stampOf(cwd: string): Promise<string> {
       }
     }),
   );
-  return parts.join("|");
+  return `${trustGeneration()}|${parts.join("|")}`;
 }
 
 /** Forget the cached check of `cwd` (or of every folder), so the next read detects it again. */
@@ -130,9 +135,8 @@ export function needsRunFlag(script: string): boolean {
   return /^(?:npx\s+)?vitest(?:\s|$)/.test(last) && !/^(?:npx\s+)?vitest\s+(?:run|bench|related)\b|--run\b|--watch\b/.test(last);
 }
 
-/** The first command line of `.faro/check`, whether or not it is trusted. Same 64 KB cap as the trust hash. */
-async function fileCommand(cwd: string): Promise<string | null> {
-  const raw = await text(join(cwd, ".faro", "check"), COMMAND_FILE_MAX_BYTES);
+/** The first command line of a `.faro/check` body. */
+function firstCommand(raw: string | null | undefined): string | null {
   return (
     raw
       ?.split(/\r?\n/)
@@ -141,10 +145,13 @@ async function fileCommand(cwd: string): Promise<string | null> {
   );
 }
 
-async function fromFile(cwd: string): Promise<Check | null> {
-  const command = safeCommand(await fileCommand(cwd));
-  if (!command || !(await isTrusted(cwd))) return null;
-  return { command, source: ".faro/check" };
+const bodyOf = (state: TrustState, name: string): string | null => state.files.find((f) => f.name === name)?.body.toString("utf8") ?? null;
+
+/** `.faro/check` from the bytes the trust decision read (never a second read of the file). */
+function fromFile(state: TrustState): Check | null {
+  if (!state.trusted) return null;
+  const command = safeCommand(firstCommand(bodyOf(state, ".faro/check")));
+  return command ? { command, source: ".faro/check" } : null;
 }
 
 async function fromConfig(cwd: string): Promise<Check | null> {
@@ -152,14 +159,76 @@ async function fromConfig(cwd: string): Promise<Check | null> {
   return command ? { command, source: CONFIG_FILE } : null;
 }
 
+/** Every command (and the webhook) a config would run or call, one line each, for the trust card. */
+export function configCommands(config: ProjectConfig | null): string[] {
+  if (!config) return [];
+  const out: string[] = [];
+  for (const [event, command] of Object.entries(config.hooks)) if (command && event !== "webhook") out.push(`hooks.${event}: ${command}`);
+  if (config.hooks.webhook) out.push(`hooks.webhook: ${config.hooks.webhook}`);
+  if (config.worktree?.setup) out.push(`worktree.setup: ${config.worktree.setup}`);
+  if (config.worktree?.teardown) out.push(`worktree.teardown: ${config.worktree.teardown}`);
+  if (config.worktree?.copyFiles.length) out.push(`worktree.copyFiles: ${config.worktree.copyFiles.join(", ")}`);
+  if (config.preview?.capture) out.push(`preview.capture: ${config.preview.capture}`);
+  return out;
+}
+
+export type PendingCommands = {
+  check: string | null;
+  fullCheck: string | null;
+  rules: number;
+  snippets: number;
+  /** Hooks, worktree setup and teardown, preview capture, the webhook: everything else that runs. */
+  commands: string[];
+  /** Files over 64 KB, which Faro ignores until they are shorter. */
+  tooBig: string[];
+  /** Set when what waits is a check Faro detected (its source), not .faro files. */
+  detected: string | null;
+};
+
 /**
- * What the repo's own files ask to run while you haven't trusted them: shown on the trust card
- * so you see the command before saying yes. Null when there is nothing waiting.
+ * What waits for your OK, shown on the repo's card so you see every command before saying yes:
+ * untrusted .faro files (with each command they hold), or a check Faro detected and would run on
+ * its own. Null when there is nothing waiting.
  */
-export async function pendingRepoCommands(cwd: string): Promise<{ check: string | null; fullCheck: string | null; rules: number; snippets: number } | null> {
-  if (!cwd || !isAbsolute(cwd) || (await isTrusted(cwd))) return null;
-  const [file, config] = await Promise.all([fileCommand(cwd), readProjectConfig(cwd).catch(() => null)]);
-  return { check: config?.check ?? file, fullCheck: config?.fullCheck ?? null, rules: config?.rules.length ?? 0, snippets: config?.snippets.length ?? 0 };
+export async function pendingRepoCommands(cwd: string): Promise<PendingCommands | null> {
+  if (!cwd || !isAbsolute(cwd)) return null;
+  const state = await trustState(cwd);
+  if (!state.trusted) {
+    let config: ProjectConfig | null = null;
+    try {
+      const raw = bodyOf(state, CONFIG_FILE);
+      config = raw ? parseProjectConfig(raw) : null;
+    } catch {
+      config = null;
+    }
+    return {
+      check: config?.check ?? firstCommand(bodyOf(state, ".faro/check")),
+      fullCheck: config?.fullCheck ?? null,
+      rules: config?.rules.length ?? 0,
+      snippets: config?.snippets.length ?? 0,
+      commands: configCommands(config),
+      tooBig: state.oversized,
+      detected: null,
+    };
+  }
+  // Trusted .faro files cover the repo; with none, a detected check still waits for your OK.
+  if (state.files.length) return null;
+  const check = await checkCommand(cwd);
+  if (!check?.detected || (await allowedCheck(cwd)) === check.command) return null;
+  return { check: check.command, fullCheck: null, rules: 0, snippets: 0, commands: [], tooBig: [], detected: check.source };
+}
+
+/**
+ * The check Faro may run on its own here (subagent results, Auto-Run, Arena, Schedules): one from
+ * .faro files you trusted, or a detected one in a repo you trusted or that you allowed by name.
+ * A cloned repo's `npm test` is its own code: Faro doesn't run it unasked.
+ */
+export async function runnableCheck(cwd: string): Promise<Check | null> {
+  const check = await checkCommand(cwd);
+  if (!check?.detected) return check;
+  const state = await trustState(cwd);
+  if (state.files.length && state.trusted) return check;
+  return (await allowedCheck(cwd)) === check.command ? check : null;
 }
 
 async function isMonorepo(cwd: string, pkg: { workspaces?: unknown }): Promise<boolean> {
@@ -257,7 +326,15 @@ export async function checkCommand(cwd: string, now = Date.now()): Promise<Check
   const fresh = stamp ?? (await stampOf(cwd));
   try {
     if ((await stat(cwd)).isDirectory()) {
-      value = (await fromConfig(cwd)) ?? (await fromFile(cwd)) ?? (await fromPackage(cwd)) ?? (await fromTargets(cwd)) ?? (await fromLanguage(cwd));
+      const state = await trustState(cwd);
+      // .faro files you haven't trusted mean no check at all: falling through to package.json
+      // would run something other than what the trust card shows.
+      if ((state.files.length || state.oversized.length) && !state.trusted) value = null;
+      else {
+        const found = (await fromConfig(cwd)) ?? fromFile(state);
+        const detected = found ? null : ((await fromPackage(cwd)) ?? (await fromTargets(cwd)) ?? (await fromLanguage(cwd)));
+        value = found ?? (detected ? { ...detected, detected: true } : null);
+      }
     }
   } catch {
     value = null;
@@ -296,82 +373,27 @@ export function lastCheckRun(cwd: string): (CheckRun & { at: string }) | null {
   return lastRuns.get(cwd) ?? null;
 }
 
-/** Stops a check and everything it started: taskkill /T on Windows, the process group elsewhere. */
-function killTree(pid: number | undefined, win: boolean): void {
-  if (!pid) return;
-  if (win) {
-    void import("node:child_process")
-      .then(({ spawn }) => spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => undefined))
-      .catch(() => undefined);
-    return;
-  }
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  }
-}
-
 /**
- * Runs the project's check right here, without a model: the user pressed "Run check". The command
- * is detected again on the daemon, never taken from the client, and one run per folder at a time.
+ * Runs the project's check right here, without a model. The command is detected again on the
+ * daemon, never taken from the client, and one run per folder at a time. `asked`: you pressed
+ * Run check or Verify with the command in view. Anything Faro starts on its own runs only a check
+ * from trusted files or one you allowed; otherwise it reports no check (command null).
  */
-export function runCheck(cwd: string): Promise<CheckRun> {
-  const inFlight = running.get(cwd);
+export function runCheck(cwd: string, opts: { asked?: boolean } = {}): Promise<CheckRun> {
+  const flight = `${opts.asked ? "asked" : "auto"}\u0000${cwd}`;
+  const inFlight = running.get(flight);
   if (inFlight) return inFlight;
   const job = (async (): Promise<CheckRun> => {
     cache.delete(cwd);
-    const check = await checkCommand(cwd);
+    const found = await checkCommand(cwd);
+    const check = opts.asked ? found : await runnableCheck(cwd);
+    if (found && !check) {
+      return { command: null, ok: false, code: null, output: `Faro found \`${found.command}\` (${found.source}) but won't run it on its own until you allow it on the repo's card in Faro's panel.`, ms: 0, timedOut: false };
+    }
     if (!check) return { command: null, ok: false, code: null, output: "No check found. Add one line with the command to .faro/check.", ms: 0, timedOut: false };
-    const started = Date.now();
-    const { spawn } = await import("node:child_process");
-    const win = process.platform === "win32";
-    return await new Promise<CheckRun>((done) => {
-      // Its own process group off Windows, so a timeout can stop the whole tree, not just the shell.
-      const child = spawn(check.command, {
-        cwd,
-        shell: true,
-        detached: !win,
-        windowsHide: true,
-        env: { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
-      });
-      let raw = "";
-      const add = (chunk: Buffer) => {
-        raw += chunk.toString("utf8");
-        if (raw.length > KEEP) raw = raw.slice(-KEEP);
-      };
-      child.stdout?.on("data", add);
-      child.stderr?.on("data", add);
-      let settled = false;
-      let grace: ReturnType<typeof setTimeout> | null = null;
-      const finish = (code: number | null, timedOut: boolean, failure?: string) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (grace) clearTimeout(grace);
-        // A process the check left running may still hold the pipes; stop reading them.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        const clean = cleanOutput(raw);
-        const output = clean.length > OUTPUT_TAIL ? `…\n${clean.slice(-OUTPUT_TAIL)}` : clean;
-        const ok = code === 0 && !timedOut && !failure;
-        done({ command: check.command, ok, code, output: output.trim() || failure || (ok ? "(no output)" : `Exited with code ${code ?? "?"}`), ms: Date.now() - started, timedOut });
-      };
-      const timer = setTimeout(() => {
-        killTree(child.pid, win);
-        finish(null, true);
-      }, RUN_TIMEOUT_MS);
-      child.on("error", (error) => finish(null, false, error.message));
-      // "close" waits for the pipes; a grandchild holding them would stall it, so "exit" settles too.
-      child.on("exit", (code) => {
-        grace = setTimeout(() => finish(code, false), 500);
-      });
-      child.on("close", (code) => finish(code, false));
-    });
+    // runShell: its own process tree, stopped whole on timeout, only the cleaned tail kept.
+    const run = await runShell(cwd, check.command, { timeoutMs: RUN_TIMEOUT_MS, keep: KEEP, tail: OUTPUT_TAIL });
+    return { ...run, command: check.command };
   })()
     .then((result) => {
       if (result.command) {
@@ -380,7 +402,7 @@ export function runCheck(cwd: string): Promise<CheckRun> {
       }
       return result;
     })
-    .finally(() => running.delete(cwd));
-  running.set(cwd, job);
+    .finally(() => running.delete(flight));
+  running.set(flight, job);
   return job;
 }

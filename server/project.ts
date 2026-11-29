@@ -17,7 +17,8 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { isTrusted } from "./trust";
+import { createHash } from "node:crypto";
+import { trustState } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
 /** What a new worktree of this repo needs before an agent can run it. */
@@ -127,10 +128,28 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
  * trusted: an untrusted repo's rules, routes and snippets are ignored, not half-applied.
  */
 export async function projectConfig(cwd: string): Promise<ProjectConfig | null> {
-  const config = await readProjectConfig(cwd);
-  if (!config) return null;
-  return (await isTrusted(cwd)) ? config : null;
+  if (!cwd || !isAbsolute(cwd)) return null;
+  // One read decides trust and is what gets parsed: no cache keyed on size or mtime in between.
+  const state = await trustState(cwd);
+  if (!state.trusted) return null;
+  const body = state.files.find((f) => f.name === CONFIG_FILE)?.body;
+  if (!body) return null;
+  const digest = createHash("sha256").update(body).digest("hex");
+  const hit = parsed.get(digest);
+  if (hit !== undefined) return hit;
+  let value: ProjectConfig | null = null;
+  try {
+    value = parseProjectConfig(body.toString("utf8"));
+  } catch {
+    value = null;
+  }
+  parsed.set(digest, value);
+  if (parsed.size > 200) parsed.delete(parsed.keys().next().value as string);
+  return value;
 }
+
+/** Parsed configs by the SHA-256 of their bytes: the same content parses the same. */
+const parsed = new Map<string, ProjectConfig | null>();
 
 /** The file as written, trusted or not. For Doctor and the trust card only. */
 export async function readProjectConfig(cwd: string): Promise<ProjectConfig | null> {

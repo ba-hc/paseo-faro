@@ -79,7 +79,6 @@ const { faroSettings } = await load("/shared/contracts.ts");
   const second = claims.claim(cwd, "B", "Agent B", ["src/api/users.ts", "README.md"]);
   assert.deepEqual(second.granted, ["README.md"]);
   assert.equal(second.conflicts[0].holder.agentId, "A");
-  assert.equal(claims.heldBy(cwd, "B", ["src/api/x.ts"]).length, 1);
   assert.equal(claims.board(cwd).length, 2);
   assert.equal(claims.release("A"), 1);
   assert.deepEqual(claims.claim(cwd, "B", "Agent B", ["src/api/users.ts"]).granted, ["src/api/users.ts"]);

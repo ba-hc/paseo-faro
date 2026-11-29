@@ -7,7 +7,8 @@ import type { PaseoApi } from "./paseo";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { CHECK_META, type FaroValues } from "../shared/contracts";
-import { cleanOutput, failureExcerpt } from "../shared/clean";
+import { failureExcerpt, stripAnsi } from "../shared/clean";
+import { isSecretPath } from "../shared/redact";
 import { laneLabel, pickConfig } from "../shared/router";
 import { checkCommand, lastCheckRun, runCheck, type CheckRun } from "./check";
 import { routeMeta, routeNow } from "./fleet";
@@ -47,7 +48,8 @@ export async function verify(paseo: PaseoApi, cwd: string, agentId: string | nul
     await paseo.agents.ref(agentId).send("Run the tests, typecheck and lint, fix what fails, and quote the output.", { activeTurnBehavior: "steer" });
     return { command: null, ok: false, code: null, output: "", ms: 0, timedOut: false, sent: true, message: "No check found: asked the agent to verify." };
   }
-  const run = await runCheck(cwd);
+  // Verify is a button you pressed, with the check named on it.
+  const run = await runCheck(cwd, { asked: true });
   insights.record("localChecks");
   if (run.ok) insights.record("localPasses");
   if (agentId) {
@@ -154,13 +156,14 @@ export async function fileDiff(cwd: string, path: string): Promise<{ diff: strin
   const summary = await gitSummary(cwd);
   const file = summary.files.find((f) => f.path === path);
   if (!file) throw new Error("That file has no changes.");
-  let diff = (await git(cwd, ["diff", "HEAD", "-M", "--", path]).catch(() => "")).trim();
+  let diff = (await git(cwd, ["diff", "--no-color", "HEAD", "-M", "--", path]).catch(() => "")).trim();
   if (!diff) {
     // Untracked: no diff against HEAD yet, so its content as additions.
     const text = await readFile(join(cwd, path), "utf8").catch(() => "");
     diff = text ? text.split(/\r?\n/).slice(0, 400).map((l) => `+${l}`).join("\n") : "(binary or empty)";
   }
-  const clean = cleanOutput(diff);
+  // A diff is shown as it is: cleanOutput would fold repeated or passing-looking lines into one.
+  const clean = stripAnsi(diff);
   return clean.length > FILE_DIFF_MAX ? { diff: clean.slice(0, FILE_DIFF_MAX), cut: true } : { diff: clean, cut: false };
 }
 
@@ -180,7 +183,7 @@ export async function attach(cwd: string, what: "diff" | "failure"): Promise<{ t
   const summary = await gitSummary(cwd);
   if (!summary.isRepo) return { text: null, message: "Not a git repo." };
   if (summary.files.length === 0) return { text: null, message: "No changes." };
-  const [stat, diff] = await Promise.all([git(cwd, ["diff", "HEAD", "--stat"]).catch(() => ""), git(cwd, ["diff", "HEAD", "-M"]).catch(() => "")]);
+  const [stat, diff] = await Promise.all([git(cwd, ["diff", "HEAD", "--stat"]).catch(() => ""), git(cwd, ["diff", "--no-color", "HEAD", "-M"]).catch(() => "")]);
   const untracked = summary.files.filter((f) => f.status === "A" && !stat.includes(f.path)).map((f) => f.path);
   const body = diff.length > ATTACH_MAX ? `${diff.slice(0, ATTACH_MAX)}${NL}… (cut; ${diff.length - ATTACH_MAX} more characters)` : diff;
   return {
@@ -191,7 +194,7 @@ export async function attach(cwd: string, what: "diff" | "failure"): Promise<{ t
       ...(untracked.length ? ["", `New files: ${untracked.slice(0, 30).join(", ")}`] : []),
       "",
       "```diff",
-      cleanOutput(body),
+      stripAnsi(body),
       "```",
     ].join(NL),
     message: `Attached the diff (${summary.files.length} files).`,
@@ -215,10 +218,6 @@ const LOCKS: ReadonlyArray<[RegExp, string[]]> = [
   [/(?:^|\/)Gemfile\.lock$/, ["Gemfile"]],
   [/(?:^|\/)composer\.lock$/, ["composer.json"]],
 ];
-const SECRET = /(?:^|\/)\.env(?:\.[\w.-]+)?$|(?:^|\/)(?:id_rsa|id_ed25519)[^/]*$|\.(?:pem|key|p12|pfx)$|(?:^|\/)(?:credentials|secrets?)(?:\.[\w]+)?$/i;
-
-/** An env file, a private key or a credentials file: never committed on your behalf. */
-export const isSecretPath = (path: string): boolean => SECRET.test(path.replace(/\\/g, "/"));
 
 /** Paths named in a plan: anything that looks like a file or folder path. */
 export function planPaths(plan: string): string[] {
@@ -238,7 +237,7 @@ export function planPaths(plan: string): string[] {
 export function driftOf(changed: readonly string[], plan: string | null): { sensitive: string[]; unplanned: string[]; planned: number } | null {
   const files = changed.filter((f) => !f.startsWith(".faro/"));
   const sensitive = files.filter((f) => {
-    if (SECRET.test(f)) return true;
+    if (isSecretPath(f)) return true;
     const lock = LOCKS.find(([re]) => re.test(f));
     if (!lock) return false;
     const dir = f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : "";

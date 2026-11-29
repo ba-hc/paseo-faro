@@ -11,10 +11,11 @@ import type { FaroValues } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
 import { nextTask, planProgress, tickTask, type PlanTask } from "../shared/plan";
 import { pickConfig, laneLabel } from "../shared/router";
-import { checkCommand, runCheck } from "./check";
+import { checkCommand, runCheck, runnableCheck } from "./check";
 import { routeMeta, routeNow } from "./fleet";
-import { dirtyPaths, git } from "./git";
+import { COMMIT_TIMEOUT_MS, dirtyPaths, git } from "./git";
 import { faroState } from "./state";
+import { normPath } from "../shared/path";
 
 export const AUTORUN_META = "faro.autorun";
 const STATE_KEY = "autorun";
@@ -36,10 +37,7 @@ export type AutoRunState = {
 
 export type AutoRunNotice = { title: string; body: string; key: string; agentId: string | null };
 
-const norm = (p: string) => {
-  const slashed = p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
-  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
-};
+const norm = normPath;
 
 /** The brief one task's agent gets. Exported for tests. */
 export function autorunPrompt(plan: string, task: PlanTask, check: string, failure: string | null): string {
@@ -57,8 +55,8 @@ export function autorunPrompt(plan: string, task: PlanTask, check: string, failu
   ].join("\n");
 }
 
-/** Faro's own scratch under any .faro/ in the repository: screenshots and Restart fresh notes. The plan and config are kept. */
-export const SCRATCH_PATHSPECS = [":(top,exclude,glob)**/.faro/shots/**", ":(top,exclude,glob)**/.faro/progress-*.md", ":(top,exclude,glob)**/.faro/progress.md"];
+/** Faro's own scratch under any .faro/ in the repository: screenshots, Restart fresh notes and a captain's ledger. The plan and config are kept. */
+export const SCRATCH_PATHSPECS = [":(top,exclude,glob)**/.faro/shots/**", ":(top,exclude,glob)**/.faro/progress-*.md", ":(top,exclude,glob)**/.faro/progress.md", ":(top,exclude,glob)**/.faro/ledger.md"];
 
 /**
  * Files Auto-Run never commits for you: env files (not their .example/.sample/.template), private
@@ -109,8 +107,11 @@ export class AutoRun {
   async start(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, retries: number): Promise<AutoRunState> {
     const key = norm(cwd);
     if (this.live.has(key)) throw new Error("Auto-Run is already running here.");
-    const check = await checkCommand(cwd);
-    if (!check) throw new Error("Auto-Run needs a project check: it decides when a task is done.");
+    const found = await checkCommand(cwd);
+    if (!found) throw new Error("Auto-Run needs a project check: it decides when a task is done.");
+    // Auto-Run runs the check after every task with nobody watching: only one you trusted or allowed.
+    const check = await runnableCheck(cwd);
+    if (!check) throw new Error(`Auto-Run runs \`${found.command}\` after every task. Allow it first on the repo's card in Faro's panel.`);
     const plan = await readFile(join(cwd, ".faro", "plan.md"), "utf8").catch(() => null);
     if (!plan || !nextTask(plan)) throw new Error("No open tasks in .faro/plan.md (lines like - [ ] …).");
     const dirty = (await dirtyPaths(cwd)).filter((p) => !p.startsWith(".faro/"));
@@ -179,20 +180,35 @@ export class AutoRun {
           await this.notify({ title: "Auto-Run waits on a permission", body: task.text, key: `autorun:${key}:perm`, agentId: agent.id });
           return;
         }
+        // The agent itself failed (quota, a crash): the tree may be untouched, so a passing check
+        // proves nothing about this task. A failed attempt, never a tick.
+        if (result.status !== "idle") {
+          failure = `The agent stopped with an error before finishing: ${(result.error ?? result.status).slice(0, 400)}`;
+          this.log(cwd, `${task.text}: the agent failed (attempt ${attempt}): ${(result.error ?? result.status).split("\n")[0]!.slice(0, 120)}`);
+          continue;
+        }
         const run = await runCheck(cwd);
         if (run.ok) {
-          passed = true;
           const fresh = await readFile(planPath, "utf8");
           await writeFile(planPath, tickTask(fresh, task.line), "utf8");
           const { staged, held } = await stageTask(cwd);
           if (held.length) this.log(cwd, `${task.text}: left out of the commit: ${held.slice(0, 5).join(", ")}${held.length > 5 ? "…" : ""}`);
           if (!staged) {
+            passed = true;
             this.log(cwd, `${task.text}: check passed, nothing to commit`);
             continue;
           }
-          await git(cwd, ["commit", "-q", "-m", `Auto-Run: ${task.text}`.slice(0, 200)]).catch((error: unknown) => {
-            throw new Error(`The check passed but git couldn't commit: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
-          });
+          try {
+            // The repo's pre-commit hooks run here and may take minutes.
+            await git(cwd, ["commit", "-q", "-m", `Auto-Run: ${task.text}`.slice(0, 200)], { timeout: COMMIT_TIMEOUT_MS });
+          } catch (error) {
+            // Not committed, so not done: the plan goes back to unticked and the work stays in the
+            // tree, unstaged, for you to look at.
+            await writeFile(planPath, fresh, "utf8").catch(() => undefined);
+            await git(cwd, ["reset", "-q"]).catch(() => undefined);
+            throw new Error(`The check passed but git couldn't commit, so the task stays open: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+          }
+          passed = true;
           this.log(cwd, `${task.text}: check passed, committed`);
         } else {
           failure = failureExcerpt(run.output, 2500);
@@ -200,7 +216,8 @@ export class AutoRun {
         }
       }
       if (!passed) {
-        this.update(cwd, { state: "paused", message: `"${task.text}" failed the check ${retries + 1} time${retries ? "s" : ""}. It needs you.` });
+        const why = failure?.startsWith("The agent stopped with an error") ? "didn't finish" : "failed the check";
+        this.update(cwd, { state: "paused", message: `"${task.text}" ${why} ${retries + 1} time${retries ? "s" : ""}. It needs you.` });
         await this.notify({ title: "Auto-Run is stuck", body: `${task.text}: the check still fails.`, key: `autorun:${key}:stuck:${task.line}`, agentId: this.status(cwd)?.agentId ?? null });
         return;
       }

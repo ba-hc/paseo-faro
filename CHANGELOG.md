@@ -1,5 +1,57 @@
 # Changelog
 
+## 1.9.1 — 2026-11-29
+
+An audit release: every confirmed finding from two outside reviews, fixed and tested. Safer defaults, trust that covers what actually runs, Rewind and worktree cleanup that can't lose work, and the small things that were wrong.
+
+### Defaults
+- **Full access by default**, **Archive idle workspaces** and **Resume after quota reset** are now off until you turn them on. If you relied on them, check Settings → Plugins → Faro.
+- Judges, council seats and critics start in a mode that asks before edits and commands (Claude Always Ask, OpenCode Plan, Codex Auto), even when a handoff carried full access over.
+- The Faro layout no longer applies itself on first load: Settings → Appearance → **Faro layout** applies it, saves your layout first, and **Restore** puts it back. It keeps what you hid in the sidebar hidden and no longer hides another plugin's items.
+
+### Trust
+- A check Faro detects itself (`package.json`, Makefile, Cargo…) runs on its own (subagent results, Auto-Run, Arena, Schedules) only after you allow that exact command on the repo's card. Run check and Verify, which you press with the command in view, work as before.
+- Untrusted `.faro` files mean no check at all, instead of falling through to `package.json`.
+- Trust is decided on the bytes that are then used: one read, hashed and parsed, so a file swapped in between can't slip in.
+- The trust card lists every command a config would run (hooks, worktree setup and teardown, preview capture, the webhook), shows files up to the full 64 KB the hash covers, and names a file that's too big.
+- A worktree shares its repo's trust while its `.faro` files match the main checkout's; an edit asks again. Stopping trust from a worktree stops it for the repo.
+- A trust change drops the cached check at once.
+
+### Work you can't lose
+- Rewind refuses when another branch is checked out than the one the turn began on: `reset --hard` would have moved that branch instead. Checkpoints from older versions can't say which branch, so Rewind is off for them.
+- Worktree cleanup treats "can't tell how far ahead" (a stale `origin/HEAD`, a pruned base) as not merged, never as safe to delete.
+- Auto-Run doesn't tick a task whose agent stopped with an error, keeps a task open (unticked, its work unstaged in the tree) when its commit fails, gives the repo's pre-commit hooks 10 minutes, and leaves a captain's ledger out of its commits.
+- Merge refuses drafts, conflicts and checks still running, and pins the head commit it showed (`--match-head-commit`).
+- Faro's state, insights and trust files are written atomically.
+
+### Privacy
+- Council snapshots never read env files or keys, and redact secrets in the file heads they include.
+- The webhook's title and detail are redacted before they leave.
+- Faro's scratch (`.faro/shots/`, progress notes, the ledger) goes in the clone's `.git/info/exclude`, so it stays out of `git status` and commits.
+- The README's Privacy section now lists dictation, Google Fonts and the decision model's key.
+
+### Accuracy
+- File diffs show exactly what git prints: repeated or passing-looking lines were folded into one.
+- A question just above a `Next:` line, or a closing "waiting for your answer", counts as a question; rhetorical ones ("who knew?") don't.
+- The Unverified badge ignores negated claims ("not done yet") and decorative ticks ("✓ Done"), and reads "42 tests pass" and "passed: 42" as evidence.
+- Routing: "tema" alone is a topic, not a theme; "resume" alone is not "summarize"; a short task with no keyword is build work, not quick.
+- Scheduled runs show in the digest with their commits and check result; Insights counts them as their own flow.
+- A subagent that lists its files is judged on those, not on what a sibling changed in the same folder.
+
+### Smaller fixes
+- "gh isn't installed" only when gh is actually missing, not when an issue isn't found.
+- Untracked folders in Changes list their files (up to 200), and several screens polling one folder share a git read.
+- Worktree ports skip blocks holding well-known ports (Vite, Postgres, Redis…) and ports already in use, and two worktrees made at once no longer get the same block.
+- Calm pushes go out within a minute even when finishes keep arriving.
+- Pushes follow the interface language: pick Español and Faro's own pushes are in Spanish too (already on Español? pick it once more). Agents' text stays as written.
+- Timers (schedules, the PR watch, the digest) wake after a daemon restart on any activity, not only a few kinds.
+- Profiles are chosen by tags in their notes instead of fixed ids: `[faro:default]`, `[faro:captain]`, `[faro:hidden]` (`[subagent]` still works).
+- CI runs the typecheck and tests on Linux and Windows. New suites cover safety, layout, privacy, accuracy, plumbing and Spanish coverage (every `t()` string has its translation).
+- Removed unused code (`crewColor`, `handoffContext`, `Claims.heldBy`); the check runs through the shared shell runner.
+
+### Not done
+- Splitting `index.server.ts`, renaming the version-named test files, and loosening the DOM coupling in `client/web.ts`: refactors with no behaviour change, left for their own release.
+
 ## 1.9.0 — 2026-11-29
 
 Visual craft and security: a trust bypass and four smaller server bugs closed, a sidebar that says what each thread is doing and starts new ones per project, a calmer Mission Control, and Home without the boxes.

@@ -24,7 +24,7 @@ import { useT, type Translate } from "./i18n";
 import { openAgentRef } from "./nav";
 import { FARO_THEMES } from "./themes";
 import { Segmented } from "./ui";
-import { currentThemeKey, switchTheme } from "./web";
+import { applyFaroLayout, currentThemeKey, hasLayoutBackup, restoreLayout, switchTheme } from "./web";
 import { BackupSettings, DomBridgeSettings, ScheduleSettings, SpendRows, WorkbenchSettings } from "./settings-extra";
 
 type Option = { label: string; value: string };
@@ -496,13 +496,18 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <SettingsCard>
         <SettingsSelect
           label={t("Language")}
-          hint={t("Faro's own screens. What agents write stays as they wrote it.")}
+          hint={t("Faro's own screens and pushes. What agents write stays as they wrote it.")}
           value={device.status === "ready" ? device.values.language : "en"}
           options={[
             { label: "English", value: "en" },
             { label: "Español", value: "es" },
           ]}
-          onValueChange={(v) => saveDevice({ language: v as FaroDeviceValues["language"] })}
+          onValueChange={(v) => {
+            const language = v as FaroDeviceValues["language"];
+            saveDevice({ language });
+            // Pushes come from the host, which can't read this device's choice: the last one picked wins.
+            patch({ pushLanguage: language });
+          }}
           disabled={device.status !== "ready"}
         />
         <SettingsSelect
@@ -542,6 +547,17 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           onValueChange={(chromePolish) => patch({ chromePolish })}
         />
         <SettingsSwitch label={t("Chat cards")} hint={t("Threads, plans and compaction as cards.")} value={values.chatCards} onValueChange={(chatCards) => patch({ chatCards })} />
+        <SettingsAction
+          label={t("Faro layout")}
+          hint={t("Changes Paseo's own settings: Faro theme and fonts, a 680 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.")}
+          actionLabel={t("Apply")}
+          onPress={() => {
+            if (!applyFaroLayout()) toast.show(t("Already using the Faro layout."));
+          }}
+        />
+        {hasLayoutBackup() ? (
+          <SettingsAction label={t("Your layout from before")} hint={t("Puts back the Paseo settings the Faro layout changed, and reloads.")} actionLabel={t("Restore")} onPress={() => restoreLayout()} />
+        ) : null}
         <SettingsInput
           label={t("Custom image")}
           hint={t("PNG, JPEG or WebP, up to 8 MB. Empty uses the theme's painting.")}
@@ -578,7 +594,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           <SettingsSwitch label={t("Arena judge")} hint={t("Another vendor scores the arena when it ends.")} value={values.autoJudge} onValueChange={(autoJudge) => patch({ autoJudge })} />
           <SettingsSwitch
             label={t("Full access by default")}
-            hint={t("New agents skip permission prompts.")}
+            hint={t("New agents skip permission prompts unless you picked a mode. Claude's Always Ask counts as no mode, since it's what Paseo sends by default. Judges, councils and critics always ask.")}
             value={values.bypassByDefault}
             onValueChange={(bypassByDefault) => patch({ bypassByDefault })}
           />

@@ -185,15 +185,29 @@ export function coordinatePrompt(others: ReadonlyArray<{ title: string; files: r
 
 // ── Checkpoints ────────────────────────────────────────────────────────────────────────────────
 
-/** The tree before a turn: HEAD plus, when the tree was dirty, a dangling stash commit holding it. */
-export type Checkpoint = { at: string; head: string; stash: string | null; cwd: string };
+/**
+ * The tree before a turn: HEAD plus, when the tree was dirty, a dangling stash commit holding it,
+ * and the branch that was checked out (null on a detached HEAD). `branch` is undefined only on a
+ * checkpoint an older Faro wrote, which can't say which branch it was taken on.
+ */
+export type Checkpoint = { at: string; head: string; stash: string | null; cwd: string; branch?: string | null };
+
+/** A branch name as `git symbolic-ref --short` prints it; anything else isn't trusted from metadata. */
+const BRANCH = /^(?!-)(?!.*\.\.)[\w./@+-]{1,200}$/;
 
 export function readCheckpoint(value: unknown): Checkpoint | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Partial<Checkpoint>;
   if (typeof v.at !== "string" || typeof v.head !== "string" || typeof v.cwd !== "string") return null;
   if (!/^[0-9a-f]{7,40}$/i.test(v.head) || (v.stash != null && !/^[0-9a-f]{7,40}$/i.test(v.stash))) return null;
-  return { at: v.at, head: v.head, stash: v.stash ?? null, cwd: v.cwd };
+  if (v.branch != null && (typeof v.branch !== "string" || !BRANCH.test(v.branch))) return null;
+  return { at: v.at, head: v.head, stash: v.stash ?? null, cwd: v.cwd, ...(v.branch !== undefined ? { branch: v.branch } : {}) };
+}
+
+/** The checked-out branch, or null on a detached HEAD. */
+async function currentBranch(cwd: string): Promise<string | null> {
+  const name = (await git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]).catch(() => "")).trim();
+  return name || null;
 }
 
 /**
@@ -205,8 +219,9 @@ export async function takeCheckpoint(cwd: string, at = new Date().toISOString())
   try {
     const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
     if (!head) return null;
+    const branch = await currentBranch(cwd);
     const stash = (await git(cwd, ["stash", "create", "Faro checkpoint"])).trim() || null;
-    return { at, head, stash, cwd };
+    return { at, head, stash, cwd, branch };
   } catch {
     return null;
   }
@@ -218,6 +233,15 @@ export async function takeCheckpoint(cwd: string, at = new Date().toISOString())
  * commits the turn made stay reachable from the reflog. Files the turn created stay put.
  */
 export async function rewindTo(cp: Checkpoint): Promise<string> {
+  // `reset --hard` moves whatever branch is checked out: rewinding on another branch would point
+  // that branch at the checkpoint's commit and drop its own commits from it.
+  if (cp.branch === undefined) throw new Error("This checkpoint was made by an older Faro and doesn't say which branch it was on. Rewind is off for it; the next turn makes a new one.");
+  const branch = await currentBranch(cp.cwd);
+  if (branch !== cp.branch) {
+    const was = cp.branch ? `branch ${cp.branch}` : "a detached HEAD";
+    const is = branch ? `${branch} is checked out now` : "HEAD is detached now";
+    throw new Error(`That turn began on ${was}, and ${is}. Switch back first: rewinding here would move ${branch ?? "HEAD"} instead.`);
+  }
   const now = (await git(cp.cwd, ["stash", "create", "Faro: before rewind"])).trim();
   const head = (await git(cp.cwd, ["rev-parse", "HEAD"])).trim();
   if (!now && head === cp.head && !cp.stash) return "Nothing changed since that turn began.";
@@ -267,12 +291,16 @@ export class Calm {
   private readonly delayMs: number;
   private readonly now: () => number;
   private readonly focusTtlMs: number;
+  private readonly maxWaitMs: number;
+  /** When the oldest queued finish arrived: a steady stream still goes out within maxWaitMs. */
+  private firstAt: number | null = null;
 
-  constructor(send: (note: Note) => Promise<void>, delayMs = 12_000, now: () => number = Date.now, focusTtlMs = 90_000) {
+  constructor(send: (note: Note) => Promise<void>, delayMs = 12_000, now: () => number = Date.now, focusTtlMs = 90_000, maxWaitMs = 60_000) {
     this.send = send;
     this.delayMs = delayMs;
     this.now = now;
     this.focusTtlMs = focusTtlMs;
+    this.maxWaitMs = maxWaitMs;
   }
 
   /** A client says whether its window has focus; it repeats while it does. */
@@ -290,17 +318,24 @@ export class Calm {
     return false;
   }
 
-  /** Queues a finish; the timer restarts with each one, so a burst waits for the last. */
+  /**
+   * Queues a finish; the timer restarts with each one, so a burst waits for the last, but never
+   * past maxWaitMs from the first: finishes every few seconds would otherwise hold the push forever.
+   */
   add(note: Note): void {
     this.queue = [...this.queue.filter((n) => n.open?.agentId !== note.open?.agentId || !note.open), note];
+    const now = this.now();
+    this.firstAt ??= now;
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.flush(), this.delayMs);
+    const wait = Math.max(0, Math.min(this.delayMs, this.firstAt + this.maxWaitMs - now));
+    this.timer = setTimeout(() => void this.flush(), wait);
   }
 
   /** What would go out now: nothing while focused, one note as is, several as one. */
   drain(): Note | null {
     const notes = this.queue;
     this.queue = [];
+    this.firstAt = null;
     if (!notes.length || this.focused()) return null;
     if (notes.length === 1) return notes[0]!;
     return {
@@ -321,5 +356,6 @@ export class Calm {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.queue = [];
+    this.firstAt = null;
   }
 }

@@ -5,8 +5,8 @@
  * Counts only, no prompts or paths. In memory until `enable` names a file (the daemon does; tests
  * don't), then written a couple of seconds after the last change. Four weeks are kept.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { writeFileAtomic } from "./atomic";
 import type { InsightCounts } from "../shared/contracts";
 
 export type InsightEvent = keyof InsightCounts;
@@ -97,8 +97,7 @@ class Insights {
     if (!file) return;
     try {
       await this.loaded;
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, JSON.stringify(Object.fromEntries(this.days)), "utf8");
+      await writeFileAtomic(file, JSON.stringify(Object.fromEntries(this.days)));
     } catch (error) {
       console.error("Faro: insights:", error);
     }
