@@ -155,6 +155,11 @@ assert.equal(isLimitError("Rate limit exceeded, try again in 32s"), true);
 assert.equal(isLimitError("TypeError: cannot read properties of undefined"), false);
 assert.equal(isLimitError("ENOENT: no such file"), false);
 assert.equal(isLimitError(null), false);
+assert.equal(isLimitError("QuotaExceededError: localStorage is full"), false, "the project's own quota error");
+assert.equal(isLimitError("AssertionError: expected 200, got 429"), false, "a rate-limit test that fails");
+assert.equal(isLimitError("Upload quota for the bucket is 5 GB"), false, "a lone weak word");
+assert.equal(isLimitError("429: quota exhausted, try again in 2h"), true, "two weak signals");
+
 console.log("ok: limit errors");
 
 // 12. Real catalogues: newest of a family wins, Fable's own window, gateways and free models.
@@ -326,3 +331,16 @@ assert.ok(Math.abs(pz.elapsed - 0.5) < 1e-9 && pz.runsOutAt === null);
 pz = R.windowPace(w5(10, 1, { runsOutAt: at(3) }), NOW); // reported run-out after the reset is no warning
 assert.equal(pz.runsOutAt, null);
 console.log("ok: window pace");
+
+// Fallback profiles come from the host's own lanes.
+{
+  const { fallbackProfiles } = await import(pathToFileURL(root + "/shared/router.ts").href);
+  const L = (key, vendor, tier, model, extra = {}) => ({ key, provider: key.split("/")[0], providerLabel: vendor === "anthropic" ? "Claude" : "Codex", vendor, model, modelLabel: model, tier, thinkingOptions: ["low", "medium", "high"], defaultThinking: "medium", isDefault: false, ...extra });
+  const lanes = [L("codex/gpt-x", "openai", "max", "gpt-x"), L("claude/claude-opus-9", "anthropic", "ultra", "claude-opus-9"), L("claude/claude-sonnet-9", "anthropic", "std", "claude-sonnet-9")];
+  const out = fallbackProfiles(lanes);
+  assert.deepEqual(out.map((p) => p.provider), ["claude/claude-opus-9", "claude/claude-sonnet-9"]);
+  assert.equal(out[0].thinkingOptionId, "medium");
+  assert.deepEqual(fallbackProfiles([]), []);
+  assert.equal(fallbackProfiles([lanes[0]]).length, 1);
+  console.log("ok: fallback profiles");
+}

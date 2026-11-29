@@ -66,3 +66,9 @@ const before = calls.length;
 d = await decideKind("Otra tarea distinta sin palabras clave conocidas por las reglas", values("go"));
 assert.deepEqual([d.by, calls.length], ["rules", before], "backs off after a failure");
 console.log("ok: failures fall back, redact the key and back off");
+
+// A backoff on one mode leaves the other free, and answers are cached per mode.
+reply = ok("debug", 0.9);
+d = await decideKind("Otra tarea distinta sin palabras clave conocidas por las reglas", values("gemini"));
+assert.deepEqual([d.by, d.kind], ["gemini", "debug"], "Go's backoff doesn't block Gemini");
+console.log("ok: backoff and cache per mode");

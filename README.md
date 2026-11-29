@@ -189,14 +189,19 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 
 - **Structure** wraps your prompt in a short spec: Goal, Context, Done when, Check.
 - **Sharpen** (after poteto's `/sharpen`) asks the agent for a deeper version of the task, not a bigger one.
-- **Steer**, in a running chat, puts a common course correction before your message: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong.
+- **Steer**, in a chat, puts a common course correction before your message: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong. With an empty box they come first; with a draft, Structure and Sharpen do.
+- **Yours**: save the composer text as your own template or steer, and remove it with the ×. Structure and Sharpen can be undone with **Revert prompt**.
 - **Templates** add a work pattern: Brainstorm, Prototypes, Written plan, Run the plan, Strict TDD, Debug, Competing hypotheses, Verify first, Cold review, Progress file, Lock in the lesson, Verify script, Wrap up.
 
 ### Smaller things
 
 - **Project check.** Faro finds the command that says "done" in each project: `.faro/check`, `package.json` scripts, Makefile, justfile, pytest, cargo, go. Every agent in the workspace gets it in its instructions. No model call.
 - **Faro discipline.** Short working rules appended to every agent: smallest change, pick the check first, prototype when an experiment can decide, fix root causes, verify before claiming, tag claims (measured) / (inferred) / (guess), end with `Next:`. On by default.
-- **Restart fresh.** A long chat writes `.faro/progress.md`, then a new agent with an empty context continues from it, on the same model, mode and effort. `/restart`.
+- **Restart fresh.** A long chat writes its own progress file (`.faro/progress-<id>.md`), then a new agent with an empty context continues from it, on the same model, mode and effort, told which commit and files it started from. `/restart`, or the button on the context meter past 75 %.
+- **Run check.** The Overview panel runs the project check on the host and shows the output; a failure goes to the agent in one tap.
+- **Council actions.** Decide without a stuck member, then Implement, Send to captain or Save as ADR (`docs/adr/`).
+- **Presets.** Save a Home setup (mode, models, council size, toggles) and restore it in one tap.
+- **Pace alerts and routing log.** A push when a quota will run dry before it resets; settings list the last routing picks and why.
 - **Quota limits.** When a turn hits a usage limit, a card offers another subscription, resume now, or resume when the window resets. With auto-resume on, Faro sends "continue" after the reset.
 - **Unverified badge.** A quiet mark on answers that claim done without a check.
 - **Claude Code context.** Claude sessions compact at 400K tokens and cap single reads at 10K, so long sessions stay useful.

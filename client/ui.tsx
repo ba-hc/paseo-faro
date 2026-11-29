@@ -1,6 +1,7 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { nativeShadow } from "./logic";
 import { R, SANS, T, alpha, isLight, markFor, type Colors, type Hover } from "./tokens";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
@@ -124,6 +125,9 @@ export function Chip({
   mono,
   flat,
   accessibilityLabel,
+  busy,
+  disabled,
+  onLongPress,
 }: {
   c: Colors;
   label: string;
@@ -135,7 +139,12 @@ export function Chip({
   mono?: boolean;
   flat?: boolean;
   accessibilityLabel?: string;
+  /** Shows a loader in place of the icon and ignores presses until it clears. */
+  busy?: boolean;
+  disabled?: boolean;
+  onLongPress?: () => void;
 }) {
+  const off = !!busy || !!disabled;
   const ease = useEase("background-color, box-shadow, color");
   const light = isLight(c.surface0);
   const ink = active ? c.accent : c.foreground;
@@ -155,11 +164,16 @@ export function Chip({
             : hovered
               ? glass(c).fill
               : glass(c).soft,
-        boxShadow: active || flat ? "none" : light ? "0 0 0 0.5px rgba(22, 26, 34, 0.07), 0 1px 2px rgba(22, 26, 34, 0.04)" : "0 0 0 0.5px rgba(255, 255, 255, 0.08)",
+        ...edge(active || flat ? "none" : light ? "0 0 0 0.5px rgba(22, 26, 34, 0.07), 0 1px 2px rgba(22, 26, 34, 0.04)" : "0 0 0 0.5px rgba(255, 255, 255, 0.08)"),
+        opacity: disabled && !busy ? 0.45 : 1,
       } as ViewStyle, ease]}
     >
       {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
-      {icon ? <Icon name={icon} size={13} color={active ? c.accent : c.foregroundMuted} /> : null}
+      {busy ? (
+        <PixelLoader color={active ? c.accent : c.foregroundMuted} size={2} />
+      ) : icon ? (
+        <Icon name={icon} size={13} color={active ? c.accent : c.foregroundMuted} />
+      ) : null}
       <Text
         numberOfLines={1}
         style={{
@@ -182,10 +196,12 @@ export function Chip({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ selected: !!active }}
+      accessibilityState={{ selected: !!active, disabled: off, busy: !!busy }}
+      disabled={off}
       onPress={onPress}
+      onLongPress={onLongPress}
     >
-      {(state) => body(!!(state as Hover).hovered)}
+      {(state) => body(!off && !!(state as Hover).hovered)}
     </Pressable>
   );
 }
@@ -232,7 +248,7 @@ export function Segmented<K extends string>({
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: on ? (light ? "rgba(255, 255, 255, 0.98)" : "rgba(255, 255, 255, 0.15)") : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-              boxShadow: on ? (light ? "0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04)" : "0 1px 3px rgba(0, 0, 0, 0.4)") : "none",
+              ...edge(on ? (light ? "0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04)" : "0 1px 3px rgba(0, 0, 0, 0.4)") : "none"),
             } as ViewStyle, ease]}
           >
             <Text numberOfLines={1} style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: on ? "600" : "500", fontFamily: SANS }}>
@@ -334,7 +350,16 @@ export function glass(c: Colors): { fill: string; soft: string; edge: string } {
 export function liquid(c: Colors, tone: "fill" | "soft" = "fill", blur = 22): ViewStyle {
   const g = glass(c);
   const web = Platform.OS === "web" ? ({ backdropFilter: `blur(${blur}px) saturate(1.7)`, WebkitBackdropFilter: `blur(${blur}px) saturate(1.7)` } as unknown as ViewStyle) : {};
-  return { backgroundColor: tone === "fill" ? g.fill : g.soft, boxShadow: g.edge, ...web } as ViewStyle;
+  return { backgroundColor: tone === "fill" ? g.fill : g.soft, ...edge(g.edge), ...web } as ViewStyle;
+}
+
+/**
+ * A CSS box-shadow on web; on iOS and Android its nearest native form (a hairline border and one
+ * soft shadow), since stacked and inset shadows aren't drawn there on every architecture.
+ */
+export function edge(css: string | null | undefined): ViewStyle {
+  if (Platform.OS === "web") return { boxShadow: css || "none" } as ViewStyle;
+  return nativeShadow(css) as ViewStyle;
 }
 
 /** The thin light line along the top of a glass surface, inset from its rounded corners. */
@@ -421,14 +446,50 @@ function clock(ms: number): string {
 }
 
 /** "2:14" since `since`, ticking every second: proof of life that needs no animation. */
-export function Elapsed({ since, style }: { since: string | null | undefined; style?: object }) {
-  const start = since ? Date.parse(since) : NaN;
+/**
+ * One shared clock per period: every component ticking at that period reads the same timer, so a
+ * board of forty running agents keeps one interval, not forty.
+ */
+const clocks = new Map<number, { now: number; subs: Set<(now: number) => void>; id: ReturnType<typeof setInterval> | null }>();
+
+function subscribeClock(period: number, fn: (now: number) => void): () => void {
+  let clock = clocks.get(period);
+  if (!clock) {
+    clock = { now: Date.now(), subs: new Set(), id: null };
+    clocks.set(period, clock);
+  }
+  const entry = clock;
+  entry.subs.add(fn);
+  if (!entry.id) {
+    entry.id = setInterval(() => {
+      entry.now = Date.now();
+      for (const sub of entry.subs) sub(entry.now);
+    }, period);
+  }
+  return () => {
+    entry.subs.delete(fn);
+    if (entry.subs.size === 0 && entry.id) {
+      clearInterval(entry.id);
+      entry.id = null;
+      clocks.delete(period);
+    }
+  };
+}
+
+/** The current time, re-rendering every `period` ms from a shared timer. `enabled: false` stops it. */
+export function useNow(period = 1000, enabled = true): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!Number.isFinite(start)) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [start]);
+    if (!enabled) return;
+    setNow(Date.now());
+    return subscribeClock(period, setNow);
+  }, [period, enabled]);
+  return now;
+}
+
+export function Elapsed({ since, style }: { since: string | null | undefined; style?: object }) {
+  const start = since ? Date.parse(since) : NaN;
+  const now = useNow(1000, Number.isFinite(start));
   if (!Number.isFinite(start)) return null;
   return <Text style={[{ fontVariant: ["tabular-nums"] }, style]}>{clock(now - start)}</Text>;
 }

@@ -1,6 +1,8 @@
+import { isAbsolute } from "node:path";
 import type { PaseoApi } from "./server/paseo";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  ARENA_KIND,
   BYPASS_MODES,
   COUNCIL_META,
   DELEGATION_KIND,
@@ -11,6 +13,7 @@ import {
   SWARM_META,
   autoSweep,
   captainHome,
+  councilAction,
   faroSettings,
   gitSummary,
   listProfiles,
@@ -21,6 +24,7 @@ import {
   routeTask,
   limitAction,
   restartAgent,
+  runCheck,
   sendDigest,
   startCouncil,
   sweepWorkspaces,
@@ -29,10 +33,10 @@ import {
 } from "./shared/contracts";
 import * as faro from "./server/faro";
 import { gitSummary as readGitSummary } from "./server/git";
-import { Arenas, startJudge } from "./server/arena";
+import { Arenas, startJudge, type Arena } from "./server/arena";
 import { decideKind } from "./server/decider";
 import { Limits, isLimitError } from "./server/limits";
-import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeNow, routingTools } from "./server/fleet";
+import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, routeNow, routingTools } from "./server/fleet";
 import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "./shared/router";
 import { DISCIPLINE, ROLE_PROMPTS } from "./server/roles";
 import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads } from "./server/turns";
@@ -40,10 +44,13 @@ import { doneNote, failNote, quietFinish } from "./server/done";
 import { Digests, isNight } from "./server/digest";
 import { asksUser } from "./shared/recap";
 import { Councils } from "./server/council";
+import { saveAdr } from "./server/adr";
+import { pickConfig, laneLabel } from "./shared/router";
 import { readSceneryImage } from "./server/scenery";
-import { checkCommand, checkNote } from "./server/check";
+import { checkCommand, checkNote, runCheck as runProjectCheck } from "./server/check";
 import { Restarts } from "./server/restart";
 import { Waits } from "./server/waiting";
+import { PaceWatch } from "./server/pace";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -150,6 +157,8 @@ export default function contribute(server: PluginServerContext) {
     lastReconcile = now;
     if (announce) lastAnnounce = now;
     void waits.reconcile(paseo, announce).catch((error) => console.error("Faro: waiting marks:", error));
+    // Auto-resumes live in timers; after a daemon restart re-arm them from agent metadata (once).
+    void limits.recover(paseo).catch((error) => console.error("Faro: auto-resume recover:", error));
   }
 
   // ── RPCs ──
@@ -165,6 +174,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(gitSummary, async ({ cwd }) => {
     const [summary, check] = await Promise.all([readGitSummary(cwd), checkCommand(cwd).catch(() => null)]);
     return { ...summary, check: check?.command ?? null };
+  });
+  server.handle(runCheck, async ({ cwd }) => {
+    if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
+    return runProjectCheck(cwd);
   });
   server.handle(readWallpaper, async () => faro.readWallpaper(await values()));
   server.handle(readScenery, async ({ key }) => ({ dataUrl: await readSceneryImage(key) }));
@@ -203,11 +216,11 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(limitAction, async ({ agentId, action }, { paseo }) => {
     if (action === "cancel") {
-      const had = limits.cancel(agentId);
+      const had = limits.cancel(agentId, paseo);
       return { ok: true, agentId: null, message: had ? "Auto-resume off." : "Nothing pending." };
     }
     if (action === "resume") {
-      limits.cancel(agentId);
+      limits.cancel(agentId, paseo);
       await paseo.agents.ref(agentId).send("Continue exactly where you left off.");
       return { ok: true, agentId, message: "Resumed." };
     }
@@ -224,6 +237,10 @@ export default function contribute(server: PluginServerContext) {
         provider: snap.provider,
         title: snap.title ?? null,
         metadata: (snap.metadata ?? {}) as Record<string, unknown>,
+        model: snap.model ?? null,
+        parentAgentId: (snap as { parentAgentId?: string | null }).parentAgentId ?? null,
+        labels: snap.labels ?? null,
+        modeId: snap.currentModeId ?? null,
       },
       await valuesOrNull(),
     );
@@ -237,6 +254,38 @@ export default function contribute(server: PluginServerContext) {
     await notify({ title, body, key, open: { type: "agent", agentId } });
   });
   server.handle(startCouncil, async (input, { paseo }) => councils.start(paseo, await valuesOrNull(), input));
+  server.handle(councilAction, async ({ chairId, action }, { paseo }) => {
+    if (action === "force") return { message: await councils.force(paseo, chairId), agentId: null, path: null };
+    const { state, text } = await councils.decision(paseo, chairId);
+    const handle = paseo.agents.ref(chairId);
+    await handle.refresh();
+    const chair = handle.current();
+    if (!chair) throw new Error("The council's chair is gone.");
+    if (action === "adr") {
+      const path = await saveAdr(chair.cwd, state, text);
+      return { message: `Saved ${path.slice(chair.cwd.length + 1).replace(/\\/g, "/")}.`, agentId: null, path };
+    }
+    const brief = ["A council of models from different vendors decided this. Act on it.", "", "## Question", state.question, "", "## Decision", text].join("\n");
+    if (action === "captain") {
+      const parent = (chair as { parentAgentId?: string | null }).parentAgentId ?? null;
+      if (!parent) throw new Error("Nobody convened this council from a chat. Use Implement instead.");
+      await paseo.agents.ref(parent).send(brief);
+      return { message: "Sent to the captain.", agentId: parent, path: null };
+    }
+    const current = await valuesOrNull();
+    const pick = (await routeNow(paseo, current, { kind: "build" })).picks[0];
+    if (!pick) throw new Error("No model is available to build it.");
+    const options = {
+      config: pickConfig(pick),
+      prompt: `${brief}\n\nImplement the decision. Start with a short plan, then build it and prove it works.`,
+      title: `Build · ${state.question.split("\n")[0]!.slice(0, 60)}`.slice(0, 70),
+      metadata: { ...routeMeta(pick, "build"), "faro.council.from": chairId },
+    };
+    const created = chair.workspaceId
+      ? await paseo.workspaces.ref(chair.workspaceId).agents.create(options)
+      : await paseo.agents.create({ ...options, cwd: chair.cwd });
+    return { message: `Building on ${laneLabel(pick)}.`, agentId: created.id, path: null };
+  });
 
   // ── Digest: a roll-up push every few hours, only when something changed ──
   const digests = new Digests(async (note) => {
@@ -246,6 +295,7 @@ export default function contribute(server: PluginServerContext) {
     lastPaseo = paseo;
     return digests.tick(paseo, await valuesOrNull(), force ?? true);
   });
+  const pace = new PaceWatch();
   const digestTimer = setInterval(() => {
     const paseo = lastPaseo;
     if (!paseo) return;
@@ -253,6 +303,13 @@ export default function contribute(server: PluginServerContext) {
     void valuesOrNull()
       .then((current) => digests.tick(paseo, current))
       .catch((error) => console.error("Faro: digest:", error));
+    // Quota pace: one push per window that will run dry before its reset.
+    void (async () => {
+      const current = await valuesOrNull();
+      if (current?.notifyPace === false || quietNow(current)) return;
+      const fleet = await loadFleet(paseo);
+      for (const alert of pace.pending(fleet.quotas)) await notify({ title: alert.title, body: alert.body, key: alert.key });
+    })().catch((error) => console.error("Faro: pace:", error));
   }, DIGEST_TICK_MS);
 
   // ── Restart fresh: progress file, then a new agent from it ──
@@ -312,18 +369,26 @@ export default function contribute(server: PluginServerContext) {
   // ── Arenas: when every model in a best-of-N run finishes, a judge compares them ──
   const arenas = new Arenas();
   async function settleArena(agent: Parameters<Arenas["track"]>[0], failed: boolean, paseo: PaseoApi) {
-    const swarmId = agent.metadata?.[SWARM_META.id];
-    if (typeof swarmId !== "string") return;
-    await arenas.recover(paseo, swarmId);
-    const arena = arenas.finish(agent, failed);
-    if (!arena) return;
+    if (typeof agent.metadata?.[SWARM_META.id] !== "string") return;
+    const arena = await arenas.settle(paseo, agent, failed);
+    if (arena) await arenaDone(arena, paseo);
+  }
+  async function arenaDone(arena: Arena, paseo: PaseoApi) {
     const current = await valuesOrNull();
-    const total = arena.candidates.size;
-    const errors = [...arena.candidates.values()].filter((c) => c.state === "failed").length;
+    const all = [...arena.candidates.values()];
+    const total = all.filter((c) => c.state !== "archived").length;
+    const errors = all.filter((c) => c.state === "failed").length;
     let judge: { agentId: string } | null = null;
-    if (current?.autoJudge) {
+    // A judge needs at least two attempts to compare.
+    if (current?.autoJudge && total - errors >= 1 && total >= 2) {
       try {
         judge = await startJudge(paseo, arena, current);
+        if (judge) {
+          await paseo.agents
+            .ref(judge.agentId)
+            .timeline.append({ type: "plugin", id: `arena-${arena.id}`, kind: ARENA_KIND, version: 1, data: { swarmId: arena.id, title: arena.title } })
+            .catch((error: unknown) => console.error("Faro: arena card:", error));
+        }
       } catch (error) {
         console.error("Faro: judge:", error);
       }
@@ -384,7 +449,7 @@ export default function contribute(server: PluginServerContext) {
   removers.push(
     server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
       // A new turn (by hand or by the timer) makes a pending auto-resume moot.
-      limits.cancel(agent.id);
+      limits.cancel(agent.id, paseo);
       // and answers the question the last turn ended on.
       void closeQuestion(paseo, agent).catch((error) => console.error("Faro: recap:", error));
       const parent = parentOf.get(agent.id);
@@ -485,12 +550,16 @@ export default function contribute(server: PluginServerContext) {
   );
 
   removers.push(
-    server.addHook("agent.archive.after", async ({ agent }) => {
+    server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
       waits.forget(agent.id);
       parentOf.delete(agent.id);
       threads.delete(agent.id);
-      arenas.forget(agent.id);
-      limits.cancel(agent.id);
+      // An archived candidate no longer holds its arena open; the judge may start now.
+      void arenas
+        .forget(paseo, agent.id)
+        .then((arena) => (arena ? arenaDone(arena, paseo) : undefined))
+        .catch((error) => console.error("Faro: arena:", error));
+      limits.cancel(agent.id, paseo);
       councils.forget(agent.id);
       restarts.forget(agent.id);
       for (const siblings of threads.values()) siblings.delete(agent.id);

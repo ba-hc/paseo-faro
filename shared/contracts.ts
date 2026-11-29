@@ -67,11 +67,38 @@ export const faroSettings = defineSettings({
     routeDecider: z.enum(["go", "gemini", "off"]).default("off"),
     /** When an agent hits a quota limit, send "continue" once the window resets. */
     autoResume: z.boolean().default(true),
+    /** Push once when a subscription window is on course to run dry before it resets. */
+    notifyPace: z.boolean().default(true),
     /** Riso-style film grain over atmospheric themes. */
     grain: z.boolean().default(true),
     /** Optional image that replaces the theme's painting. Absolute path to PNG, JPEG, WebP. */
     wallpaperPath: z.string().default(""),
     wallpaperOpacity: z.number().min(0.02).max(0.4).default(0.06),
+    /** Home launch setups saved by the user: mode, model or arena line-up, council size and toggles. */
+    presets: z
+      .array(
+        z.object({
+          id: z.string(),
+          name: z.string().max(60),
+          mode: z.enum(["chat", "project", "new", "swarm", "council"]),
+          choice: z
+            .object({ kind: z.enum(["auto", "profile", "lane"]), id: z.string().optional(), key: z.string().optional(), effort: z.string().nullable().optional() })
+            .nullable()
+            .default(null),
+          arenaIds: z.array(z.string()).max(4).default([]),
+          councilSize: z.number().int().min(2).max(4).default(3),
+          debate: z.boolean().default(false),
+          isolate: z.boolean().default(false),
+          planFirst: z.boolean().default(false),
+        }),
+      )
+      .max(12)
+      .default([]),
+    /** The user's own prompts, saved from the composer's Tools sheet. `steer` ones go before the draft. */
+    snippets: z
+      .array(z.object({ id: z.string(), label: z.string().max(60), text: z.string().max(4000), steer: z.boolean().default(false) }))
+      .max(40)
+      .default([]),
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;
@@ -110,6 +137,10 @@ export const DELEGATED_BY = "faro.delegatedBy";
 export const COUNCIL_META = { state: "faro.council", id: "faro.council.id", chair: "faro.council.chair" } as const;
 
 /** Metadata Faro puts on swarm candidates so the daemon can judge them together. */
+/** The arena's scoreboard, at the top of the judge's chat. */
+export const ARENA_KIND = "faro-arena";
+export const arenaCard = z.object({ swarmId: z.string(), title: z.string() });
+
 export const SWARM_META = {
   id: "faro.swarm.id",
   size: "faro.swarm.size",
@@ -195,6 +226,20 @@ export const gitSummary = defineRpc({
     commits: z.array(z.object({ hash: z.string(), subject: z.string(), relative: z.string() })),
     /** The project's own check command (`npm test`, `make verify`…), when Faro can name it. */
     check: z.string().nullable().optional(),
+  }),
+});
+
+/** Runs the project's check on the daemon, without a model, and returns pass/fail with the output's tail. */
+export const runCheck = defineRpc({
+  name: "faro.run-check",
+  input: z.object({ cwd: z.string() }),
+  output: z.object({
+    command: z.string().nullable(),
+    ok: z.boolean(),
+    code: z.number().nullable(),
+    output: z.string(),
+    ms: z.number(),
+    timedOut: z.boolean(),
   }),
 });
 
@@ -320,8 +365,14 @@ export const limitCard = z.object({
   autoResume: z.boolean(),
   /** Another plugin, such as Usage Auto Resume, resumes this agent; Faro stays out of it. */
   resumedBy: z.string().nullable().optional(),
+  /** When the card was added, so it can tell whether the agent ran again since. */
+  at: z.string().optional(),
 });
 export const LIMIT_KIND = "faro-limit";
+/** A pending auto-resume, `{ resumeAt }`, so a daemon restart can re-arm it. */
+export const LIMIT_META = "faro.limit";
+/** The agent a quota handoff continued on, set on the agent that ran out. */
+export const HANDOFF_TO_META = "faro.handoff.to";
 
 /** Acts on a limit card: hand the work to another vendor, resume now, or stop the auto-resume. */
 export const limitAction = defineRpc({
@@ -362,12 +413,29 @@ export const startCouncil = defineRpc({
     workspaceId: z.string(),
     size: z.number().int().min(2).max(4).default(3),
     parentAgentId: z.string().nullable().optional(),
+    /** A lane key per seat, chosen in Home's preview; seats left out follow the router. */
+    seats: z.array(z.string()).max(4).optional(),
+    /** Hold the rebuttal round even when everyone agrees in round one. */
+    debate: z.boolean().optional(),
   }),
   output: z.object({ chairId: z.string(), members: z.array(z.string()) }),
 });
 
-/** Marks an agent asked to write `.faro/progress.md`; its successor opens when that turn ends. */
+/**
+ * What the council card can do. `force`: decide without the members still thinking. After the
+ * decision: `implement` starts an agent on it, `captain` sends it to whoever convened the council,
+ * `adr` writes it to `docs/adr/NNNN-title.md` in the chair's folder.
+ */
+export const councilAction = defineRpc({
+  name: "faro.council-action",
+  input: z.object({ chairId: z.string(), action: z.enum(["force", "implement", "captain", "adr"]) }),
+  output: z.object({ message: z.string(), agentId: z.string().nullable(), path: z.string().nullable() }),
+});
+
+/** Marks an agent asked to write its progress file; its successor opens when that turn ends. */
 export const RESTART_META = "faro.restart";
+/** The progress file a restart chain shares, carried from each agent to its successor. */
+export const RESTART_FILE_META = "faro.restart.file";
 
 /** Send the digest now, even when nothing changed. */
 export const sendDigest = defineRpc({

@@ -1,18 +1,30 @@
-import { useAgent, useComposers, usePaseo, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { useAgent, useComposers, usePaseo, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
-import type { choicesCard } from "../shared/contracts";
+import { restartAgent, type choicesCard } from "../shared/contracts";
 import { RECAP_META, answerFor, readRecap, type Choice } from "../shared/recap";
 import { SANS, T, alpha, type Colors, type Hover } from "./tokens";
 import { Enter, glass, useEase } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
+const WEB = Platform.OS === "web";
+
+/** A small key cap, for the shortcut on each option. */
+function Kbd({ c, children }: { c: Colors; children: string }) {
+  return (
+    <View style={{ minWidth: 16, height: 16, paddingHorizontal: 3, borderRadius: 4, alignItems: "center", justifyContent: "center", backgroundColor: alpha(c.foreground, 0.07) }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: 10, fontWeight: "600", fontFamily: SANS }}>{children}</Text>
+    </View>
+  );
+}
+
 /**
  * One button per lettered option. A tap answers; the recommended option carries the accent.
- * `onNote` (long press, or the last chip) puts the answer in the composer to add a line first.
+ * `onNote` (the pencil, a long press, or the last chip) puts the answer in the composer to add a
+ * line first. `keys` shows each option's keyboard shortcut.
  */
 export function ChoiceChips({
   c,
@@ -21,6 +33,7 @@ export function ChoiceChips({
   onNote,
   disabled,
   compact,
+  keys,
 }: {
   c: Colors;
   choices: readonly Choice[];
@@ -28,6 +41,7 @@ export function ChoiceChips({
   onNote?: (choice: Choice | null) => void;
   disabled?: boolean;
   compact?: boolean;
+  keys?: boolean;
 }) {
   const ease = useEase("background-color, border-color, transform, opacity");
   return (
@@ -87,6 +101,21 @@ export function ChoiceChips({
                   {choice.recommended ? (
                     <Text style={{ color: c.accent, fontSize: T.micro, fontWeight: "600", letterSpacing: 0.3 }}>RECOMMENDED</Text>
                   ) : null}
+                  {keys && WEB && hovered ? <Kbd c={c}>{choice.letter}</Kbd> : null}
+                  {onNote && (hovered || !WEB) ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Answer ${choice.letter} with a note`}
+                      disabled={disabled}
+                      hitSlop={6}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        onNote(choice);
+                      }}
+                    >
+                      {(s) => <Icon name="Pencil" size={13} color={(s as Hover).hovered ? c.foreground : c.foregroundMuted} />}
+                    </Pressable>
+                  ) : null}
                 </View>
               );
             }}
@@ -108,17 +137,27 @@ export function ChoiceChips({
   );
 }
 
+/**
+ * Questions already answered from this client, by `${agentId}:${recap.at}`. The agent's status
+ * turns "running" a moment after the send resolves; until then the card stays hidden instead of
+ * flashing its buttons back on, which could send a second answer.
+ */
+const answered = new Set<string>();
+
 /** Sends a choice to an agent and puts a note draft in its composer. */
-export function useAnswer(agentId: string) {
+export function useAnswer(agentId: string, at?: string) {
   const paseo = usePaseo();
   const toast = useToast();
   const composer = useComposers({ agentId })[0] ?? null;
   const [sending, setSending] = useState(false);
+  const [done, setDone] = useState(() => !!at && answered.has(`${agentId}:${at}`));
   const pick = async (choice: Choice) => {
-    if (sending) return;
+    if (sending || done) return;
     setSending(true);
     try {
       await paseo.agents.ref(agentId).send(answerFor(choice));
+      if (at) answered.add(`${agentId}:${at}`);
+      setDone(true);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -131,7 +170,17 @@ export function useAnswer(agentId: string) {
         void composer.focus().catch(() => undefined);
       }
     : undefined;
-  return { pick, note, sending };
+  return { pick, note, sending, done };
+}
+
+/** The parts of a DOM keydown event the shortcuts read (no DOM types in this build). */
+type KeyEv = { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat: boolean; preventDefault(): void };
+
+/** Is the user typing somewhere? Shortcuts stay out of the way while they are. */
+function typing(): boolean {
+  const el = (globalThis as { document?: { activeElement?: { tagName?: string; isContentEditable?: boolean } | null } }).document?.activeElement;
+  if (!el) return false;
+  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || !!el.isContentEditable;
 }
 
 /** The options under a question in the chat, live only while it is still the open question. */
@@ -141,11 +190,34 @@ export function ChoicesCard({ item, theme, agentId }: PluginTimelineItemProps<z.
     const raw = a.metadata[RECAP_META] as { at?: unknown } | undefined;
     return a.status !== "running" && a.status !== "initializing" && raw?.at === item.data.at;
   });
-  const { pick, note, sending } = useAnswer(agentId);
-  if (!live) return null;
+  const { pick, note, sending, done } = useAnswer(agentId, item.data.at);
+  const active = !!live && !done;
+  // The latest handlers, so the key listener never answers through a stale closure.
+  const handlers = useRef({ pick, note, choices: item.data.choices, sending });
+  handlers.current = { pick, note, choices: item.data.choices, sending };
+
+  // A–H answers while nothing has focus; Shift+letter answers with a note.
+  useEffect(() => {
+    const doc = (globalThis as { document?: { addEventListener: (t: string, f: (e: KeyEv) => void) => void; removeEventListener: (t: string, f: (e: KeyEv) => void) => void } }).document;
+    if (!WEB || !active || !doc) return;
+    const onKey = (e: KeyEv) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || typing()) return;
+      const h = handlers.current;
+      if (h.sending) return;
+      const choice = h.choices.find((x) => x.letter.toLowerCase() === e.key.toLowerCase());
+      if (!choice) return;
+      e.preventDefault();
+      if (e.shiftKey && h.note) h.note(choice);
+      else void h.pick(choice);
+    };
+    doc.addEventListener("keydown", onKey);
+    return () => doc.removeEventListener("keydown", onKey);
+  }, [active]);
+
+  if (!active) return null;
   return (
     <View style={[COLUMN, { paddingTop: 2, paddingBottom: 8 }]}>
-      <ChoiceChips c={c} choices={item.data.choices} onPick={(x) => void pick(x)} onNote={note} disabled={sending} />
+      <ChoiceChips c={c} choices={item.data.choices} onPick={(x) => void pick(x)} onNote={note} disabled={sending} keys />
     </View>
   );
 }
@@ -178,17 +250,55 @@ function Unverified({ c }: { c: Colors }) {
   );
 }
 
-/** How full the context is, shown once it passes half: amber past 75 %. */
-export function ContextMeter({ c, metadata }: { c: Colors; metadata: Readonly<Record<string, unknown>> }) {
+/**
+ * How full the context is, shown once it passes half: amber past 75 %. With `agentId`, past 75 %
+ * it also offers "Restart fresh": the agent writes its progress, then a clean agent continues.
+ */
+export function ContextMeter({ c, metadata, agentId, idle }: { c: Colors; metadata: Readonly<Record<string, unknown>>; agentId?: string; idle?: boolean }) {
   const share = readRecap(metadata)?.context ?? null;
+  const restart = useRpc(restartAgent);
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
   if (share === null || share < 0.5) return null;
   const tone = share >= 0.75 ? c.statusWarning : c.foregroundMuted;
+  const offer = !!agentId && share >= 0.75 && idle !== false;
   return (
     <View accessibilityLabel={`Context ${Math.round(share * 100)}%`} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
       <View style={{ width: 22, height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.1), overflow: "hidden" }}>
         <View style={{ width: `${Math.round(share * 100)}%`, height: 4, backgroundColor: tone }} />
       </View>
       <Text style={{ color: tone, fontSize: T.micro, fontVariant: ["tabular-nums"] }}>{`${Math.round(share * 100)}%`}</Text>
+      {offer ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Restart fresh: write progress, then continue in a clean agent"
+          disabled={busy}
+          onPress={async () => {
+            setBusy(true);
+            try {
+              toast.show((await restart({ agentId: agentId! })).message);
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : String(e));
+            } finally {
+              setBusy(false);
+            }
+          }}
+          style={(s) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3,
+            height: 18,
+            paddingHorizontal: 6,
+            marginLeft: 2,
+            borderRadius: 9,
+            backgroundColor: alpha(c.statusWarning, (s as Hover).hovered ? 0.22 : 0.12),
+            opacity: busy ? 0.6 : 1,
+          })}
+        >
+          <Icon name="RotateCcw" size={10} color={c.statusWarning} />
+          <Text style={{ color: c.statusWarning, fontSize: 10.5, fontWeight: "600" }}>Restart fresh</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

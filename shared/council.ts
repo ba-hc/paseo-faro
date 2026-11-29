@@ -14,6 +14,10 @@ export type CouncilState = {
   updatedAt?: string;
   /** Everyone agreed with high confidence in round one, so the rebuttals were skipped. */
   unanimous?: boolean;
+  /** The user asked for the rebuttal round even if round one is unanimous. */
+  debate?: boolean;
+  /** The user stopped waiting: members still thinking counted as silent and the chair decided. */
+  forced?: boolean;
 };
 
 /**
@@ -105,13 +109,86 @@ export function readCouncil(metadata: Readonly<Record<string, unknown>> | null |
     startedAt: typeof s.startedAt === "string" ? s.startedAt : "",
     ...(typeof s.updatedAt === "string" ? { updatedAt: s.updatedAt } : {}),
     ...(s.unanimous ? { unanimous: true } : {}),
+    ...(s.debate ? { debate: true } : {}),
+    ...(s.forced ? { forced: true } : {}),
   };
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
+
+/**
+ * Did a member change sides between two rounds? The vote when both rounds have one, else the
+ * stance, ignoring case and punctuation. The tally sent to the chair and the card's badge both
+ * use this, so they never disagree.
+ */
+export function changedMind(a: CouncilRound | undefined, b: CouncilRound | undefined): boolean {
+  if (!a || !b || a.failed || b.failed) return false;
+  if (a.vote && b.vote) return norm(a.vote) !== norm(b.vote);
+  if (!a.stance || !b.stance) return false;
+  return norm(a.stance) !== norm(b.stance);
 }
 
 /** Did this member change its stance between the rounds? */
 export function shifted(member: CouncilMember): boolean {
   const [a, b] = member.rounds;
-  if (!a?.stance || !b?.stance) return false;
-  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "").trim();
-  return norm(a.stance) !== norm(b.stance);
+  return changedMind(a, b);
 }
+
+/** A file name for an ADR: lower case, ASCII, dashes, at most 50 characters. */
+export function adrSlug(title: string): string {
+  const slug = title
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 50)
+    .replace(/-+$/g, "");
+  return slug || "decision";
+}
+
+/** The next ADR number after the files already in the folder ("0007-foo.md" → 8). */
+export function nextAdrNumber(files: readonly string[]): number {
+  let max = 0;
+  for (const f of files) {
+    const m = /^(\d{1,5})-.+\.md$/i.exec(f);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return max + 1;
+}
+
+/** The ADR's title: the chair's "Decision:" line, else the question's first line. */
+export function adrTitle(question: string, decision: string): string {
+  const line = stanceOf(decision, "Decision|Decisión").stance ?? question.split(NEWLINE)[0]!;
+  return line.replace(/[.;,]\s*(?:reversible|irreversible|not reversible).*$/i, "").slice(0, 80).trim();
+}
+
+const NEWLINE = "\n";
+
+/** A Michael Nygard style ADR from a council: the question as context, the chair's answer as the decision. */
+export function adrMarkdown(n: number, state: Pick<CouncilState, "question" | "members" | "chair">, decision: string, date: string): string {
+  const seats = state.members.map((m) => `- ${m.lens.split(":")[0]} (${m.lane})`).join(NEWLINE);
+  return [
+    `# ${String(n).padStart(4, "0")}. ${adrTitle(state.question, decision)}`,
+    "",
+    `Date: ${date}`,
+    "",
+    "Status: Accepted",
+    "",
+    "## Context",
+    "",
+    state.question,
+    "",
+    "## Decision",
+    "",
+    decision.trim(),
+    "",
+    "## How it was decided",
+    "",
+    `A Faro council of ${state.members.length} models from different vendors, chaired by ${state.chair}:`,
+    "",
+    seats,
+    "",
+  ].join(NEWLINE);
+}
+

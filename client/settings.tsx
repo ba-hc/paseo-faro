@@ -1,8 +1,9 @@
-import { useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, useRpc, useSettings, type AgentRef, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsCard,
   SettingsInput,
+  SettingsRow,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
@@ -12,7 +13,8 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useRef, useState } from "react";
 import { Text } from "react-native";
-import { faroSettings, sweepWorkspaces } from "../shared/contracts";
+import { ROUTE_META, faroSettings, sweepWorkspaces } from "../shared/contracts";
+import { ago } from "./tokens";
 import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
 import { useFleet } from "./fleet";
 import { FARO_THEMES } from "./themes";
@@ -127,6 +129,38 @@ function useAppQueryClient() {
   } catch {
     return null;
   }
+}
+
+/**
+ * The routing audit: the last agents Faro routed, with the lane it picked, the task kind and why.
+ * Read from each agent's own metadata, so it needs no log file and survives restarts.
+ */
+function RoutingRow({ agentRef }: { agentRef: AgentRef }) {
+  const a = useAgent(agentRef);
+  if (!a) return null;
+  const lane = String(a.metadata[ROUTE_META.lane]);
+  const kind = typeof a.metadata[ROUTE_META.kind] === "string" ? String(a.metadata[ROUTE_META.kind]) : null;
+  const why = typeof a.metadata[ROUTE_META.why] === "string" ? String(a.metadata[ROUTE_META.why]) : null;
+  const label = KIND_LABEL[kind as TaskKind] ?? kind;
+  return <SettingsRow label={`${a.title?.trim() || "Untitled"} → ${lane}`} hint={[label, why, ago(a.createdAt)].filter(Boolean).join(" · ")} />;
+}
+
+function RoutingLog() {
+  const routed = useAgents({
+    where: (a) => typeof a.metadata[ROUTE_META.lane] === "string",
+    orderBy: ["createdAt", "desc"],
+  }).slice(0, 12);
+  const [all, setAll] = useState(false);
+  if (routed.length === 0) return <SettingsRow label="No routed agents yet" hint="Agents started on Auto show here with the model Faro chose and why." />;
+  const shown = all ? routed : routed.slice(0, 5);
+  return (
+    <>
+      {shown.map((ref) => (
+        <RoutingRow key={ref.id} agentRef={ref} />
+      ))}
+      {routed.length > 5 ? <SettingsAction label="" actionLabel={all ? "Show fewer" : `Show ${routed.length - 5} more`} onPress={() => setAll((v) => !v)} /> : null}
+    </>
+  );
 }
 
 export function SettingsScreen({ theme }: PluginSurfaceProps) {
@@ -261,6 +295,12 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             value={values.notifySwarmDone}
             onValueChange={(notifySwarmDone) => patch({ notifySwarmDone })}
           />
+          <SettingsSwitch
+            label="Warn before a quota runs dry"
+            hint="Once per window, when it will empty before it resets."
+            value={values.notifyPace}
+            onValueChange={(notifyPace) => patch({ notifyPace })}
+          />
         </SettingsCard>
       </SettingsSection>
 
@@ -323,6 +363,12 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             value={values.autoResume}
             onValueChange={(autoResume) => patch({ autoResume })}
           />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Routing log">
+        <SettingsCard>
+          <RoutingLog />
         </SettingsCard>
       </SettingsSection>
 

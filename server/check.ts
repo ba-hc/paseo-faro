@@ -142,3 +142,41 @@ export function checkNote(check: Check): string {
     `\`${check.command}\` (from ${check.source}). Run it before calling anything done and quote the result, unless the task asks for another check. If it fails for reasons unrelated to your change, say so.`,
   ].join("\n");
 }
+
+export type CheckRun = { command: string | null; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean };
+
+const RUN_TIMEOUT_MS = 5 * 60_000;
+const OUTPUT_TAIL = 6000;
+const running = new Map<string, Promise<CheckRun>>();
+
+/**
+ * Runs the project's check right here, without a model: the user pressed "Run check". The command
+ * is detected again on the daemon, never taken from the client, and one run per folder at a time.
+ */
+export function runCheck(cwd: string): Promise<CheckRun> {
+  const inFlight = running.get(cwd);
+  if (inFlight) return inFlight;
+  const job = (async (): Promise<CheckRun> => {
+    cache.delete(cwd);
+    const check = await checkCommand(cwd);
+    if (!check) return { command: null, ok: false, code: null, output: "No check found. Add one line with the command to .faro/check.", ms: 0, timedOut: false };
+    const started = Date.now();
+    const { exec } = await import("node:child_process");
+    return await new Promise<CheckRun>((done) => {
+      exec(
+        check.command,
+        { cwd, timeout: RUN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" } },
+        (error, stdout, stderr) => {
+          const raw = `${stdout ?? ""}${stderr ? `${stdout ? "\n" : ""}${stderr}` : ""}`.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+          const output = raw.length > OUTPUT_TAIL ? `…\n${raw.slice(-OUTPUT_TAIL)}` : raw;
+          const err = error as (Error & { code?: number | string; killed?: boolean; signal?: string }) | null;
+          const timedOut = !!err?.killed && err.signal === "SIGTERM";
+          const code = err ? (typeof err.code === "number" ? err.code : null) : 0;
+          done({ command: check.command, ok: !err, code, output: output.trim() || (err ? err.message : "(no output)"), ms: Date.now() - started, timedOut });
+        },
+      );
+    });
+  })().finally(() => running.delete(cwd));
+  running.set(cwd, job);
+  return job;
+}

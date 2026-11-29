@@ -36,7 +36,7 @@ import {
   type Hover,
 } from "./tokens";
 import { shareNavigation } from "./nav";
-import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, glass, liquid, useEase } from "./ui";
+import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Label, Loading, Mark, edge, glass, liquid, useEase } from "./ui";
 import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
 import { asksUser, readRecap } from "../shared/recap";
 import { WAITING_LABEL, readWaiting } from "../shared/waiting";
@@ -120,7 +120,7 @@ function AgentCard({
         {
           backgroundColor: hover ? glass(c).fill : glass(c).soft,
           borderRadius: 16,
-          boxShadow: glass(c).edge,
+          ...edge(glass(c).edge),
           padding: dense ? 10 : 12,
           gap: 8,
           transform: [{ translateY: hover ? -1 : 0 }],
@@ -227,7 +227,7 @@ function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; ac
           {said}
         </Text>
       ) : null}
-      {choices?.length ? <ChoiceChips c={c} choices={choices} compact onPick={(x) => void answer.pick(x)} disabled={answer.sending} /> : null}
+      {choices?.length ? <ChoiceChips c={c} choices={choices} compact onPick={(x) => void answer.pick(x)} onNote={answer.note} disabled={answer.sending || answer.done} /> : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         <TextInput
           value={text}
@@ -536,7 +536,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                         alignItems: "center",
                         justifyContent: "center",
                         backgroundColor: on ? glass(c).fill : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-                        boxShadow: on ? "0 1px 3px rgba(0, 0, 0, 0.1)" : "none",
+                        ...edge(on ? "0 1px 3px rgba(0, 0, 0, 0.1)" : "none"),
                       })}
                     >
                       <Icon name={key === "board" ? "Columns3" : "Rows3"} size={15} color={on ? c.foreground : c.foregroundMuted} />

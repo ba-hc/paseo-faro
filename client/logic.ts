@@ -1,0 +1,210 @@
+/**
+ * The decisions behind Home and the sidebar, without React or React Native, so they run in Node
+ * tests: why Start is disabled, what Enter does, where a starter puts the cursor, a row's bucket.
+ */
+import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+import { workspaceBucket, type Bucket } from "./tokens";
+
+export type HomeMode = "chat" | "project" | "new" | "swarm" | "council";
+
+export type SubmitState = {
+  mode: HomeMode;
+  busy: boolean;
+  prompt: string;
+  /** The slug of the new project's name ("New" only). */
+  slug: string;
+  hasProject: boolean;
+  /** Auto routing: whether it found a model. */
+  auto: boolean;
+  routePick: boolean;
+  /** A profile or model picked by hand resolves to something launchable. */
+  manual: boolean;
+  /** Models the router offers for a council or an auto arena. */
+  routedCount: number;
+  /** Models picked by hand for an arena (0 means Auto). */
+  arenaPicked: number;
+  routeLoading: boolean;
+};
+
+/**
+ * Why Start can't run, in a few words, or null when it can. Home shows it beside the button, so
+ * a disabled button never leaves the user guessing.
+ */
+export function submitBlocker(s: SubmitState): string | null {
+  if (s.busy) return "Starting…";
+  const council = s.mode === "council";
+  const text = s.prompt.trim();
+  if (s.mode === "new" && !s.slug) return "Name the project";
+  if ((s.mode === "project" || s.mode === "swarm") && !s.hasProject) return "Pick a project";
+  if (!text) return council ? "Describe the decision" : "Write a task";
+  if (council && text.length <= 2) return "Describe the decision";
+  if (council || (s.mode === "swarm" && s.arenaPicked === 0)) {
+    if (s.routeLoading) return "Finding models…";
+    if (s.routedCount < 2) return "Needs 2+ available models";
+    return null;
+  }
+  if (s.mode === "swarm") return s.arenaPicked >= 2 ? null : "Pick 2+ models";
+  if (s.auto) return s.routePick ? null : s.routeLoading ? "Finding a model…" : "No model available";
+  return s.manual ? null : "Pick a model";
+}
+
+/**
+ * Enter sends, Shift+Enter breaks the line, on web with a keyboard. On a phone there is no
+ * Shift+Enter, so Enter always breaks the line there and the button sends. While an IME is
+ * composing (Japanese, Chinese, accents on some layouts) Enter confirms the composition.
+ */
+export function enterSends(native: { key?: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number }, platform: string): boolean {
+  if (platform !== "web") return false;
+  if (native.key !== "Enter" || native.shiftKey) return false;
+  if (native.isComposing || native.keyCode === 229) return false;
+  return true;
+}
+
+/** The first `<placeholder>` in a starter, so the cursor can land on it and typing replaces it. */
+export function firstPlaceholder(text: string): { start: number; end: number } | null {
+  const m = /<[^<>\n]{1,60}>/.exec(text);
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
+}
+
+/** Paseo can't see a question an agent ended its turn on; the lead agent's recap can. */
+export function rowBucket(ws: PluginWorkspaceSnapshot, asks: boolean): Bucket {
+  const bucket = workspaceBucket(ws);
+  return asks && bucket === "rest" ? "needs" : bucket;
+}
+
+/** Recent projects first, at most `limit`, always keeping the selected one in view. */
+export function recentProjects<P extends { projectId: string }>(projects: readonly P[], selected: string | null, limit = 6): P[] {
+  const head = projects.slice(0, limit);
+  if (!selected || head.some((p) => p.projectId === selected)) return head;
+  const pick = projects.find((p) => p.projectId === selected);
+  return pick ? [...head.slice(0, limit - 1), pick] : head;
+}
+
+/** A Home setup the user can save and restore in one tap. */
+export type PresetShape = {
+  mode: HomeMode;
+  choice: { kind: "auto" | "profile" | "lane"; id?: string; key?: string; effort?: string | null } | null;
+  arenaIds: string[];
+  councilSize: number;
+  debate: boolean;
+  isolate: boolean;
+  planFirst: boolean;
+};
+
+const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", council: "Council" };
+
+/** A short name for a preset: "Arena · 3 models", "Council · 4 · always rebut", "Project · Opus · plan first". */
+export function presetName(p: PresetShape, modelName: (choice: NonNullable<PresetShape["choice"]>) => string | null): string {
+  const parts = [MODE_NAME[p.mode]];
+  if (p.mode === "swarm") parts.push(p.arenaIds.length ? `${p.arenaIds.length} models` : "Auto");
+  else if (p.mode === "council") {
+    parts.push(String(p.councilSize));
+    if (p.debate) parts.push("always rebut");
+  } else if (p.choice) parts.push((p.choice.kind === "auto" ? "Auto" : modelName(p.choice)) ?? "Auto");
+  if (p.isolate && p.mode !== "swarm" && p.mode !== "council") parts.push("worktree");
+  if (p.planFirst) parts.push("plan first");
+  return parts.join(" · ").slice(0, 60);
+}
+
+/** Two setups that launch the same way, so Home doesn't offer to save a duplicate. */
+export function samePreset(a: PresetShape, b: PresetShape): boolean {
+  const ch = (x: PresetShape["choice"]) => (x ? `${x.kind}:${x.id ?? ""}:${x.key ?? ""}:${x.effort ?? ""}` : "");
+  return (
+    a.mode === b.mode &&
+    a.councilSize === b.councilSize &&
+    a.debate === b.debate &&
+    a.isolate === b.isolate &&
+    a.planFirst === b.planFirst &&
+    a.arenaIds.join(",") === b.arenaIds.join(",") &&
+    ch(a.choice) === ch(b.choice)
+  );
+}
+
+/** What a CSS box-shadow list becomes on iOS and Android, which draw one outer shadow and a border. */
+export type NativeShadow = {
+  borderWidth?: number;
+  borderColor?: string;
+  shadowColor?: string;
+  shadowOpacity?: number;
+  shadowRadius?: number;
+  shadowOffset?: { width: number; height: number };
+};
+
+/** Splits on commas outside parentheses, so rgba(…) stays whole. */
+function shadowLayers(css: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of css) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === "," && depth === 0) {
+      out.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/**
+ * The closest native style to a CSS box-shadow: a ring ("0 0 0 1px colour") becomes a border, the
+ * softest outer shadow becomes the shadow props, and inset highlights are dropped (native has none).
+ */
+export function nativeShadow(css: string | null | undefined): NativeShadow {
+  if (!css || css.trim() === "none") return {};
+  const out: NativeShadow = {};
+  let blurBest = -1;
+  for (const layer of shadowLayers(css)) {
+    if (/^inset\b/.test(layer)) continue;
+    const color = /(rgba?\([^)]*\)|hsla?\([^)]*\)|#[0-9a-f]{3,8}\b|\b[a-z]+$)/i.exec(layer)?.[1];
+    const nums = [...layer.replace(color ?? "", "").matchAll(/(-?\d*\.?\d+)(?:px)?/g)].map((m) => Number(m[1]));
+    if (!color || nums.length < 2) continue;
+    const [x = 0, y = 0, blur = 0, spread = 0] = nums;
+    if (x === 0 && y === 0 && blur === 0 && spread > 0) {
+      out.borderWidth = Math.min(spread, 2);
+      out.borderColor = color;
+    } else if (blur > blurBest) {
+      blurBest = blur;
+      out.shadowColor = color;
+      out.shadowOpacity = 1;
+      out.shadowRadius = blur / 2;
+      out.shadowOffset = { width: x, height: y };
+    }
+  }
+  return out;
+}
+
+/** The project fields Home uses, from the daemon's list or from an open workspace. */
+export type HomeProject = { projectId: string; projectDisplayName: string; projectRootPath: string; projectKind?: string };
+
+/**
+ * The daemon's project list, then the projects of open workspaces it doesn't name. Some hosts
+ * keep no project records (the sidebar groups workspaces by project instead), so without this
+ * Home's Project and Arena modes would say "No projects" next to a sidebar full of them.
+ */
+export function mergeProjects<P extends HomeProject>(listed: readonly P[], fromWorkspaces: readonly HomeProject[]): Array<P | HomeProject> {
+  const seen = new Set(listed.map((p) => p.projectId));
+  const out: Array<P | HomeProject> = [...listed];
+  for (const p of fromWorkspaces) {
+    if (!p.projectId || seen.has(p.projectId)) continue;
+    seen.add(p.projectId);
+    out.push(p);
+  }
+  return out;
+}
+
+/** A workspace group key that carries the project, for `useWorkspaces({ groupBy })`. */
+export function projectKey(w: { projectId: string; projectRootPath: string; projectKind: string }): string {
+  return JSON.stringify([w.projectId, w.projectRootPath, w.projectKind]);
+}
+
+export function projectFromKey(key: string, title: string | null): HomeProject | null {
+  try {
+    const [projectId, projectRootPath, projectKind] = JSON.parse(key) as [string, string, string];
+    if (typeof projectId !== "string" || typeof projectRootPath !== "string") return null;
+    return { projectId, projectRootPath, projectKind, projectDisplayName: title || projectRootPath.split(/[\/]/).filter(Boolean).pop() || projectRootPath };
+  } catch {
+    return null;
+  }
+}

@@ -1,8 +1,8 @@
-import { useAgent, useAgents, usePaseo, useRpc, useSettings, type AgentRef, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspaces, type AgentRef, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import {
   LABEL_ROLE,
   ROLE_SWARM,
@@ -18,14 +18,19 @@ import {
 } from "../shared/contracts";
 import { COUNCIL_LENSES } from "../shared/council";
 import { classify } from "../shared/router";
-import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, launchOf, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
+import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, Search, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
+import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
+import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
 import { R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
-import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Loading, Mark, Segmented, Sheen, liquid, useEase } from "./ui";
+import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Loading, Mark, Segmented, Sheen, edge, liquid, useEase } from "./ui";
 import { openFaro, shareNavigation } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
 
 type Mode = "chat" | "project" | "new" | "swarm" | "council";
+
+/** A stable empty list, so the merged projects memo holds while the list loads. */
+const NO_PROJECTS: never[] = [];
 
 const MODES: ReadonlyArray<{ key: Mode; label: string; icon: string; hint: string }> = [
   { key: "chat", label: "Chat", icon: "MessageCircle", hint: "No project" },
@@ -174,7 +179,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const fetchRoute = useRpc(routeTask);
   const settings = useSettings(faroSettings);
   const c = theme.colors;
-  shareNavigation(navigation);
+  useEffect(() => shareNavigation(navigation), [navigation]);
   const display = (activeFaroTheme(c.surface0) ?? FARO_THEMES[0]!).display;
   const light = isLight(c.surface0);
   const glassFill = light ? "rgba(255, 255, 255, 0.86)" : "rgba(30, 30, 34, 0.68)";
@@ -183,12 +188,23 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     ? "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px rgba(22, 26, 34, 0.07), 0 6px 18px -10px rgba(0, 0, 0, 0.28), 0 28px 70px -30px rgba(20, 24, 34, 0.35)"
     : "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 28px -12px rgba(0, 0, 0, 0.7)";
   const heroShadow = light ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.45)";
+  // Over a painting or a custom image the headline can land on a busy patch: give it a soft
+  // glass capsule so it always reads. Plain and colour-field backdrops don't need one.
+  const busyBackdrop = settings.status === "ready" && (settings.values.backdrop === "painting" || !!settings.values.wallpaperPath.trim());
   const tabEase = useEase("background-color, box-shadow", 200);
 
-  const initialMode: Mode = (["chat", "project", "new", "swarm", "council"] as const).find((m) => m === params.mode) ?? "chat";
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const modeOf = (value: string | undefined): Mode | null => (["chat", "project", "new", "swarm", "council"] as const).find((m) => m === value) ?? null;
+  const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "chat");
   const [name, setName] = useState(params.name ?? "");
   const [prompt, setPrompt] = useState(params.prompt ?? "");
+  /** Set once to land the cursor on a starter's first placeholder; cleared on the next move. */
+  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const [showAllProjects, setShowAllProjects] = useState(false);
+  const [projectQuery, setProjectQuery] = useState("");
+  const [triedSubmit, setTriedSubmit] = useState(false);
+  /** Council: a lane key per seat the user changed by tapping it; unset seats follow the router. */
+  const [seatOverrides, setSeatOverrides] = useState<Record<number, string>>({});
+  const [forceDebate, setForceDebate] = useState(false);
   const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [arenaIds, setArenaIds] = useState<string[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -197,6 +213,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [themeKey, setThemeKey] = useState<FaroThemeKey | null>(() => currentThemeKey());
+  // A theme switched elsewhere (Settings, a command) changes the colours; follow it here.
+  useEffect(() => setThemeKey(currentThemeKey()), [c.surface0, c.accent]);
   const [councilSize, setCouncilSize] = useState(3);
   const [councilInProject, setCouncilInProject] = useState(false);
   // Paseo's compact flag only knows the window; a side pane can be narrow on a wide screen.
@@ -204,9 +222,72 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const narrow = layout.compact || (width !== null && width < 640);
   const convene = useRpc(startCouncil);
 
+  /** Changing mode closes the open picker, so the layout doesn't jump under it. */
+  const setMode = (next: Mode) => {
+    setModeState(next);
+    setPicking(false);
+    setTriedSubmit(false);
+  };
+
+  // ── Presets: the launch setup, saved with the host's settings ──
+  const presets = settings.status === "ready" ? settings.values.presets : [];
+  const currentPreset: PresetShape = {
+    mode,
+    choice: choice ? { kind: choice.kind, ...(choice.kind === "profile" ? { id: choice.id } : {}), ...(choice.kind === "lane" ? { key: choice.key, effort: choice.effort } : {}) } : null,
+    arenaIds,
+    councilSize,
+    debate: forceDebate,
+    isolate,
+    planFirst,
+  };
+  // Something worth keeping: not the plain starting setup, and not already saved.
+  const plain = mode === "chat" && !choice && !isolate && !planFirst;
+  const canSavePreset = settings.status === "ready" && !plain && presets.length < 12 && !presets.some((p) => samePreset(p, currentPreset));
+  const applyPreset = (p: PresetShape) => {
+    setMode(p.mode);
+    setChoice(
+      !p.choice ? null : p.choice.kind === "profile" && p.choice.id ? { kind: "profile", id: p.choice.id } : p.choice.kind === "lane" && p.choice.key ? { kind: "lane", key: p.choice.key, effort: p.choice.effort ?? null } : { kind: "auto" },
+    );
+    setArenaIds(p.arenaIds);
+    setCouncilSize(p.councilSize);
+    setForceDebate(p.debate);
+    setIsolate(p.isolate);
+    setPlanFirst(p.planFirst);
+  };
+  const savePresets = (next: typeof presets) => {
+    if (settings.status !== "ready") return;
+    void settings.save({ ...settings.values, presets: next }, settings.revision).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
+  };
+  const savePreset = () => {
+    const name = presetName(currentPreset, (ch) =>
+      ch.kind === "profile" ? (profiles.data?.profiles.find((x) => x.id === ch.id)?.name ?? null) : ch.key ? modelLabel(ch.key) : null,
+    );
+    savePresets([...presets, { id: `p${Date.now().toString(36)}`, name, ...currentPreset }]);
+    toast.show(`Saved "${name}". Long press a preset to remove it.`);
+  };
+  const removePreset = (id: string) => {
+    const gone = presets.find((p) => p.id === id);
+    savePresets(presets.filter((p) => p.id !== id));
+    if (gone) toast.show(`Removed "${gone.name}".`);
+  };
+
+  // Home reopened with new params (a command, a deep link) while already mounted: take them in.
+  const lastParams = useRef(`${params.mode ?? ""}\u0001${params.name ?? ""}\u0001${params.prompt ?? ""}`);
+  useEffect(() => {
+    const key = `${params.mode ?? ""}\u0001${params.name ?? ""}\u0001${params.prompt ?? ""}`;
+    if (key === lastParams.current) return;
+    lastParams.current = key;
+    const next = modeOf(params.mode);
+    if (next) setMode(next);
+    if (params.name !== undefined) setName(params.name);
+    if (params.prompt !== undefined) setPrompt(params.prompt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.mode, params.name, params.prompt]);
+
   const recent = useAgents({ where: isListed, orderBy: ["lastActivityAt", "desc"] }).slice(0, 5);
   const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
-  const waiting = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "needs" }).length;
+  // The same count as the sidebar's "Needs you" and the tab title.
+  const waiting = useNeedsYou().refs.length;
 
   const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
   const projectsQuery = useQuery({ queryKey: ["faro-projects", host.id], queryFn: () => paseo.projects.list() });
@@ -242,23 +323,58 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const routePick = routing.data?.picks[0] ?? null;
   const route = { pick: routePick, picks: routing.data?.picks ?? [], blocked: routing.data?.blocked ?? [], loading: routing.isLoading };
   const trigger = triggerFor(current, route, models.options, list);
-  const projects = projectsQuery.data?.projects ?? [];
+  const listedProjects = projectsQuery.data?.projects ?? NO_PROJECTS;
+  // Projects of open workspaces, most recently prompted first, for hosts with no project records.
+  const workspaceProjects = useWorkspaces({
+    where: (w) => !w.background && !!w.projectId,
+    orderBy: (a, b) => (b.lastPromptAt ?? b.createdAt ?? "").localeCompare(a.lastPromptAt ?? a.createdAt ?? ""),
+    groupBy: (w) => ({ key: projectKey(w), title: w.projectDisplayName }),
+  });
+  const projects = useMemo(
+    () => mergeProjects(listedProjects, workspaceProjects.map((g) => projectFromKey(g.key, g.title)).filter((p): p is HomeProject => !!p)),
+    [listedProjects, workspaceProjects],
+  );
   const project = projects.find((p) => p.projectId === projectId) ?? projects[0] ?? null;
   const isGit = (project as { projectKind?: string } | null)?.projectKind !== "non_git";
   const projectsDir = (settings.status === "ready" && settings.values.projectsDir.trim()) || "~/Work";
   const slug = slugPreview(name);
 
   const needsProject = mode === "project" || mode === "swarm";
-  const canSubmit =
-    !busy &&
-    prompt.trim().length > (council ? 2 : 0) &&
-    (!council || (routing.data?.picks.length ?? 0) >= 2) &&
-    (council || (mode === "swarm" ? (arenaAuto ? (routing.data?.picks.length ?? 0) >= 2 : arenaPicks.length >= 2) && !!project : auto ? !!routePick : !!manual)) &&
-    (!needsProject || !!project) &&
-    (mode !== "new" || slug.length > 0);
+  const blocker = submitBlocker({
+    mode,
+    busy,
+    prompt,
+    slug,
+    hasProject: !!project,
+    auto,
+    routePick: !!routePick,
+    manual: !!manual,
+    routedCount: routing.data?.picks.length ?? 0,
+    arenaPicked: arenaAuto ? 0 : arenaPicks.length,
+    routeLoading: routing.isLoading,
+  });
+  const canSubmit = blocker === null;
+  const shownProjects = recentProjects(projects, project?.projectId ?? null);
+  const q = projectQuery.trim().toLowerCase();
+  const allProjects = projects.filter((p) => matches(q, p.projectDisplayName, p.projectRootPath));
+
+  /** The council's seats as they will run: the router's picks, with the user's taps on top. */
+  const ranked = routing.data?.ranked ?? [];
+  const seatPicks = (routing.data?.picks ?? []).slice(0, councilSize).map((p, i) => ranked.find((r) => r.key === seatOverrides[i]) ?? p);
+  const cycleSeat = (i: number) => {
+    const pool = ranked.filter((r) => r.score > -5);
+    if (pool.length < 2) return;
+    const at = pool.findIndex((r) => r.key === seatPicks[i]?.key);
+    const next = pool[(at + 1) % pool.length]!;
+    setSeatOverrides((o) => ({ ...o, [i]: next.key }));
+  };
 
   async function submit() {
-    if (!canSubmit) return;
+    if (!canSubmit) {
+      setTriedSubmit(true);
+      return;
+    }
+    setTriedSubmit(false);
     setBusy(true);
     try {
       const text = prompt.trim() + (planFirst ? PLAN_FIRST : "");
@@ -271,7 +387,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         const workspace = inProject
           ? await paseo.workspaces.create({ source: { kind: "directory", path: project.projectRootPath, projectId: project.projectId }, title })
           : await paseo.workspaces.create({ source: { kind: "directory", path: (await prepare({ kind: "chat" })).path }, title });
-        const { chairId, members } = await convene({ question: prompt.trim(), workspaceId: workspace.id, size: councilSize });
+        const seats = Object.keys(seatOverrides).length ? seatPicks.map((p) => p.key) : undefined;
+        const { chairId, members } = await convene({ question: prompt.trim(), workspaceId: workspace.id, size: councilSize, seats, debate: forceDebate || undefined });
+        setSeatOverrides({});
         toast.show(`Council started with ${members.length} members.`);
         setPrompt("");
         navigation?.openAgent({ agentId: chairId, serverId: host.id });
@@ -287,29 +405,47 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           ? routed.picks.map((p) => ({ name: p.label, ...routedAgent(p, routed.kind) }))
           : arenaPicks.map((p) => ({ ...p, metadata: {} as Record<string, string> }));
         if (lanes.length < 2) throw new Error("Arena needs at least two models.");
-        for (const p of lanes) {
-          const ws = await paseo.workspaces.create({
-            source: { kind: "worktree", cwd: project.projectRootPath, projectId: project.projectId, action: "branch-off" },
-            title: `${firstLine} · ${p.name}`.slice(0, 70),
-          });
-          await ws.agents.create({
-            config: p.config,
-            prompt: text,
-            labels: { [LABEL_ROLE]: ROLE_SWARM },
-            metadata: {
-              ...p.metadata,
-              [SWARM_META.title]: firstLine,
-              [SWARM_META.id]: swarmId,
-              [SWARM_META.size]: String(lanes.length),
-              [SWARM_META.prompt]: text.slice(0, 4000),
-              [SWARM_META.root]: project.projectRootPath,
-              [SWARM_META.project]: project.projectId,
-            },
-          });
-          created.push(ws.id);
+        // Worktrees first: a failure there starts no agent, and the size counts only what exists.
+        const ready: Array<{ lane: (typeof lanes)[number]; ws: Awaited<ReturnType<typeof paseo.workspaces.create>> }> = [];
+        let firstError: unknown = null;
+        for (const lane of lanes) {
+          try {
+            const ws = await paseo.workspaces.create({
+              source: { kind: "worktree", cwd: project.projectRootPath, projectId: project.projectId, action: "branch-off" },
+              title: `${firstLine} · ${lane.name}`.slice(0, 70),
+            });
+            ready.push({ lane, ws });
+          } catch (error) {
+            firstError ??= error;
+          }
         }
+        if (ready.length < 2) throw firstError instanceof Error ? firstError : new Error("Couldn't create the arena's worktrees.");
+        for (const { lane: p, ws } of ready) {
+          try {
+            await ws.agents.create({
+              config: p.config,
+              prompt: text,
+              labels: { [LABEL_ROLE]: ROLE_SWARM },
+              metadata: {
+                ...p.metadata,
+                [SWARM_META.title]: firstLine,
+                [SWARM_META.id]: swarmId,
+                [SWARM_META.size]: String(ready.length),
+                [SWARM_META.prompt]: text.slice(0, 4000),
+                [SWARM_META.root]: project.projectRootPath,
+                [SWARM_META.project]: project.projectId,
+              },
+            });
+            created.push(ws.id);
+          } catch (error) {
+            // The daemon settles an arena that comes up short once everyone who did start is done.
+            firstError ??= error;
+          }
+        }
+        if (created.length === 0) throw firstError instanceof Error ? firstError : new Error("No arena model started.");
         const judged = settings.status === "ready" && settings.values.autoJudge;
-        toast.show(`Arena started: ${created.length} models.${judged ? " A judge will compare them." : ""}`);
+        const short = created.length < lanes.length ? ` ${lanes.length - created.length} couldn't start.` : "";
+        toast.show(`Arena started: ${created.length} models.${short}${judged && created.length >= 2 ? " A judge will compare them." : ""}`);
         setPrompt("");
         if (created[0]) navigation?.openWorkspace({ workspaceId: created[0] });
         return;
@@ -368,7 +504,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         backgroundColor: glassFill,
         borderRadius: 26,
         borderWidth: 0,
-        boxShadow: glassEdge,
+        ...edge(glassEdge),
         paddingHorizontal: 16,
         paddingTop: 14,
         paddingBottom: 10,
@@ -415,7 +551,14 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       >
         <View style={{ width: "100%", maxWidth: 700, gap: 18 }}>
           {/* Hero */}
-          <Enter style={{ alignItems: "center", gap: 6 }}>
+          <Enter
+            style={{
+              alignItems: "center",
+              gap: 6,
+              alignSelf: "center",
+              ...(busyBackdrop ? { ...liquid(c, "soft", 14), paddingHorizontal: narrow ? 18 : 32, paddingVertical: narrow ? 12 : 16, borderRadius: 28 } : {}),
+            }}
+          >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 2 }}>
               <Mark seed="faro" size={20} bg={c.accent} fg={c.accentForeground} />
               <Text style={{ color: c.foregroundMuted, fontSize: 14, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>{greeting()}</Text>
@@ -466,7 +609,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       borderRadius: R.chip,
                       backgroundColor: active ? glassFill : (st as Hover).hovered ? glassSoft : "transparent",
                       borderWidth: 0,
-                      boxShadow: active ? glassEdge : "none",
+                      ...edge(active ? glassEdge : "none"),
                     },
                     tabEase,
                   ]}
@@ -478,6 +621,37 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
             })}
             </View>
           </Enter>
+
+          {/* Presets: saved setups, one tap to restore; long press removes */}
+          {/* The row and the Save chip keep their space while hidden, so toggling a mode doesn't shift the composer */}
+          {settings.status === "ready" ? (
+            <Enter delay={60} style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 6 }}>
+              {presets.map((p) => (
+                <Chip
+                  key={p.id}
+                  c={c}
+                  flat
+                  icon="Bookmark"
+                  label={p.name}
+                  active={samePreset(p, currentPreset)}
+                  accessibilityLabel={`Preset ${p.name}. Long press to remove`}
+                  onPress={() => applyPreset(p)}
+                  onLongPress={() => removePreset(p.id)}
+                />
+              ))}
+              {canSavePreset || presets.length < 12 ? (
+                <View
+                  pointerEvents={canSavePreset ? "auto" : "none"}
+                  aria-hidden={!canSavePreset}
+                  importantForAccessibility={canSavePreset ? "auto" : "no-hide-descendants"}
+                  accessibilityElementsHidden={!canSavePreset}
+                  style={{ opacity: canSavePreset ? 1 : 0 }}
+                >
+                  <Chip c={c} flat icon="BookmarkPlus" label={presets.length ? "Save" : "Save as preset"} accessibilityLabel="Save this setup as a preset" disabled={!canSavePreset} onPress={savePreset} />
+                </View>
+              ) : null}
+            </Enter>
+          ) : null}
 
           {/* Composer */}
           <Enter delay={80}>
@@ -505,7 +679,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               {council ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
                   <Chip c={c} flat icon="MessageCircle" label="No project" active={!councilInProject} onPress={() => setCouncilInProject(false)} />
-                  {projects.slice(0, 12).map((p) => (
+                  {shownProjects.map((p) => (
                     <Chip
                       key={p.projectId}
                       c={c}
@@ -520,29 +694,98 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       accessibilityLabel={`Council reads ${p.projectDisplayName}`}
                     />
                   ))}
+                  {projects.length > shownProjects.length ? (
+                    <Chip c={c} flat icon="FolderSearch" label={`All projects (${projects.length})`} active={showAllProjects} onPress={() => setShowAllProjects((v) => !v)} />
+                  ) : null}
                 </ScrollView>
               ) : null}
 
               {needsProject ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                  {projectsQuery.isLoading ? (
+                  {projectsQuery.isLoading && projects.length === 0 ? (
                     <Loading c={c} />
                   ) : projects.length === 0 ? (
                     <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>No projects on this host.</Text>
                   ) : (
-                    projects.slice(0, 12).map((p) => (
-                      <Chip
-                        key={p.projectId}
-                        c={c}
-                        flat
-                        icon="Folder"
-                        label={p.projectDisplayName}
-                        active={p.projectId === project?.projectId}
-                        onPress={() => setProjectId(p.projectId)}
-                      />
-                    ))
+                    <>
+                      {shownProjects.map((p) => (
+                        <Chip
+                          key={p.projectId}
+                          c={c}
+                          flat
+                          icon="Folder"
+                          label={p.projectDisplayName}
+                          active={p.projectId === project?.projectId}
+                          onPress={() => setProjectId(p.projectId)}
+                        />
+                      ))}
+                      {projects.length > shownProjects.length ? (
+                        <Chip c={c} flat icon="FolderSearch" label={`All projects (${projects.length})`} active={showAllProjects} onPress={() => setShowAllProjects((v) => !v)} />
+                      ) : null}
+                    </>
                   )}
                 </ScrollView>
+              ) : null}
+
+              {showAllProjects && (needsProject || council) ? (
+                <View style={{ gap: 4 }}>
+                  <Search
+                    c={c}
+                    value={projectQuery}
+                    onChange={setProjectQuery}
+                    placeholder="Search projects"
+                    onSubmit={() => {
+                      const p = allProjects[0];
+                      if (!p) return;
+                      setProjectId(p.projectId);
+                      if (council) setCouncilInProject(true);
+                      setShowAllProjects(false);
+                      setProjectQuery("");
+                    }}
+                  />
+                  <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                    {allProjects.length === 0 ? (
+                      <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 8 }}>No project matches.</Text>
+                    ) : (
+                      allProjects.map((p) => {
+                        const selected = p.projectId === project?.projectId && (!council || councilInProject);
+                        return (
+                          <Pressable
+                            key={p.projectId}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected }}
+                            accessibilityLabel={`Use ${p.projectDisplayName}`}
+                            onPress={() => {
+                              setProjectId(p.projectId);
+                              if (council) setCouncilInProject(true);
+                              setShowAllProjects(false);
+                              setProjectQuery("");
+                            }}
+                            style={(st) => ({
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 9,
+                              paddingVertical: 7,
+                              paddingHorizontal: 10,
+                              borderRadius: 10,
+                              backgroundColor: selected ? alpha(c.accent, 0.14) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+                            })}
+                          >
+                            <Icon name="Folder" size={13} color={selected ? c.accent : c.foregroundMuted} />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: selected ? "600" : "500", fontFamily: SANS }}>
+                                {p.projectDisplayName}
+                              </Text>
+                              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>
+                                {p.projectRootPath}
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })
+                    )}
+                  </ScrollView>
+                </View>
               ) : null}
 
               <TextInput
@@ -554,9 +797,14 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 placeholderTextColor={c.foregroundMuted}
                 accessibilityLabel="Task"
                 style={s.input}
+                selection={selection}
+                onSelectionChange={() => {
+                  if (selection) setSelection(undefined);
+                }}
                 onKeyPress={(event) => {
-                  const native = event.nativeEvent as { key: string; shiftKey?: boolean };
-                  if (native.key === "Enter" && !native.shiftKey) {
+                  const native = event.nativeEvent as { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
+                  // Web only: on a phone Enter adds a line and the button sends; IME composition is left alone.
+                  if (enterSends(native, Platform.OS)) {
                     event.preventDefault?.();
                     void submit();
                   }
@@ -565,15 +813,46 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
               {council ? (
                 <View style={{ gap: 4 }}>
-                  {(routing.data?.picks ?? []).slice(0, councilSize).map((p, i) => (
-                    <View key={`${p.key}-${i}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 2, minHeight: 28 }}>
+                  {seatPicks.map((p, i) => (
+                    <Pressable
+                      key={`${p.key}-${i}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Seat ${i + 1}, ${COUNCIL_LENSES[i % COUNCIL_LENSES.length]!.split(":")[0]}: ${p.modelLabel ?? p.label}. Tap for another model`}
+                      onPress={() => cycleSeat(i)}
+                      style={(st) => ({
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 10,
+                        paddingHorizontal: 4,
+                        minHeight: 30,
+                        borderRadius: 8,
+                        backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+                      })}
+                    >
                       <ModelTile c={c} vendor={p.vendor} size={22} />
                       <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500", minWidth: narrow ? 0 : 140, fontFamily: SANS }}>
                         {COUNCIL_LENSES[i % COUNCIL_LENSES.length]!.split(":")[0]}
                       </Text>
-                      <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12.5, flex: 1, fontFamily: SANS }}>{p.modelLabel ?? p.label}</Text>
-                    </View>
+                      <Text numberOfLines={1} style={{ color: seatOverrides[i] ? c.foreground : c.foregroundMuted, fontSize: 12.5, flex: 1, fontFamily: SANS }}>
+                        {p.modelLabel ?? p.label}
+                      </Text>
+                      <Icon name="RefreshCw" size={11} color={c.foregroundMuted} />
+                    </Pressable>
                   ))}
+                  {seatPicks.length >= 2 ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 2 }}>
+                      <Chip
+                        c={c}
+                        flat
+                        icon="Swords"
+                        label="Always rebut"
+                        active={forceDebate}
+                        onPress={() => setForceDebate((v) => !v)}
+                        accessibilityLabel="Hold the rebuttal round even when everyone agrees"
+                      />
+                      {Object.keys(seatOverrides).length ? <LinkButton c={c} label="Reset seats" onPress={() => setSeatOverrides({})} /> : null}
+                    </View>
+                  ) : null}
                   {routing.isLoading ? <Loading c={c} /> : null}
                   {routing.data && routing.data.picks.length < 2 ? (
                     <Text style={{ color: c.statusWarning, fontSize: 11.5, paddingHorizontal: 4 }}>
@@ -628,15 +907,20 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   ) : null}
                   {!council ? <Chip c={c} flat icon="ListChecks" label="Plan first" active={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
                 </View>
+                {blocker && (triedSubmit || prompt.trim()) && !busy ? (
+                  <Text numberOfLines={1} accessibilityLiveRegion="polite" style={{ color: triedSubmit ? c.statusWarning : c.foregroundMuted, fontSize: 11.5, alignSelf: "center", fontFamily: SANS }}>
+                    {blocker}
+                  </Text>
+                ) : null}
                 <IconButton
                   c={c}
                   icon="ArrowUp"
                   busy={busy}
-                  label={mode === "swarm" ? "Start arena" : council ? "Start council" : "Start"}
+                  label={blocker && !busy ? `Can't start: ${blocker}` : mode === "swarm" ? "Start arena" : council ? "Start council" : "Start"}
                   onPress={() => void submit()}
                   filled
                   size={34}
-                  disabled={!canSubmit}
+                  disabled={busy}
                 />
               </View>
 
@@ -669,7 +953,17 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           {!prompt.trim() ? (
             <Enter delay={120} style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
               {(council ? COUNCIL_STARTERS : STARTERS).map((st) => (
-                <Chip key={st.label} c={c} icon={st.icon} label={st.label} onPress={() => setPrompt(st.text)} />
+                <Chip
+                  key={st.label}
+                  c={c}
+                  icon={st.icon}
+                  label={st.label}
+                  onPress={() => {
+                    setPrompt(st.text);
+                    // Land on the first <placeholder>, selected, so typing replaces it.
+                    setSelection(firstPlaceholder(st.text) ?? undefined);
+                  }}
+                />
               ))}
             </Enter>
           ) : null}
@@ -710,7 +1004,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       gap: 8,
                       padding: 10,
                       borderRadius: R.card,
-                      boxShadow: active ? `0 0 0 2px ${c.accent}` : "none",
+                      ...edge(active ? `0 0 0 2px ${c.accent}` : "none"),
                       backgroundColor: (st as Hover).hovered ? glassFill : glassSoft,
                     })}
                   >

@@ -27,6 +27,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question, or when a top-level turn fails. |
 | `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. |
 | `notifySwarmDone` | `true` | One push when every thread a captain dispatched has finished. |
+| `notifyPace` | `true` | One push per window when a subscription will run dry before it resets (under half left). |
 | `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |
 | `digestQuiet` | `true` | Quiet at night: from 22:00 to 08:00 no digest, and finishes, thread groups, arenas and council decisions wait for the morning digest. Questions, permissions and failures still push. |
 | `timeZone` | `""` | Your IANA time zone, filled in by the first device that opens Faro. Empty means the server's. |
@@ -156,7 +157,9 @@ Client → daemon, all under `faro.*`.
 | `faro.fleet` | Providers the host can run and the quota left on each subscription. |
 | `faro.route` | Faro's pick for a task, with reasons and runners-up. |
 | `faro.limit-action` | Act on a limit card: hand off to another vendor, resume now, or stop the auto-resume. |
-| `faro.council` | Convene a council in a workspace; returns the chair. |
+| `faro.council` | Convene a council in a workspace; returns the chair. Takes optional `seats` (a lane key per seat) and `debate`. |
+| `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. |
+| `faro.run-check` | Run the project check in a folder on the host: command, exit code, output tail, duration. |
 | `faro.digest` | Send the digest now, even when nothing changed. |
 | `faro.restart` | Restart fresh: write progress, continue in a new agent. |
 | `faro.scenery` | A theme's painting as a data URL. |
@@ -197,6 +200,7 @@ Plugin timeline items Faro appends and draws.
 | `faro-choices` | One button per lettered option. Live only while it matches the agent's latest recap. |
 | `faro-council` | The live council card: stages, members, confidence, changed minds. |
 | `faro-council-step` | A message Faro sent in a council round, folded into one line. |
+| `faro-arena` | In the judge's chat: every arena candidate with its model, diff and state. |
 
 ---
 
@@ -212,6 +216,10 @@ Plugin timeline items Faro appends and draws.
 | `faro.council`, `.council.id`, `.council.chair` | Council chair and members | The council's state, and pointers to it. |
 | `faro.swarm.*`, `faro.arena` | Arena candidates and judge | Arena id, size, prompt, root, project. |
 | `faro.restart`, `faro.restart.from`, `faro.handoff.from` | Restarted agents | Where they came from. |
+| `faro.restart.file` | Restarted agents | The progress file the successor keeps writing to. |
+| `faro.limit` | Agents waiting on a quota reset | `{ resumeAt }`, so a daemon restart re-arms the auto-resume. |
+| `faro.handoff.to` | Agents handed off after a limit | The agent that took over; the limit card links to it. |
+| `faro.council.from` | Agents started from a council decision | The chair. |
 
 ---
 
@@ -223,14 +231,15 @@ All inside the project, under `.faro/`. Add it to `.gitignore` if you don't want
 |---|---|---|
 | `.faro/plan.md` | The Captain | Small tasks with files, a done criterion and a check. |
 | `.faro/ledger.md` | The Captain | Task, agent, status, evidence. |
-| `.faro/progress.md` | Restart fresh | What the old agent learned, for the new one. |
+| `.faro/progress-<id>.md` | Restart fresh | What the old agent learned, for the new one. One file per agent; a successor keeps writing to the file it inherited. |
+| `docs/adr/NNNN-title.md` | Council → Save as ADR | The council's question, decision and seats, numbered after the ADRs already there. |
 | `.faro/check` | You (optional) | The command that says "done", if Faro can't find it. |
 
 ---
 
 ## Composer templates and steers
 
-All of these sit in **Tools**, the wand in the composer, with Structure and Sharpen. Steers show only in a running chat.
+All of these sit in **Tools**, the wand in the composer, with Structure and Sharpen. Steers show in chats with an agent: first when the box is empty, after Structure and Sharpen once there is a draft. Your own saved templates and steers sit under **Yours**.
 
 **Templates:** Brainstorm (key questions, 2–3 approaches, a pick) · Prototypes (throwaway options, chosen on evidence) · Written plan (small tasks, each with its check) · Run the plan (one subagent per task, reviewed) · Strict TDD (red, green, refactor) · Debug (reproduce, isolate, root cause) · Competing hypotheses (parallel subagents, one cause each) · Verify first (no done without output) · Cold review (another vendor, proven bugs only) · Progress file (state for the next session) · Lock in the lesson · Verify script · Wrap up.
 

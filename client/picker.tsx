@@ -251,7 +251,20 @@ export function Section({ c, title, children }: { c: Colors; title: string; chil
   );
 }
 
-export function Search({ c, value, onChange, placeholder = "Search models" }: { c: Colors; value: string; onChange: (v: string) => void; placeholder?: string }) {
+export function Search({
+  c,
+  value,
+  onChange,
+  placeholder = "Search models",
+  onSubmit,
+}: {
+  c: Colors;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  /** Enter: usually picks the first match. */
+  onSubmit?: () => void;
+}) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 7, height: 34, paddingHorizontal: 10, borderRadius: 10, backgroundColor: alpha(c.foreground, isLight(c.surface0) ? 0.05 : 0.08), marginHorizontal: 2, marginBottom: 2 }}>
       <Icon name="Search" size={14} color={c.foregroundMuted} />
@@ -261,8 +274,23 @@ export function Search({ c, value, onChange, placeholder = "Search models" }: { 
         placeholder={placeholder}
         placeholderTextColor={c.foregroundMuted}
         accessibilityLabel={placeholder}
+        autoFocus={Platform.OS === "web"}
+        returnKeyType={onSubmit ? "go" : "search"}
+        onSubmitEditing={onSubmit && value.trim() ? onSubmit : undefined}
+        onKeyPress={(e) => {
+          // Escape clears the query first; a second Escape reaches the sheet and closes it.
+          if (e.nativeEvent.key === "Escape" && value) {
+            (e as unknown as { preventDefault?: () => void; stopPropagation?: () => void }).stopPropagation?.();
+            onChange("");
+          }
+        }}
         style={{ flex: 1, color: c.foreground, fontSize: 13, fontFamily: SANS, outlineWidth: 0, borderWidth: 0, paddingVertical: 0 }}
       />
+      {value ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Clear search" hitSlop={8} onPress={() => onChange("")}>
+          {(s) => <Icon name="X" size={13} color={(s as Hover).hovered ? c.foreground : c.foregroundMuted} />}
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -405,7 +433,20 @@ export function ModelPanel({
         : (route.blocked[0] ?? "Nothing available");
   return (
     <Enter style={bare ? { paddingTop: 2 } : panelStyle(c)}>
-      {profiles.length + models.options.length > 7 ? <Search c={c} value={query} onChange={setQuery} /> : null}
+      {profiles.length + models.options.length > 7 ? (
+        <Search
+          c={c}
+          value={query}
+          onChange={setQuery}
+          onSubmit={() => {
+            const p = shownProfiles[0];
+            const o = shownModels[0];
+            if (p) onChoose({ kind: "profile", id: p.id }, true);
+            else if (o) onChoose({ kind: "lane", key: o.lane.key, effort: o.effort }, true);
+            else if (route && matches(q, "auto")) onChoose({ kind: "auto" }, true);
+          }}
+        />
+      ) : null}
       <List bare={bare}>
         {route && matches(q, "auto") ? (
           <Row
@@ -597,7 +638,20 @@ export function ArenaPanel({
   const autoDetail = route.loading && route.picks.length === 0 ? "Picking…" : route.picks.map(pickName).join(", ") || (route.blocked[0] ?? "Nothing available");
   return (
     <Enter style={panelStyle(c)}>
-      {profiles.length + models.options.length > 7 ? <Search c={c} value={query} onChange={setQuery} /> : null}
+      {profiles.length + models.options.length > 7 ? (
+        <Search
+          c={c}
+          value={query}
+          onChange={setQuery}
+          onSubmit={() => {
+            const p = profiles.find((x) => matches(q, x.name, x.provider));
+            const o = models.options.find((x) => matches(q, x.name, x.maker, x.lane.key));
+            const id = p ? `profile:${p.id}` : o ? `lane:${o.lane.key}` : null;
+            if (id) toggle(id);
+            setQuery("");
+          }}
+        />
+      ) : null}
       <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ paddingBottom: 2 }} keyboardShouldPersistTaps="handled">
         <Row
           c={c}

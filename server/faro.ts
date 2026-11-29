@@ -5,6 +5,7 @@ import { extname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { PaseoApi } from "./paseo";
 import type { FaroProfile, FaroValues } from "../shared/contracts";
+import { fallbackProfiles, usableLanes } from "../shared/router";
 
 export const run = promisify(execFile);
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -14,7 +15,7 @@ const ARCHIVABLE_KINDS = new Set(["directory", "local_checkout"]);
 function expand(path: string, fallback: string): string {
   const value = path.trim() || fallback;
   const expanded = value.startsWith("~/") || value.startsWith("~\\") ? join(homedir(), value.slice(2)) : value;
-  if (!isAbsolute(expanded)) throw new Error(`La ruta debe ser absoluta: ${value}`);
+  if (!isAbsolute(expanded)) throw new Error(`The path must be absolute: ${value}`);
   return resolve(expanded);
 }
 
@@ -69,10 +70,10 @@ export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroPro
     }));
   const configured = profiles.length > 0;
   if (!configured) {
-    profiles.push(
-      { id: "claude-default", name: "Claude Opus", provider: "claude/claude-opus-5-5", thinkingOptionId: "medium", modeId: null },
-      { id: "claude-sonnet", name: "Claude Sonnet", provider: "claude/claude-sonnet-5-5", thinkingOptionId: "medium", modeId: null },
-    );
+    // Built from the models the host runs now; loaded lazily so this module stays import-light.
+    const { readFleet } = await import("./fleet");
+    const fleet = await readFleet(paseo).catch(() => null);
+    profiles.push(...fallbackProfiles(fleet ? usableLanes(fleet.providers, {}) : []));
   }
   const preferred = profiles.find((p) => p.id === "claude-opus-medium") ?? profiles[0];
   return { profiles, defaultId: preferred?.id ?? null, configured };

@@ -11,15 +11,16 @@ import {
   type PluginSidebarViewProps,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { Icon, SidebarRow, TextInput } from "@getpaseo/plugin/client/ui";
+import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, wallpaperKey } from "../shared/contracts";
 import { agentBucket, ago, byActivity, isLight, isListed, isPending, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap, waitsOnAnswer } from "../shared/recap";
 import { readWaiting } from "../shared/waiting";
-import { DiffStat, Glyph, Hop, PixelLoader, StatusSquare, useEase } from "./ui";
+import { DiffStat, Glyph, Hop, PixelLoader, StatusSquare, edge, useEase } from "./ui";
 import { FleetDock } from "./fleet";
+import { rowBucket } from "./logic";
 import { setCardsEnabled, setRefOpener } from "./nav";
 import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge } from "./web";
 
@@ -45,7 +46,9 @@ export function HomeItem({ currentScreen, openScreen, theme }: PluginSidebarItem
   const backdrop = values?.backdrop ?? "painting";
   const glass = values?.glass ?? "medium";
   const grain = values?.grain ?? true;
-  setCardsEnabled(values?.chatCards ?? true);
+  const cards = values?.chatCards ?? true;
+  // Timeline transformers read this synchronously; set it after render, not during it.
+  useEffect(() => setCardsEnabled(cards), [cards]);
 
   const faroTheme = activeFaroTheme(theme.colors.surface0);
   const [customKey, setCustomKey] = useState<string | null | undefined>(undefined);
@@ -68,9 +71,15 @@ export function HomeItem({ currentScreen, openScreen, theme }: PluginSidebarItem
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.status, revision]);
 
-  // A custom image from settings replaces the theme's painting.
+  // A custom image from settings replaces the theme's painting. Only polled while one can show:
+  // the painting backdrop is on and a custom path is set.
+  const wantsCustom = backdrop === "painting" && !!values?.wallpaperPath?.trim();
   useEffect(() => {
     if (revision === null) return;
+    if (!wantsCustom) {
+      setCustomKey(null);
+      return;
+    }
     let cancelled = false;
     const check = () =>
       fingerprint({})
@@ -82,7 +91,7 @@ export function HomeItem({ currentScreen, openScreen, theme }: PluginSidebarItem
       cancelled = true;
       clearInterval(timer);
     };
-  }, [revision, fingerprint]);
+  }, [revision, fingerprint, wantsCustom]);
 
   useEffect(() => {
     if (backdrop !== "painting") {
@@ -124,8 +133,20 @@ export function HomeItem({ currentScreen, openScreen, theme }: PluginSidebarItem
   return <SidebarRow icon="Sparkle" label="Home" active={currentScreen?.screenId === "home"} onPress={() => openScreen({ screenId: "home" })} />;
 }
 
+/**
+ * What needs you, by workspace: Paseo's own "needs" state, plus workspaces whose agent ended its
+ * turn on a question. The sidebar's "Needs you", the tab title and Home's chip all count this.
+ */
+export function useNeedsYou(): { refs: readonly WorkspaceRef[]; waiting: (ws: PluginWorkspaceSnapshot) => boolean } {
+  const askingGroups = useAgents({ where: (a) => isListed(a) && !a.parentAgent && waitsOnAnswer(a), groupBy: (a) => a.workspace.key });
+  const asking = useMemo(() => new Set(askingGroups.map((g) => g.key)), [askingGroups]);
+  const waiting = (ws: PluginWorkspaceSnapshot) => workspaceBucket(ws) === "needs" || asking.has(ws.ref.key);
+  const refs = useWorkspaces({ where: (ws) => !ws.background && waiting(ws), orderBy: byRecency });
+  return { refs, waiting };
+}
+
 export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
-  const pending = useAgents({ where: isPending }).length;
+  const pending = useNeedsYou().refs.length;
   const running = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
   useEffect(() => setTitleBadge(pending), [pending]);
   const c = theme.colors;
@@ -170,9 +191,15 @@ const isGeneric = (ws: PluginWorkspaceSnapshot) => ws.kind !== "directory" && (w
 
 type Lead = { title: string | null; reason: string | null; question: string | null; asks: boolean };
 const NO_LEAD: Lead = { title: null, reason: null, question: null, asks: false };
+const sameLead = (a: Lead | null, b: Lead | null) =>
+  a === b || (!!a && !!b && a.title === b.title && a.reason === b.reason && a.question === b.question && a.asks === b.asks);
 
-/** Paseo can't see a question an agent ended its turn on; the lead agent's recap can. */
-const rowBucket = (ws: PluginWorkspaceSnapshot, asks: boolean) => (asks && workspaceBucket(ws) === "rest" ? "needs" : workspaceBucket(ws));
+/**
+ * What every row needs from the collections, read once by the view instead of once per row: the
+ * latest top-level agent of each workspace and the children of each workspace.
+ */
+type Roster = { leads: ReadonlyMap<string, AgentRef>; children: ReadonlyMap<string, readonly WorkspaceRef[]>; filter: string };
+const RosterContext = createContext<Roster>({ leads: new Map(), children: new Map(), filter: "" });
 
 /** Right edge of a row: a loader while working, a square when it needs you, a dot when unread. */
 function RowStatus({ ws, c, hovered, asks }: { ws: PluginWorkspaceSnapshot; c: Colors; hovered: boolean; asks: boolean }) {
@@ -199,27 +226,38 @@ type RowProps = {
 };
 
 /** A row reads the workspace's latest top-level agent for its title and what it waits on. */
-function WorkspaceRow(props: RowProps) {
-  const key = props.reference.key;
-  const refs = useAgents({ where: (a) => a.workspace.key === key && !a.background && !a.parentAgent, orderBy: byActivity });
-  const lead = refs[0];
+const WorkspaceRow = memo(function WorkspaceRow(props: RowProps) {
+  const lead = useContext(RosterContext).leads.get(props.reference.key);
   return lead ? <LeadRow {...props} agent={lead} /> : <RowView {...props} lead={NO_LEAD} />;
-}
+});
 
-/** Primitives only, so the row redraws when one of them changes and not on every agent update. */
+/** One subscription per row; it redraws only when one of these fields changes. */
 function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
-  const title = useAgent(agent, (a) => a.title?.trim() || "");
-  const reason = useAgent(agent, (a) => (a.status === "error" ? "error" : (readWaiting(a.metadata)?.kind ?? a.attentionReason ?? "")));
-  const question = useAgent(agent, (a) => readRecap(a.metadata)?.question ?? "");
-  const asks = useAgent(agent, (a) => waitsOnAnswer(a)) ?? false;
-  return <RowView {...props} lead={{ title: title || null, reason: reason || null, question: question || null, asks }} />;
+  const lead =
+    useAgent(
+      agent,
+      (a): Lead => ({
+        title: a.title?.trim() || null,
+        reason: a.status === "error" ? "error" : readWaiting(a.metadata)?.kind ?? a.attentionReason ?? null,
+        question: readRecap(a.metadata)?.question ?? null,
+        asks: waitsOnAnswer(a),
+      }),
+      sameLead,
+    ) ?? NO_LEAD;
+  return <RowView {...props} lead={lead} />;
 }
 
 function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, lead }: RowProps & { lead: Lead }) {
   const ws = useWorkspace(reference);
-  const children = useWorkspaces({ where: (w) => w.parentWorkspace?.key === reference.key && !w.background, orderBy: byRecency });
+  const roster = useContext(RosterContext);
+  const children = roster.children.get(reference.key) ?? [];
   const ease = useEase("background-color, box-shadow", 140);
   if (!ws) return null;
+  // The filter matches the row's own title, its agent's title or its project; children still show.
+  if (roster.filter && depth === 0) {
+    const hay = `${ws.title ?? ""} ${ws.name} ${lead.title ?? ""} ${ws.projectDisplayName}`.toLowerCase();
+    if (!hay.includes(roster.filter)) return null;
+  }
   const selected = active?.key === reference.key;
   const title = ws.title?.trim() || (isGeneric(ws) && lead.title) || ws.name;
   const bucket = rowBucket(ws, lead.asks);
@@ -255,7 +293,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
           marginHorizontal: 8,
           borderRadius: 10,
           backgroundColor: selected ? fills.selected : (s as Hover).hovered ? fills.hover : "transparent",
-          ...(selected && fills.edge ? { boxShadow: fills.edge } : {}),
+          ...(selected && fills.edge ? edge(fills.edge) : {}),
         }, ease]}
       >
         {(s) => (
@@ -366,10 +404,11 @@ function ProjectGroup({
   toggle: (id: string) => void;
 }) {
   const [all, setAll] = useState(false);
+  const { filter } = useContext(RosterContext);
   const keys = new Set(group.items.map((r) => r.key));
   const busy = useWorkspaces({ where: (w) => keys.has(w.ref.key) && workspaceBucket(w) === "running" }).length > 0;
-  // The open workspace always shows, even past the fold.
-  const shown = all ? group.items : group.items.filter((r, i) => i < PROJECT_LIMIT || r.key === active?.key);
+  // The open workspace always shows, even past the fold; a filter searches the whole project.
+  const shown = all || filter ? group.items : group.items.filter((r, i) => i < PROJECT_LIMIT || r.key === active?.key);
   const hidden = group.items.length - shown.length;
   return (
     <Group id={`p:${group.key}`} title={group.title ?? "No project"} count={group.items.length} c={c} collapsed={collapsed} toggle={toggle} busy={busy}>
@@ -392,8 +431,10 @@ function ProjectGroup({
 export function FaroSidebarView({ theme, active, navigation }: PluginSidebarViewProps) {
   const c = theme.colors;
   const fills = fillsFor(c);
-  setRefOpener(navigation.openAgent);
+  useEffect(() => setRefOpener(navigation.openAgent), [navigation.openAgent]);
   const device = useSettings(faroDevice);
+  const [query, setQuery] = useState("");
+  const filter = query.trim().toLowerCase();
   const collapsedList = device.status === "ready" ? device.values.collapsed : [];
   const toggle = (id: string) => {
     if (device.status !== "ready") return;
@@ -405,10 +446,8 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
 
   const topLevel = (ws: PluginWorkspaceSnapshot) => !ws.background && !ws.parentWorkspace;
   // Workspaces whose agent ended on a question count too; Paseo shows them as merely unread.
-  const asking = new Set(useAgents({ where: (a) => isListed(a) && !a.parentAgent && waitsOnAnswer(a), groupBy: (a) => a.workspace.key }).map((g) => g.key));
-  const waiting = (ws: PluginWorkspaceSnapshot) => workspaceBucket(ws) === "needs" || asking.has(ws.ref.key);
   // What needs you rises to the top; everything else keeps its place in its project.
-  const needs = useWorkspaces({ where: (ws) => !ws.background && waiting(ws), orderBy: byRecency });
+  const { refs: needs, waiting } = useNeedsYou();
   const pinned = useWorkspaces({ where: (ws) => topLevel(ws) && !!ws.pinnedAt && !waiting(ws), orderBy: byRecency });
   const projects = useWorkspaces({
     where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws),
@@ -418,8 +457,45 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
   });
   const open = (ref: WorkspaceRef) => navigation.openWorkspace(ref);
 
+  // Read once here, handed to every row through context.
+  const leadGroups = useAgents({ where: (a) => !a.background && !a.parentAgent, orderBy: byActivity, groupBy: (a) => a.workspace.key });
+  const childGroups = useWorkspaces({ where: (w) => !w.background && !!w.parentWorkspace, orderBy: byRecency, groupBy: (w) => w.parentWorkspace!.key });
+  const roster = useMemo<Roster>(
+    () => ({
+      leads: new Map(leadGroups.filter((g) => g.items[0]).map((g) => [g.key, g.items[0]!])),
+      children: new Map(childGroups.map((g) => [g.key, g.items])),
+      filter,
+    }),
+    [leadGroups, childGroups, filter],
+  );
+  const total = needs.length + pinned.length + projects.reduce((n, g) => n + g.items.length, 0);
+
   return (
+    <RosterContext.Provider value={roster}>
     <View style={{ flex: 1 }}>
+      {total > 8 || filter ? (
+        <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 28, paddingHorizontal: 9, borderRadius: 9, backgroundColor: fills.hover }}>
+            <Icon name="Search" size={12} color={c.foregroundMuted} />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Filter threads"
+              placeholderTextColor={c.foregroundMuted}
+              accessibilityLabel="Filter threads"
+              onKeyPress={(e) => {
+                if ((e.nativeEvent as { key: string }).key === "Escape") setQuery("");
+              }}
+              style={{ flex: 1, color: c.foreground, fontSize: 12, paddingVertical: 0, borderWidth: 0, outlineWidth: 0 }}
+            />
+            {query ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Clear filter" onPress={() => setQuery("")}>
+                <Icon name="X" size={12} color={c.foregroundMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
         {needs.length > 0 ? (
           <Group id="needs" title="Needs you" marker={AMBER} count={needs.length} c={c} collapsed={collapsedList.includes("needs")} toggle={toggle}>
@@ -450,5 +526,6 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
       </ScrollView>
       <FleetDock c={c} />
     </View>
+    </RosterContext.Provider>
   );
 }

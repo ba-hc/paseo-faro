@@ -9,13 +9,16 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { LABEL_ROLE, ROLE_CRITIC, ROUTE_META, gitSummary, listProfiles, routeTask } from "../shared/contracts";
+import { LABEL_ROLE, ROLE_CRITIC, ROUTE_META, gitSummary, listProfiles, routeTask, runCheck } from "../shared/contracts";
 import { vendorOf } from "../shared/router";
-import { MONO, R, T, agentBucket, ago, bucketTone, modelLabel, type Colors, type Hover } from "./tokens";
+import { MONO, R, T, agentBucket, ago, alpha, bucketTone, modelLabel, type Colors, type Hover } from "./tokens";
 import { shareNavigation } from "./nav";
 import { Chip, DiffStat, Dot, IconButton, Label, Loading, Mark } from "./ui";
+
+/** How many changed files show before "Show all". */
+const FILES_SHOWN = 40;
 
 const STATUS_TONE: Record<string, "success" | "danger" | "warning" | "muted"> = { A: "success", D: "danger", M: "warning", R: "warning" };
 
@@ -56,8 +59,14 @@ function AgentLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onO
 
 export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWorkspacePanelProps) {
   const c = theme.colors;
-  shareNavigation(navigation);
+  useEffect(() => shareNavigation(navigation), [navigation]);
   const paseo = usePaseo();
+  const check = useRpc(runCheck);
+  /** The action in flight, so a double click can't start it twice. */
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [allFiles, setAllFiles] = useState(false);
+  const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean } | null>(null);
+  const [showOutput, setShowOutput] = useState(false);
   const toast = useToast();
   const ws = useWorkspace(workspaceId);
   const git = useRpc(gitSummary);
@@ -79,11 +88,26 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     refetchInterval: busy ? 6_000 : 30_000,
   });
   const diffKey = `${ws?.diffStat?.additions ?? 0}:${ws?.diffStat?.deletions ?? 0}`;
+  const seenDiff = useRef(diffKey);
   useEffect(() => {
+    // Refresh when Paseo reports a different diff for this workspace. The query already fetches
+    // on the first render, so that one is skipped.
+    if (seenDiff.current === diffKey) return;
+    seenDiff.current = diffKey;
     if (cwd) void summary.refetch();
-    // Refresh when Paseo reports a different diff for this workspace.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [diffKey]);
+
+  /** One action at a time; presses while it runs are ignored. */
+  const guarded = async (key: string, job: () => Promise<void>) => {
+    if (busyAction) return;
+    setBusyAction(key);
+    try {
+      await job();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const send = async (text: string, done: string) => {
     if (!lead) {
@@ -150,8 +174,24 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     }
   };
 
+  /** The project's check on the daemon: no model, no tokens. A failure can go to the agent. */
+  const runLocally = () =>
+    guarded("run", async () => {
+      try {
+        const result = await check({ cwd });
+        setCheckRun(result);
+        setShowOutput(!result.ok);
+        if (result.ok) toast.show(`Check passed in ${Math.max(1, Math.round(result.ms / 1000))} s`);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : String(e));
+      }
+    });
+
   const data = summary.data;
-  const files = useMemo(() => data?.files.slice(0, 40) ?? [], [data]);
+  const files = useMemo(() => (allFiles ? data?.files ?? [] : data?.files.slice(0, FILES_SHOWN) ?? []), [data, allFiles]);
+  // Nothing to commit, and nothing to push either: Commit and Open PR have nothing to work on.
+  const clean = !!data?.isRepo && data.files.length === 0;
+  const nothingToShip = clean && (data?.ahead ?? 0) === 0;
   const pad = 14;
 
   if (!ws) {
@@ -182,24 +222,41 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       <View style={{ gap: 8 }}>
         <Label c={c}>Actions</Label>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Chip c={c} icon="ShieldCheck" label="Critic" onPress={() => void critic(1)} />
+          <Chip c={c} icon="ShieldCheck" label="Critic" busy={busyAction === "critic"} disabled={!!busyAction} onPress={() => void guarded("critic", () => critic(1))} />
           <Chip
             c={c}
             icon="Crosshair"
             label="Cross-examine"
-            onPress={() => void critic(2)}
+            busy={busyAction === "cross"}
+            disabled={!!busyAction}
+            onPress={() => void guarded("cross", () => critic(2))}
             accessibilityLabel="Two critics from different vendors"
           />
+          {data?.check ? (
+            <Chip
+              c={c}
+              icon="Play"
+              label="Run check"
+              busy={busyAction === "run"}
+              disabled={!!busyAction}
+              onPress={() => void runLocally()}
+              accessibilityLabel={`Run ${data.check} here, without an agent`}
+            />
+          ) : null}
           <Chip
             c={c}
             icon="FlaskConical"
             label="Verify"
+            busy={busyAction === "verify"}
+            disabled={!!busyAction || !lead}
             onPress={() =>
-              void send(
-                data?.check
-                  ? `Run \`${data.check}\`, fix what your changes broke, and quote the output.`
-                  : "Run the tests, typecheck and lint, fix what fails, and quote the output.",
-                "Sent",
+              void guarded("verify", () =>
+                send(
+                  data?.check
+                    ? `Run \`${data.check}\`, fix what your changes broke, and quote the output.`
+                    : "Run the tests, typecheck and lint, fix what fails, and quote the output.",
+                  "Sent",
+                ),
               )
             }
           />
@@ -207,15 +264,67 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             c={c}
             icon="GitCommitHorizontal"
             label="Commit"
-            onPress={() => void send("Review the diff and commit with a conventional message. Don't push.", "Sent")}
+            busy={busyAction === "commit"}
+            disabled={!!busyAction || !lead || clean}
+            onPress={() => void guarded("commit", () => send("Review the diff and commit with a conventional message. Don't push.", "Sent"))}
+            accessibilityLabel={clean ? "Commit: nothing to commit" : "Commit"}
           />
           <Chip
             c={c}
             icon="GitPullRequest"
             label="Open PR"
-            onPress={() => void send("Push the branch and open a PR saying what changed, why, and how it was tested.", "Sent")}
+            busy={busyAction === "pr"}
+            disabled={!!busyAction || !lead || nothingToShip}
+            onPress={() => void guarded("pr", () => send("Push the branch and open a PR saying what changed, why, and how it was tested.", "Sent"))}
+            accessibilityLabel={nothingToShip ? "Open PR: nothing to push" : "Open PR"}
           />
         </View>
+        {checkRun ? (
+          <View style={{ gap: 6, padding: 10, borderRadius: R.control, backgroundColor: alpha(checkRun.ok ? c.statusSuccess : c.statusDanger, 0.1) }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Icon name={checkRun.ok ? "CircleCheck" : "CircleX"} size={14} color={checkRun.ok ? c.statusSuccess : c.statusDanger} />
+              <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>
+                {checkRun.command === null
+                  ? "No check found"
+                  : checkRun.ok
+                    ? `Passed in ${Math.max(1, Math.round(checkRun.ms / 1000))} s`
+                    : checkRun.timedOut
+                      ? "Timed out after 5 min"
+                      : "Failed"}
+              </Text>
+              <Pressable accessibilityRole="button" onPress={() => setShowOutput((v) => !v)}>
+                <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{showOutput ? "Hide output" : "Output"}</Text>
+              </Pressable>
+              <IconButton c={c} icon="X" label="Dismiss" size={22} onPress={() => setCheckRun(null)} />
+            </View>
+            {showOutput ? (
+              <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
+                <Text selectable style={{ color: c.foreground, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
+                  {checkRun.output}
+                </Text>
+              </ScrollView>
+            ) : null}
+            {!checkRun.ok && checkRun.command && lead ? (
+              <View style={{ flexDirection: "row" }}>
+                <Chip
+                  c={c}
+                  icon="Send"
+                  label="Send failure to agent"
+                  busy={busyAction === "failure"}
+                  disabled={!!busyAction}
+                  onPress={() =>
+                    void guarded("failure", () =>
+                      send(
+                        `\`${checkRun.command}\` fails. Fix what your changes broke and run it again, quoting the output.\n\n\`\`\`text\n${checkRun.output.slice(-3000)}\n\`\`\``,
+                        "Sent to the agent",
+                      ),
+                    )
+                  }
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
         {data?.check ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 2 }} accessibilityLabel={`Check: ${data.check}`}>
             <Icon name="FlaskConical" size={12} color={c.foregroundMuted} />
@@ -261,19 +370,40 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             const color = tone === "success" ? c.statusSuccess : tone === "danger" ? c.statusDanger : tone === "warning" ? c.statusWarning : c.foregroundMuted;
             const slash = f.path.lastIndexOf("/");
             return (
-              <View key={f.path} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4, paddingHorizontal: 8 }}>
+              <Pressable
+                key={f.path}
+                accessibilityRole="button"
+                accessibilityLabel={`Ask the agent to explain the changes in ${f.path}`}
+                disabled={!lead || !!busyAction}
+                onPress={() =>
+                  void guarded(`file:${f.path}`, () =>
+                    send(`Explain the changes in \`${f.path}\` and review them: what changed, why, and anything risky.`, `Asked about ${f.path.slice(slash + 1)}`),
+                  )
+                }
+                style={(st) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingVertical: 4,
+                  paddingHorizontal: 8,
+                  borderRadius: R.control,
+                  backgroundColor: (st as Hover).hovered && lead ? c.surface2 : "transparent",
+                })}
+              >
                 <Text style={{ color, fontSize: 11, fontWeight: "700", width: 12, fontFamily: MONO }}>{f.status}</Text>
                 <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, fontFamily: MONO }}>
                   <Text style={{ color: c.foregroundMuted }}>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</Text>
                   <Text style={{ color: c.foreground }}>{slash >= 0 ? f.path.slice(slash + 1) : f.path}</Text>
                 </Text>
                 <DiffStat c={c} add={f.additions} del={f.deletions} size={11} />
-              </View>
+              </Pressable>
             );
           })
         )}
-        {data && data.files.length > files.length ? (
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingLeft: 8 }}>{`${data.files.length - files.length} more`}</Text>
+        {data && data.files.length > FILES_SHOWN ? (
+          <Pressable accessibilityRole="button" onPress={() => setAllFiles((v) => !v)} style={{ paddingLeft: 8, paddingVertical: 4 }}>
+            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>{allFiles ? "Show fewer" : `Show all (${data.files.length})`}</Text>
+          </Pressable>
         ) : null}
       </View>
 
