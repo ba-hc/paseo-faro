@@ -43,7 +43,7 @@ import { editorUrl } from "./logic";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { cardsEnabled, openAgent, openAgentRef } from "./nav";
 import { R, SANS, agentBucket, ago, alpha, bucketTone, hairline, inkOn, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
-import { DiffStat, Dot, Glyph, PixelLoader, Progress, Sheen, StatusSquare, edge, glass, haloGlass, listGlass, useArm, useEase, useNow } from "./ui";
+import { DiffStat, Dot, PixelLoader, Progress, Sheen, Sigil, StatusSquare, edge, glass, haloGlass, listGlass, useArm, useEase, useNow } from "./ui";
 import { openExternal } from "./web";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -100,7 +100,7 @@ function ThreadCard({ item, theme }: PluginTimelineItemProps<z.output<typeof del
             <Icon name="Check" size={13} color={inkOn(c.statusSuccess)} />
           </View>
         ) : (
-          <Glyph seed={d.childId} size={22} />
+          <Sigil seed={d.childId} size={22} />
         )}
         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
           <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "600", fontFamily: SANS }}>

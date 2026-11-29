@@ -21,7 +21,7 @@ import { readRecap, waitsOnAnswer } from "../shared/recap";
 import { readWaiting } from "../shared/waiting";
 import { DiffStat, Enter, Hop, PixelLoader, Sigil, StatusSquare, edge, useArm, useEase } from "./ui";
 import { FleetDock } from "./fleet";
-import { monogram, rowBucket, rowTitle } from "./logic";
+import { bubbledPress, monogram, rowBucket, rowTitle } from "./logic";
 import { quickStart, type ProjectTarget, type QuickWhere } from "./launch";
 import { useT } from "./i18n";
 import { ChimeWatcher } from "./chime";
@@ -211,9 +211,10 @@ export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarI
 // ── Buttons inside pressable rows ─────────────────────────────────────────────────────────────
 
 /**
- * When a button inside a row or a group header was last pressed. The row's own press ignores that
- * same click, so "+" never also folds its project and Pin never also opens the thread, whether or
- * not the platform lets the press bubble.
+ * When a button inside a row or a group header was last pressed. The row's own press that comes
+ * with that same click is ignored, so "+" never also folds its project and Pin never also opens
+ * the thread, whether or not the platform lets the press bubble. It is ignored once and only
+ * within the same click: the next click is yours, even on the row just below.
  */
 let innerPressAt = 0;
 type PressEvent = { stopPropagation?: () => void } | undefined;
@@ -226,7 +227,9 @@ function inner(fn: () => void) {
 }
 function outer(fn: () => void) {
   return () => {
-    if (Date.now() - innerPressAt < 300) return;
+    const bubbled = bubbledPress(Date.now(), innerPressAt);
+    innerPressAt = 0;
+    if (bubbled) return;
     fn();
   };
 }

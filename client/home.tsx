@@ -18,7 +18,7 @@ import {
 import { seatsFor, type CouncilPack } from "../shared/council";
 import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
-import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
+import { ArenaPanel, ModelMark, ModelPanel, ModelTrigger, launchOf, matches, optionLaunch, profileLaunch, triggerFor, triggerSpoken, useModels, type Launch, type ModelChoice } from "./picker";
 import { Collapse, Fold } from "./motion";
 import { routedAgent } from "./launch";
 import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
@@ -941,7 +941,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       c={c}
                       open={picking}
                       onPress={() => togglePanel("model")}
-                      tile={<ModelTile c={c} auto={arenaAuto} vendor={arenaAuto ? undefined : "other"} size={20} />}
+                      tile={<ModelMark c={c} auto={arenaAuto} icon={arenaAuto ? undefined : "Layers"} size={14} />}
                       title={arenaAuto ? t("Auto") : t(arenaPicks.length === 1 ? "{count} model" : "{count} models", { count: arenaPicks.length })}
                       detail={arenaAuto ? t("{count} models", { count: route.picks.length || 3 }) : arenaPicks.map((p) => p.name).join(", ")}
                       label={t("Arena models. Change")}
@@ -952,10 +952,13 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       c={c}
                       open={picking}
                       onPress={() => togglePanel("model")}
-                      tile={<ModelTile c={c} auto={!trigger.vendor} vendor={trigger.vendor ?? undefined} size={20} />}
+                      tile={<ModelMark c={c} auto={!trigger.vendor} vendor={trigger.vendor} size={14} />}
                       title={t(trigger.title)}
                       detail={trigger.detail ? t(trigger.detail) : null}
-                      label={t("Model: {model}. Change", { model: trigger.detail ? `${t(trigger.title)}, ${t(trigger.detail)}` : t(trigger.title) })}
+                      effort={trigger.effort}
+                      efforts={trigger.efforts}
+                      billing={trigger.billing}
+                      label={t("Model: {model}. Change", { model: triggerSpoken(t, trigger) })}
                     />
                   )}
                   {mode === "project" && isGit ? (
@@ -1132,7 +1135,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               <Card c={c} padded={false}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8, paddingTop: 10, paddingBottom: 6 }}>
                   <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 12.5, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{t("Recent")}</Text>
-                  <LinkButton c={c} label={`${t("Mission Control")} ›`} onPress={() => openFaro("mission")} />
+                  <LinkButton c={c} label={t("Mission Control")} onPress={() => openFaro("mission")} />
                 </View>
                 {recent.map((ref, i) => (
                   <RecentRow key={ref.key} agentRef={ref} c={c} first={i === 0} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
