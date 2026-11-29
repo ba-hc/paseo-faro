@@ -589,7 +589,7 @@ paseo-faro/
 │  ├─ worker.ts           subagent result blocks and their verification
 │  ├─ queue.ts            the follow-up queue's shape
 │  └─ waiting.ts          what an agent waits on
-├─ assets/wallpapers/     the six paintings
+├─ assets/wallpapers/     the six paintings and their small thumbnails
 ├─ tests/                 node --test suites, no framework
 └─ docs/                  reference and screenshots
 ```

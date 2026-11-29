@@ -192,7 +192,7 @@ Client → daemon, all under `faro.*`.
 | `faro.logs` | Faro's recent log lines on the daemon, newest first. |
 | `faro.digest` | Send the digest now, even when nothing changed. |
 | `faro.restart` | Restart fresh: write progress, continue in a new agent. |
-| `faro.scenery` | A theme's painting as a data URL. |
+| `faro.scenery` | A theme's painting as a data URL; `<key>-thumb` is its 240 × 120 thumbnail for the theme strip. |
 | `faro.worktree-status` | What Faro did for this worktree: ports, copied and missing files, the setup run. |
 | `faro.worktree-setup` | Run the worktree's setup again. |
 | `faro.pr` | The branch's PR through `gh`: checks, unresolved review threads, watch state. |

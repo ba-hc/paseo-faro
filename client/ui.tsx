@@ -3,7 +3,7 @@ import { createElement, useEffect, useRef, useState, useSyncExternalStore, type 
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInput, View, type ViewStyle } from "react-native";
 import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
-import { CREW, MONO, R, SANS, T, alpha, isLight, markFor, seedHash, type Colors, type Hover } from "./tokens";
+import { CREW, MONO, R, SANS, T, alpha, channels, isLight, markFor, seedHash, type Colors, type Hover } from "./tokens";
 import { useTooltip } from "./motion";
 import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
 
@@ -114,6 +114,7 @@ export function Mark({ seed, size = 22, bg, fg }: { seed: string; size?: number;
   const m = markFor(seed);
   const fill = bg ?? m.bg;
   const ink = fg ?? m.fg;
+  const ring = bg ? null : m.ring;
   const eyeW = Math.max(2, Math.round(size * 0.11));
   const eyeH = Math.max(3, Math.round(size * 0.24));
   return (
@@ -127,6 +128,7 @@ export function Mark({ seed, size = 22, bg, fg }: { seed: string; size?: number;
         justifyContent: "center",
         flexDirection: "row",
         gap: Math.round(size * 0.16),
+        ...(ring ? edge(`inset 0 0 0 1px ${ring}`) : null),
       }}
     >
       <View style={{ width: eyeW, height: eyeH, borderRadius: eyeW, backgroundColor: ink }} />
@@ -401,20 +403,40 @@ export function IconButton({
   );
 }
 
-/** Clonk-style glass: a translucent fill with a light top edge and a hairline ring. */
+/** `a` mixed into `base` at share `t`, as "r, g, b". */
+function mixRgb(a: string, base: string, t: number): string {
+  const x = channels(a) ?? [128, 128, 128];
+  const y = channels(base) ?? [128, 128, 128];
+  return y.map((v, i) => Math.round(v + (x[i]! - v) * t)).join(", ");
+}
+
+const glassCache = new Map<string, { fill: string; soft: string; edge: string }>();
+
+/**
+ * Clonk-style glass: a translucent fill with a light top edge and a hairline ring. The fill takes
+ * a little of the theme's accent (indigo on Aurora, ember on Brasa, green on Pixel), so the glass
+ * reads as the same material as the scene behind it instead of one grey for every theme.
+ */
 export function glass(c: Colors): { fill: string; soft: string; edge: string } {
+  const key = `${c.surface0}|${c.accent}`;
+  const hit = glassCache.get(key);
+  if (hit) return hit;
   const light = isLight(c.surface0);
-  return light
+  const tinted = light ? mixRgb(c.accent, "#FFFFFF", 0.05) : mixRgb(c.accent, "#1E1E22", 0.12);
+  const g = light
     ? {
-        fill: "rgba(255, 255, 255, 0.7)",
-        soft: "rgba(255, 255, 255, 0.48)",
+        fill: `rgba(${tinted}, 0.7)`,
+        soft: `rgba(${tinted}, 0.48)`,
         edge: "inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(255, 255, 255, 0.4), 0 0 0 1px rgba(22, 26, 34, 0.06), 0 8px 24px -12px rgba(0, 0, 0, 0.2)",
       }
     : {
-        fill: "rgba(30, 30, 34, 0.56)",
-        soft: "rgba(30, 30, 34, 0.38)",
+        fill: `rgba(${tinted}, 0.56)`,
+        soft: `rgba(${tinted}, 0.38)`,
         edge: "inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -1px 0 rgba(255, 255, 255, 0.02), 0 0 0 1px rgba(255, 255, 255, 0.07), 0 12px 32px -14px rgba(0, 0, 0, 0.62)",
       };
+  if (glassCache.size > 32) glassCache.clear();
+  glassCache.set(key, g);
+  return g;
 }
 
 /**
@@ -438,6 +460,19 @@ export function listGlass(c: Colors): ViewStyle {
 }
 
 /**
+ * The same glass with a halo in `tone`: a thin ring and a soft glow under it, for the few cards
+ * that wait on you (a question, a guard, a quota). Quiet enough to sit in the stream, clear
+ * enough to find while scrolling. Native keeps the ring and the glow as its border and shadow.
+ */
+export function haloGlass(c: Colors, tone: string): ViewStyle {
+  const g = glass(c);
+  const light = isLight(c.surface0);
+  const ring = `0 0 0 1px ${alpha(tone, light ? 0.3 : 0.36)}`;
+  const glow = `0 12px 34px -14px ${alpha(tone, light ? 0.5 : 0.62)}`;
+  return { backgroundColor: g.fill, ...edge(`${g.edge}, ${ring}, ${glow}`) } as ViewStyle;
+}
+
+/**
  * A CSS box-shadow on web; on iOS and Android its nearest native form (a hairline border and one
  * soft shadow), since stacked and inset shadows aren't drawn there on every architecture.
  */
@@ -446,15 +481,23 @@ export function edge(css: string | null | undefined): ViewStyle {
   return nativeShadow(css) as ViewStyle;
 }
 
-/** The thin light line along the top of a glass surface, inset from its rounded corners. */
+/**
+ * The thin light line along the top of a glass surface. On web it is a gradient from edge to
+ * edge that fades out before the corners, like light along a bevel; native keeps a solid line
+ * inset from the rounded corners.
+ */
 export function Sheen({ c, inset = 18 }: { c: Colors; inset?: number }) {
   const light = isLight(c.surface0);
-  return (
-    <View
-      pointerEvents="none"
-      style={{ position: "absolute", top: 0, left: inset, right: inset, height: 1, backgroundColor: light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.14)" }}
-    />
-  );
+  const tone = light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.16)";
+  if (WEB) {
+    return (
+      <View
+        pointerEvents="none"
+        style={{ position: "absolute", top: 0, left: 0, right: 0, height: 1, backgroundImage: `linear-gradient(90deg, transparent, ${tone} 25%, ${tone} 75%, transparent)` } as unknown as ViewStyle}
+      />
+    );
+  }
+  return <View pointerEvents="none" style={{ position: "absolute", top: 0, left: inset, right: inset, height: 1, backgroundColor: tone }} />;
 }
 
 export function Card({ c, children, style, padded = true }: { c: Colors; children: ReactNode; style?: ViewStyle; padded?: boolean }) {
@@ -466,13 +509,31 @@ export function Card({ c, children, style, padded = true }: { c: Colors; childre
   );
 }
 
-/** +additions −deletions in mono. */
-export function DiffStat({ c, add, del, size = 12 }: { c: Colors; add: number; del: number; size?: number }) {
+/** How much of the 24 px bar a change fills: a few lines barely, a few hundred most of it. */
+export function diffShare(total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(1, Math.max(0.12, Math.log10(total + 1) / 3));
+}
+
+/**
+ * +additions −deletions in mono, with a 24 × 4 bar after them on cards and panels: its length
+ * says how big the change is, its green and red how much was added and removed.
+ */
+export function DiffStat({ c, add, del, size = 12, bar }: { c: Colors; add: number; del: number; size?: number; bar?: boolean }) {
   if (!add && !del) return null;
+  const showBar = bar ?? size >= 11.5;
+  const filled = Math.round(24 * diffShare(add + del));
+  const green = Math.round((filled * add) / (add + del));
   return (
-    <View style={{ flexDirection: "row", gap: 5 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
       <Text style={{ color: c.statusSuccess, fontSize: size, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>+{add}</Text>
       <Text style={{ color: c.statusDanger, fontSize: size, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>−{del}</Text>
+      {showBar ? (
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", width: 24, height: 4, borderRadius: 2, overflow: "hidden", backgroundColor: alpha(c.foreground, 0.1) }}>
+          <View style={{ width: green, backgroundColor: c.statusSuccess }} />
+          <View style={{ width: filled - green, backgroundColor: c.statusDanger }} />
+        </View>
+      ) : null}
     </View>
   );
 }

@@ -1,6 +1,6 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { MONO, SANS, alpha, channels, isLight } from "./tokens";
+import { MONO, R, SANS, alpha, channels, isLight, setDarkLook, setStepped } from "./tokens";
 import { FARO_THEMES, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
@@ -449,8 +449,14 @@ export function applyChrome(c: Colors | null, glassy = false): void {
     ? "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px rgba(22, 26, 34, 0.07), 0 6px 18px -10px rgba(0, 0, 0, 0.28)"
     : "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 28px -12px rgba(0, 0, 0, 0.7)";
   const float = light ? "0 28px 70px -30px rgba(20, 24, 34, 0.35)" : "0 32px 80px -24px rgba(0, 0, 0, 0.85)";
-  const composerBg = glassy ? (light ? "rgba(255, 255, 255, 0.84)" : "rgba(30, 30, 34, 0.66)") : c.surface1;
-  const cardBg = glassy ? (light ? "rgba(255, 255, 255, 0.72)" : "rgba(30, 30, 34, 0.58)") : c.surface1;
+  // The glass takes a little of the accent, like Faro's own cards (ui.tsx glass).
+  const composerBg = glassy ? (light ? tint(c.accent, "#FFFFFF", 0.05, 0.84) : tint(c.accent, "#1E1E22", 0.12, 0.66)) : c.surface1;
+  const cardBg = glassy ? (light ? tint(c.accent, "#FFFFFF", 0.05, 0.72) : tint(c.accent, "#1E1E22", 0.12, 0.58)) : c.surface1;
+  // Radii from the token scale: round, or stepped on Pixel.
+  const rFloat = `${R.float}px`;
+  const rCard = `${R.card}px`;
+  const rControl = `${R.control}px`;
+  const rChip = `${R.chip}px`;
   const ring = alpha(c.accent, light ? 0.16 : 0.24);
   // iOS-style tinted bubble: a little of the accent in a near-opaque fill.
   const bubble = light ? tint(c.accent, "#FFFFFF", 0.1, 0.94) : tint(c.accent, "#232328", 0.3, 0.92);
@@ -475,7 +481,7 @@ html, body {
 /* Radii follow tokens.ts R: 24 floating (composer, command center), 18 cards and bubbles, 12 controls, 6 badges. */
 /* ── Composer: a glass pill with a hairline edge ── */
 [data-testid="message-input-root"] {
-  border-radius: 24px !important;
+  border-radius: ${rFloat} !important;
   border-color: transparent !important;
   background-color: ${composerBg} !important;
   background-image: ${sheen};
@@ -495,7 +501,7 @@ html, body {
 [data-testid="user-message"]:hover [data-testid="user-message-timestamp"],
 [data-testid="user-message"]:hover [data-testid="user-message-trailing-row"] { opacity: 1; }
 [data-testid="assistant-message"] { letter-spacing: -0.011em; }
-[data-testid="assistant-message"] pre { border-radius: 12px !important; box-shadow: 0 0 0 1px ${line}; }
+[data-testid="assistant-message"] pre { border-radius: ${rControl} !important; box-shadow: 0 0 0 1px ${line}; }
 [data-testid="assistant-message"] h1, [data-testid="assistant-message"] h2, [data-testid="assistant-message"] h3 { letter-spacing: -0.022em; font-weight: 600 !important; }
 
 /* ── Prose: a reading rhythm, semibold instead of bold, code in the text colour ── */
@@ -542,7 +548,7 @@ html, body {
 /* No backdrop-filter inside the chat scroller: the main pane is already frosted, and a blurred card */
 /* there makes the GPU re-sample what is behind it on every scrolled frame. */
 [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="permission-request-question"], [data-testid="turn-changes-card"] {
-  border-radius: 18px !important;
+  border-radius: ${rCard} !important;
   border-color: transparent !important;
   background-color: ${cardBg} !important;
   background-image: ${sheen};
@@ -551,12 +557,12 @@ html, body {
 
 /* ── Chrome ── */
 [data-testid="floating-header"] { -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); }
-[data-testid="workspace-tabs-row"] [role="tab"], [data-testid="workspace-tabs-row"] [role="button"] { border-radius: 12px !important; }
+[data-testid="workspace-tabs-row"] [role="tab"], [data-testid="workspace-tabs-row"] [role="button"] { border-radius: ${rControl} !important; }
 [data-testid="sidebar-nav-scroll"] [role="button"], [data-testid="sidebar-pinned-list"] [role="button"],
-[data-testid="sidebar-project-list"] [role="button"], [data-testid="sidebar-status-list-scroll"] [role="button"] { border-radius: 12px !important; }
+[data-testid="sidebar-project-list"] [role="button"], [data-testid="sidebar-status-list-scroll"] [role="button"] { border-radius: ${rControl} !important; }
 
 [data-testid="command-center-panel"] {
-  border-radius: 24px !important;
+  border-radius: ${rFloat} !important;
   border-color: transparent !important;
   background-color: ${composerBg} !important;
   background-image: ${sheen};
@@ -565,11 +571,17 @@ html, body {
   box-shadow: ${edge}, ${float} !important;
 }
 [data-testid="command-center-input"] { font-size: 15px !important; letter-spacing: -0.01em; }
-[data-testid="scroll-to-bottom-button"] { border-radius: 999px !important; box-shadow: ${edge} !important; }
+[data-testid="scroll-to-bottom-button"] { border-radius: ${rChip} !important; box-shadow: ${edge} !important; }
 [data-testid="context-window-meter"] { opacity: .8; }
 [role="button"] {
   transition: background-color 120ms ease-out, border-color 140ms ease-out, box-shadow 160ms ease-out, opacity 120ms ease-out,
     transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+}
+
+/* Keyboard focus is visible: a ring in the accent, never on a mouse click (focus-visible). */
+:focus-visible:not(input):not(textarea):not([contenteditable="true"]) {
+  outline: 2px solid ${alpha(c.accent, 0.75)} !important;
+  outline-offset: 2px !important;
 }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -641,8 +653,8 @@ function refreshBubble(): void {
     document.head.appendChild(el);
   }
   el.textContent = `${scoped} {
-  border-radius: 18px !important;
-  border-top-right-radius: 18px !important;
+  border-radius: ${R.card}px !important;
+  border-top-right-radius: ${R.card}px !important;
   padding: 9px 15px !important;
   box-shadow: none !important;
 }`;
@@ -779,7 +791,7 @@ body { background: transparent !important; }
 [${GLASS}="bubble"] {
   /* The chrome's accent-tinted glass when it is on, so the theme's colour survives the painting. */
   background-color: var(--faro-bubble-glass, ${config.light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.075)"}) !important;
-  border-radius: 18px !important;
+  border-radius: ${R.card}px !important;
   box-shadow: ${config.light ? "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px rgba(22, 26, 34, 0.07), 0 6px 18px -10px rgba(0, 0, 0, 0.28)" : "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.09)"} !important;
 }
 [data-testid="workspace-explorer-sidebar"] {
@@ -1077,6 +1089,16 @@ function layer(id: string): FaroElement {
   el.setAttribute("aria-hidden", "true");
   document.body.appendChild(el);
   return el;
+}
+
+/**
+ * Points the token scale and the avatars at the theme on screen: stepped corners on Pixel, deep
+ * marks on dark themes. Called while rendering by the surfaces that know the theme, before they
+ * draw, so the first frame after a theme switch already has the new shapes.
+ */
+export function syncLook(c: Colors): void {
+  setStepped(themeForSurface(c.surface0)?.key === "pixel");
+  setDarkLook(!isLight(c.surface0));
 }
 
 /** The Faro theme painted on screen, from the live surface colour or the stored choice. */

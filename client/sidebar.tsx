@@ -24,9 +24,10 @@ import { rowBucket } from "./logic";
 import { useT } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, watchPresence } from "./web";
+import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, syncLook, watchPresence } from "./web";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { usePendingArchives } from "./pending";
+import { EmptyState } from "./art";
 
 const recency = (ws: PluginWorkspaceSnapshot) => ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
 const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => recency(b).localeCompare(recency(a));
@@ -57,6 +58,7 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
   useEffect(() => setCardsEnabled(cards), [cards]);
 
   const faroTheme = activeFaroTheme(theme.colors.surface0);
+  syncLook(theme.colors);
   const [customKey, setCustomKey] = useState<string | null | undefined>(undefined);
   const [image, setImage] = useState<string | null>(null);
 
@@ -652,14 +654,7 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
       ) : null}
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
         {filter && total === 0 ? (
-          <View style={{ alignItems: "center", gap: 6, paddingTop: 22, paddingHorizontal: 16 }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>{t("No matching threads")}</Text>
-            <Pressable accessibilityRole="button" onPress={() => setQuery("")}>
-              {(s) => (
-                <Text style={{ color: (s as Hover).hovered ? c.foreground : c.accent, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{t("Clear filter")}</Text>
-              )}
-            </Pressable>
-          </View>
+          <EmptyState c={c} art="compass" compact title={t("No matching threads")} action={{ label: t("Clear filter"), icon: "X", onPress: () => setQuery("") }} />
         ) : null}
         {needs.length > 0 ? (
           <Group id="needs" title={t("Needs you")} marker={c.statusWarning} count={needs.length} c={c} collapsed={folded("needs")} toggle={toggle}>
