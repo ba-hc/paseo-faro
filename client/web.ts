@@ -1,6 +1,6 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { MONO, SANS, alpha, isLight } from "./tokens";
+import { MONO, SANS, alpha, channels, isLight } from "./tokens";
 import { FARO_THEMES, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
@@ -311,11 +311,12 @@ function reloadSoon(): boolean {
 
 /** Paseo's model and effort controls, hidden while Faro's picker sits in the composer. */
 const HIDE_PICKER_ID = "faro-hide-picker";
-let pickerHolds = 0;
+// One window loads a copy of Faro per host, and they share the style element: the count is shared too.
+const pickerHolds = () => shared("__faroPickerHolds", () => ({ count: 0 }));
 
 export function holdNativePicker(): () => void {
   if (!isWeb()) return () => undefined;
-  pickerHolds++;
+  pickerHolds().count++;
   if (!document.getElementById(HIDE_PICKER_ID)) {
     const el = document.createElement("style");
     el.id = HIDE_PICKER_ID;
@@ -333,8 +334,9 @@ export function holdNativePicker(): () => void {
   return () => {
     if (released) return;
     released = true;
-    pickerHolds = Math.max(0, pickerHolds - 1);
-    if (pickerHolds === 0) document.getElementById(HIDE_PICKER_ID)?.remove();
+    const holds = pickerHolds();
+    holds.count = Math.max(0, holds.count - 1);
+    if (holds.count === 0) document.getElementById(HIDE_PICKER_ID)?.remove();
   };
 }
 
@@ -524,12 +526,8 @@ let lastRuleCount = -1;
 
 /** `a` mixed into `base` at share `t`, as rgba with opacity `o`. */
 function tint(a: string, base: string, t: number, o: number): string {
-  const rgb = (hex: string) => {
-    const n = parseInt(/^#?([0-9a-f]{6})/i.exec(hex)?.[1] ?? "808080", 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  };
-  const x = rgb(a);
-  const y = rgb(base);
+  const x = channels(a) ?? [128, 128, 128];
+  const y = channels(base) ?? [128, 128, 128];
   const mix = y.map((v, i) => Math.round(v + (x[i]! - v) * t));
   return `rgba(${mix.join(", ")}, ${o})`;
 }

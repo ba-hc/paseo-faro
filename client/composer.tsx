@@ -161,22 +161,30 @@ function Tools({ theme }: PluginComposerItemProps) {
     setOpen(false);
     setQuery("");
   };
-  const shape = async (id: "structure" | "sharpen") => {
+  const focus = () =>
+    composer.focus().catch(() => {
+      // The sheet may still be closing; the prompt is set either way.
+    });
+  const shape = (id: "structure" | "sharpen") => {
     const prompt = composer.prompt.trim();
     if (!prompt) {
       toast.show(id === "sharpen" ? "Write the task first, then sharpen it." : "Write the goal first, then structure it.");
       return;
     }
-    if (id === "structure" && !prompt.startsWith("## Goal")) composer.setPrompt(structured(prompt));
-    if (id === "sharpen" && !prompt.startsWith(SHARPEN_HEAD)) composer.setPrompt(sharpened(prompt));
+    const done = id === "structure" ? prompt.startsWith("## Goal") : prompt.startsWith(SHARPEN_HEAD);
+    if (done) {
+      toast.show(id === "sharpen" ? "Already sharpened." : "Already structured.");
+      return;
+    }
+    composer.setPrompt(id === "structure" ? structured(prompt) : sharpened(prompt));
     close();
-    await composer.focus();
+    void focus();
   };
-  const insert = async (snippet: Snippet, steer: boolean) => {
+  const insert = (snippet: Snippet, steer: boolean) => {
     const current = composer.prompt.trimEnd();
     composer.setPrompt(!current ? snippet.text : steer ? `${snippet.text}\n\n${current}` : `${current}\n\n${snippet.text}`);
     close();
-    await composer.focus();
+    void focus();
   };
 
   const tools = [
@@ -196,7 +204,7 @@ function Tools({ theme }: PluginComposerItemProps) {
         detail={t.description}
         selected={false}
         label={`${steer ? "Steer" : "Template"}: ${t.label}`}
-        onPress={() => void insert(t, steer)}
+        onPress={() => insert(t, steer)}
       />
     ));
 
@@ -220,7 +228,7 @@ function Tools({ theme }: PluginComposerItemProps) {
                     detail={empty ? "Write the task first" : t.description}
                     selected={false}
                     label={t.label}
-                    onPress={() => void shape(t.id)}
+                    onPress={() => shape(t.id)}
                   />
                 ))}
               </Section>

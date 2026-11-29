@@ -1,6 +1,6 @@
 import { useComposer, useSettings, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { faroSettings, type FaroProfile, type RoutePickOut } from "../shared/contracts";
 import {
@@ -55,18 +55,21 @@ function startEffort(lane: Lane, horses: string[] | undefined): string | null {
   return horseEffort(lane, horses) ?? lane.defaultThinking ?? (opts.includes("medium") ? "medium" : (opts[0] ?? null));
 }
 
-/** Current models the host can run, with quota and workhorse marks. */
-export function useModels(): { loading: boolean; options: ModelOption[] } {
+/**
+ * Current models the host can run, with quota and workhorse marks. `all` adds older, long-context
+ * and out-of-scope models, so a chat already on one of them still finds its row.
+ */
+export function useModels(): { loading: boolean; options: ModelOption[]; all: ModelOption[] } {
   const fleet = useFleet();
   const settings = useSettings(faroSettings);
   const values = settings.status === "ready" ? settings.values : null;
   const scope = values?.routeOpencode ?? "deepseek-go";
   const horses = values?.routeWorkhorses;
   const data = fleet.data;
-  const options = useMemo(() => {
-    if (!data) return [];
+  const { options, all } = useMemo(() => {
+    if (!data) return { options: [], all: [] };
     const health = healthByProvider(data.quotas as QuotaInfo[], Date.now());
-    return currentLanes(usableLanes(data.providers as ProviderInfo[], { opencode: scope })).map((lane): ModelOption => {
+    const option = (lane: Lane): ModelOption => {
       const h = health.get(subscriptionOf(lane.provider));
       const scoped = (h?.models ?? []).filter((m) => lane.key.toLowerCase().includes(m.hint)).map((m) => m.remaining);
       return {
@@ -78,9 +81,14 @@ export function useModels(): { loading: boolean; options: ModelOption[] } {
         effort: startEffort(lane, horses),
         extra: lane.tier === "ultra",
       };
-    });
+    };
+    const providers = data.providers as ProviderInfo[];
+    return {
+      options: currentLanes(usableLanes(providers, { opencode: scope })).map(option),
+      all: usableLanes(providers, { opencode: "all" }).map(option),
+    };
   }, [data, scope, horses]);
-  return { loading: fleet.isLoading, options };
+  return { loading: fleet.isLoading, options, all };
 }
 
 export function profileLaunch(p: FaroProfile): Launch {
@@ -367,6 +375,7 @@ export function ModelPanel({
   route,
   bare = false,
   note,
+  title,
 }: {
   c: Colors;
   choice: ModelChoice;
@@ -379,6 +388,8 @@ export function ModelPanel({
   /** In a modal, which scrolls and sizes itself: no divider, no inner scroll. */
   bare?: boolean;
   note?: string | null;
+  /** The models section's title. */
+  title?: string;
 }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -423,7 +434,7 @@ export function ModelPanel({
             ))}
           </Section>
         ) : null}
-        <Section c={c} title={route || shownProfiles.length > 0 ? "Models" : (models.options[0]?.maker ?? "Models")}>
+        <Section c={c} title={title ?? "Models"}>
           {models.loading ? (
             <View style={{ padding: 12 }}>
               <PixelLoader color={c.foregroundMuted} size={2.5} />
@@ -472,6 +483,12 @@ export function ModelPanel({
 /** Padding for Faro's lists in a Paseo modal, which fits its content and scrolls past 85%. */
 export const SHEET: ViewStyle = { paddingHorizontal: 12, paddingTop: 4, paddingBottom: 14, gap: 0 };
 
+/** "haiku" or "opus" against "claude-haiku-5-5": the alias is one of the id's words. */
+function isAlias(alias: string, model: string | null): boolean {
+  if (!model || alias.includes("/") || alias.includes("-")) return false;
+  return model.toLowerCase().split(/[-/.]/).includes(alias.toLowerCase());
+}
+
 // ── In a chat ─────────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -484,30 +501,44 @@ export function ChatModel({ theme }: PluginComposerItemProps) {
   const c = theme.colors;
   const models = useModels();
   const [open, setOpen] = useState(false);
+  const busy = useRef(false);
   const web = Platform.OS === "web";
   useEffect(() => (web ? holdNativePicker() : undefined), [web]);
   if (!web) return null;
   const a = composer.agent;
   const locked = composer.context === "agent";
-  const key = a.provider && a.model ? `${a.provider}/${a.model}` : null;
-  const current = models.options.find((o) => o.lane.key === key) ?? null;
-  const options = locked && a.provider ? models.options.filter((o) => o.lane.provider === a.provider) : models.options;
+  const exact = a.provider && a.model ? `${a.provider}/${a.model}` : null;
+  // An agent may run on an alias such as "haiku": it stands for that provider's current model of the name.
+  const alias = (list: ModelOption[]) =>
+    a.provider && a.model ? list.find((o) => o.lane.provider === a.provider && isAlias(a.model!, o.lane.model)) : undefined;
+  const current = models.all.find((o) => o.lane.key === exact) ?? alias(models.options) ?? alias(models.all) ?? null;
+  // Paseo's own picker stays until Faro can show the chat's model and its effort.
+  if (models.loading || (a.model && !current)) return null;
+  const key = current?.lane.key ?? exact;
+  const base = locked && a.provider ? models.options.filter((o) => o.lane.provider === a.provider) : models.options;
+  // An older model the chat already runs on keeps its row at the top.
+  const options = current && !base.some((o) => o.lane.key === current.lane.key) ? [current, ...base] : base;
   const vendor = current?.lane.vendor ?? (a.provider ? vendorOf(a.provider, a.model) : null);
   const title = current?.name ?? (a.model ? modelLabel(a.provider ?? "", a.model) : "Default model");
   const others = locked && models.options.some((o) => o.lane.provider !== a.provider);
 
   const choose = async (next: ModelChoice, done: boolean) => {
-    if (next.kind !== "lane") return;
-    const o = models.options.find((x) => x.lane.key === next.key);
+    if (next.kind !== "lane" || busy.current) return;
+    const o = options.find((x) => x.lane.key === next.key);
     if (!o?.lane.model) return;
+    busy.current = true;
     try {
       const switching = o.lane.provider !== a.provider;
+      const changing = switching || o.lane.key !== current?.lane.key;
       if (switching) await composer.setProvider(o.lane.provider);
-      if (switching || o.lane.model !== a.model) await composer.setModel(o.lane.model);
-      if (next.effort && next.effort !== a.thinking) await composer.setThinking(next.effort);
+      if (changing) await composer.setModel(o.lane.model);
+      // A new provider or model resets the effort, so set it again even when the name matches.
+      if (next.effort && (changing || next.effort !== a.thinking)) await composer.setThinking(next.effort);
       if (done) setOpen(false);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.current = false;
     }
   };
 
@@ -532,6 +563,7 @@ export function ChatModel({ theme }: PluginComposerItemProps) {
             choice={key ? { kind: "lane", key, effort: a.thinking } : { kind: "auto" }}
             onChoose={(next, done) => void choose(next, done)}
             models={{ loading: models.loading, options }}
+            title={locked ? (options[0]?.maker ?? "Models") : "Models"}
             note={others ? "A running chat keeps its provider. Start a new one for another." : null}
           />
         </Modal.Content>

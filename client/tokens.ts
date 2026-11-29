@@ -112,18 +112,28 @@ export function bucketTone(bucket: Bucket, c: Colors, failed = false): { color: 
   }
 }
 
-/** A semi-transparent version of a #rrggbb colour. */
-export function alpha(hex: string, a: number): string {
-  const m = /^#([0-9a-f]{6})/i.exec(hex);
-  if (!m) return hex;
-  const n = parseInt(m[1]!, 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+/** Red, green and blue of a theme colour: hex with 3, 4, 6 or 8 digits, or rgb()/rgba(). */
+export function channels(color: string): [number, number, number] | null {
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(color.trim())?.[1];
+  if (hex && hex.length !== 5 && hex.length !== 7) {
+    const full = hex.length <= 4 ? hex.slice(0, 3).replace(/./g, (d) => d + d) : hex.slice(0, 6);
+    const n = parseInt(full, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const m = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(color.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** A semi-transparent version of a theme colour; one it can't read comes back unchanged. */
+export function alpha(color: string, a: number): string {
+  const rgb = channels(color);
+  return rgb ? `rgba(${rgb.join(", ")}, ${a})` : color;
 }
 
 export function isLight(hex: string): boolean {
-  const m = /^#([0-9a-f]{6})/i.exec(hex);
-  if (!m) return false;
-  const n = parseInt(m[1]!, 16);
+  const rgb = channels(hex);
+  if (!rgb) return false;
+  const n = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
   return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255 > 0.5;
 }
 

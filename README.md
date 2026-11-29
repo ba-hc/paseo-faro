@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.3.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.3.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -139,7 +139,7 @@ The router ranks every provider/model/effort lane from:
 
 Models that bill extra credits (Fable, Astra) are never picked on their own: not by the quality strategy, not after failed tries, not when an agent asks for them by name. Pin the exact lane for a task kind in settings to use one. Plans, council seats and the Captain run at `high` effort.
 
-Every pick carries its reasons, so the chip can say "Claude leads for plan · 1 agent already on this plan".
+Every pick carries its reasons, so the picker can say "Claude leads for plan · 1 agent already on this plan".
 
 ### Council
 
@@ -342,7 +342,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.3.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.3.1
 ```
 
 Or from a checkout:
@@ -459,12 +459,15 @@ paseo-faro/
 │  ├─ git.ts              git summary for the panel
 │  ├─ roles.ts            discipline and role prompts
 │  ├─ faro.ts             profiles, folders, auto-archive
+│  ├─ waiting.ts          mirrors pending permissions, plans and questions
+│  ├─ paseo.ts            the Paseo API type
 │  └─ scenery.ts          serves the theme paintings
 ├─ shared/
 │  ├─ contracts.ts        settings schema, RPC contracts, card schemas
 │  ├─ router.ts           the model router (pure)
 │  ├─ recap.ts            reads an answer: gist, Next, choices, unverified
-│  └─ council.ts          council state shape
+│  ├─ council.ts          council state shape
+│  └─ waiting.ts          what an agent waits on
 ├─ assets/wallpapers/     the six paintings
 ├─ tests/                 node --test suites, no framework
 └─ docs/                  reference and screenshots
@@ -479,7 +482,7 @@ About 10,000 lines of TypeScript. No runtime dependencies beyond what Paseo prov
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 11 suites with node --test, against the TypeScript sources
+npm test             # 15 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:

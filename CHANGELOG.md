@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.1 — 2026-11-28
+
+- Fix: a chat on a model alias such as "haiku" shows its model checked, with its effort.
+- Fix: a chat on an older, long-context or out-of-scope model keeps that model at the top of the sheet. Until Faro can show the chat's model, Paseo's own picker stays.
+- Fix: a new model gets the effort you picked even when Paseo resets it, and two quick taps no longer mix two picks.
+- Fix: with chats from two hosts open, closing one no longer brings Paseo's picker back in the other.
+- Tools says "Already structured" or "Already sharpened" instead of closing, and a failed focus no longer throws.
+- Colours in rgb() or short hex work in tints, tiles and chips, for themes that aren't Faro's.
+- OVERVIEW, README and the reference describe the model pill and Tools. The settings hint no longer mentions Geist.
+
 ## 1.3.0 — 2026-11-28
 
 - In a chat, Faro's model pill takes the place of Paseo's on web and desktop. It shows the model and effort; its sheet lists the provider's models and their effort, Low to Max. A running chat keeps its provider. When the composer is narrow, Paseo folds plugin controls into its overflow menu and keeps its own picker.

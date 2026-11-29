@@ -70,7 +70,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | Key | Default | Meaning |
 |---|---|---|
 | `chatCards` | `true` | Draw Faro's chat cards: threads, plans, compaction, choices. |
-| `chromePolish` | `true` | Restyle the desktop chat, composer and chrome (floating composer, quiet tool rows, Geist). |
+| `chromePolish` | `true` | Restyle the desktop chat, composer and chrome: floating composer, tinted bubbles, calmer prose, quiet tool rows. |
 | `backdrop` | `"painting"` | Behind the app: the theme's painting under glass, soft colour `fields`, or `plain`. |
 | `glass` | `"medium"` | How much of the painting shows through: `high`, `medium`, `low`. |
 | `atmosphere` | `"vivid"` | Colour fields when the backdrop is `fields`: `off`, `soft`, `vivid`. |
@@ -174,7 +174,7 @@ Client → daemon, all under `faro.*`.
 | Sidebar view | `faro` | Needs you, pinned, projects. |
 | Workspace panel | `overview` | The Overview panel, in the Explorer. |
 | Settings screen | `faro` | All settings above. |
-| Composer items | `templates`, `steer`, `structure`, `sharpen` | See below. |
+| Composer items | `model`, `tools` | The chat's model pill (web and desktop) and the Tools sheet. See below. |
 | Timeline renderers | see [Chat cards](#chat-cards) | |
 | Timeline transformers | `council-step`, `plan`, `compaction` | Council round messages folded to one line; plans and compactions drawn as cards. |
 | Themes | 7 | `Faro Sunset`, `Lavender`, `Matcha`, `Aurora`, `Ember`, `Pixel`, `Graphite`. |
@@ -229,6 +229,8 @@ All inside the project, under `.faro/`. Add it to `.gitignore` if you don't want
 ---
 
 ## Composer templates and steers
+
+All of these sit in **Tools**, the wand in the composer, with Structure and Sharpen. Steers show only in a running chat.
 
 **Templates:** Brainstorm (key questions, 2–3 approaches, a pick) · Prototypes (throwaway options, chosen on evidence) · Written plan (small tasks, each with its check) · Run the plan (one subagent per task, reviewed) · Strict TDD (red, green, refactor) · Debug (reproduce, isolate, root cause) · Competing hypotheses (parallel subagents, one cause each) · Verify first (no done without output) · Cold review (another vendor, proven bugs only) · Progress file (state for the next session) · Lock in the lesson · Verify script · Wrap up.
 

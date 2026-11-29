@@ -195,7 +195,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
           <SettingsSwitch label="Film grain" value={values.grain} onValueChange={(grain) => patch({ grain })} />
           <SettingsSwitch
             label="Faro chat style"
-            hint="Floating composer, quiet tool rows, Geist."
+            hint="Floating composer, tinted bubbles, quiet tool rows."
             value={values.chromePolish}
             onValueChange={(chromePolish) => patch({ chromePolish })}
           />

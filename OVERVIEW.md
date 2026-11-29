@@ -2,7 +2,7 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 
 ## What it adds
 
-- **Routing.** Auto picks provider, model and effort per task from what each subscription has left. A chip under the composer says why.
+- **Routing.** Auto picks provider, model and effort per task from what each subscription has left. The model pill shows the pick; open it to see why.
 - **Delegation.** The main agent gets `faro_delegate`, `faro_result`, `faro_route` and `faro_council`. Build, explore and quick work goes to two cheap workhorses; planning, UI, hard bugs and reviews stay on strong models.
 - **Quotas.** A dock in the sidebar shows every window, its reset and its pace.
 - **Quota limits.** When a turn hits a limit, a card offers another subscription, resume now, or resume after the reset.
@@ -17,7 +17,7 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 - **Restart fresh.** The agent writes `.faro/progress.md`, then a new agent with a clean context carries on from it. Mission Control flags chats past 60% context.
 - **One-tap answers.** Lettered options at the end of an answer become buttons.
 - **Unverified.** A quiet badge when an answer claims done without a check.
-- **Composer.** Templates, Steer (common course corrections), Structure and Sharpen (poteto's `/sharpen`).
+- **Composer.** In chats, Faro's model pill with effort. Tools holds Structure, Sharpen (poteto's `/sharpen`), the steers and the templates.
 - **Look.** Seven themes, six with an original painting, liquid glass on desktop, quiet motion. Reduced motion stops all of it.
 
 ## Behaviour
