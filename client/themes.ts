@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { DISPLAY } from "./tokens";
 
 export type FaroThemeKey = "atardecer" | "lavanda" | "matcha" | "aurora" | "brasa" | "pixel" | "grafito";
 
@@ -31,9 +32,9 @@ export type FaroTheme = {
 };
 
 const SERIF = { family: "'Instrument Serif', 'Iowan Old Style', Georgia, serif", italic: true, weight: "400" as const, tracking: -0.6 };
-/** Clonk-style display: Epilogue bold with tight tracking. */
-const EPILOGUE = { family: "'Epilogue', 'Geist', system-ui, sans-serif", weight: "700" as const, tracking: -2 };
-const GROTESK = { family: "'Geist', 'Inter', system-ui, sans-serif", weight: "600" as const, tracking: -1.1 };
+/** SF Pro Display bold, tight like Apple's large titles (Inter Display off Apple devices). */
+const EPILOGUE = { family: DISPLAY, weight: "700" as const, tracking: -1.6 };
+const GROTESK = { family: DISPLAY, weight: "600" as const, tracking: -1.2 };
 const PIXEL = { family: "'Pixelify Sans', 'Geist Mono', monospace", weight: "600" as const, tracking: -0.4 };
 
 export const FARO_THEMES: ReadonlyArray<FaroTheme> = [

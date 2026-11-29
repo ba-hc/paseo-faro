@@ -5,9 +5,13 @@ import { readWaiting } from "../shared/waiting";
 export type Colors = PluginTheme["colors"];
 export type Hover = { hovered?: boolean; pressed?: boolean };
 
-/** Neutral grotesk for UI, mono for paths, models and metrics. */
-export const SANS = "'Geist', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif";
-export const MONO = "'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace";
+/**
+ * Apple's system faces where they exist (SF Pro on macOS and iOS), Inter elsewhere: the closest
+ * open face, loaded with optical sizes so headings tighten like SF Pro Display.
+ */
+export const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif";
+export const DISPLAY = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI Variable Display', system-ui, sans-serif";
+export const MONO = "ui-monospace, 'SF Mono', 'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, Consolas, monospace";
 
 export const R = { composer: 20, card: 14, control: 10, chip: 999, mark: 7 } as const;
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 — 2026-11-28
+
+- In a chat, Faro's model pill takes the place of Paseo's on web and desktop. It shows the model and effort; its sheet lists the provider's models and their effort, Low to Max. A running chat keeps its provider. When the composer is narrow, Paseo folds plugin controls into its overflow menu and keeps its own picker.
+- Tools: one wand for Structure, Sharpen, the steers and the templates, in a sheet with search. It replaces four composer controls.
+- New type: SF Pro on Apple devices, Inter elsewhere, in place of Geist. Theme headings use the same face, set tighter. If you never changed Faro's font, it switches on the next load.
+- Calmer chat. Your messages sit in a bubble tinted with the theme accent. Answers get more line height, semibold instead of bold, and inline code in the text colour. Copy, fork and timing show on hover, and the "Ctrl+L to focus" hint is gone.
+
 ## 1.2.0 — 2026-11-28
 
 - A new model picker in the Home composer. The pill shows what will run, such as "Auto · Sonnet 5.5". Open it for Auto with its current pick and why, your Paseo profiles, and every current model on the host with the quota it has left. Pick a model, then its effort from Low to Max, in two taps. Workhorses and models that bill extra credits are marked.

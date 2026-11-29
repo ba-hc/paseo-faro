@@ -1,5 +1,8 @@
-import { useComposer, type PluginClientContext } from "@getpaseo/plugin/client";
-import { Action, Combobox } from "@getpaseo/plugin/client/ui";
+import { useComposer, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
+import { Action, Modal, useToast } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
+import { Text, View } from "react-native";
+import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches } from "./picker";
 
 type Snippet = { id: string; label: string; description: string; text: string };
 
@@ -96,57 +99,6 @@ const STEERS: ReadonlyArray<Snippet> = [
   { id: "candor", label: "Tell me if I'm wrong", description: "No polite agreement", text: "Don't agree to be polite. If what I ask or assume is wrong, say so with evidence and propose the alternative." },
 ];
 
-function Picker({ title, icon, items, prepend }: { title: string; icon: string; items: ReadonlyArray<Snippet>; prepend?: boolean }) {
-  const composer = useComposer();
-  return (
-    <Combobox
-      title={title}
-      icon={icon}
-      value={null}
-      search={async ({ query }) => {
-        const q = query.trim().toLowerCase();
-        return items
-          .filter((t) => !q || `${t.label} ${t.description}`.toLowerCase().includes(q))
-          .map((t) => ({ id: t.id, label: t.label, description: t.description }));
-      }}
-      onSelect={async ({ item }) => {
-        const snippet = items.find((t) => t.id === item.id);
-        if (!snippet) return;
-        const current = composer.prompt.trimEnd();
-        composer.setPrompt(!current ? snippet.text : prepend ? `${snippet.text}\n\n${current}` : `${current}\n\n${snippet.text}`);
-        await composer.focus();
-      }}
-    />
-  );
-}
-
-function Templates() {
-  return <Picker title="Templates" icon="BookText" items={TEMPLATES} />;
-}
-
-function Steer() {
-  const composer = useComposer();
-  if (composer.context !== "agent") return null;
-  return <Picker title="Steer" icon="Compass" items={STEERS} prepend />;
-}
-
-/** Turns a loose prompt into a short spec the agent can check itself against. */
-function Structure() {
-  const composer = useComposer();
-  const prompt = composer.prompt.trim();
-  return (
-    <Action
-      title="Structure"
-      icon="Wand2"
-      disabled={!prompt || prompt.startsWith("## Goal")}
-      onPress={async () => {
-        composer.setPrompt(["## Goal", prompt, "", "## Context", "- ", "", "## Done when", "- ", "", "## Check", "- "].join("\n"));
-        await composer.focus();
-      }}
-    />
-  );
-}
-
 /** poteto's /sharpen: a deeper version of the task, not a bigger one. */
 const SHARPEN_HEAD = "I want a deeper version of this task, not a bigger one.";
 
@@ -165,27 +117,126 @@ export function sharpened(prompt: string): string {
   ].join("\n");
 }
 
-function Sharpen() {
+const structured = (prompt: string) => ["## Goal", prompt, "", "## Context", "- ", "", "## Done when", "- ", "", "## Check", "- "].join("\n");
+
+const ICONS: Record<string, string> = {
+  brainstorm: "Lightbulb",
+  prototypes: "FlaskConical",
+  plan: "ListTodo",
+  sdd: "Workflow",
+  tdd: "TestTube",
+  debug: "Bug",
+  hypotheses: "Microscope",
+  verify: "BadgeCheck",
+  "cold-review": "Eye",
+  handoff: "NotebookPen",
+  lesson: "GraduationCap",
+  "feature-map": "SquareTerminal",
+  summary: "Flag",
+  prove: "CircleCheck",
+  premise: "ShieldQuestion",
+  reproduce: "RotateCcw",
+  scope: "Crosshair",
+  smaller: "Minimize2",
+  rethink: "Pause",
+  candor: "MessageSquareWarning",
+};
+
+/**
+ * One control for everything Faro adds to a prompt: Structure, Sharpen, the templates and, in a
+ * running chat, the steers. An icon in the toolbar keeps room for the model picker; Paseo moves
+ * plugin controls to its overflow sheet unless all of them fit.
+ */
+function Tools({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
-  const prompt = composer.prompt.trim();
+  const toast = useToast();
+  const c = theme.colors;
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const steering = composer.context === "agent";
+  const empty = !composer.prompt.trim();
+
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+  };
+  const shape = async (id: "structure" | "sharpen") => {
+    const prompt = composer.prompt.trim();
+    if (!prompt) {
+      toast.show(id === "sharpen" ? "Write the task first, then sharpen it." : "Write the goal first, then structure it.");
+      return;
+    }
+    if (id === "structure" && !prompt.startsWith("## Goal")) composer.setPrompt(structured(prompt));
+    if (id === "sharpen" && !prompt.startsWith(SHARPEN_HEAD)) composer.setPrompt(sharpened(prompt));
+    close();
+    await composer.focus();
+  };
+  const insert = async (snippet: Snippet, steer: boolean) => {
+    const current = composer.prompt.trimEnd();
+    composer.setPrompt(!current ? snippet.text : steer ? `${snippet.text}\n\n${current}` : `${current}\n\n${snippet.text}`);
+    close();
+    await composer.focus();
+  };
+
+  const tools = [
+    { id: "structure" as const, label: "Structure", description: "Goal, context, done when, check", icon: "ListChecks" },
+    { id: "sharpen" as const, label: "Sharpen", description: "A deeper version of the task", icon: "Sparkles" },
+  ].filter((t) => matches(q, t.label, t.description));
+  const steers = steering ? STEERS.filter((t) => matches(q, t.label, t.description)) : [];
+  const templates = TEMPLATES.filter((t) => matches(q, t.label, t.description));
+  const rows = (list: ReadonlyArray<Snippet>, steer: boolean) =>
+    list.map((t) => (
+      <Row
+        key={t.id}
+        c={c}
+        check={false}
+        tile={<GlyphTile c={c} icon={ICONS[t.id] ?? "Wand2"} />}
+        title={t.label}
+        detail={t.description}
+        selected={false}
+        label={`${steer ? "Steer" : "Template"}: ${t.label}`}
+        onPress={() => void insert(t, steer)}
+      />
+    ));
+
   return (
-    <Action
-      title="Sharpen"
-      icon="Gem"
-      disabled={!prompt || prompt.startsWith(SHARPEN_HEAD)}
-      onPress={async () => {
-        composer.setPrompt(sharpened(prompt));
-        await composer.focus();
-      }}
-    />
+    <>
+      <Action title="Tools" icon="Wand2" onPress={() => setOpen(true)} />
+      <Modal title="Tools" open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
+        <Modal.Content contentContainerStyle={SHEET}>
+          <Search c={c} value={query} onChange={setQuery} placeholder="Search tools" />
+          <View style={{ paddingBottom: 2 }}>
+            {tools.length > 0 ? (
+              <Section c={c} title="Shape the prompt">
+                {tools.map((t) => (
+                  <Row
+                    key={t.id}
+                    c={c}
+                    check={false}
+                    dim={empty}
+                    tile={<GlyphTile c={c} icon={t.icon} />}
+                    title={t.label}
+                    detail={empty ? "Write the task first" : t.description}
+                    selected={false}
+                    label={t.label}
+                    onPress={() => void shape(t.id)}
+                  />
+                ))}
+              </Section>
+            ) : null}
+            {steers.length > 0 ? <Section c={c} title="Steer">{rows(steers, true)}</Section> : null}
+            {templates.length > 0 ? <Section c={c} title="Templates">{rows(templates, false)}</Section> : null}
+            {tools.length + steers.length + templates.length === 0 ? (
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10 }}>No match.</Text>
+            ) : null}
+          </View>
+        </Modal.Content>
+      </Modal>
+    </>
   );
 }
 
 export function addComposerItems(client: PluginClientContext): Array<() => void> {
-  return [
-    client.addComposerItem({ id: "templates", Component: Templates }),
-    client.addComposerItem({ id: "steer", Component: Steer }),
-    client.addComposerItem({ id: "structure", Component: Structure }),
-    client.addComposerItem({ id: "sharpen", Component: Sharpen }),
-  ];
+  return [client.addComposerItem({ id: "model", Component: ChatModel }), client.addComposerItem({ id: "tools", Component: Tools })];
 }

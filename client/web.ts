@@ -1,6 +1,6 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { alpha, isLight } from "./tokens";
+import { MONO, SANS, alpha, isLight } from "./tokens";
 import { FARO_THEMES, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
@@ -263,8 +263,8 @@ function preset(current: Record<string, unknown>): Record<string, unknown> {
       : pluginTheme === themeId("grafito") || current.theme === "dark"
         ? themeId("aurora")
         : themeId("atardecer"),
-    uiFontFamily: "'Geist', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
-    monoFontFamily: "'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace",
+    uiFontFamily: SANS,
+    monoFontFamily: MONO,
     chatDisplay: "collapseTurns",
     toolCallDetailLevel: "overview",
     autoExpandReasoning: false,
@@ -273,6 +273,68 @@ function preset(current: Record<string, unknown>): Record<string, unknown> {
     openInSidePane: { ...sidePane, chatFiles: true, diffFiles: true, diffs: true },
     sidebarNavItems: [...NAV_ORDER.map((key) => ({ key, visible: true })), ...nav],
     sidebarFooterItems: hideDesk(items(current.sidebarFooterItems)),
+  };
+}
+
+const FONT_LEVEL_KEY = "faro:font-level";
+const FONT_VERSION = 1;
+/** Fonts earlier Faro presets set. A font you picked yourself is left alone. */
+const OLD_FONTS: Record<string, string[]> = {
+  uiFontFamily: ["'Geist', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif"],
+  monoFontFamily: ["'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace"],
+};
+
+/** Moves clients on an older Faro font to the current one, once. */
+export function applyFontOnce(): boolean {
+  if (!isWeb() || typeof localStorage === "undefined") return false;
+  try {
+    if (Number(localStorage.getItem(FONT_LEVEL_KEY) ?? 0) >= FONT_VERSION) return false;
+    localStorage.setItem(FONT_LEVEL_KEY, String(FONT_VERSION));
+    const current = readJson<Record<string, unknown>>(APP_SETTINGS_KEY, {});
+    const next: Record<string, string> = { uiFontFamily: SANS, monoFontFamily: MONO };
+    const patch = Object.fromEntries(Object.entries(next).filter(([key]) => OLD_FONTS[key]!.includes(String(current[key] ?? ""))));
+    if (Object.keys(patch).length === 0) return false;
+    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...current, ...patch }));
+    return reloadSoon();
+  } catch {
+    return false;
+  }
+}
+
+function reloadSoon(): boolean {
+  const now = Date.now();
+  if (now - Number(localStorage.getItem(RELOAD_AT_KEY) ?? 0) < 60_000) return false;
+  localStorage.setItem(RELOAD_AT_KEY, String(now));
+  setTimeout(() => location.reload(), 300);
+  return true;
+}
+
+/** Paseo's model and effort controls, hidden while Faro's picker sits in the composer. */
+const HIDE_PICKER_ID = "faro-hide-picker";
+let pickerHolds = 0;
+
+export function holdNativePicker(): () => void {
+  if (!isWeb()) return () => undefined;
+  pickerHolds++;
+  if (!document.getElementById(HIDE_PICKER_ID)) {
+    const el = document.createElement("style");
+    el.id = HIDE_PICKER_ID;
+    // Paseo measures plugin controls in an aria-hidden layer and moves them to a sheet when they
+    // don't fit: its own picker stays until Faro's is really in the toolbar.
+    const shown = `[data-testid="agent-controls-toolbar"]:has([data-testid="faro-chat-model"]:not([aria-hidden="true"] *))`;
+    // Faro's controls take the model's place at the start of the row.
+    el.textContent = [
+      `${shown} [data-testid="combined-model-selector"], ${shown} [data-testid="agent-thinking-selector"] { display: none !important; }`,
+      `${shown} > [data-testid="plugin-toolbar-items"] { order: -1; }`,
+    ].join("\n");
+    document.head.appendChild(el);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    pickerHolds = Math.max(0, pickerHolds - 1);
+    if (pickerHolds === 0) document.getElementById(HIDE_PICKER_ID)?.remove();
   };
 }
 
@@ -286,11 +348,9 @@ export function applyPresetOnce(): boolean {
     const changed = Object.entries(patch).some(([key, value]) => JSON.stringify(current[key]) !== JSON.stringify(value));
     if (!changed) return false;
     localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...current, ...patch }));
-    const now = Date.now();
-    if (now - Number(localStorage.getItem(RELOAD_AT_KEY) ?? 0) < 60_000) return false;
-    localStorage.setItem(RELOAD_AT_KEY, String(now));
-    setTimeout(() => location.reload(), 300);
-    return true;
+    // The preset carries the current fonts, so the font step has nothing left to do.
+    localStorage.setItem(FONT_LEVEL_KEY, String(FONT_VERSION));
+    return reloadSoon();
   } catch {
     return false;
   }
@@ -326,17 +386,20 @@ export function applyChrome(c: Colors | null, glassy = false): void {
   const composerBg = glassy ? (light ? "rgba(255, 255, 255, 0.84)" : "rgba(30, 30, 34, 0.66)") : c.surface1;
   const cardBg = glassy ? (light ? "rgba(255, 255, 255, 0.72)" : "rgba(30, 30, 34, 0.58)") : c.surface1;
   const ring = alpha(c.accent, light ? 0.16 : 0.24);
+  // iOS-style tinted bubble: a little of the accent in a near-opaque fill.
+  const bubble = light ? tint(c.accent, "#FFFFFF", 0.1, 0.94) : tint(c.accent, "#232328", 0.3, 0.92);
   // Liquid glass: a soft specular wash from the top edge down.
   const sheen = `linear-gradient(180deg, ${light ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.05)"} 0%, rgba(255, 255, 255, 0) 42%)`;
 
   const style = existing ?? document.createElement("style");
   style.id = CHROME_ID;
   style.textContent = `
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Epilogue:wght@600;700&family=Instrument+Serif:ital@0;1&family=Pixelify+Sans:wght@500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Pixelify+Sans:wght@500;600&display=swap');
 
 html, body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
 }
 ::selection { background: ${alpha(c.accent, 0.22)}; }
 
@@ -355,22 +418,45 @@ html, body {
 [data-testid="message-input-root"] textarea { font-size: 15px !important; line-height: 1.55 !important; letter-spacing: -0.006em; }
 [data-testid="message-input-root"] textarea::placeholder { color: ${c.foregroundMuted}; opacity: .8; }
 
-/* ── Messages: a small glass bubble for you, plain prose for the agent ── */
-[data-testid="user-message"] { --colors-surface3: ${light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.075)"}; }
-[data-testid="user-message"] [dir="auto"] { letter-spacing: -0.006em; }
+/* ── Messages: a bubble tinted with the accent for you, plain prose for the agent ── */
+[data-testid="user-message"] { --colors-surface3: ${bubble}; }
+[data-testid="user-message"] [dir="auto"] { letter-spacing: -0.011em; }
 [data-testid="user-message-timestamp"], [data-testid="user-message-trailing-row"] { opacity: 0; transition: opacity 140ms ease-out; }
 [data-testid="user-message"]:hover [data-testid="user-message-timestamp"],
 [data-testid="user-message"]:hover [data-testid="user-message-trailing-row"] { opacity: 1; }
-[data-testid="assistant-message"] { letter-spacing: -0.006em; }
-[data-testid="assistant-message"] pre { border-radius: 12px !important; box-shadow: 0 0 0 1px ${line}; }
-[data-testid="assistant-message"] code { border-radius: 6px; }
-[data-testid="assistant-message"] h1, [data-testid="assistant-message"] h2, [data-testid="assistant-message"] h3 { letter-spacing: -0.02em; }
+[data-testid="assistant-message"] { letter-spacing: -0.011em; }
+[data-testid="assistant-message"] pre { border-radius: 14px !important; box-shadow: 0 0 0 1px ${line}; }
+[data-testid="assistant-message"] h1, [data-testid="assistant-message"] h2, [data-testid="assistant-message"] h3 { letter-spacing: -0.022em; font-weight: 600 !important; }
+
+/* ── Prose: a reading rhythm, semibold instead of bold, code in the text colour ── */
+[data-testid="assistant-message"] p, [data-testid="assistant-message"] li { line-height: 1.6 !important; }
+[data-testid="assistant-message"] p { margin-bottom: 12px !important; }
+[data-testid="assistant-message"] li + li { margin-top: 3px; }
+[data-testid="assistant-message"] ul, [data-testid="assistant-message"] ol { padding-left: 18px !important; }
+[data-testid="assistant-message"] li::marker { color: ${c.foregroundMuted}; }
+[data-testid="assistant-message"] strong, [data-testid="assistant-message"] b { font-weight: 600 !important; }
+[data-testid="assistant-message"] a { text-decoration: underline !important; text-decoration-color: ${alpha(c.accent, 0.35)} !important; text-underline-offset: 3px; }
+[data-testid="assistant-message"] a:hover { text-decoration-color: ${c.accent} !important; }
+[data-testid="assistant-message"] :not(pre) > code {
+  color: ${alpha(c.foreground, 0.9)} !important;
+  background-color: ${alpha(c.foreground, light ? 0.055 : 0.1)} !important;
+  font-size: 0.86em !important;
+  padding: 1px 5px !important;
+  border-radius: 6px;
+}
+[data-testid="assistant-message"] a > code { color: inherit !important; }
+[data-testid="assistant-message"] blockquote { border-left: 3px solid ${alpha(c.accent, 0.35)} !important; padding-left: 12px !important; color: ${c.foregroundMuted} !important; }
+[data-faro-hide] { display: none !important; }
 
 /* ── Work folds into one quiet line, like "› Worked for 8m" ── */
 [data-testid="tool-call-group"], [data-testid="tool-call-badge"], [data-testid="turn-summary"] { opacity: .62; transition: opacity 140ms ease-out; }
 [data-testid="tool-call-group"]:hover, [data-testid="tool-call-badge"]:hover, [data-testid="turn-summary"]:hover { opacity: 1; }
-[data-testid="turn-footer"] { opacity: .35; transition: opacity 160ms ease-out; }
-[data-testid="turn-footer"]:hover { opacity: .9; }
+/* Copy, fork and timing show where a pointer can find them; a phone keeps them faint. */
+[data-testid="turn-footer"] { opacity: .45; transition: opacity 160ms ease-out; }
+@media (hover: hover) {
+  [data-testid="turn-footer"] { opacity: 0; }
+  [data-testid="turn-footer"]:hover, [data-testid="turn-footer"]:focus-within { opacity: .9; }
+}
 
 @keyframes faro-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 [data-testid="turn-working-indicator"] div[dir="auto"] {
@@ -427,16 +513,26 @@ html, body {
 }
 `;
   if (!existing) document.head.appendChild(style);
-  bubbleLine = line;
   lastBubble = "";
   lastRuleCount = -1;
   syncLoop();
 }
 
 // The user bubble has no test id of its own, so its class is found in the live stylesheet.
-let bubbleLine = "rgba(0, 0, 0, 0.08)";
 let lastBubble = "";
 let lastRuleCount = -1;
+
+/** `a` mixed into `base` at share `t`, as rgba with opacity `o`. */
+function tint(a: string, base: string, t: number, o: number): string {
+  const rgb = (hex: string) => {
+    const n = parseInt(/^#?([0-9a-f]{6})/i.exec(hex)?.[1] ?? "808080", 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const x = rgb(a);
+  const y = rgb(base);
+  const mix = y.map((v, i) => Math.round(v + (x[i]! - v) * t));
+  return `rgba(${mix.join(", ")}, ${o})`;
+}
 
 function walkRules(list: ArrayLike<FaroRule>, visit: (rule: FaroRule) => void): void {
   for (const rule of Array.from(list)) {
@@ -476,10 +572,10 @@ function refreshBubble(): void {
     document.head.appendChild(el);
   }
   el.textContent = `${scoped} {
-  border-radius: 19px !important;
-  border-top-right-radius: 19px !important;
-  padding: 8px 14px !important;
-  box-shadow: inset 0 0 0 1px ${bubbleLine} !important;
+  border-radius: 20px !important;
+  border-top-right-radius: 20px !important;
+  padding: 9px 15px !important;
+  box-shadow: none !important;
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
 }`;
@@ -673,18 +769,33 @@ function markBubbles(root: { getPropertyValue(name: string): string }): void {
   }
 }
 
+/** Paseo's "Ctrl+L to focus" hint has no test id; it is the composer's only line ending that way. */
+function tidyComposer(): void {
+  if (!chromeState) return;
+  for (const root of Array.from(document.querySelectorAll('[data-testid="message-input-root"]'))) {
+    for (const el of Array.from(root.querySelectorAll('div[dir="auto"]'))) {
+      if (el.children.length === 0 && el.getAttribute("data-faro-hide") === null && / to focus$/i.test(el.textContent ?? "")) el.setAttribute("data-faro-hide", "");
+    }
+  }
+}
+
 let loop: ReturnType<typeof setInterval> | null = null;
 let ticks = 0;
 function syncLoop(): void {
   const active = !!chromeState || !!sceneryState;
   if (active && !loop) {
-    const tick = () => {
+    // Each step on its own: when the DOM moves under one, the others still run and the next tick catches up.
+    const safely = (step: () => void) => {
       try {
-        glassify();
-        if (ticks++ % 4 === 0) refreshBubble();
+        step();
       } catch {
-        // The DOM moved under us; the next tick catches up.
+        // Next tick.
       }
+    };
+    const tick = () => {
+      safely(glassify);
+      safely(tidyComposer);
+      if (ticks++ % 4 === 0) safely(refreshBubble);
     };
     tick();
     loop = setInterval(tick, 650);

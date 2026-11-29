@@ -10,10 +10,10 @@ import { SettingsScreen } from "./client/settings";
 import { FaroSidebarView, HomeItem, MissionItem } from "./client/sidebar";
 import { addFaroThemes } from "./client/themes";
 import { addTimeline } from "./client/timeline";
-import { applyPresetOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
+import { applyFontOnce, applyPresetOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
 
 export default function contribute(client: PluginClientContext) {
-  applyPresetOnce();
+  if (!applyPresetOnce()) applyFontOnce();
   setOpenScreen((input) => client.openScreen(input));
   const openNext = () => client.openScreen({ screenId: "next", params: { n: String(Date.now()) } });
 

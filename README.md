@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.2.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.3.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -177,14 +177,14 @@ A tab in the Explorer of every workspace:
 
 ### Composer
 
-| Templates | Steer |
-|---|---|
-| ![Templates](docs/screenshots/templates-menu.png) | ![Steer](docs/screenshots/steer-menu.png) |
+In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the model and effort; open it for the provider's models and their effort, Low to Max. A running chat keeps its provider. In a narrow composer Paseo folds plugin controls into its overflow menu and keeps its own picker.
 
-- **Templates** insert a work pattern: Brainstorm, Prototypes, Written plan, Run the plan, Strict TDD, Debug, Competing hypotheses, Verify first, Cold review, Progress file, Lock in the lesson, Verify script, Wrap up.
-- **Steer** sends a common course correction: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong.
+**Tools**, the wand, holds everything Faro adds to a prompt, with search:
+
 - **Structure** wraps your prompt in a short spec: Goal, Context, Done when, Check.
 - **Sharpen** (after poteto's `/sharpen`) asks the agent for a deeper version of the task, not a bigger one.
+- **Steer**, in a running chat, puts a common course correction before your message: Prove it works, Attack the premise, Reproduce don't fix, Only what I asked, Smaller, Stop and rethink, Tell me if I'm wrong.
+- **Templates** add a work pattern: Brainstorm, Prototypes, Written plan, Run the plan, Strict TDD, Debug, Competing hypotheses, Verify first, Cold review, Progress file, Lock in the lesson, Verify script, Wrap up.
 
 ### Smaller things
 
@@ -342,7 +342,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.2.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.3.0
 ```
 
 Or from a checkout:
@@ -435,9 +435,9 @@ paseo-faro/
 │  ├─ timeline.tsx        chat cards: threads, plans, compaction, limits, choices, council
 │  ├─ council.tsx         the live council card
 │  ├─ choices.tsx         one-tap answer buttons
-│  ├─ composer.tsx        Templates, Steer, Structure, Sharpen
+│  ├─ composer.tsx        Tools: Structure, Sharpen, steers and templates
 │  ├─ fleet.tsx           quota dock and vendor colours
-│  ├─ picker.tsx          the model picker: Auto, profiles, models and effort
+│  ├─ picker.tsx          model pickers for Home and chats: Auto, profiles, models, effort
 │  ├─ settings.tsx        the settings screen
 │  ├─ next.tsx            "next agent waiting"
 │  ├─ themes.ts           seven themes and their palettes
