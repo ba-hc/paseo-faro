@@ -946,3 +946,58 @@ export function applyAtmosphere(theme: FaroTheme | null, level: AtmosphereLevel,
     });
   } else ditherEl.style.display = "none";
 }
+
+type FocusDoc = {
+  hasFocus?: () => boolean;
+  visibilityState?: string;
+  addEventListener: (type: string, fn: () => void) => void;
+  removeEventListener: (type: string, fn: () => void) => void;
+};
+type FocusWin = { addEventListener: (type: string, fn: () => void) => void; removeEventListener: (type: string, fn: () => void) => void };
+
+/** A focused window nobody has touched for this long counts as unattended: pushes go out again. */
+const IDLE_MS = 2 * 60_000;
+const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
+
+/**
+ * Tells the daemon while you are looking at this window, so finishes don't push to your phone
+ * meanwhile. "Looking" means visible, focused and touched (pointer, keys, scroll) in the last
+ * 2 minutes: a desktop left in front while you walk away stops counting. Repeats every 30 s while
+ * true; the daemon forgets a silent client after 90 s, so a crashed tab never mutes pushes for
+ * good. Returns the cleanup.
+ */
+export function watchPresence(report: (focused: boolean) => void, now: () => number = Date.now): () => void {
+  const doc = (globalThis as { document?: FocusDoc }).document;
+  const win = globalThis as unknown as Partial<FocusWin>;
+  if (!doc || typeof win.addEventListener !== "function") return () => undefined;
+  let lastInput = now();
+  const looking = () => doc.visibilityState !== "hidden" && (doc.hasFocus?.() ?? true) && now() - lastInput < IDLE_MS;
+  let last: boolean | null = null;
+  const send = (force = false) => {
+    const state = looking();
+    if (!force && state === last) return;
+    last = state;
+    report(state);
+  };
+  const onChange = () => send();
+  // Input only refreshes the clock; a report goes out when that flips the state.
+  const onInput = () => {
+    lastInput = now();
+    if (last === false) send();
+  };
+  win.addEventListener("focus", onChange);
+  win.addEventListener("blur", onChange);
+  doc.addEventListener("visibilitychange", onChange);
+  for (const type of INPUT_EVENTS) win.addEventListener(type, onInput);
+  send(true);
+  // While true, re-send so the daemon's 90 s expiry never lapses; also notices going idle.
+  const timer = setInterval(() => send(last === true && looking()), 30_000);
+  return () => {
+    clearInterval(timer);
+    win.removeEventListener?.("focus", onChange);
+    win.removeEventListener?.("blur", onChange);
+    doc.removeEventListener("visibilitychange", onChange);
+    for (const type of INPUT_EVENTS) win.removeEventListener?.(type, onInput);
+    if (last) report(false);
+  };
+}

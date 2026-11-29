@@ -131,7 +131,7 @@ export class Waits {
       this.open.delete(agentId);
       this.since.delete(agentId);
     }
-    await paseo.agents.ref(agentId).setMetadata({ [WAITING_META]: want ? { ...want } : null });
+    await paseo.agents.ref(agentId).setMetadata({ [WAITING_META]: want ? { ...want, v: 1 } : null });
     this.shown.set(agentId, want);
   }
 }

@@ -55,6 +55,7 @@ Most agent apps assume you sit in front of them and review every chat. In practi
 - **Failed.** A turn that ends in an error pushes with the error's first line. Quota limits get their own card instead.
 - **Digest.** Every few hours (default 3) a single push lists what waits on you, what failed and what finished. It's sent only when that list changed, and `/digest` sends one now. Tapping it opens Mission Control.
 - **Quiet at night.** From 22:00 to 08:00 in your time zone, finishes, thread groups, arenas, council decisions and the digest wait for the morning digest. Questions, permissions and failures still push.
+- **Calm.** Finishes wait about 12 seconds and a burst arrives as one push. Nothing pushes while you're using Paseo (focused and touched in the last 2 minutes); questions don't wait.
 - **Quiet by design.** Subagents, council seats, arena candidates and restarted agents don't push on their own. Their group sends one push when it ends. Paseo itself never pings you about the agent you're looking at.
 
 Pushes go through Paseo's own notification system: to the desktop when you're at it, to your phone when you're not.
@@ -145,11 +146,13 @@ Every pick carries its reasons, so the picker can say "Claude leads for plan · 
 
 ![Council card](docs/screenshots/council-card.png)
 
-For decisions, not code. 2–4 models from different vendors each get a lens (Pragmatic, Skeptic, Long term…):
+For decisions, not code. 2–4 models from different vendors each get a lens from a pack (General, Security, Architecture or Product), rotated across seats. The chair comes from a vendor no member uses when one is free. Members answer in your language:
 
 1. **Positions.** Each answers alone, with a confidence.
 2. **Rebuttals.** Each reads the others' positions, unsigned and shuffled, and may change its mind. Skipped when everyone already agrees at 80% or more.
 3. **Synthesis.** A fresh chair reads the final positions and decides: decision, confidence, why, the strongest dissent, what would change the decision, next step.
+
+**Quick (1 round)** skips the rebuttals. Positions reach each reader inside `<position>` tags with a per-council nonce, so one member's text can't pose as Faro's instructions. A council stuck on a member whose provider died moves on after 15 quiet minutes.
 
 The card in the chair's chat tracks the stages live. The decision lands below it.
 
@@ -173,6 +176,8 @@ A tab in the Explorer of every workspace:
 - **Verify**: Faro runs the check itself; a pass costs no tokens and only a failure goes to the agent, trimmed to the lines that matter;
 - **Commit**: a fast model gets only the diff and recent commit subjects (or the main agent, if you prefer);
 - **Open PR**, which asks for the repo's full check first when `.faro/config.json` sets one;
+- **Rewind turn**: tracked files go back to how they were before the main agent's last turn, from a silent `git stash create` checkpoint; what was there is kept as a stash first;
+- a **Trust** card when the repo has a `.faro/check` or `.faro/config.json` you haven't trusted yet: Faro ignores them until you do, and asks again after any edit;
 - a **Scope drift** card when the changes touch secrets, a lone lockfile, files the plan doesn't name, or too many files for a quick task, with an "Only what I asked" steer.
 
 <br clear="right">
@@ -198,7 +203,9 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 
 ### Smaller things
 
-- **Project check.** Faro finds the command that says "done" in each project: `.faro/check`, `package.json` scripts, Makefile, justfile, pytest, cargo, go. Every agent in the workspace gets it in its instructions. No model call.
+- **Project check.** Faro finds the command that says "done" in each project: `.faro/check` (once trusted), `package.json` scripts, Makefile, justfile, pytest, cargo, go, Flutter, Gradle, Maven, .NET, Composer. Watch modes are avoided. Every agent in the workspace gets it in its instructions. No model call.
+- **Turn guard.** Quiet cards when an agent edits the same files three turns running with the same red check (Attack the premise, Stop and rethink, Rewind), when a delegated thread comes back BLOCKED or fails twice (Escalate with the current diff), and when two agents in one folder edit the same files (Coordinate).
+- **Recent logs.** Settings → Insights shows Faro's last log lines on the daemon, tagged by area, without SSH.
 - **Faro discipline.** Short working rules appended to every agent: smallest change, pick the check first, prototype when an experiment can decide, fix root causes, verify before claiming, tag claims (measured) / (inferred) / (guess), end with `Next:`. On by default.
 - **Restart fresh.** A long chat writes its own progress file (`.faro/progress-<id>.md`), then a new agent with an empty context continues from it, on the same model, mode and effort, told which commit and files it started from. `/restart`, or the button on the context meter past 75 %.
 - **Run check.** The Overview panel runs the project check on the host and shows the output; a failure goes to the agent in one tap.
@@ -387,6 +394,8 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 | Digest | every 3 hours | Off, 1, 3, 6 or 12 hours. |
 | Quiet at night | on | 22:00 to 08:00 in your time zone: no digest, no finish pushes. |
 | Notify when threads finish | on | One push per group. |
+| Calm pushes | on | Finishes grouped over ~12 s, none while Paseo has focus. |
+| Turn guard | on | Checkpoints for Rewind; cards for loops, stuck threads and overlapping edits. |
 | Auto by default | on | Faro picks the model on Home. |
 | Strategy | balanced | Or quality, or saver. |
 | Minimum reserve | 10% | Below it a subscription is skipped. |
@@ -398,7 +407,7 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 | Commit with | fast model | Or the main agent. |
 | Restart fresh writes | the agent | Or a fast model, from the last messages and the diff. |
 
-Per repo, `.faro/config.json` can set `check`, `fullCheck`, `rules` (added to every agent's instructions), `route` (`overrides`, `workhorses`) and `snippets` for Tools. Every field is optional; a malformed file is ignored.
+Per repo, once you trust it in the Overview panel, `.faro/config.json` can set `check`, `fullCheck`, `rules` (added to every agent's instructions), `route` (`overrides`, `workhorses`) and `snippets` for Tools. Every field is optional; a malformed file is ignored.
 
 ---
 
@@ -463,6 +472,8 @@ paseo-faro/
 │  ├─ themes.ts           seven themes and their palettes
 │  ├─ tokens.ts           type scale, buckets, helpers
 │  ├─ ui.tsx              shared components and motion
+│  ├─ guard.tsx           the turn-guard card: loops, escalation, overlaps
+│  ├─ boundary.tsx        per-surface error boundaries
 │  ├─ nav.ts              client state shared across surfaces
 │  └─ web.ts              the only file that touches the DOM (desktop and web polish)
 ├─ server/
@@ -476,6 +487,11 @@ paseo-faro/
 │  ├─ limits.ts           quota-limit detection and auto-resume
 │  ├─ restart.ts          restart fresh
 │  ├─ check.ts            find the project's check command
+│  ├─ trust.ts            repo trust for .faro files, by content hash
+│  ├─ guard.ts            checkpoints, rewind, loop and overlap detection, calm pushes
+│  ├─ guards.ts           wires the guard into turns and cards
+│  ├─ log.ts              the in-memory log ring for Recent logs
+│  ├─ state.ts            small daemon state that survives restarts
 │  ├─ git.ts              git summary for the panel
 │  ├─ roles.ts            discipline and role prompts
 │  ├─ faro.ts             profiles, folders, auto-archive
@@ -486,6 +502,7 @@ paseo-faro/
 │  ├─ contracts.ts        settings schema, RPC contracts, card schemas
 │  ├─ router.ts           the model router (pure)
 │  ├─ recap.ts            reads an answer: gist, Next, choices, unverified
+│  ├─ redact.ts           masks secrets before text leaves the machine
 │  ├─ council.ts          council state shape
 │  └─ waiting.ts          what an agent waits on
 ├─ assets/wallpapers/     the six paintings
@@ -502,7 +519,7 @@ About 10,000 lines of TypeScript. No runtime dependencies beyond what Paseo prov
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 15 suites with node --test, against the TypeScript sources
+npm test             # 21 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:
@@ -519,7 +536,8 @@ Client rules that keep it working on phones: React Native primitives only, every
 ## Privacy
 
 - Recaps, choices, the unverified check, the project check and the digest run locally with no model call.
-- By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the text of an **unclear** task goes to it so it can name the task kind.
+- By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the start of an **unclear** task goes to it so it can name the task kind: at most ~800 characters of prose, with code blocks dropped and keys, tokens and credentials masked first.
+- Repo trust (`~/.paseo/faro-trust.json`), the digest's last send (`~/.paseo/faro-state.json`) and checkpoints (dangling git objects in your repo) stay local.
 - Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
 - No telemetry and no accounts. **Insights** are counters kept on your machine (`~/.paseo/faro-insights.json`) and never sent. The optional decision model is Faro's only network call of its own.
 

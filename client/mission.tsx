@@ -326,7 +326,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const restart = useRpc(restartAgent);
   const device = useSettings(faroDevice);
   const c = theme.colors;
-  shareNavigation(navigation);
+  useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
 
   const groups = useAgents({ where: (a) => isListed(a) && !isCaptain(a), orderBy: byActivity, groupBy: agentBucket });
   const captains = useAgents({ where: isCaptain, orderBy: byActivity });

@@ -1,0 +1,159 @@
+[
+  {
+    "name": "lettered options with a question above",
+    "text": "I looked at the three ways to store sessions.\n\nWhich one do you want?\n\nA) Redis, shared across instances\nB) Signed cookies, no server state\nC) Postgres table with a TTL sweep",
+    "choices": "ABC",
+    "recommended": null,
+    "question": "Which one do you want?"
+  },
+  {
+    "name": "bold letters with a recommended tag",
+    "text": "Two options for the migration:\n\n**A.** Rename the column in place (recommended)\n**B.** Add a new column and backfill\n\n¿Cuál prefieres?",
+    "choices": "AB",
+    "recommended": "A",
+    "question": "¿Cuál prefieres?"
+  },
+  {
+    "name": "Spanish opción lines with a prose recommendation",
+    "text": "Hay dos caminos:\n\nOpción A — reescribir el parser\nOpción B — parchear el caso del BOM\n\nMi voto: **B**, es el cambio más pequeño. ¿Sigo con B?",
+    "choices": "AB",
+    "recommended": "B"
+  },
+  {
+    "name": "recommend followed by the article a is not a pick",
+    "text": "I recommend a phased rollout. Which order do you want?\n\nA) API first\nB) UI first",
+    "choices": "AB",
+    "recommended": null,
+    "letter": null
+  },
+  {
+    "name": "My recommendation: A fresh migration names nothing",
+    "text": "My recommendation: A fresh migration would be cleaner. Pick one:\n\nA) Fresh migration\nB) Patch the old one",
+    "choices": "AB",
+    "recommended": null,
+    "letter": null
+  },
+  {
+    "name": "option a in lower case still counts when named",
+    "text": "I'd recommend option a because it keeps the API stable. Which do you prefer?\n\nA) Keep v1 routes\nB) Move to v2",
+    "choices": "AB",
+    "recommended": "A",
+    "letter": "A"
+  },
+  {
+    "name": "I recommend B because",
+    "text": "Both work. I recommend B because it avoids the lock.\n\nA) Mutex around the cache\nB) Copy-on-write map\n\nWhich one?",
+    "choices": "AB",
+    "recommended": "B",
+    "letter": "B"
+  },
+  {
+    "name": "lettered steps mid-answer are not choices",
+    "text": "Here's what I did:\n\nA) Moved the config loader\nB) Added a test for it\n\nThen I ran the suite and fixed the two failures in parser.ts. Everything is green now:\n\n```console\n$ npm test\n42 passed\n```\n\nNext: open the PR.",
+    "choices": null,
+    "unverified": false
+  },
+  {
+    "name": "options that skip a letter are rejected",
+    "text": "Which approach?\n\nA) Inline it\nC) Extract a helper",
+    "choices": null
+  },
+  {
+    "name": "a closing question on the last line",
+    "text": "The flaky test was a race between the watcher and the temp dir cleanup. I added an await on close and it passed 50 runs in a row (measured).\n\nShall I push the branch?",
+    "choices": null,
+    "closing": "Shall I push the branch?",
+    "unverified": false
+  },
+  {
+    "name": "a Next line that asks",
+    "text": "The plan is written in plan.md, with the three phases and their risks.\n\nNext: **Do you want me to start with phase 1?**",
+    "closing": "Do you want me to start with phase 1?",
+    "unverified": false
+  },
+  {
+    "name": "a Next line that asks you to choose without a question mark",
+    "text": "Both designs are in docs/.\n\nNext: dime cuál prefieres",
+    "closing": "dime cuál prefieres"
+  },
+  {
+    "name": "a question mid-answer is rhetoric",
+    "text": "Why did it fail? The cache key ignored the locale. I added it to the key.\n\nNext: run the e2e suite.",
+    "closing": null
+  },
+  {
+    "name": "Spanish closing question",
+    "text": "He dejado el cambio listo en la rama fix/login, pero no he podido correr los tests porque falta la base de datos local.\n\n¿Quieres que levante el contenedor de Postgres?",
+    "closing": "¿Quieres que levante el contenedor de Postgres?"
+  },
+  {
+    "name": "done with no trace is unverified",
+    "text": "Fixed the off-by-one in the paginator. It works now.",
+    "unverified": true
+  },
+  {
+    "name": "Spanish done with no trace is unverified",
+    "text": "Listo, he arreglado el bug del login y ya funciona.",
+    "unverified": true
+  },
+  {
+    "name": "done with a test count is verified",
+    "text": "Fixed the off-by-one in the paginator; 18 tests passed.",
+    "unverified": false
+  },
+  {
+    "name": "a pasted code snippet is not a trace",
+    "text": "Fixed it, here is the change:\n\n```ts\nconst end = start + size;\n```",
+    "unverified": true
+  },
+  {
+    "name": "a read-only review that is done is not flagged",
+    "text": "Done reviewing the auth module. The summary is in review.md: two medium findings, no blockers.",
+    "unverified": false
+  },
+  {
+    "name": "an exit code counts as a trace",
+    "text": "Migrated the scripts to ESM and fixed the imports. `npm run build` finished with exit code 0.",
+    "unverified": false
+  },
+  {
+    "name": "council member answer with bold labels",
+    "text": "**Stance:** Ship the cache behind a flag first.\n**Confidence:** 75%\n**Vote:** B) flag first\n\nThe risk is invalidation, not speed.",
+    "stance": "Ship the cache behind a flag first.",
+    "confidence": 75,
+    "vote": "B"
+  },
+  {
+    "name": "council member answering with Spanish labels",
+    "text": "- Postura: Mantener Postgres y añadir un índice parcial.\n- Confianza: 60\n- Voto: a)\n\nEl coste de migrar no compensa.",
+    "stance": "Mantener Postgres y añadir un índice parcial.",
+    "confidence": 60,
+    "vote": "A"
+  },
+  {
+    "name": "lowercase vote without a delimiter stays free text",
+    "text": "Stance: Rewrite the importer.\nConfidence: 140\nVote: a phased rewrite",
+    "stance": "Rewrite the importer.",
+    "confidence": 100,
+    "vote": "a phased rewrite"
+  },
+  {
+    "name": "no labels at all",
+    "text": "I think we should keep the current design; the numbers do not justify the change.",
+    "stance": null,
+    "confidence": null,
+    "vote": null
+  },
+  {
+    "name": "options inside a code fence are ignored",
+    "text": "The CLI prints this menu:\n\n```\nA) start\nB) stop\n```\n\nI wired both handlers and 6 tests passed.",
+    "choices": null,
+    "unverified": false
+  },
+  {
+    "name": "dash options with an explanation word after the pick",
+    "text": "Me quedo con C porque no toca el esquema. ¿Te vale?\n\n- A: Cambiar el tipo de la columna\n- B: Añadir una vista\n- C: Calcularlo en la app",
+    "choices": "ABC",
+    "recommended": "C"
+  }
+]

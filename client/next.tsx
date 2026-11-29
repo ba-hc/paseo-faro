@@ -47,7 +47,8 @@ export function NextScreen({ params, navigation, host, theme, layout }: PluginSc
     const target = queue[at + 1] ?? queue[0]!;
     opened.current = visit;
     cursor = target.id;
-    navigation.openAgent({ agentId: target.id, serverId: host.id });
+    // The queue spans every host: open the agent on its own.
+    navigation.openAgent({ agentId: target.id, serverId: target.hostId ?? host.id });
   }, [navigation, queue, visit, params.agent, host.id]);
 
   if (params.agent || queue.length > 0 || !settled) {

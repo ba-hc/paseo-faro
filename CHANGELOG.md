@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.6.0 — 2026-11-29
+
+Fixes and hardening from a second audit, plus a guard that watches turns.
+
+### Security
+- **Repo trust.** A repo's `.faro/check` and `.faro/config.json` can run commands and steer every agent, so Faro now ignores them until you trust that repo in the Overview panel. Trust is stored by content hash in `~/.paseo/faro-trust.json`, outside the repo, so any edit asks again. Commands must be one line with no backticks or control characters, at most 400 characters. Doctor shows repos waiting for trust.
+- **Redaction before the decision model.** Keys, tokens, JWTs, PEM blocks, URL credentials and `SECRET=` pairs are masked, code blocks are dropped, and only the first ~800 characters of prose go out.
+- **Council positions are fenced.** Each one is wrapped in `<position>` tags with a per-council nonce, and anything in a member's text that looks like the tag is defanged, so a position can't pass off its own instructions as Faro's.
+- New project folders never take a Windows reserved name (`CON`, `NUL`, `COM1`…).
+
+### Fixes
+- "I recommend a phased rollout" no longer marks option A. A lower-case letter counts only when "option" names it.
+- The chat's model pill hides Paseo's own picker only once it knows it can draw itself, so the composer never ends up with neither.
+- Several hosts: the quota dock, Next agent and navigation are keyed per host, so two daemons no longer share or overwrite them.
+- The project check never starts a watcher: `vitest` gets `--run`, `jest --watch` scripts are skipped in favour of `test:ci`, and agents are told to run checks non-interactively.
+- Lower-case council votes ("vote: b)") are read; "vote: a phased rollout" stays text.
+- Changed decider settings or a newly added key apply at once; a missing key is looked up again after 15 s instead of 5 minutes.
+
+### Faster
+- One shared reduced-motion listener instead of one per animated component. Glyphs draw as a single SVG on web. Hop animates only when a count goes up.
+- The digest remembers its last send in `~/.paseo/faro-state.json`, so a restart or a laptop waking up neither resets the wait nor sends twice.
+
+### Council and check
+- Members answer in the decision's language; only the labels stay in English.
+- **Lens packs**: General, Security, Architecture, Product. Lenses rotate across seats per council, and the chair comes from a vendor no member uses when one is free.
+- **Quick council**: one round, no rebuttals.
+- A council stuck on a member whose provider died moves on after 15 quiet minutes.
+- Check detection for Flutter/Dart, Gradle, Maven, .NET and Composer.
+
+### Resilience
+- Each card, screen, panel and composer control has its own error boundary: one bad shape shows a line instead of taking the chat down.
+- **Recent logs** in Settings → Insights: Faro's last 200 log lines on the daemon, tagged by area.
+- Recaps, councils and wait marks carry a version (`v: 1`).
+- Escape closes the model and arena panels and puts focus back on their button.
+- The sidebar's warning and loader colours come from the theme. Lavanda and Matcha's faintest text now has at least 3:1 contrast, and a test keeps every theme there.
+- Golden fixtures: 26 real-shaped answers, English and Spanish, pin down options, recommendations, closing questions, unverified claims, stances and votes.
+
+### New
+- **Rewind turn.** Before each turn Faro takes a silent checkpoint with `git stash create`; it touches nothing and stays off the stash list. "Rewind turn" in the Overview panel puts tracked files back as they were. What was there goes to a real stash first, so a rewind can be undone with `git stash pop`.
+- **Going in circles?** Three turns in a row on the same files with the same red check raise a card: Attack the premise, Stop and rethink, or Rewind.
+- **Escalate.** When a delegated thread comes back BLOCKED or with concerns, or fails twice, its parent gets a card that re-delegates it to the strongest model with the current diff.
+- **Same files.** When two agents in one folder edit the same files within half an hour, a card names them and offers to coordinate.
+- **Calm pushes.** Finishes wait about 12 seconds and arrive as one push, and none arrive while you are using Paseo (window focused and touched in the last 2 minutes, so a desktop left in front while you walk away stops counting). Questions still push at once.
+- Settings → Agents: **Calm pushes** and **Turn guard**, both on by default.
+
 ## 1.5.0 — 2026-11-29
 
 Fewer tokens per task, lighter rendering, and tools for running Faro unattended.

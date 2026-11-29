@@ -41,10 +41,11 @@ export function untilLabel(iso: string | null, now = Date.now()): string | null 
   return `${Math.round(h / 24)}d`;
 }
 
-export function useFleet() {
+/** Per host: two hosts in one window (a laptop and a VPS) must not share quotas or models. */
+export function useFleet(hostId: string) {
   const fetchFleet = useRpc(readFleet);
   return useQuery({
-    queryKey: ["faro-fleet"],
+    queryKey: ["faro-fleet", hostId],
     queryFn: () => fetchFleet({}),
     refetchInterval: 90_000,
     staleTime: 30_000,
@@ -182,8 +183,8 @@ function FleetRow({ c, row, now }: { c: Colors; row: Row; now: number }) {
 }
 
 /** Sidebar footer: one square per subscription, opening to its windows. */
-export function FleetDock({ c }: { c: Colors }) {
-  const fleet = useFleet();
+export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
+  const fleet = useFleet(hostId);
   const [open, setOpen] = useState(false);
   // "Resets in 2h" and the pace tick move on their own: tick while the panel is open.
   const now = useNow(30_000, open);

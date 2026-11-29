@@ -1,0 +1,311 @@
+import { isAbsolute } from "node:path";
+import { git } from "./git";
+
+/**
+ * What Faro watches across turns, without calling any model:
+ * - a checkpoint of the working tree before each turn, so a bad turn can be rewound;
+ * - an agent going in circles (same files, same failing check, three turns running);
+ * - a delegated thread that comes back BLOCKED, with concerns, or fails twice;
+ * - two agents in one folder editing the same files.
+ * Each one ends in a quiet card with a button. Nothing here blocks a turn.
+ */
+
+// ── What one turn did, read from its timeline ──────────────────────────────────────────────────
+
+type Detail = { type?: string; filePath?: string; command?: string; exitCode?: number | null; output?: string };
+type Entry = { item: { type: string; text?: string; status?: string; detail?: Detail }; turnId?: string | null };
+
+export type TurnFacts = {
+  text: string | null;
+  /** Files the agent edited or wrote this turn, relative to `cwd` when inside it. */
+  edited: string[];
+  /** The last check-like command that failed, normalised, or null when the last one passed or none ran. */
+  failing: string | null;
+};
+
+/** Test, build and lint runners: the commands whose failure means "the check is red". */
+const CHECK_CMD = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check|verify|lint|build|typecheck|ci)\b|\b(?:vitest|jest|mocha|pytest|tsc|eslint|cargo\s+(?:test|check|build|clippy)|go\s+(?:test|vet|build)|mvn|gradlew?|dotnet\s+(?:test|build)|flutter\s+test|dart\s+test|composer\s+test|phpunit|rspec|make\s+(?:test|check))\b/i;
+
+function relative(path: string, cwd: string): string {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const p = norm(path);
+  const base = norm(cwd);
+  const win = /^[a-z]:\//i.test(base);
+  const same = win ? p.toLowerCase().startsWith(`${base.toLowerCase()}/`) : p.startsWith(`${base}/`);
+  return same ? p.slice(base.length + 1) : p;
+}
+
+/** "npm test -- --run  2>&1 | tail" → "npm test -- --run": the same check however it was piped. */
+export function checkKey(command: string): string {
+  return command
+    .split(/\s*(?:\|\||&&|;|\|)\s*/)
+    .map((part) => part.replace(/\s+\d?>\S*/g, "").replace(/\s+/g, " ").trim())
+    .filter((part) => CHECK_CMD.test(part))
+    .join(" && ");
+}
+
+export function turnFacts(entries: readonly Entry[], cwd: string): TurnFacts {
+  const edited = new Set<string>();
+  let failing: string | null = null;
+  let text: string | null = null;
+  for (const { item } of entries) {
+    if (item.type === "assistant_message" && item.text?.trim()) text = item.text.trim();
+    if (item.type !== "tool_call" || !item.detail) continue;
+    const d = item.detail;
+    if ((d.type === "edit" || d.type === "write") && d.filePath && item.status !== "failed") edited.add(relative(d.filePath, cwd));
+    if (d.type === "shell" && d.command) {
+      const key = checkKey(d.command);
+      if (!key) continue;
+      const failed = item.status === "failed" || (typeof d.exitCode === "number" && d.exitCode !== 0);
+      failing = failed ? key : null;
+    }
+  }
+  return { text, edited: [...edited].sort(), failing };
+}
+
+// ── Going in circles ───────────────────────────────────────────────────────────────────────────
+
+/** "Still failing", "sigue fallando": the answer admits the check is still red. */
+const STILL = /\b(?:still (?:fail\w*|red|broken|erroring)|same (?:error|failure)|sigue(?:n)? fallando|todav[ií]a falla\w*|mismo error|a[uú]n falla\w*)\b/i;
+
+export function stillFailing(text: string | null): boolean {
+  return !!text && STILL.test(text);
+}
+
+type Round = { files: string; failing: string };
+
+/**
+ * Three turns in a row on the same files with the same red check: more of the same won't fix it.
+ * Flags once per streak; a turn that touches other files, or passes, starts over.
+ */
+export class Thrash {
+  private rounds = new Map<string, Round[]>();
+  private flagged = new Map<string, string>();
+  private readonly streak: number;
+
+  constructor(streak = 3) {
+    this.streak = streak;
+  }
+
+  /** Records a finished turn; true when this one completes a streak not flagged before. */
+  push(agentId: string, facts: Pick<TurnFacts, "edited" | "failing" | "text">): boolean {
+    const failing = facts.failing ?? (stillFailing(facts.text) ? "(said still failing)" : null);
+    if (!failing || facts.edited.length === 0) {
+      this.rounds.delete(agentId);
+      this.flagged.delete(agentId);
+      return false;
+    }
+    const round = { files: facts.edited.join("\n"), failing };
+    const list = [...(this.rounds.get(agentId) ?? []), round].slice(-this.streak);
+    this.rounds.set(agentId, list);
+    if (list.length < this.streak) return false;
+    const same = list.every((r) => r.files === round.files && r.failing === round.failing);
+    if (!same) return false;
+    const key = `${round.files}|${round.failing}`;
+    if (this.flagged.get(agentId) === key) return false;
+    this.flagged.set(agentId, key);
+    return true;
+  }
+
+  forget(agentId: string): void {
+    this.rounds.delete(agentId);
+    this.flagged.delete(agentId);
+  }
+}
+
+/** What the steer buttons send. Short, so they read as the user's own nudge. */
+export const STEERS = {
+  premise:
+    "Stop patching. The last three turns changed the same files and the same check is still red, so the approach is wrong, not the details. Question the premise: re-read the failing output from scratch, list what you assumed, test the weakest assumption first, and only then change code.",
+  rethink:
+    "Pause here and don't edit anything yet. Write down what you have tried, why each attempt failed, and two different ways forward with their risks. Then ask me which one to take.",
+} as const;
+
+// ── Workhorse in trouble ───────────────────────────────────────────────────────────────────────
+
+export type WorkerStatus = "DONE" | "DONE_WITH_CONCERNS" | "NEEDS_CONTEXT" | "BLOCKED";
+
+/** The "Status: …" line Faro's subagent note asks for. */
+export function statusOf(text: string | null): WorkerStatus | null {
+  if (!text) return null;
+  const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Status|Estado)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__|`)?\s*(DONE_WITH_CONCERNS|NEEDS_CONTEXT|BLOCKED|DONE)\b/im.exec(text);
+  return (m?.[1] as WorkerStatus | undefined) ?? null;
+}
+
+/** Failed turns per thread, so the second failure (not the first) raises the escalation card. */
+export class Strikes {
+  private counts = new Map<string, number>();
+  fail(agentId: string): number {
+    const n = (this.counts.get(agentId) ?? 0) + 1;
+    this.counts.set(agentId, n);
+    return n;
+  }
+  clear(agentId: string): void {
+    this.counts.delete(agentId);
+  }
+}
+
+/** Why a thread should go to a stronger model, or null when it shouldn't. */
+export function escalationReason(status: WorkerStatus | null, failures: number): string | null {
+  if (status === "BLOCKED") return "came back BLOCKED";
+  if (status === "DONE_WITH_CONCERNS") return "finished with concerns";
+  if (failures >= 2) return `failed ${failures} times`;
+  return null;
+}
+
+export function escalatePrompt(title: string, reason: string, diffStat: string): string {
+  return [
+    `The delegated thread "${title}" ${reason}.`,
+    "Re-delegate the same task with faro_delegate and escalate: true, so it runs on the strongest model available.",
+    "Pass it the thread's last answer and the current diff, and say what the first attempt got wrong.",
+    diffStat ? `Current diff:\n${diffStat}` : "There are no uncommitted changes yet.",
+  ].join("\n");
+}
+
+// ── Two agents, one folder ─────────────────────────────────────────────────────────────────────
+
+export type Touch = { agentId: string; title: string; cwd: string; files: readonly string[]; at: number };
+
+const norm = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/").toLowerCase() : p);
+
+/**
+ * The other agents in the same folder that edited any of `mine.files` in the last `windowMs`.
+ * Worktrees have their own folder, so they never collide here.
+ */
+export function overlaps(mine: Touch, others: Iterable<Touch>, windowMs = 30 * 60_000): Array<{ agentId: string; title: string; files: string[] }> {
+  const files = new Set(mine.files.map(norm));
+  const out: Array<{ agentId: string; title: string; files: string[] }> = [];
+  for (const o of others) {
+    if (o.agentId === mine.agentId || norm(o.cwd) !== norm(mine.cwd) || mine.at - o.at > windowMs) continue;
+    const shared = o.files.filter((f) => files.has(norm(f)));
+    if (shared.length) out.push({ agentId: o.agentId, title: o.title, files: shared });
+  }
+  return out;
+}
+
+export function coordinatePrompt(others: ReadonlyArray<{ title: string; files: readonly string[] }>): string {
+  const lines = others.map((o) => `- "${o.title}": ${o.files.slice(0, 8).join(", ")}`);
+  return [
+    "Another agent in this folder edited the same files during your last turn:",
+    ...lines,
+    "Before editing them again, re-read them from disk, keep its changes, and add a line to plan.md saying which files you own from now on.",
+  ].join("\n");
+}
+
+// ── Checkpoints ────────────────────────────────────────────────────────────────────────────────
+
+/** The tree before a turn: HEAD plus, when the tree was dirty, a dangling stash commit holding it. */
+export type Checkpoint = { at: string; head: string; stash: string | null; cwd: string };
+
+export function readCheckpoint(value: unknown): Checkpoint | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Partial<Checkpoint>;
+  if (typeof v.at !== "string" || typeof v.head !== "string" || typeof v.cwd !== "string") return null;
+  if (!/^[0-9a-f]{7,40}$/i.test(v.head) || (v.stash != null && !/^[0-9a-f]{7,40}$/i.test(v.stash))) return null;
+  return { at: v.at, head: v.head, stash: v.stash ?? null, cwd: v.cwd };
+}
+
+/**
+ * `git stash create` writes a commit for the dirty tree without touching it, the index or the
+ * stash list: invisible until a rewind needs it. Untracked files are not in it.
+ */
+export async function takeCheckpoint(cwd: string, at = new Date().toISOString()): Promise<Checkpoint | null> {
+  if (!isAbsolute(cwd)) return null;
+  try {
+    const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    if (!head) return null;
+    const stash = (await git(cwd, ["stash", "create", "Faro checkpoint"])).trim() || null;
+    return { at, head, stash, cwd };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Puts tracked files back as they were before the turn. What is there now is first saved as a
+ * real stash entry ("Faro: before rewind"), so a rewind is itself undoable with `git stash pop`;
+ * commits the turn made stay reachable from the reflog. Files the turn created stay put.
+ */
+export async function rewindTo(cp: Checkpoint): Promise<string> {
+  const now = (await git(cp.cwd, ["stash", "create", "Faro: before rewind"])).trim();
+  const head = (await git(cp.cwd, ["rev-parse", "HEAD"])).trim();
+  if (!now && head === cp.head && !cp.stash) return "Nothing changed since that turn began.";
+  if (now) await git(cp.cwd, ["stash", "store", "-m", `Faro: before rewind (HEAD ${head.slice(0, 12)})`, now]);
+  await git(cp.cwd, ["reset", "--hard", "--quiet", cp.head]);
+  if (cp.stash) await git(cp.cwd, ["stash", "apply", "--quiet", cp.stash]);
+  const moved = head !== cp.head ? ` HEAD moved back from ${head.slice(0, 8)}.` : "";
+  return `Rewound to before the turn.${moved}${now ? " What was there is saved as a stash: git stash pop brings it back." : ""}`;
+}
+
+// ── Calm pushes ────────────────────────────────────────────────────────────────────────────────
+
+export type Note = { title: string; body: string; key: string; open?: { type: "agent"; agentId: string } };
+
+/**
+ * Finishes wait a few seconds so a burst arrives as one push, and none arrive while you are
+ * looking at Paseo: a client reports focus, and the report expires on its own if it goes quiet.
+ */
+export class Calm {
+  private queue: Note[] = [];
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private focus = new Map<string, number>();
+  private readonly send: (note: Note) => Promise<void>;
+  private readonly delayMs: number;
+  private readonly now: () => number;
+  private readonly focusTtlMs: number;
+
+  constructor(send: (note: Note) => Promise<void>, delayMs = 12_000, now: () => number = Date.now, focusTtlMs = 90_000) {
+    this.send = send;
+    this.delayMs = delayMs;
+    this.now = now;
+    this.focusTtlMs = focusTtlMs;
+  }
+
+  /** A client says whether its window has focus; it repeats while it does. */
+  presence(client: string, focused: boolean): void {
+    if (focused) this.focus.set(client, this.now());
+    else this.focus.delete(client);
+  }
+
+  focused(): boolean {
+    const t = this.now();
+    for (const [client, at] of this.focus) {
+      if (t - at <= this.focusTtlMs) return true;
+      this.focus.delete(client);
+    }
+    return false;
+  }
+
+  /** Queues a finish; the timer restarts with each one, so a burst waits for the last. */
+  add(note: Note): void {
+    this.queue = [...this.queue.filter((n) => n.open?.agentId !== note.open?.agentId || !note.open), note];
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.flush(), this.delayMs);
+  }
+
+  /** What would go out now: nothing while focused, one note as is, several as one. */
+  drain(): Note | null {
+    const notes = this.queue;
+    this.queue = [];
+    if (!notes.length || this.focused()) return null;
+    if (notes.length === 1) return notes[0]!;
+    return {
+      title: `${notes.length} agents finished`,
+      body: notes.map((n) => `${n.title}: ${n.body.split("\n")[0]}`).join("\n"),
+      key: `done-batch:${notes.map((n) => n.key).join("|")}`.slice(0, 128),
+    };
+  }
+
+  async flush(): Promise<void> {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const note = this.drain();
+    if (note) await this.send(note).catch((error) => console.error("Faro: push:", error));
+  }
+
+  dispose(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.queue = [];
+  }
+}

@@ -14,7 +14,7 @@ import {
 import { Icon, SidebarRow, TextInput } from "@getpaseo/plugin/client/ui";
 import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, wallpaperKey } from "../shared/contracts";
+import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, reportPresence, wallpaperKey } from "../shared/contracts";
 import { agentBucket, ago, byActivity, isLight, isListed, isPending, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap, waitsOnAnswer } from "../shared/recap";
 import { readWaiting } from "../shared/waiting";
@@ -22,7 +22,7 @@ import { DiffStat, Glyph, Hop, PixelLoader, StatusSquare, edge, useEase } from "
 import { FleetDock } from "./fleet";
 import { rowBucket } from "./logic";
 import { setCardsEnabled, setRefOpener } from "./nav";
-import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge } from "./web";
+import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, watchPresence } from "./web";
 
 const recency = (ws: PluginWorkspaceSnapshot) => ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
 const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => recency(b).localeCompare(recency(a));
@@ -57,6 +57,15 @@ export function HomeItem({ currentScreen, openScreen, theme }: PluginSidebarItem
   useEffect(() => {
     void sweep({}).catch(() => undefined);
   }, [sweep]);
+
+  // Calm pushes: the daemon holds finishes while this window has focus.
+  const presence = useRpc(reportPresence);
+  const calm = values?.calmPush ?? true;
+  useEffect(() => {
+    if (!calm) return;
+    const client = `w-${Math.random().toString(36).slice(2, 10)}`;
+    return watchPresence((focused) => void presence({ client, focused }).catch(() => undefined));
+  }, [calm, presence]);
 
   // The digest keeps quiet at night in the user's zone, so the first device that opens Faro tells it.
   useEffect(() => {
@@ -183,8 +192,6 @@ function fillsFor(c: Colors): Fills {
     : { selected: "rgba(255, 255, 255, 0.09)", hover: "rgba(255, 255, 255, 0.05)", edge: undefined };
 }
 
-const AMBER = "rgba(217, 119, 6, 0.92)";
-const loaderTone = (c: Colors) => (isLight(c.surface0) ? "#2F8FB5" : "#5EC3E8");
 /** A checkout named after its branch says nothing; the agent's title says what it is for. */
 const GENERIC = /^(main|master|develop|dev|trunk|default)$/i;
 const isGeneric = (ws: PluginWorkspaceSnapshot) => ws.kind !== "directory" && (ws.name === ws.branch || GENERIC.test(ws.name));
@@ -204,8 +211,8 @@ const RosterContext = createContext<Roster>({ leads: new Map(), children: new Ma
 /** Right edge of a row: a loader while working, a square when it needs you, a dot when unread. */
 function RowStatus({ ws, c, hovered, asks }: { ws: PluginWorkspaceSnapshot; c: Colors; hovered: boolean; asks: boolean }) {
   const bucket = rowBucket(ws, asks);
-  if (bucket === "running") return <PixelLoader color={loaderTone(c)} />;
-  if (bucket === "needs") return <StatusSquare color={ws.indicator === "failed" ? c.statusDanger : AMBER} />;
+  if (bucket === "running") return <PixelLoader color={c.accent} />;
+  if (bucket === "needs") return <StatusSquare color={ws.indicator === "failed" ? c.statusDanger : c.statusWarning} />;
   if (hovered) {
     if (ws.diffStat && (ws.diffStat.additions || ws.diffStat.deletions)) return <DiffStat c={c} add={ws.diffStat.additions} del={ws.diffStat.deletions} size={10.5} />;
     return <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontVariant: ["tabular-nums"] }}>{ago(recency(ws))}</Text>;
@@ -371,7 +378,7 @@ function Group({
               <Text numberOfLines={1} style={{ flex: 1, color: hovered ? c.foreground : c.foregroundMuted, fontSize: 11.5, fontWeight: "600", letterSpacing: 0.1 }}>
                 {title}
               </Text>
-              {collapsed && busy ? <PixelLoader color={loaderTone(c)} size={2} /> : null}
+              {collapsed && busy ? <PixelLoader color={c.accent} size={2} /> : null}
               {hovered ? (
                 <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={12} color={c.foregroundMuted} />
               ) : collapsed || marker ? (
@@ -498,7 +505,7 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
       ) : null}
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
         {needs.length > 0 ? (
-          <Group id="needs" title="Needs you" marker={AMBER} count={needs.length} c={c} collapsed={collapsedList.includes("needs")} toggle={toggle}>
+          <Group id="needs" title="Needs you" marker={c.statusWarning} count={needs.length} c={c} collapsed={collapsedList.includes("needs")} toggle={toggle}>
             {needs.map((ref) => (
               <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active.workspace} open={open} inbox />
             ))}
@@ -524,7 +531,8 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
           />
         ))}
       </ScrollView>
-      <FleetDock c={c} />
+      {/* The sidebar spans hosts and has no host of its own; its RPCs go to the one it was loaded from. */}
+      <FleetDock c={c} hostId="sidebar" />
     </View>
     </RosterContext.Provider>
   );

@@ -27,6 +27,8 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question, or when a top-level turn fails. |
 | `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. |
 | `notifySwarmDone` | `true` | One push when every thread a captain dispatched has finished. |
+| `calmPush` | `true` | Finishes wait ~12 s and go out as one push; none while you're using Paseo (a window focused and touched in the last 2 minutes). Questions don't wait. |
+| `guardTurns` | `true` | A silent `git stash create` checkpoint before each top-level turn (Rewind turn in the Overview panel), and cards for loops, stuck threads and overlapping edits. |
 | `notifyPace` | `true` | One push per window when a subscription will run dry before it resets (under half left). |
 | `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |
 | `digestQuiet` | `true` | Quiet at night: from 22:00 to 08:00 no digest, and finishes, thread groups, arenas and council decisions wait for the morning digest. Questions, permissions and failures still push. |
@@ -157,9 +159,13 @@ Client → daemon, all under `faro.*`.
 | `faro.fleet` | Providers the host can run and the quota left on each subscription. |
 | `faro.route` | Faro's pick for a task, with reasons and runners-up. |
 | `faro.limit-action` | Act on a limit card: hand off to another vendor, resume now, or stop the auto-resume. |
-| `faro.council` | Convene a council in a workspace; returns the chair. Takes optional `seats` (a lane key per seat) and `debate`. |
+| `faro.council` | Convene a council in a workspace; returns the chair. Takes optional `seats` (a lane key per seat), `debate`, `quick` (one round) and `pack` (`general`, `security`, `architecture`, `product`). |
 | `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. |
 | `faro.run-check` | Run the project check in a folder on the host: command, exit code, output tail, duration. |
+| `faro.trust` | Trust (or forget) a repo's `.faro/check` and `.faro/config.json`, by content hash. |
+| `faro.guard-action` | On a guard card: `premise`, `rethink`, `escalate`, `coordinate`; or `rewind` the agent's last turn. |
+| `faro.presence` | A client's window gained or lost focus, for calm pushes. |
+| `faro.logs` | Faro's recent log lines on the daemon, newest first. |
 | `faro.digest` | Send the digest now, even when nothing changed. |
 | `faro.restart` | Restart fresh: write progress, continue in a new agent. |
 | `faro.scenery` | A theme's painting as a data URL. |
@@ -201,6 +207,7 @@ Plugin timeline items Faro appends and draws.
 | `faro-council` | The live council card: stages, members, confidence, changed minds. |
 | `faro-council-step` | A message Faro sent in a council round, folded into one line. |
 | `faro-arena` | In the judge's chat: every arena candidate with its model, diff and state. |
+| `faro-guard` | A loop (three red turns on the same files), a stuck thread (BLOCKED, concerns, two failures) or two agents editing the same files, with a button each. |
 
 ---
 
@@ -221,6 +228,7 @@ Plugin timeline items Faro appends and draws.
 | `faro.limit.open` | Agents that ran out of quota | The `at` of the limit card still waiting; the next turn clears it and the card folds. |
 | `faro.handoff.to` | Agents handed off after a limit | `{ to, limitAt }`: the agent that took over and the limit card it answered, which links to it. |
 | `faro.council.from` | Agents started from a council decision | The chair. |
+| `faro.checkpoint` | Top-level agents in a git repo | `{ at, head, stash, cwd }`: the tree before the latest turn, for Rewind turn. `stash` is a dangling `git stash create` commit, or null when the tree was clean. |
 
 ---
 

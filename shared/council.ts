@@ -18,6 +18,14 @@ export type CouncilState = {
   debate?: boolean;
   /** The user stopped waiting: members still thinking counted as silent and the chair decided. */
   forced?: boolean;
+  /** One round only: no rebuttals, the chair decides on the first answers. */
+  quick?: boolean;
+  /** The lens pack the seats were drawn from. */
+  pack?: CouncilPack;
+  /** Marks the tags that delimit each position, so a member's text can't fake one. */
+  nonce?: string;
+  /** Schema version of this object in metadata. */
+  v?: 1;
 };
 
 /**
@@ -30,6 +38,62 @@ export const COUNCIL_LENSES: readonly string[] = [
   "Long term: maintenance, architecture and the debt it leaves.",
   "User and product: the real impact on whoever uses it.",
 ];
+
+/** Lens packs for Home's council picker: what each seat looks at first. */
+export const COUNCIL_PACKS = {
+  general: { label: "General", lenses: COUNCIL_LENSES },
+  security: {
+    label: "Security",
+    lenses: [
+      "Attacker: how this gets abused, by whom, and the cheapest exploit.",
+      "Defender: detection, blast radius, and how we'd recover.",
+      "Privacy: what data moves where, who can see it, and what we keep.",
+      "Pragmatic: the protection worth its cost today.",
+    ],
+  },
+  architecture: {
+    label: "Architecture",
+    lenses: [
+      "Simplicity: the fewest moving parts that do the job.",
+      "Scale: what breaks at 10× and 100× the load or the team.",
+      "Operability: deploys, failures, on-call and observability.",
+      "Cost: money, time and lock-in, now and in a year.",
+    ],
+  },
+  product: {
+    label: "Product and UX",
+    lenses: [
+      "First-time user: what they understand in the first minute.",
+      "Power user: speed, shortcuts and what gets in the way daily.",
+      "Edge cases: empty, huge, slow, offline, wrong input.",
+      "Business: what it does for adoption, revenue and support load.",
+    ],
+  },
+} as const satisfies Record<string, { label: string; lenses: readonly string[] }>;
+export type CouncilPack = keyof typeof COUNCIL_PACKS;
+export const COUNCIL_PACK_KEYS = Object.keys(COUNCIL_PACKS) as CouncilPack[];
+
+/**
+ * The lens for each seat. The order rotates by council (seeded), so seat 0 (often the top model)
+ * isn't always the pragmatist: a lens never sticks to one vendor across councils.
+ */
+export function seatLenses(pack: CouncilPack | undefined, size: number, seed: string): string[] {
+  const lenses = (COUNCIL_PACKS[pack ?? "general"] ?? COUNCIL_PACKS.general).lenses;
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619) >>> 0;
+  const offset = h % lenses.length;
+  return Array.from({ length: size }, (_, i) => lenses[(i + offset) % lenses.length]!);
+}
+
+/**
+ * A position wrapped in tags only Faro writes: the nonce is per council, and anything in the text
+ * that looks like the tag is defanged, so a member (or a file it read) can't close it early or
+ * pass off headings as Faro's.
+ */
+export function wrapPosition(text: string, nonce: string, attrs: string): string {
+  const safe = text.split(nonce).join("·").replace(/<\s*\/?\s*position\b/gi, (m) => m.replace("<", "‹"));
+  return `<position ${attrs} nonce="${nonce}">\n${safe}\n</position>`;
+}
 
 export const COUNCIL_STATE_KEY = "faro.council";
 
@@ -75,8 +139,9 @@ export function voteOf(text: string): string | null {
   const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Vote|Voto)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.+)$/im.exec(text);
   const raw = m?.[1]?.replace(/\*\*|__|`/g, "").trim();
   if (!raw) return null;
-  const letter = /^([A-H])(?:[).:,\s]|$)/.exec(raw);
-  if (letter) return letter[1]!;
+  // "B", "B) …", "b)"; a lowercase letter needs a delimiter, so "a phased rollout" stays text.
+  const letter = /^([A-H])(?:[).:,\s]|$)/.exec(raw) ?? /^([a-h])(?:[).:]|$)/.exec(raw);
+  if (letter) return letter[1]!.toUpperCase();
   return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
 }
 

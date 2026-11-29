@@ -14,6 +14,7 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { isTrusted } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
 export type ProjectConfig = {
@@ -73,8 +74,18 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
   };
 }
 
-/** The project's `.faro/config.json`, re-read only when the file changes. Null when absent. */
+/**
+ * The project's `.faro/config.json` once you trusted it (see trust.ts). Null when absent or not
+ * trusted: an untrusted repo's rules, routes and snippets are ignored, not half-applied.
+ */
 export async function projectConfig(cwd: string): Promise<ProjectConfig | null> {
+  const config = await readProjectConfig(cwd);
+  if (!config) return null;
+  return (await isTrusted(cwd)) ? config : null;
+}
+
+/** The file as written, trusted or not. For Doctor and the trust card only. */
+export async function readProjectConfig(cwd: string): Promise<ProjectConfig | null> {
   if (!cwd || !isAbsolute(cwd)) return null;
   const path = join(cwd, CONFIG_FILE);
   let info;

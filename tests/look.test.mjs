@@ -83,4 +83,33 @@ b.setTitleBadge(0);
 assert.equal(document.title, "Paseo");
 assert.equal(observers, 1);
 
+// Presence: focused and touched counts; a focused window left alone for 2 minutes doesn't.
+{
+  const listeners = {};
+  const on = (type, fn) => (listeners[type] ??= new Set()).add(fn);
+  const off = (type, fn) => listeners[type]?.delete(fn);
+  const fire = (type) => [...(listeners[type] ?? [])].forEach((fn) => fn());
+  let hasFocus = true;
+  Object.assign(document, { visibilityState: "visible", hasFocus: () => hasFocus, addEventListener: on, removeEventListener: off });
+  Object.assign(globalThis, { addEventListener: on, removeEventListener: off });
+  let clock = 0;
+  const reports = [];
+  const stop = a.watchPresence((v) => reports.push(v), () => clock);
+  assert.deepEqual(reports, [true]);
+  hasFocus = false;
+  fire("blur");
+  assert.deepEqual(reports, [true, false]);
+  hasFocus = true;
+  fire("focus");
+  assert.deepEqual(reports, [true, false, true]);
+  clock = 3 * 60_000;
+  fire("visibilitychange");
+  assert.equal(reports.at(-1), false, "untouched for 3 minutes: unattended");
+  fire("keydown");
+  assert.equal(reports.at(-1), true, "a key brings it back");
+  stop();
+  assert.equal(reports.at(-1), false, "cleanup reports gone");
+  assert.equal(listeners.keydown.size, 0);
+}
+
 console.log("look: ok");

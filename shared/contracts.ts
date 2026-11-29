@@ -29,6 +29,13 @@ export const faroSettings = defineSettings({
     notifyNeedsYou: z.boolean().default(true),
     /** Push a notification with the summary when a top-level agent finishes a turn. */
     notifyDone: z.boolean().default(true),
+    /** Finishes wait ~12 s and go out as one push, and none go out while Paseo has focus. */
+    calmPush: z.boolean().default(true),
+    /**
+     * A silent git checkpoint before each turn (Rewind), and quiet cards when an agent goes in
+     * circles, a delegated thread is stuck, or two agents edit the same files.
+     */
+    guardTurns: z.boolean().default(true),
     /** A roll-up push of what waits on you at most every this many hours, only when it changed (0 = off). */
     digestHours: z.number().int().min(0).max(24).default(3),
     /** No digest from 22:00 to 08:00. */
@@ -242,7 +249,19 @@ export const gitSummary = defineRpc({
       .object({ sensitive: z.array(z.string()), unplanned: z.array(z.string()), planned: z.number() })
       .nullable()
       .optional(),
+    /** What the repo's .faro/check or .faro/config.json asks for while you haven't trusted it. */
+    untrusted: z
+      .object({ check: z.string().nullable(), fullCheck: z.string().nullable(), rules: z.number(), snippets: z.number() })
+      .nullable()
+      .optional(),
   }),
+});
+
+/** Trust (or stop trusting) the repo's own .faro/check and .faro/config.json, as they are now. */
+export const trustProject = defineRpc({
+  name: "faro.trust",
+  input: z.object({ cwd: z.string(), trust: z.boolean() }),
+  output: z.object({ files: z.array(z.string()) }),
 });
 
 const checkRunOut = z.object({
@@ -348,6 +367,15 @@ export const readInsights = defineRpc({
   name: "faro.insights",
   input: z.object({ days: z.number().int().min(1).max(28).optional() }),
   output: z.object({ days: z.number(), counts: insightCounts }),
+});
+
+/** Faro's last log lines on the daemon, newest first, for Settings → Diagnostics. */
+export const readLogs = defineRpc({
+  name: "faro.logs",
+  input: z.object({ limit: z.number().int().min(1).max(200).optional() }),
+  output: z.object({
+    entries: z.array(z.object({ at: z.string(), level: z.enum(["error", "warn", "info"]), area: z.string(), text: z.string() })),
+  }),
 });
 
 export const doctorItem = z.object({ area: z.string(), ok: z.boolean(), warn: z.boolean().optional(), detail: z.string() });
@@ -525,6 +553,38 @@ export const choicesCard = z.object({
 });
 export const CHOICES_KIND = "faro-choices";
 
+/** A quiet card when an agent loops, a thread is stuck, or two agents edit the same files. */
+export const guardCard = z.object({
+  at: z.string(),
+  variant: z.enum(["thrash", "escalate", "overlap"]),
+  title: z.string(),
+  body: z.string(),
+  files: z.array(z.string()).max(12),
+  /** The thread an escalation is about, or the agent an overlap is with. */
+  otherId: z.string().nullable(),
+});
+export const GUARD_KIND = "faro-guard";
+/** The tree before the agent's latest turn, `{ at, head, stash, cwd }`, for Rewind. */
+export const CHECKPOINT_META = "faro.checkpoint";
+
+/** Acts on a guard card, or rewinds the agent's last turn. */
+export const guardAction = defineRpc({
+  name: "faro.guard-action",
+  input: z.object({
+    agentId: z.string(),
+    action: z.enum(["premise", "rethink", "escalate", "coordinate", "rewind"]),
+    otherId: z.string().nullable().optional(),
+  }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+/** A client's window gained or lost focus; finishes don't push while one has it. */
+export const reportPresence = defineRpc({
+  name: "faro.presence",
+  input: z.object({ client: z.string().min(1).max(80), focused: z.boolean() }),
+  output: z.object({ ok: z.boolean() }),
+});
+
 /** The council's live card in the chair's chat; the state itself is on the chair's metadata. */
 export const councilCard = z.object({ id: z.string() });
 export const COUNCIL_KIND = "faro-council";
@@ -544,6 +604,10 @@ export const startCouncil = defineRpc({
     seats: z.array(z.string()).max(4).optional(),
     /** Hold the rebuttal round even when everyone agrees in round one. */
     debate: z.boolean().optional(),
+    /** One round only: the chair decides on the first answers. */
+    quick: z.boolean().optional(),
+    /** Which lenses the seats get. */
+    pack: z.enum(["general", "security", "architecture", "product"]).optional(),
   }),
   output: z.object({ chairId: z.string(), members: z.array(z.string()) }),
 });

@@ -23,6 +23,8 @@ export type Recap = {
   context: number | null;
   /** The answer says it is done or works but shows no check: no «(measured)», command output or test count. */
   unverified?: boolean;
+  /** Schema version in metadata, so a later shape can migrate old chats. */
+  v?: 1;
 };
 
 const NL = /\r\n|\r|\n/;
@@ -70,7 +72,26 @@ function proseLines(text: string): { text: string; index: number }[] {
 // After the separator, "**" only closes a bold letter ("**B.** text"); "A) **text**" keeps its pair for plain().
 const OPTION = /^\s*(?:[-*•]\s+)?(?:\*\*|__)?(?:opci[oó]n\s+|option\s+)?([A-H])(?:\*\*|__)?\s*(?:[).:：]|\s[—–-])\s*(?:(?:\*\*|__)(?=\s))?\s*(.+)$/i;
 const RECOMMENDED_IN_TEXT = /\(?\b(?:recomendad[ao]|recommended|sugerid[ao])\b\)?/i;
-const RECOMMENDS = /(?:recomiendo|recomendaci[oó]n|mi voto|recommend(?:ed|ation)?|sugiero|me quedo con)\s*(?:es|:|：)?\s*(?:la\s+|el\s+|option\s+|opci[oó]n\s+)?\*{0,2}([A-H])\b/i;
+const RECOMMENDS = /(?:recomiendo|recomendaci[oó]n|mi voto|recommend(?:ed|ation)?|sugiero|me quedo con)\s*(?:es|:|：)?\s*(?:la\s+|el\s+|(option|opci[oó]n)\s+)?\*{0,2}([A-Ha-h])(?![\w'’])/gi;
+/** After a bare letter: the end, punctuation, or a word that explains the pick. Not "A fresh start". */
+const AFTER_LETTER = /^(?:\*{0,2})(?:$|[).,;:!?\]»"”]|\s*[—–-]\s|\s*\(|\s+(?:because|since|as|over|instead|for|porque|ya|pues|por|frente|sobre|es|is)\b)/i;
+
+/**
+ * The option an answer recommends in prose: "I recommend B", "Mi voto: **C**", "option a". The
+ * letter must be upper case unless "option" names it, and a bare letter must stand alone, so
+ * "I recommend a phased rollout" or "My recommendation: A fresh migration" name nothing.
+ */
+export function recommendedLetter(text: string): string | null {
+  for (const m of text.matchAll(RECOMMENDS)) {
+    const [, named, letter] = m;
+    if (!letter) continue;
+    if (!named && letter !== letter.toUpperCase()) continue;
+    const rest = text.slice((m.index ?? 0) + m[0].length);
+    if (!named && !AFTER_LETTER.test(rest)) continue;
+    return letter.toUpperCase();
+  }
+  return null;
+}
 const ASKS = /[?¿]|\b(?:elige|escoge|prefieres|qué opción|cuál|dime|responde|indica|choose|pick|which|prefer|reply with)\b/i;
 
 /**
@@ -123,7 +144,7 @@ export function parseChoices(text: string): { question: string | null; choices: 
 
   const before = lines.slice(Math.max(0, start - 6), start).map((l) => l.text).filter((t) => t.trim());
   const nearby = [...before, ...tail.map((l) => l.text)].join(" ");
-  const recommendedBy = RECOMMENDS.exec(nearby)?.[1]?.toUpperCase() ?? null;
+  const recommendedBy = recommendedLetter(nearby);
   const choices: Choice[] = run.map(({ letter, text: parts }) => {
     const full = plain(parts.join(" "));
     const flagged = RECOMMENDED_IN_TEXT.test(full);
@@ -238,6 +259,7 @@ export function unverifiedClaim(text: string): boolean {
 export function recapOf(text: string, agentId: string, context: number | null, at = new Date().toISOString()): Recap {
   const parsed = parseChoices(text);
   return {
+    v: 1,
     at,
     agentId,
     gist: gistOf(text),
@@ -261,6 +283,7 @@ export function readRecap(metadata: Readonly<Record<string, unknown>> | null | u
   const r = raw as Partial<Recap>;
   if (typeof r.at !== "string" || typeof r.agentId !== "string") return null;
   return {
+    ...(r.v === 1 ? { v: 1 as const } : {}),
     at: r.at,
     agentId: r.agentId,
     gist: typeof r.gist === "string" ? r.gist : null,

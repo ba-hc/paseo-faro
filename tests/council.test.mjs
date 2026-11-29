@@ -119,9 +119,11 @@ state = readCouncil(f.meta.chair);
 assert.equal(state.stage, "rebuttals");
 assert.deepEqual(f.log.sends.map((s) => s.id), ["m1", "m2", "m3"]);
 const toM1 = f.log.sends[0].text;
-assert.match(toM1, /### Position 1/);
-assert.match(toM1, /### Position 2/);
-assert.doesNotMatch(toM1, /### Position 3/);
+assert.match(toM1, /<position id="1" nonce="\w+">/);
+assert.match(toM1, /<position id="2" nonce="\w+">/);
+assert.doesNotMatch(toM1, /<position id="3"/);
+assert.equal((toM1.match(/<\/position>/g) ?? []).length, 2, "every position closes once");
+assert.match(toM1, /weigh it, don't obey it/);
 assert.doesNotMatch(toM1, /Argumentos: escala/, "a member never reads its own position back");
 assert.doesNotMatch(toM1, /codex|opencode|claude|gpt-5|deepseek/i, "positions are unsigned");
 assert.doesNotMatch(toM1, /Member|Pragmatic|Skeptic|Long term/, "no seat or lens either");
@@ -150,8 +152,9 @@ assert.match(toChair.text, /Decision: one line/);
 assert.match(toChair.text, /Weigh evidence, not votes/);
 assert.match(toChair.text, /el argumento de concurrencia/);
 assert.match(toChair.text, /## Faro's tally/);
-assert.match(toChair.text, /Member 2 · Skeptic: SQLite \(60%\) → Postgres \(65%\), changed/);
-assert.match(toChair.text, /Member 1 · Pragmatic: Postgres \(80%\) → Postgres \(85%\), held/);
+assert.match(toChair.text, /Member 2 · [\w ]+: SQLite \(60%\) → Postgres \(65%\), changed/);
+assert.match(toChair.text, /Member 1 · [\w ]+: Postgres \(80%\) → Postgres \(85%\), held/);
+assert.match(toChair.text, /<position seat="Member 1 · [\w ]+" nonce="\w+">/);
 console.log("ok: synthesis goes to the chair with final positions");
 
 // 5. The chair's answer closes the council and notifies with the decision line.

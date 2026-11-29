@@ -12,7 +12,7 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { LABEL_ROLE, ROLE_CRITIC, ROUTE_META, faroSettings, gitSummary, listProfiles, quickCommit, routeTask, runCheck, verifyWorkspace } from "../shared/contracts";
+import { CHECKPOINT_META, LABEL_ROLE, ROLE_CRITIC, ROUTE_META, faroSettings, gitSummary, guardAction, listProfiles, quickCommit, routeTask, runCheck, trustProject, verifyWorkspace } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
 import { vendorOf } from "../shared/router";
 import { MONO, R, T, agentBucket, ago, alpha, bucketTone, modelLabel, type Colors, type Hover } from "./tokens";
@@ -83,7 +83,7 @@ function criticBrief(data: Summary | null): string {
 
 export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWorkspacePanelProps) {
   const c = theme.colors;
-  useEffect(() => shareNavigation(navigation), [navigation]);
+  useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
   const paseo = usePaseo();
   const check = useRpc(runCheck);
   /** The action in flight, so a double click can't start it twice. */
@@ -99,6 +99,10 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const fetchRoute = useRpc(routeTask);
   const verifyHere = useRpc(verifyWorkspace);
   const commitFast = useRpc(quickCommit);
+  const setTrust = useRpc(trustProject);
+  const guardAct = useRpc(guardAction);
+  /** Rewind resets tracked files to before the lead's last turn, so it takes a second tap. */
+  const [armRewind, setArmRewind] = useState(false);
   const settings = useSettings(faroSettings);
   const commitWith = settings.status === "ready" ? settings.values.commitWith : "fast";
   const agents = useAgents({
@@ -111,6 +115,12 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     const kind = (a.metadata as Record<string, unknown> | null | undefined)?.[ROUTE_META.kind];
     return typeof kind === "string" ? kind : null;
   });
+  // When the lead's latest turn began, if Faro took a checkpoint then (git repos, guard on).
+  const checkpointAt = useAgent(lead ?? "", (a) => {
+    const cp = (a.metadata as Record<string, unknown> | null | undefined)?.[CHECKPOINT_META] as { at?: unknown } | null | undefined;
+    return typeof cp?.at === "string" ? cp.at : null;
+  });
+  const leadRunning = useAgent(lead ?? "", (a) => a.status === "running") ?? false;
   const cwd = ws?.directory ?? "";
   const busy = useAgents({ where: (a) => a.workspaceId === workspaceId && a.status === "running" }).length > 0;
 
@@ -243,6 +253,25 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     }
   };
 
+  /** Puts tracked files back as they were before the lead's last turn; what is there now goes to a stash. */
+  const rewind = async () => {
+    if (!lead) return;
+    if (!armRewind) {
+      setArmRewind(true);
+      setTimeout(() => setArmRewind(false), 5_000);
+      return;
+    }
+    setArmRewind(false);
+    try {
+      const result = await guardAct({ agentId: lead.id, action: "rewind" });
+      if (result.ok) toast.show(result.message);
+      else toast.error(result.message);
+      void summary.refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   /** Commit in a short-lived fast agent that only sees the diff; the main agent when set so. */
   const commit = async () => {
     const ask = "Review the diff and commit with a conventional message. Don't push.";
@@ -363,6 +392,17 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             }
             accessibilityLabel={nothingToShip ? "Open PR: nothing to push" : "Open PR"}
           />
+          {checkpointAt && !leadRunning ? (
+            <Chip
+              c={c}
+              icon="Undo2"
+              label={armRewind ? "Tap again to rewind" : "Rewind turn"}
+              busy={busyAction === "rewind"}
+              disabled={!!busyAction}
+              onPress={() => void guarded("rewind", rewind)}
+              accessibilityLabel={`Rewind to before the last turn (${ago(checkpointAt)}). What is there now is kept as a git stash.`}
+            />
+          ) : null}
         </View>
         {checkRun ? (
           <View style={{ gap: 6, padding: 10, borderRadius: R.control, backgroundColor: alpha(checkRun.ok ? c.statusSuccess : c.statusDanger, 0.1) }}>
@@ -420,6 +460,52 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
           </View>
         ) : null}
       </View>
+
+      {data?.untrusted ? (
+        <View style={{ gap: 8, padding: 10, borderRadius: R.control, backgroundColor: alpha(c.statusWarning, 0.1) }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Icon name="ShieldQuestion" size={14} color={c.statusWarning} />
+            <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>Trust this repo's .faro files?</Text>
+          </View>
+          <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17 }}>
+            {[
+              data.untrusted.check ? "A check command (below) that agents would run. " : "",
+              data.untrusted.rules ? `${data.untrusted.rules} rules for agents. ` : "",
+              data.untrusted.snippets ? `${data.untrusted.snippets} snippets. ` : "",
+            ]
+              .filter(Boolean)
+              .join("") || "Its .faro/config.json. "}
+            Ignored until you trust them; any edit asks again.
+          </Text>
+          {data.untrusted.check ? (
+            <Text selectable style={{ color: c.foreground, fontSize: 11.5, fontFamily: MONO }}>
+              {data.untrusted.check}
+              {data.untrusted.fullCheck ? `\nBefore a PR: ${data.untrusted.fullCheck}` : ""}
+            </Text>
+          ) : null}
+          <View style={{ flexDirection: "row" }}>
+            <Chip
+              c={c}
+              icon="ShieldCheck"
+              label="Trust"
+              busy={busyAction === "trust"}
+              disabled={!!busyAction}
+              onPress={() =>
+                void guarded("trust", async () => {
+                  try {
+                    const r = await setTrust({ cwd, trust: true });
+                    toast.show(r.files.length ? `Trusted ${r.files.join(" and ")}` : "Nothing to trust");
+                    await summary.refetch();
+                  } catch (e) {
+                    toast.error(e instanceof Error ? e.message : String(e));
+                  }
+                })
+              }
+              accessibilityLabel="Trust this repo's .faro/check and .faro/config.json as they are now"
+            />
+          </View>
+        </View>
+      ) : null}
 
       {driftNote ? (
         <View style={{ gap: 8, padding: 10, borderRadius: R.control, backgroundColor: alpha(c.statusWarning, 0.1) }}>

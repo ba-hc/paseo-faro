@@ -16,7 +16,7 @@ import {
   type FaroProfile,
   type RoutePickOut,
 } from "../shared/contracts";
-import { COUNCIL_LENSES } from "../shared/council";
+import { COUNCIL_PACKS, COUNCIL_PACK_KEYS, type CouncilPack } from "../shared/council";
 import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
 import { ArenaPanel, ModelPanel, ModelTile, ModelTrigger, Search, launchOf, matches, optionLaunch, profileLaunch, triggerFor, useModels, type Launch, type ModelChoice } from "./picker";
@@ -96,6 +96,9 @@ function greeting(): string {
   if (hour < 20) return "Good afternoon";
   return "Good evening";
 }
+
+/** The one DOM call Home needs; the app's TS config has no DOM lib. */
+declare const window: { addEventListener(type: "keydown", fn: (e: { key: string }) => void): void; removeEventListener(type: "keydown", fn: (e: { key: string }) => void): void };
 
 /** `value`, once it has stopped changing for `ms`. */
 function useDebounced<T>(value: T, ms: number): T {
@@ -180,7 +183,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const fetchRoute = useRpc(routeTask);
   const settings = useSettings(faroSettings);
   const c = theme.colors;
-  useEffect(() => shareNavigation(navigation), [navigation]);
+  useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
   const display = (activeFaroTheme(c.surface0) ?? FARO_THEMES[0]!).display;
   const light = isLight(c.surface0);
   const glassFill = light ? "rgba(255, 255, 255, 0.86)" : "rgba(30, 30, 34, 0.68)";
@@ -217,6 +220,20 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   // A theme switched elsewhere (Settings, a command) changes the colours; follow it here.
   useEffect(() => setThemeKey(currentThemeKey()), [c.surface0, c.accent]);
   const [councilSize, setCouncilSize] = useState(3);
+  const [councilPack, setCouncilPack] = useState<CouncilPack>("general");
+  const [quickCouncil, setQuickCouncil] = useState(false);
+  // Escape closes an open model or arena panel and puts focus back on the button that opened it.
+  const triggerRef = useRef<{ focus?: () => void } | null>(null);
+  useEffect(() => {
+    if (!picking || Platform.OS !== "web" || typeof window === "undefined") return;
+    const onKey = (e: { key: string }) => {
+      if (e.key !== "Escape") return;
+      setPicking(false);
+      triggerRef.current?.focus?.();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [picking]);
   const [councilInProject, setCouncilInProject] = useState(false);
   // Paseo's compact flag only knows the window; a side pane can be narrow on a wide screen.
   const [width, setWidth] = useState<number | null>(null);
@@ -293,7 +310,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
   const projectsQuery = useQuery({ queryKey: ["faro-projects", host.id], queryFn: () => paseo.projects.list() });
   const list: FaroProfile[] = profiles.data?.profiles ?? [];
-  const models = useModels();
+  const models = useModels(host.id);
   const autoDefault = settings.status === "ready" ? settings.values.autoRoute : true;
   const fallback = list.find((p) => p.id === profiles.data?.defaultId) ?? list[0];
   const current: ModelChoice = choice ?? (autoDefault || !fallback ? { kind: "auto" } : { kind: "profile", id: fallback.id });
@@ -393,7 +410,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           ? await paseo.workspaces.create({ source: { kind: "directory", path: project.projectRootPath, projectId: project.projectId }, title })
           : await paseo.workspaces.create({ source: { kind: "directory", path: (await prepare({ kind: "chat" })).path }, title });
         const seats = Object.keys(seatOverrides).length ? seatPicks.map((p) => p.key) : undefined;
-        const { chairId, members } = await convene({ question: prompt.trim(), workspaceId: workspace.id, size: councilSize, seats, debate: forceDebate || undefined });
+        const { chairId, members } = await convene({ question: prompt.trim(), workspaceId: workspace.id, size: councilSize,
+          seats,
+          debate: (forceDebate && !quickCouncil) || undefined,
+          quick: quickCouncil || undefined,
+          pack: councilPack === "general" ? undefined : councilPack,
+        });
         setSeatOverrides({});
         toast.show(`Council started with ${members.length} members.`);
         setPrompt("");
@@ -822,7 +844,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     <Pressable
                       key={`${p.key}-${i}`}
                       accessibilityRole="button"
-                      accessibilityLabel={`Seat ${i + 1}, ${COUNCIL_LENSES[i % COUNCIL_LENSES.length]!.split(":")[0]}: ${p.modelLabel ?? p.label}. Tap for another model`}
+                      accessibilityLabel={`Seat ${i + 1}: ${p.modelLabel ?? p.label}. Tap for another model`}
                       onPress={() => cycleSeat(i)}
                       style={(st) => ({
                         flexDirection: "row",
@@ -836,7 +858,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     >
                       <ModelTile c={c} vendor={p.vendor} size={22} />
                       <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500", minWidth: narrow ? 0 : 140, fontFamily: SANS }}>
-                        {COUNCIL_LENSES[i % COUNCIL_LENSES.length]!.split(":")[0]}
+                        {`Seat ${i + 1}`}
                       </Text>
                       <Text numberOfLines={1} style={{ color: seatOverrides[i] ? c.foreground : c.foregroundMuted, fontSize: 12.5, flex: 1, fontFamily: SANS }}>
                         {p.modelLabel ?? p.label}
@@ -845,16 +867,46 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     </Pressable>
                   ))}
                   {seatPicks.length >= 2 ? (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 2 }}>
+                    <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 4, fontFamily: SANS }}>
+                      {`Lenses: ${COUNCIL_PACKS[councilPack].lenses
+                        .slice(0, councilSize)
+                        .map((l) => l.split(":")[0])
+                        .join(" · ")}, rotated across seats.`}
+                    </Text>
+                  ) : null}
+                  {seatPicks.length >= 2 ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingTop: 2 }}>
+                      {COUNCIL_PACK_KEYS.map((k) => (
+                        <Chip
+                          key={k}
+                          c={c}
+                          flat
+                          label={COUNCIL_PACKS[k].label}
+                          active={councilPack === k}
+                          onPress={() => setCouncilPack(k)}
+                          accessibilityLabel={`${COUNCIL_PACKS[k].label} lenses`}
+                        />
+                      ))}
                       <Chip
                         c={c}
                         flat
-                        icon="Swords"
-                        label="Always rebut"
-                        active={forceDebate}
-                        onPress={() => setForceDebate((v) => !v)}
-                        accessibilityLabel="Hold the rebuttal round even when everyone agrees"
+                        icon="FastForward"
+                        label="Quick (1 round)"
+                        active={quickCouncil}
+                        onPress={() => setQuickCouncil((v) => !v)}
+                        accessibilityLabel="One round only: no rebuttals"
                       />
+                      {!quickCouncil ? (
+                        <Chip
+                          c={c}
+                          flat
+                          icon="Swords"
+                          label="Always rebut"
+                          active={forceDebate}
+                          onPress={() => setForceDebate((v) => !v)}
+                          accessibilityLabel="Hold the rebuttal round even when everyone agrees"
+                        />
+                      ) : null}
                       {Object.keys(seatOverrides).length ? <LinkButton c={c} label="Reset seats" onPress={() => setSeatOverrides({})} /> : null}
                     </View>
                   ) : null}
@@ -888,6 +940,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     </View>
                   ) : mode === "swarm" ? (
                     <ModelTrigger
+                      focusRef={triggerRef}
                       c={c}
                       open={picking}
                       onPress={() => setPicking((v) => !v)}
@@ -898,6 +951,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     />
                   ) : (
                     <ModelTrigger
+                      focusRef={triggerRef}
                       c={c}
                       open={picking}
                       onPress={() => setPicking((v) => !v)}

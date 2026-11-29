@@ -3,6 +3,7 @@ import { Action, Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CWD_META, attachContext, faroSettings, projectTools } from "../shared/contracts";
+import { guarded } from "./boundary";
 import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches } from "./picker";
 
 type Snippet = { id: string; label: string; description: string; text: string };
@@ -449,5 +450,8 @@ function Tools({ theme }: PluginComposerItemProps) {
 }
 
 export function addComposerItems(client: PluginClientContext): Array<() => void> {
-  return [client.addComposerItem({ id: "model", Component: ChatModel }), client.addComposerItem({ id: "tools", Component: Tools })];
+  return [
+    client.addComposerItem({ id: "model", Component: guarded("model picker", ChatModel) }),
+    client.addComposerItem({ id: "tools", Component: guarded("Tools button", Tools) }),
+  ];
 }
