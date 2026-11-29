@@ -9,6 +9,7 @@ import {
   coordinatePrompt,
   escalationReason,
   overlaps,
+  PartialRewind,
   readCheckpoint,
   rewindTo,
   statusOf,
@@ -62,13 +63,29 @@ export class Guards {
     return !agent.background && !agent.parentAgentId && !this.parentOf(agent);
   }
 
-  /** Checkpoint before a top-level turn. Waits up to 3 s so the first edit lands after it; a slow repo finishes in the background. */
+  /**
+   * Checkpoint before a top-level turn. Waits up to 3 s so the first edit lands after it. A repo
+   * too slow for that gets no checkpoint this turn: one finished after the turn started could hold
+   * its first edits, and the last turn's would rewind too far. Rewind then says there is none.
+   */
   async before(paseo: PaseoApi, agent: HookAgent, values: FaroValues | null): Promise<void> {
     if (values?.guardTurns === false || !this.topLevel(agent) || !agent.cwd) return;
+    const ref = paseo.agents.ref(agent.id);
+    let state: "pending" | "taken" | "late" = "pending";
     const job = takeCheckpoint(agent.cwd).then(async (cp) => {
-      if (cp) await paseo.agents.ref(agent.id).setMetadata({ [CHECKPOINT_META]: cp });
+      if (state === "late") return;
+      state = "taken";
+      if (cp) await ref.setMetadata({ [CHECKPOINT_META]: cp });
     });
-    const timeout = new Promise<void>((resolve) => setTimeout(resolve, CHECKPOINT_WAIT_MS).unref?.());
+    const timeout = new Promise<void>((resolve) =>
+      setTimeout(() => {
+        if (state === "pending") {
+          state = "late";
+          void ref.setMetadata({ [CHECKPOINT_META]: null }).catch((error) => console.error("Faro: checkpoint:", error));
+        }
+        resolve();
+      }, CHECKPOINT_WAIT_MS).unref?.(),
+    );
     await Promise.race([job.catch((error) => console.error("Faro: checkpoint:", error)), timeout]);
   }
 
@@ -209,6 +226,12 @@ export class Guards {
       this.thrash.forget(input.agentId);
       return { ok: true, message };
     } catch (error) {
+      // Past the reset the tree has moved: this checkpoint can't be applied again as it was.
+      if (error instanceof PartialRewind) {
+        await ref.setMetadata({ [CHECKPOINT_META]: null }).catch(() => undefined);
+        invalidateCheck(cp.cwd);
+        this.thrash.forget(input.agentId);
+      }
       return { ok: false, message: `Rewind failed: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
@@ -237,7 +260,7 @@ export class Guards {
         .send(
           [
             `The delegated thread "${title}" needs a stronger model.`,
-            "Re-delegate the same task with faro_delegate and escalate: true. Pass it the thread's last answer and the current diff, and say what the first attempt got wrong.",
+            `Re-delegate the same task with faro_delegate and escalate: true${vendor ? `, avoid: ["${vendor}"]` : ""}. Pass it the thread's last answer and the current diff, and say what the first attempt got wrong.`,
             stat ? `Current diff:\n${stat}` : "",
           ]
             .filter(Boolean)

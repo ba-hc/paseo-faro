@@ -302,12 +302,13 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
         kind: taskKind.optional().describe(KIND_HELP),
         avoid: z.array(z.string()).optional().describe("Vendors to avoid: anthropic, openai, deepseek, google, opencode"),
         attempt: z.number().int().min(1).max(10).optional().describe("Attempt number. From 3, Faro steps up a tier."),
+        escalate: z.boolean().optional().describe("Step up a tier now, as attempt 3 does"),
       }),
-      async execute({ task, kind: given, avoid: avoided, attempt }, { agent, paseo }) {
+      async execute({ task, kind: given, avoid: avoided, attempt, escalate }, { agent, paseo }) {
         const current = await values();
         const kind = given ?? (await decideKind(task, current)).kind;
         const avoid = avoided ?? (kind === "review" ? [vendorOf(agent.provider, null)] : []);
-        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3 }, agent.cwd);
+        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: escalate === true || (attempt ?? 1) >= 3 }, agent.cwd);
         // Claude Code shows the model structuredContent instead of text when both exist: keep the report in it.
         const text = describe(result);
         return { text, structuredContent: { report: text, kind, picks: result.ranked.slice(0, 6).map(pickOut), blocked: result.blocked } };
@@ -325,14 +326,15 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
         model: z.string().max(40).optional().describe("Only with a reason: one word like 'sonnet', 'deepseek', 'codex', 'opus'"),
         avoid: z.array(z.string()).optional(),
         attempt: z.number().int().min(1).max(10).optional(),
+        escalate: z.boolean().optional().describe("Use the strongest free tier, as attempt 3 does (a thread that fell short)"),
         wait: z.boolean().optional().describe("Wait for it and return its answer"),
         wait_seconds: z.number().int().min(10).max(1500).optional().describe("Max wait with wait=true (default 600)"),
       }),
-      async execute({ task, title: given, kind: givenKind, model, avoid: avoided, attempt, wait, wait_seconds }, { agent, paseo }) {
+      async execute({ task, title: given, kind: givenKind, model, avoid: avoided, attempt, escalate, wait, wait_seconds }, { agent, paseo }) {
         const current = await values();
         const kind = givenKind ?? (await decideKind(task, current)).kind;
         const avoid = avoided ?? (kind === "review" ? [vendorOf(agent.provider, null)] : []);
-        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: (attempt ?? 1) >= 3, prefer: model }, agent.cwd);
+        const result = await routeNow(paseo, current, { kind, avoidVendors: avoid, escalate: escalate === true || (attempt ?? 1) >= 3, prefer: model }, agent.cwd);
         const pick = result.picks[0];
         if (!pick || pick.score <= -5) return { isError: true, text: `Nobody to delegate to.\n${describe(result)}` };
         const title = (given ?? task.split("\n")[0] ?? "Thread").slice(0, 70);

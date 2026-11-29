@@ -17,6 +17,8 @@ const PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, "[key]"],
   [/\bAIza[0-9A-Za-z_-]{30,}\b/g, "[key]"],
   [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[key]"],
+  // An AWS secret access key (40 characters) a few words after "secret" or "aws", in prose too.
+  [/(?<=\b(?:secret|aws)[\w\s:="'-]{0,40})(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/gi, "[key]"],
   [/\b(?:glpat|npm|pypi)-[A-Za-z0-9_-]{16,}\b/g, "[key]"],
   // Authorization headers.
   [/\b(authorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s"']+/gi, "$1[redacted]"],

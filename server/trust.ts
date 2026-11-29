@@ -6,11 +6,13 @@
  * agent, asks again. Nothing is read from the repo to decide this, only from Faro's own file.
  */
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export const TRUSTED_FILES = [".faro/check", ".faro/config.json"] as const;
-const MAX_BYTES = 64 * 1024;
+/** The most Faro reads of a command file, here and in check.ts / project.ts. A bigger one is never trusted. */
+export const COMMAND_FILE_MAX_BYTES = 64 * 1024;
+const MAX_BYTES = COMMAND_FILE_MAX_BYTES;
 
 type Store = Record<string, { hash: string; at: string }>;
 
@@ -52,6 +54,25 @@ export async function readCommandFiles(cwd: string): Promise<Array<{ name: strin
   return out;
 }
 
+/**
+ * Command files that exist but are over 64 KB. The hash can't cover them, so they are never
+ * trusted: otherwise a 65 KB `.faro/check` (a command on line 1, padding after) would look like
+ * "no command files" and pass as trusted.
+ */
+export async function oversizedCommandFiles(cwd: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const name of TRUSTED_FILES) {
+    try {
+      if ((await stat(join(cwd, name))).size > MAX_BYTES) out.push(name);
+    } catch {
+      // Absent.
+    }
+  }
+  return out;
+}
+
+const tooBig = (names: string[]) => new Error(`${names.join(" and ")} ${names.length > 1 ? "are" : "is"} over 64 KB; Faro won't trust ${names.length > 1 ? "them" : "it"}. Shorten it first.`);
+
 /** The trust hash of a set of command files, in TRUSTED_FILES order. */
 export function hashCommandFiles(files: ReadonlyArray<{ name: string; body: Buffer }>): string {
   const hash = createHash("sha256");
@@ -68,9 +89,10 @@ export async function repoFiles(cwd: string): Promise<{ files: string[]; hash: s
   return read.length ? { files: read.map((f) => f.name), hash: hashCommandFiles(read) } : null;
 }
 
-/** True when the repo has no command files, or you trusted exactly these contents. */
+/** True when the repo has no command files, or you trusted exactly these contents. Fails closed on a file over 64 KB. */
 export async function isTrusted(cwd: string): Promise<boolean> {
   await loaded;
+  if ((await oversizedCommandFiles(cwd)).length) return false;
   const now = await repoFiles(cwd);
   if (!now) return true;
   return store[key(cwd)]?.hash === now.hash;
@@ -79,6 +101,8 @@ export async function isTrusted(cwd: string): Promise<boolean> {
 /** Trust the repo's command files as they are now. Returns what was trusted. */
 export async function trustRepo(cwd: string): Promise<string[]> {
   await loaded;
+  const big = await oversizedCommandFiles(cwd);
+  if (big.length) throw tooBig(big);
   const now = await repoFiles(cwd);
   if (!now) return [];
   store[key(cwd)] = { hash: now.hash, at: new Date().toISOString() };
@@ -92,6 +116,8 @@ export async function trustRepo(cwd: string): Promise<string[]> {
  */
 export async function trustIfUnchanged(cwd: string, hash: string): Promise<string[] | null> {
   await loaded;
+  const big = await oversizedCommandFiles(cwd);
+  if (big.length) throw tooBig(big);
   const now = await repoFiles(cwd);
   if (!now || now.hash !== hash) return null;
   store[key(cwd)] = { hash: now.hash, at: new Date().toISOString() };

@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.9.0 — 2026-11-29
+
+Visual craft and security: a trust bypass and four smaller server bugs closed, a sidebar that says what each thread is doing and starts new ones per project, a calmer Mission Control, and Home without the boxes.
+
+### Security and correctness
+- Trust fails closed on big files: a `.faro/check` or `.faro/config.json` over 64 KB was left out of the trust hash, so it could grow after you trusted the repo and still run. Now an oversized command file is never trusted, trusting it is refused with a message, and the check reader uses the same 64 KB cap.
+- `faro_route` and `faro_delegate` accept `escalate: true`, which the fallback message already asked agents to send; it routes to a stronger lane on the first try instead of only from the third attempt.
+- A rewind whose pre-turn changes don't apply back cleanly no longer looks like a failure with nothing done: the reset is reported, the checkpoint is cleared, and the message names the commit (`git stash apply <sha>`) and the "Faro: before rewind" stash.
+- A checkpoint that took longer than 3 s to save could land after the turn had started and later rewind to the wrong point; a late checkpoint is now dropped and the slot cleared.
+- Redaction catches a bare 40-character AWS secret key when "secret" or "aws" is nearby.
+- Council votes read "Voto: c porque…" and "b, with a caveat" as letters; "a phased rollout" stays text.
+
+### Sidebar
+- A plain folder or branch-named workspace (five "reports" in a row) shows its lead agent's title instead.
+- Project headers have a coloured monogram, a 12.5 px title, and a "+" that's always there (dimmed until hover). It no longer also toggles the group, and works for projects without an id.
+- "+" opens a small composer inside the project: type and Enter starts a thread routed by Faro, empty Enter opens an empty chat; or start it on a new worktree, or send it to Home's Arena.
+- Rows show Pin, New worktree and Archive (tap twice) on hover; selected and running rows get a second line with model · diff · age.
+- Avatars are role icons (captain, arena, council, judge, critic, worktree) in the agent's colour; Pixel keeps its pixel glyphs.
+- The fleet dock shows each vendor as a letter over a 16×4 quota bar; in the expanded list, the tightest quota is highlighted.
+
+### Chat and Mission Control
+- The chat surface is near-opaque paper (86–97 % depending on transparency), so the stream reads like a document over the painting.
+- The model pill matches dated and build-suffixed ids ("deepseek-v4.1-flash-1017") and always shows Faro's pill once models are loaded.
+- Mission's frosted backdrop applies only while Mission is on screen; a hidden Home no longer frosts the chat.
+- With nothing running, the Working column folds into a "0 working · New task" pill and Done takes the width.
+- Done is a list of dense rows (mark, title, project · model · role · where it left off, diff, age), with actions over the right edge on hover.
+- Done's filters fit one line: a project chip that unfolds its projects, Unread, Changes; Mark all read and Archive old on the right.
+- The idle captain bar is gone: "Ask Captain ⌘J" in the header (Ctrl J elsewhere), or the shortcut from anywhere on the screen.
+
+### Home
+- The headline sits on the painting with a soft, borderless glow behind it instead of a white box.
+- The presets row isn't there until there's a preset or something to save.
+- The theme strip under Home sits in one compact glass capsule.
+- "Recent" and "Mission Control ›" are the Recent card's own header.
+
+### Not done
+- Stream noise from other plugins: the "unknown snapshot · excluded from totals" line and the "Usage snapshot" pill come from token-ledger, and the "已编辑 N 个文件" card from better-paseo. Their elements have no stable test ids, so Faro can't restyle or hide them safely; it's a change in those plugins.
+- Composer pills: Paseo gives them no stable ids either, so they keep Paseo's style.
+- The `firstRequest` cursor in the timeline: not a bug. The window carries `nextSeq` across the whole timeline, so the cursor doesn't reset between pages.
+
 ## 1.8.3 — 2026-11-29
 
 Visual craft: the glass takes the theme's colour, the models show their marks, empty lists say what goes there, and what waits on you glows a little.

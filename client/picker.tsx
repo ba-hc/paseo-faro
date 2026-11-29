@@ -17,6 +17,7 @@ import {
   type QuotaInfo,
 } from "../shared/router";
 import { hasVendorMark, VendorMark } from "./art";
+import { modelStem } from "./logic";
 import { useFleet, vendorColor } from "./fleet";
 import { useT } from "./i18n";
 import { Chevron, Collapse, Fold } from "./motion";
@@ -674,17 +675,20 @@ export function ChatModel({ theme, host }: PluginComposerItemProps) {
   // An agent may run on an alias such as "haiku": it stands for that provider's current model of the name.
   const alias = (list: ModelOption[]) =>
     a.provider && a.model ? list.find((o) => o.lane.provider === a.provider && isAlias(a.model!, o.lane.model)) : undefined;
-  const current = models.all.find((o) => o.lane.key === exact) ?? alias(models.options) ?? alias(models.all) ?? null;
-  // Paseo's own picker stays until Faro can show the chat's model and its effort. It is hidden only
-  // while this control renders: a failed fleet read or a custom model must never leave the chat
-  // with no model picker at all.
-  const ready = web && !models.loading && models.all.length > 0 && !(a.model && !current);
-  useEffect(() => (ready ? holdNativePicker() : undefined), [ready]);
-  if (!ready) return null;
-  const key = current?.lane.key ?? exact;
+  // Or on a dated build of one ("deepseek-v4.1-flash-1017" is "deepseek-v4.1-flash").
+  const stem = a.model ? modelStem(a.model) : "";
+  const build = (list: ModelOption[]) => (a.provider && stem ? list.find((o) => o.lane.provider === a.provider && !!o.lane.model && modelStem(o.lane.model) === stem) : undefined);
+  const current = models.all.find((o) => o.lane.key === exact) ?? alias(models.options) ?? alias(models.all) ?? build(models.options) ?? build(models.all) ?? null;
   const base = locked && a.provider ? models.options.filter((o) => o.lane.provider === a.provider) : models.options;
   // An older model the chat already runs on keeps its row at the top.
   const options = current && !base.some((o) => o.lane.key === current.lane.key) ? [current, ...base] : base;
+  // Paseo's own picker stays until Faro has something to offer. A model Faro doesn't list still
+  // shows (by its own name) with its provider's models to switch to; only a chat with nothing to
+  // pick keeps Paseo's, so a failed fleet read never leaves it with no picker at all.
+  const ready = web && !models.loading && models.all.length > 0 && (!!current || options.length > 0);
+  useEffect(() => (ready ? holdNativePicker() : undefined), [ready]);
+  if (!ready) return null;
+  const key = current?.lane.key ?? exact;
   const vendor = current?.lane.vendor ?? (a.provider ? vendorOf(a.provider, a.model) : null);
   const title = current?.name ?? (a.model ? modelLabel(a.provider ?? "", a.model) : t("Default model"));
   const others = locked && models.options.some((o) => o.lane.provider !== a.provider);

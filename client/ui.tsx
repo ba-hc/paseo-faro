@@ -3,7 +3,7 @@ import { createElement, useEffect, useRef, useState, useSyncExternalStore, type 
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInput, View, type ViewStyle } from "react-native";
 import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
-import { CREW, MONO, R, SANS, T, alpha, channels, isLight, markFor, seedHash, type Colors, type Hover } from "./tokens";
+import { CREW, MONO, R, SANS, T, alpha, channels, isLight, isStepped, markFor, seedHash, type Colors, type Hover } from "./tokens";
 import { useTooltip } from "./motion";
 import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
 
@@ -729,6 +729,51 @@ export function Glyph({ seed, size = 20, dim = false }: { seed: string; size?: n
           </View>
         ))}
       </View>
+    </View>
+  );
+}
+
+/** What a thread is for, drawn in its tile instead of eyes. */
+const ROLE_ICONS: Readonly<Record<string, string>> = {
+  captain: "Compass",
+  swarm: "Swords",
+  council: "Scale",
+  "council-chair": "Scale",
+  judge: "Gavel",
+  critic: "MessageSquareWarning",
+  worktree: "GitBranch",
+};
+
+/**
+ * The sidebar's avatar. The same tile and colour as Home's Mark (so a thread looks the same in
+ * both), with its role drawn in it: a compass for the Captain, swords for an Arena lane, scales
+ * for a Council, a branch for a worktree. Pixel keeps its invaders; no other theme shows them.
+ */
+export function Sigil({ seed, size = 20, role, dim = false }: { seed: string; size?: number; role?: string | null; dim?: boolean }) {
+  if (isStepped()) return <Glyph seed={seed} size={size} dim={dim} />;
+  const icon = role ? ROLE_ICONS[role] : undefined;
+  if (!icon) {
+    return (
+      <View style={{ opacity: dim ? 0.55 : 1 }}>
+        <Mark seed={seed} size={size} />
+      </View>
+    );
+  }
+  const m = markFor(seed);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.round(size * 0.3),
+        backgroundColor: m.bg,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: dim ? 0.55 : 1,
+        ...(m.ring ? edge(`inset 0 0 0 1px ${m.ring}`) : null),
+      }}
+    >
+      <Icon name={icon} size={Math.max(9, Math.round(size * 0.58))} color={m.fg} />
     </View>
   );
 }

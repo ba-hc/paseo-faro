@@ -13,6 +13,7 @@ interface FaroElement {
   textContent: string | null;
   tagName: string;
   offsetWidth: number;
+  offsetHeight: number;
   children: ArrayLike<FaroElement>;
   parentElement: FaroElement | null;
   setAttribute(name: string, value: string): void;
@@ -38,9 +39,9 @@ declare const document: {
   styleSheets: ArrayLike<{ cssRules: ArrayLike<FaroRule> }>;
   head: FaroElement & { appendChild(node: FaroElement): void };
   title: string;
-  body: FaroElement & { appendChild(node: FaroElement): void };
+  body: FaroElement & { appendChild(node: FaroElement): void; insertBefore(node: FaroElement, before: FaroElement | null): void; firstElementChild: FaroElement | null };
 };
-declare function getComputedStyle(el: FaroElement): { backgroundColor: string; getPropertyValue(name: string): string };
+declare function getComputedStyle(el: FaroElement): { backgroundColor: string; visibility: string; getPropertyValue(name: string): string };
 declare const localStorage: {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -89,6 +90,27 @@ export async function openExternal(url: string): Promise<void> {
     return;
   }
   await Linking.openURL(url);
+}
+
+/** True on a Mac keyboard: shortcuts read ⌘ there and Ctrl elsewhere. */
+export const isMacKeys = (): boolean => /Mac|iPhone|iPad/.test(navigator?.platform ?? navigator?.userAgent ?? "");
+
+/**
+ * Cmd+J on macOS, Ctrl+J elsewhere, while Mission Control is open: the captain's composer. Core
+ * Paseo binds nothing on J. Returns the cleanup.
+ */
+export function installCaptainShortcut(open: () => void): () => void {
+  if (!isWeb()) return () => undefined;
+  const mac = isMacKeys();
+  const listener = (e: KeyLike) => {
+    if (e.code !== "KeyJ" || e.shiftKey || e.altKey || e.repeat || e.isComposing) return;
+    if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    open();
+  };
+  window.addEventListener("keydown", listener, true);
+  return () => window.removeEventListener("keydown", listener, true);
 }
 
 /**
@@ -669,11 +691,20 @@ const SCENERY_ID = "faro-scenery";
 const GLASS = "data-faro-glass";
 let sceneryState: SceneryConfig | null = null;
 
-const ALPHA: Record<GlassLevel, { main: number; side: number; home: number }> = {
-  high: { main: 0.5, side: 0.24, home: 0.08 },
-  medium: { main: 0.66, side: 0.36, home: 0.16 },
-  low: { main: 0.86, side: 0.6, home: 0.36 },
+/**
+ * How much of the theme's canvas covers the painting, per pane. `paper` is the chat (and every
+ * screen that isn't Faro's): code and prose read on a near-solid sheet of the theme's paper or
+ * ink. Mission Control is frosted (`main`), Home is the painting itself (`home`), the sidebar is
+ * glass (`side`).
+ */
+const ALPHA: Record<GlassLevel, { paper: number; main: number; side: number; home: number }> = {
+  high: { paper: 0.86, main: 0.5, side: 0.24, home: 0.08 },
+  medium: { paper: 0.93, main: 0.66, side: 0.36, home: 0.16 },
+  low: { paper: 0.97, main: 0.86, side: 0.6, home: 0.36 },
 };
+
+/** Which screen the main pane shows, set by the DOM pass: "home", "mission" or "chat". */
+const SCREEN = "data-faro-screen";
 
 /** The painting as a blob: URL, so the stylesheet holds a short link, not the whole image in base64. */
 let sceneryBlob: { source: string; url: string } | null = null;
@@ -778,11 +809,17 @@ body { background: transparent !important; }
 :root:root { --colors-surface-sidebar: ${alpha(config.side, a.side + bump)} !important; }
 [${GLASS}="side"] { -webkit-backdrop-filter: blur(26px) saturate(1.5); backdrop-filter: blur(26px) saturate(1.5); }
 [${GLASS}="main"] {
+  background-color: ${alpha(config.canvas, Math.min(0.985, a.paper + bump / 2))} !important;
+  -webkit-backdrop-filter: blur(24px) saturate(1.2);
+  backdrop-filter: blur(24px) saturate(1.2);
+  transition: background-color 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+[${GLASS}="main"][${SCREEN}="mission"] {
   background-color: ${alpha(config.canvas, a.main + bump)} !important;
   -webkit-backdrop-filter: blur(28px) saturate(1.3);
   backdrop-filter: blur(28px) saturate(1.3);
 }
-[${GLASS}="main"]:has([data-testid="faro-home"]) {
+[${GLASS}="main"][${SCREEN}="home"] {
   background-color: ${alpha(config.canvas, a.home + bump)} !important;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -888,6 +925,10 @@ function glassify(): void {
   if (!main) main = document.querySelector('[data-testid="wide-shell"]');
   if (!main) return;
   mark(main, "main");
+  // Paseo keeps screens mounted while hidden, so "Home is in the pane" isn't "Home is on screen":
+  // the glass follows the screen you see.
+  const screen = onScreen(main, '[data-testid="faro-home"]') ? "home" : onScreen(main, '[data-testid="faro-mission"]') ? "mission" : "chat";
+  if (main.getAttribute(SCREEN) !== screen) main.setAttribute(SCREEN, screen);
 
   // Everything that holds the sidebar and the main pane together goes clear.
   for (let node = row ?? main.parentElement; node && node !== document.body; node = node.parentElement) {
@@ -923,6 +964,20 @@ function glassify(): void {
       if (getComputedStyle(el).backgroundColor !== TRANSPARENT) mark(el, "clear");
     }
   }
+}
+
+/** An element matching `selector` inside `root` that is laid out, visible and in the window. */
+function onScreen(root: FaroElement, selector: string): boolean {
+  const width = (globalThis as { innerWidth?: number }).innerWidth ?? Number.POSITIVE_INFINITY;
+  for (const el of Array.from(root.querySelectorAll(selector))) {
+    if (el.offsetWidth === 0 || el.offsetHeight === 0) continue;
+    if (el.closest('[aria-hidden="true"], [inert]')) continue;
+    const box = el.getBoundingClientRect();
+    if (box.right <= 0 || box.left >= width) continue;
+    if (getComputedStyle(el).visibility === "hidden") continue;
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -1081,14 +1136,40 @@ export type AtmosphereLevel = "off" | "soft" | "vivid";
 const GRAIN_SVG =
   "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1.4 -0.2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
 
+/**
+ * The atmosphere sits over the app but under everything that floats over it: it goes right after
+ * the app's root at z-index 0, so modals, menus, tooltips and lightboxes (portals added later, or
+ * anything with a z-index of its own) paint over it instead of being tinted and grained.
+ */
 function layer(id: string): FaroElement {
-  const existing = document.getElementById(id);
-  if (existing) return existing;
-  const el = document.createElement("div");
-  el.id = id;
-  el.setAttribute("aria-hidden", "true");
-  document.body.appendChild(el);
+  const el = document.getElementById(id) ?? document.createElement("div");
+  if (!el.id) {
+    el.id = id;
+    el.setAttribute("aria-hidden", "true");
+  }
+  if (typeof document.body.insertBefore !== "function" || !document.body.children) {
+    if (el.parentElement !== document.body) document.body.appendChild(el);
+    return el;
+  }
+  const root = document.getElementById("root");
+  const anchor = root && root.parentElement === document.body ? root : document.body.firstElementChild;
+  let after: FaroElement | null = anchor;
+  // Keep the three layers in order behind the root: fields, grain, dither.
+  for (const prior of [ATMOS_ID, GRAIN_ID, DITHER_ID]) {
+    if (prior === id) break;
+    const p = document.getElementById(prior);
+    if (p && p.parentElement === document.body) after = p;
+  }
+  const next = after ? nextOf(after) : document.body.firstElementChild;
+  if (el.parentElement !== document.body || (next !== el && after !== el)) document.body.insertBefore(el, next);
   return el;
+}
+
+/** The element after `el` among the body's children. */
+function nextOf(el: FaroElement): FaroElement | null {
+  const kids = Array.from(document.body.children);
+  const i = kids.indexOf(el);
+  return i >= 0 ? (kids[i + 1] ?? null) : null;
 }
 
 /**
@@ -1142,7 +1223,7 @@ export function applyAtmosphere(theme: FaroTheme | null, level: AtmosphereLevel,
       position: "fixed",
       inset: "-6%",
       pointerEvents: "none",
-      zIndex: "2147482990",
+      zIndex: "0",
       backgroundImage: art.fields
         .map(([color, x, y, size]) => `radial-gradient(${size}vmax ${size * 0.8}vmax at ${x}% ${y}%, ${color} 0%, transparent 70%)`)
         .join(", "),
@@ -1158,7 +1239,7 @@ export function applyAtmosphere(theme: FaroTheme | null, level: AtmosphereLevel,
       position: "fixed",
       inset: "0",
       pointerEvents: "none",
-      zIndex: "2147482991",
+      zIndex: "0",
       backgroundImage: GRAIN_SVG,
       backgroundSize: "220px 220px",
       mixBlendMode: light ? "multiply" : "overlay",
@@ -1177,7 +1258,7 @@ export function applyAtmosphere(theme: FaroTheme | null, level: AtmosphereLevel,
       position: "fixed",
       inset: "0",
       pointerEvents: "none",
-      zIndex: "2147482992",
+      zIndex: "0",
       backgroundImage: images.join(", "),
       backgroundSize: art.dither ? (art.scanlines ? "auto, 4px 4px" : "4px 4px") : "auto",
       maskImage: mask,

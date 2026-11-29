@@ -223,9 +223,32 @@ export async function rewindTo(cp: Checkpoint): Promise<string> {
   if (!now && head === cp.head && !cp.stash) return "Nothing changed since that turn began.";
   if (now) await git(cp.cwd, ["stash", "store", "-m", `Faro: before rewind (HEAD ${head.slice(0, 12)})`, now]);
   await git(cp.cwd, ["reset", "--hard", "--quiet", cp.head]);
-  if (cp.stash) await git(cp.cwd, ["stash", "apply", "--quiet", cp.stash]);
+  if (cp.stash) {
+    try {
+      await git(cp.cwd, ["stash", "apply", "--quiet", cp.stash]);
+    } catch (error) {
+      const why = (error instanceof Error ? error.message : String(error)).split("\n")[0]?.trim().slice(0, 200) ?? "";
+      throw new PartialRewind(
+        [
+          `Reset to ${cp.head.slice(0, 8)}, but the changes you had before that turn didn't apply back cleanly${why ? ` (${why})` : ""}.`,
+          `They are in commit ${cp.stash.slice(0, 12)}: git stash apply ${cp.stash.slice(0, 12)} brings them back.`,
+          now ? 'What was there before the rewind is in git stash list, as "Faro: before rewind".' : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+    }
+  }
   const moved = head !== cp.head ? ` HEAD moved back from ${head.slice(0, 8)}.` : "";
   return `Rewound to before the turn.${moved}${now ? " What was there is saved as a stash: git stash pop brings it back." : ""}`;
+}
+
+/** The reset happened but the pre-turn changes didn't reapply: the checkpoint is spent, the work is in git. */
+export class PartialRewind extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PartialRewind";
+  }
 }
 
 // ── Calm pushes ────────────────────────────────────────────────────────────────────────────────
