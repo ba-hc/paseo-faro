@@ -142,6 +142,11 @@ export class AutoRun {
         const handle = paseo.agents.ref(agent.id);
         let result = await handle.waitForFinish(AGENT_WAIT_MS);
         while (result.status === "timeout" && !this.stops.has(key)) result = await handle.waitForFinish(AGENT_WAIT_MS);
+        // Stopped while the agent was still working: leave its work uncommitted for you to look at.
+        if (result.status === "timeout") {
+          this.update(cwd, { state: "stopped", message: "Stopped. The last task's agent was still working; nothing was committed." });
+          return;
+        }
         if (result.status === "permission") {
           this.update(cwd, { state: "paused", message: "The agent is waiting for a permission. Answer it, then start Auto-Run again." });
           await this.notify({ title: "Auto-Run waits on a permission", body: task.text, key: `autorun:${key}:perm`, agentId: agent.id });

@@ -271,4 +271,35 @@ const { faroSettings } = await load("/shared/contracts.ts");
   }
 }
 
+// 16. Review fixes: refs from metadata are commit ids only; a subagent is judged on its own changes.
+{
+  const { isSha, readSnapshot, changedSinceSnapshot } = await load("/server/handback.ts");
+  assert.ok(isSha("0123abcd") && !isSha("--output=/tmp/x") && !isSha("HEAD") && !isSha(undefined));
+  assert.equal(readSnapshot({ sha: "--output=x", untracked: {} }), null);
+  assert.equal(readSnapshot({ sha: "abcdef1" }).sha, "abcdef1");
+  const dir = await mkdtemp(join(tmpdir(), "faro-start-"));
+  try {
+    const g = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+    g("init", "-q");
+    g("config", "user.email", "t@t");
+    g("config", "user.name", "t");
+    await writeFile(join(dir, "lead.txt"), "1\n");
+    await writeFile(join(dir, "mine.txt"), "1\n");
+    g("add", "-A");
+    g("commit", "-qm", "init");
+    // The lead already has uncommitted work when the subagent starts.
+    await writeFile(join(dir, "lead.txt"), "1\n2\n");
+    await writeFile(join(dir, "lead-new.txt"), "x\n");
+    const start = await snapshotTree(dir);
+    assert.deepEqual(await changedSinceSnapshot(dir, start), { tracked: [], added: [] }, "nothing is the subagent's yet");
+    await writeFile(join(dir, "mine.txt"), "1\nworker\n");
+    await writeFile(join(dir, "worker-new.txt"), "y\n");
+    const c = await changedSinceSnapshot(dir, start);
+    assert.deepEqual(c.tracked, ["mine.txt"]);
+    assert.deepEqual(c.added, ["worker-new.txt"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 console.log("v1.7.0 ok");

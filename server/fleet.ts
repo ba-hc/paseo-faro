@@ -26,6 +26,8 @@ import { cleanOutput, failureExcerpt } from "../shared/clean";
 import { parseWorkerResult, verifyClaim, type Verified } from "../shared/worker";
 import { runCheck } from "./check";
 import { dirtyPaths, git } from "./git";
+import { changedSinceSnapshot, readSnapshot } from "./handback";
+import { START_TREE_META } from "../shared/contracts";
 import { latestExchange } from "./timeline";
 import { insights } from "./insights";
 import { projectConfig, type ProjectConfig } from "./project";
@@ -203,8 +205,12 @@ async function verifyWorker(snap: { cwd: string; metadata?: Record<string, unkno
   if (typeof snap.metadata?.[DELEGATED_BY] !== "string") return null;
   const kind = typeof snap.metadata?.[ROUTE_META.kind] === "string" ? (snap.metadata[ROUTE_META.kind] as string) : null;
   const claim = parseWorkerResult(answer);
+  // Its own changes: against the tree when it was created; without that snapshot, everything since then.
+  const start = readSnapshot(snap.metadata?.[START_TREE_META]);
   const since = typeof snap.createdAt === "string" ? snap.createdAt : null;
-  const changed = await changedSince(snap.cwd, since).catch(() => []);
+  const changed = start
+    ? await changedSinceSnapshot(snap.cwd, start).then((c) => [...new Set([...c.tracked, ...c.added])]).catch(() => [])
+    : await changedSince(snap.cwd, since).catch(() => []);
   const run = runIt && claim?.status === "DONE" && !!kind && WRITING_KINDS.has(kind) && changed.length ? await runCheck(snap.cwd).catch(() => null) : null;
   return verifyClaim(claim, kind, changed, run?.command ? { ok: run.ok, excerpt: failureExcerpt(run.output, 1200) } : null);
 }

@@ -787,6 +787,8 @@ export const autorunAction = defineRpc({
 
 /** Where the tree stood when the agent's last turn ended, so edits made by hand since can be handed back. */
 export const TURN_END_META = "faro.turnEnd";
+/** The tree when a delegated agent was created, so its result is checked against its own changes only. */
+export const START_TREE_META = "faro.startTree";
 
 /** Hand back to agent: what you edited by hand since its last turn, as one message. */
 export const handBack = defineRpc({

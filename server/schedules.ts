@@ -12,6 +12,7 @@ import { dirtyPaths, git } from "./git";
 import { runCheck } from "./check";
 import { failureExcerpt } from "../shared/clean";
 import { faroState } from "./state";
+import { isSha } from "./handback";
 
 export const SCHEDULE_META = "faro.schedule";
 export const SCHEDULE_RESULT_META = "faro.schedule.result";
@@ -121,7 +122,7 @@ export class Schedules {
     const meta = agent.metadata?.[SCHEDULE_META] as { id?: string; base?: string; workspaceId?: string } | undefined;
     if (!meta || !agent.cwd || agent.metadata?.[SCHEDULE_RESULT_META]) return;
     const dirty = await dirtyPaths(agent.cwd).catch(() => []);
-    const commits = meta.base ? Number((await git(agent.cwd, ["rev-list", "--count", `${meta.base}..HEAD`]).catch(() => "0")).trim()) || 0 : 0;
+    const commits = isSha(meta.base) ? Number((await git(agent.cwd, ["rev-list", "--count", `${meta.base}..HEAD`]).catch(() => "0")).trim()) || 0 : 0;
     if (!dirty.length && !commits) {
       if (meta.workspaceId) await paseo.workspaces.archive(meta.workspaceId).catch((error: unknown) => console.error("Faro: schedule archive:", error));
       else await paseo.agents.ref(agent.id).archive().catch(() => undefined);

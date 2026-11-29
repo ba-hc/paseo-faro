@@ -5,7 +5,8 @@
  * Discord, Telegram bridges or n8n. Commands get FARO_EVENT and FARO_* variables; nothing waits
  * on them.
  */
-import { projectConfig, type HookEvent } from "./project";
+import type { HookEvent } from "./project";
+import { configFor } from "./visual";
 import { runShell } from "./shell";
 
 export type FaroEvent = {
@@ -43,7 +44,7 @@ export async function postWebhook(url: string, e: FaroEvent): Promise<void> {
 /** Fire and forget. `fallbackWebhook`: the one from Settings. */
 export function emit(e: FaroEvent, fallbackWebhook: string | null | undefined): void {
   void (async () => {
-    const config = e.cwd ? await projectConfig(e.cwd).catch(() => null) : null;
+    const config = e.cwd ? await configFor(e.cwd).catch(() => null) : null;
     const command = config?.hooks[e.event];
     if (command) {
       const run = await runShell(e.cwd, command, {

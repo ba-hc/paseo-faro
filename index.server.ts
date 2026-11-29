@@ -94,7 +94,7 @@ import { Bootstrap, portEnv } from "./server/bootstrap";
 import { PrWatch, mergePr, prStatus, reviewPrompt } from "./server/pr";
 import { AutoRun, AUTORUN_META } from "./server/autorun";
 import { Claims, claimTools } from "./server/claims";
-import { handBack as sendHandBack, recordTurnEnd } from "./server/handback";
+import { handBack as sendHandBack, recordTurnEnd, snapshotTree } from "./server/handback";
 import { readIssue as fetchIssue } from "./server/intake";
 import { onQueueTurn, queueAct } from "./server/queue";
 import { archiveTree as archiveSubtree } from "./server/tree";
@@ -734,6 +734,12 @@ export default function contribute(server: PluginServerContext) {
     server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
       arenas.track(agent);
       stampCwd(paseo, agent);
+      // A subagent's claim is checked against what it changed, not what was already dirty.
+      if (typeof agent.metadata?.[DELEGATED_BY] === "string" && agent.cwd) {
+        void snapshotTree(agent.cwd)
+          .then((snap) => (snap ? paseo.agents.ref(agent.id).setMetadata({ "faro.startTree": snap }) : undefined))
+          .catch((error) => console.error("Faro: start snapshot:", error));
+      }
       if (!agent.parentAgentId || agent.background) return;
       // Council members are drawn by the council card, not as loose threads.
       if (typeof agent.metadata?.[COUNCIL_META.id] === "string") return;
@@ -795,7 +801,8 @@ export default function contribute(server: PluginServerContext) {
             void guards.after(paseo, agent, outcome, entries, current).catch((error) => console.error("Faro: guard:", error));
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
             if (!agent.background) {
-              void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
+              // Hand back works with the main agent; threads don't need a snapshot every turn.
+              if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
               void onQueueTurn(paseo, agent, "completed", asksUser(recap)).catch((error) => console.error("Faro: queue:", error));
               void visual.after(paseo, agent).catch((error) => console.error("Faro: visual:", error));
               if (!quietFinish(agent)) fire({ event: "onTurnAfter", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} finished`, detail: recap?.gist ?? undefined, agentId: agent.id, ok: true });

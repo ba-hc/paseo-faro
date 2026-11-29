@@ -17,6 +17,25 @@ const MAX_UNTRACKED_BYTES = 256 * 1024;
 
 export type TurnEnd = { sha: string; at: string; untracked: Record<string, string> };
 
+/** A commit id, never something git could read as an option. Exported for tests. */
+export const isSha = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{7,64}$/.test(v);
+
+/** A snapshot read back from metadata, or null when it isn't one. */
+export function readSnapshot(v: unknown): TurnEnd | null {
+  const o = v as Partial<TurnEnd> | null | undefined;
+  if (!o || !isSha(o.sha)) return null;
+  const untracked = o.untracked && typeof o.untracked === "object" ? (o.untracked as Record<string, string>) : {};
+  return { sha: o.sha, at: typeof o.at === "string" ? o.at : "", untracked };
+}
+
+/** Files changed since a snapshot: tracked ones against its tree, untracked ones new or edited since. */
+export async function changedSinceSnapshot(cwd: string, snap: TurnEnd): Promise<{ tracked: string[]; added: string[] }> {
+  const tracked = (await git(cwd, ["diff", "--name-only", snap.sha, "--"]).catch(() => "")).split("\n").map((l) => l.trim()).filter(Boolean);
+  const now = await untrackedHashes(cwd);
+  const added = Object.keys(now).filter((p) => now[p] !== snap.untracked[p]);
+  return { tracked, added };
+}
+
 async function untrackedHashes(cwd: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const list = (await git(cwd, ["ls-files", "--others", "--exclude-standard"]).catch(() => ""))
@@ -76,13 +95,11 @@ export async function handBack(paseo: PaseoApi, agentId: string, note?: string):
   await handle.refresh();
   const snap = handle.current();
   if (!snap) throw new Error("Agent not found.");
-  const end = (snap.metadata as Record<string, unknown> | null | undefined)?.[TURN_END_META] as TurnEnd | undefined;
-  if (!end?.sha) throw new Error("Faro has no record of where its last turn ended.");
+  const end = readSnapshot((snap.metadata as Record<string, unknown> | null | undefined)?.[TURN_END_META]);
+  if (!end) throw new Error("Faro has no record of where its last turn ended.");
   const cwd = snap.cwd;
   const diff = (await git(cwd, ["diff", "--no-color", end.sha, "--"]).catch(() => "")).trimEnd();
-  const files = (await git(cwd, ["diff", "--name-only", end.sha, "--"]).catch(() => "")).split("\n").filter(Boolean);
-  const now = await untrackedHashes(cwd);
-  const added = Object.keys(now).filter((p) => now[p] !== end.untracked?.[p]);
+  const { tracked: files, added } = await changedSinceSnapshot(cwd, end);
   if (!diff && !added.length) return { message: "Nothing changed since its last turn.", files: 0 };
   await handle.send(handbackPrompt(diff, added, note), { activeTurnBehavior: "steer" } as never);
   const n = files.length + added.length;
