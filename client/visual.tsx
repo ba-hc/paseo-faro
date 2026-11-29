@@ -3,25 +3,39 @@ import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Image, Text, TextInput, View } from "react-native";
+import { Image, Text, View } from "react-native";
 import type { z } from "zod";
 import { VISUAL_META, readShot, visualAction, visualCard } from "../shared/contracts";
 import { useT } from "./i18n";
-import { R, SANS, alpha, hairline } from "./tokens";
-import { Chip } from "./ui";
+import { R, SANS, T, alpha, type Colors } from "./tokens";
+import { Chip, Enter, InlineInput, PixelLoader, Sheen, listGlass } from "./ui";
 
-function Shot({ cwd, file, label, host, c }: { cwd: string; file: string | null; label: string; host: string; c: { foregroundMuted: string; foreground: string } }) {
+/** The reading column the other chat cards sit in. */
+const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
+
+function Shot({ cwd, file, label, host, c }: { cwd: string; file: string | null; label: string; host: string; c: Colors }) {
   const t = useT();
   const read = useRpc(readShot);
-  const q = useQuery({ queryKey: ["faro-shot", host, cwd, file], queryFn: () => read({ cwd, file: file! }), enabled: !!file, staleTime: Infinity });
+  const q = useQuery({ queryKey: ["faro-shot", host, cwd, file], queryFn: () => read({ cwd, file: file! }), enabled: !!file, staleTime: Infinity, retry: 1 });
+  const url = q.data?.dataUrl ?? null;
+  // Loading only while a read is in flight: a missing file or a failed read says so instead.
+  const empty = !file ? t("No image") : q.isError ? t("Couldn't load it") : q.data && !url ? t("Image gone (cleaned up)") : null;
   return (
-    <View style={{ flex: 1, minWidth: 140, gap: 4 }}>
-      <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>{label}</Text>
-      {q.data?.dataUrl ? (
-        <Image source={{ uri: q.data.dataUrl }} accessibilityLabel={t("{label} screenshot", { label })} style={{ width: "100%", aspectRatio: 16 / 10, borderRadius: R.control }} resizeMode="contain" />
+    <View style={{ flex: 1, minWidth: 160, gap: 5 }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "600", fontFamily: SANS }}>{label}</Text>
+      {url ? (
+        <Image source={{ uri: url }} accessibilityLabel={t("{label} screenshot", { label })} style={{ width: "100%", aspectRatio: 16 / 10, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.04) }} resizeMode="contain" />
       ) : (
-        <View style={{ aspectRatio: 16 / 10, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.05), alignItems: "center", justifyContent: "center" }}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>{file ? t("Loading…") : t("No image")}</Text>
+        <View style={{ aspectRatio: 16 / 10, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.05), alignItems: "center", justifyContent: "center", gap: 6 }}>
+          {empty ? (
+            <>
+              <Icon name={q.isError ? "ImageOff" : "Image"} size={16} color={alpha(c.foregroundMuted, 0.7)} />
+              <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{empty}</Text>
+              {q.isError ? <Chip c={c} flat icon="RotateCcw" label={t("Retry")} onPress={() => void q.refetch()} /> : null}
+            </>
+          ) : (
+            <PixelLoader color={c.foregroundMuted} size={3} />
+          )}
         </View>
       )}
     </View>
@@ -40,53 +54,77 @@ export function VisualCard({ item, theme, agentId, host }: PluginTimelineItemPro
   });
   const [note, setNote] = useState("");
   const [rejecting, setRejecting] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const send = async (v: "approve" | "reject") => {
-    setBusy(true);
+    setBusy(v);
     try {
       const r = await act({ agentId, id: d.id, verdict: v, ...(note.trim() ? { note: note.trim() } : {}) });
-      toast.show(r.message);
+      toast.show(t(r.message));
       setRejecting(false);
+      setNote("");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   return (
-    <View style={{ gap: 8, padding: 12, borderRadius: R.card, backgroundColor: alpha(c.foreground, 0.04), borderWidth: 1, borderColor: hairline(c), marginVertical: 4 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name="Images" size={14} color={c.accent} />
-        <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{t("Before / after")}</Text>
-        <Text numberOfLines={1} style={{ maxWidth: 220, color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>
-          {d.url}
-        </Text>
-      </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <Shot cwd={d.cwd} file={d.before} label={t("Before")} host={host.id} c={c} />
-        <Shot cwd={d.cwd} file={d.after} label={t("After")} host={host.id} c={c} />
-      </View>
-      {d.error ? <Text style={{ color: c.statusWarning, fontSize: 11.5, fontFamily: SANS }}>{d.error}</Text> : null}
-      {verdict ? (
-        <Text style={{ color: verdict === "approve" ? c.statusSuccess : c.statusDanger, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{verdict === "approve" ? t("Approved") : t("Rejected: sent back")}</Text>
-      ) : rejecting ? (
-        <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-          <TextInput
-            autoFocus
-            value={note}
-            onChangeText={setNote}
-            placeholder={t("What looks wrong?")}
-            placeholderTextColor={c.foregroundMuted}
-            style={{ flex: 1, color: c.foreground, fontSize: 12, fontFamily: SANS, paddingVertical: 6, paddingHorizontal: 8, borderRadius: R.control, borderWidth: 1, borderColor: c.border }}
-          />
-          <Chip c={c} icon="Send" label={t("Send back")} busy={busy} disabled={busy} onPress={() => void send("reject")} />
+    <Enter style={{ ...COLUMN, paddingVertical: 6 }}>
+      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
+        <Sheen c={c} />
+        <View style={{ padding: 14, gap: 10 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
+            <View style={{ width: 24, height: 24, borderRadius: R.mark, backgroundColor: alpha(c.accent, 0.16), alignItems: "center", justifyContent: "center" }}>
+              <Icon name="Images" size={14} color={c.accent} />
+            </View>
+            <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{t("Before / after")}</Text>
+            <View style={{ flex: 1 }} />
+            <Text selectable numberOfLines={1} style={{ flexShrink: 1, maxWidth: 260, color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>
+              {d.url}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+            <Shot cwd={d.cwd} file={d.before} label={t("Before")} host={host.id} c={c} />
+            <Shot cwd={d.cwd} file={d.after} label={t("After")} host={host.id} c={c} />
+          </View>
+          {d.error ? (
+            <View style={{ flexDirection: "row", gap: 6, alignItems: "flex-start" }}>
+              <Icon name="TriangleAlert" size={13} color={c.statusWarning} />
+              <Text selectable style={{ flex: 1, color: c.statusWarning, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>
+                {d.error}
+              </Text>
+            </View>
+          ) : null}
+          {verdict ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Icon name={verdict === "approve" ? "CircleCheck" : "Undo2"} size={14} color={verdict === "approve" ? c.statusSuccess : c.statusDanger} />
+              <Text style={{ color: verdict === "approve" ? c.statusSuccess : c.statusDanger, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>
+                {verdict === "approve" ? t("Approved") : t("Rejected: sent back")}
+              </Text>
+            </View>
+          ) : rejecting ? (
+            <InlineInput
+              c={c}
+              value={note}
+              onChange={setNote}
+              onSubmit={() => void send("reject")}
+              onCancel={() => {
+                setRejecting(false);
+                setNote("");
+              }}
+              placeholder={t("What looks wrong? (optional)")}
+              optional
+              submitLabel={t("Send back")}
+              busy={busy === "reject"}
+            />
+          ) : (
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              <Chip c={c} icon="Check" label={t("Approve")} busy={busy === "approve"} disabled={!!busy} onPress={() => void send("approve")} />
+              <Chip c={c} icon="X" label={t("Reject")} disabled={!!busy} onPress={() => setRejecting(true)} />
+            </View>
+          )}
         </View>
-      ) : (
-        <View style={{ flexDirection: "row", gap: 6 }}>
-          <Chip c={c} icon="Check" label={t("Approve")} busy={busy} disabled={busy} onPress={() => void send("approve")} />
-          <Chip c={c} icon="X" label={t("Reject")} disabled={busy} onPress={() => setRejecting(true)} />
-        </View>
-      )}
-    </View>
+      </View>
+    </Enter>
   );
 }

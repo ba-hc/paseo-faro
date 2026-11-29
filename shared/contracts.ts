@@ -817,10 +817,18 @@ export const queueState = z.object({ items: z.array(z.string()), paused: z.strin
 export const queueAction = defineRpc({
   name: "faro.queue",
   input: z.object({
-    agentId: z.string(),
-    action: z.enum(["add", "remove", "clear", "resume", "read"]),
+    /** Required except for `kick`, which can find the agent by its tag instead. */
+    agentId: z.string().optional(),
+    action: z.enum(["add", "remove", "clear", "resume", "read", "move", "kick"]),
     text: z.string().max(8000).optional(),
     index: z.number().int().min(0).optional(),
+    /** `move`: where the item at `index` goes. */
+    to: z.number().int().min(0).optional(),
+    /**
+     * `kick`: the tag the composer wrote on the queue (a composer can't name its agent). An idle
+     * agent with an unpaused queue gets the first message now.
+     */
+    kick: z.string().max(64).optional(),
   }),
   output: queueState,
 });

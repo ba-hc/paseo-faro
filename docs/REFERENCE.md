@@ -200,7 +200,7 @@ Client → daemon, all under `faro.*`.
 | `faro.autorun` | `start`, `stop` or `status` of Auto-Run, with plan progress. |
 | `faro.handback` | Send the agent your edits since its last turn. |
 | `faro.issue` | A GitHub issue as a brief, with a suggested task kind. |
-| `faro.queue` | Read or change an agent's follow-up queue. |
+| `faro.queue` | Read or change an agent's follow-up queue: `read`, `add`, `remove`, `move`, `clear`, `resume`, and `kick` (the composer wrote the queue; send the first item now if the agent is idle). |
 | `faro.archive-tree` | Archive an agent and everything under it, or only the finished part. |
 | `faro.schedule-run` | Run a schedule now. |
 | `faro.shot`, `faro.visual-action` | A screenshot from `.faro/shots/` as a data URL; approve or reject a before/after card. |
@@ -273,7 +273,7 @@ Plugin timeline items Faro appends and draws.
 | `faro.guard.done` | Agents with guard cards | The `at` of the last 20 guard cards acted on, so a card stays answered after a reload. |
 | `faro.escalatedFrom` | Agents started by Escalate | The thread that came back blocked or failed. |
 | `faro.turnEnd` | Agents in a git repo | `{ sha, at, untracked }`: the tree when the last turn ended, for Hand back to agent. |
-| `faro.queue` | Agents with queued follow-ups | `{ items, paused }`. |
+| `faro.queue` | Agents with queued follow-ups | `{ items, paused }`, plus a one-off `kick` tag while the composer hands the queue to the server. |
 | `faro.autorun` | Auto-Run agents | The folder of the run. |
 | `faro.schedule`, `faro.schedule.result` | Scheduled agents | The schedule, its base commit and workspace; then commits, dirty files and the check verdict. |
 | `faro.visual` | Agents with before/after cards | The verdict per card. |
@@ -292,8 +292,8 @@ All inside the project, under `.faro/`. Add it to `.gitignore` if you don't want
 | `.faro/progress-<id>.md` | Restart fresh | What the old agent learned, for the new one. One file per agent; a successor keeps writing to the file it inherited. |
 | `docs/adr/NNNN-title.md` | Council → Save as ADR | The council's question, decision and seats, numbered after the ADRs already there. |
 | `.faro/check` | You (optional) | The command that says "done", if Faro can't find it. |
-| `.faro/plan.md` ticks | Auto-Run | `- [ ]` becomes `- [x]` in the commit for each task that passed. |
-| `.faro/shots/*.png` | Before/after | Screenshots of UI turns. |
+| `.faro/plan.md` ticks | Auto-Run | `- [ ]` becomes `- [x]` in the commit for each task that passed. Its commits leave out `.faro/shots`, progress notes and secret files. |
+| `.faro/shots/*.png` | Before/after | Screenshots of UI turns. The newest 40 are kept, none older than two weeks. |
 
 ---
 

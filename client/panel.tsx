@@ -593,7 +593,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               {openFile.diff === null ? (
                 <Loading c={c} />
               ) : (
-                // Tap a line to leave a note; the notes go to the agent together.
+                // Tap a line number to leave a note; the notes go to the agent together.
                 <ReviewDiff
                   c={c}
                   path={openFile.path}
@@ -602,6 +602,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
                   notes={notes}
                   canReview={!!lead}
                   onAdd={(n) => setNotes((cur) => [...cur, n].slice(0, 50))}
+                  onRemove={(n) => setNotes((cur) => cur.filter((x) => x !== n))}
                 />
               )}
             </View>

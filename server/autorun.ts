@@ -57,6 +57,33 @@ export function autorunPrompt(plan: string, task: PlanTask, check: string, failu
   ].join("\n");
 }
 
+/** Faro's own scratch under any .faro/ in the repository: screenshots and Restart fresh notes. The plan and config are kept. */
+export const SCRATCH_PATHSPECS = [":(top,exclude,glob)**/.faro/shots/**", ":(top,exclude,glob)**/.faro/progress-*.md", ":(top,exclude,glob)**/.faro/progress.md"];
+
+/**
+ * Files Auto-Run never commits for you: env files (not their .example/.sample/.template), private
+ * keys, and credential or secret *data* files. Code named after secrets (src/lib/secrets.ts) is
+ * the task's work and goes in. Narrower than the drift warning's list on purpose: a file left out
+ * here leaves the commit without it. Exported for tests.
+ */
+const COMMIT_SECRET =
+  /(?:^|\/)\.env(?:\.(?!example$|sample$|template$|dist$|defaults$)[\w.-]+)?$|(?:^|\/)id_(?:rsa|ed25519|ecdsa|dsa)(?:\.[\w]+)?$|\.(?:pem|p12|pfx)$|(?:^|\/)[^/]*private[^/]*\.key$|(?:^|\/)(?:credentials|secrets?)(?:\.(?:json|ya?ml|toml|ini|txt|env))?$/i;
+export const isCommitSecret = (path: string): boolean => COMMIT_SECRET.test(path.replace(/\\/g, "/"));
+
+/**
+ * Stages a passed task's work for its commit: the whole repository (as `git add -A` always did,
+ * even when the project is a subfolder) except Faro's scratch files and secret files, which stay in
+ * the tree for you to look at. Paths go to git from the repository's top, so a project in a
+ * subfolder unstages the right files. Exported for tests.
+ */
+export async function stageTask(cwd: string): Promise<{ staged: number; held: string[] }> {
+  await git(cwd, ["add", "-A", "--", ":/", ...SCRATCH_PATHSPECS]);
+  const names = (await git(cwd, ["diff", "--cached", "--name-only", "-z"])).split("\0").filter(Boolean);
+  const held = names.filter(isCommitSecret);
+  if (held.length) await git(cwd, ["reset", "-q", "--", ...held.map((name) => `:(top,literal)${name}`)]).catch((error: unknown) => console.error("Faro: autorun unstage:", error));
+  return { staged: names.length - held.length, held };
+}
+
 export class AutoRun {
   private stops = new Set<string>();
   private live = new Set<string>();
@@ -157,7 +184,12 @@ export class AutoRun {
           passed = true;
           const fresh = await readFile(planPath, "utf8");
           await writeFile(planPath, tickTask(fresh, task.line), "utf8");
-          await git(cwd, ["add", "-A"]);
+          const { staged, held } = await stageTask(cwd);
+          if (held.length) this.log(cwd, `${task.text}: left out of the commit: ${held.slice(0, 5).join(", ")}${held.length > 5 ? "…" : ""}`);
+          if (!staged) {
+            this.log(cwd, `${task.text}: check passed, nothing to commit`);
+            continue;
+          }
           await git(cwd, ["commit", "-q", "-m", `Auto-Run: ${task.text}`.slice(0, 200)]).catch((error: unknown) => {
             throw new Error(`The check passed but git couldn't commit: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
           });

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 const PREFIX = "faro.draft.";
 const MAX = 20_000;
+const DEBOUNCE_MS = 400;
 
 function storage(): { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void } | null {
   try {
@@ -36,20 +37,39 @@ export function writeDraft(key: string, text: string): void {
   }
 }
 
-/** Like useState for a text field, saved 400 ms after typing stops. `null` key: not kept. */
+/**
+ * Like useState for a text field, saved 400 ms after typing stops. `null` key: not kept.
+ * The text and the key it belongs to change together, so a key switch never writes one draft
+ * under another's name; a write still waiting when the key changes or the field unmounts (a tab
+ * switch, closing a card) is flushed instead of dropped.
+ */
 export function useDraft(key: string | null, initial = ""): [string, (next: string | ((cur: string) => string)) => void] {
-  const [text, setText] = useState(() => (key ? readDraft(key) || initial : initial));
-  const keyRef = useRef(key);
+  const [state, setState] = useState(() => ({ key, text: key ? readDraft(key) || initial : initial }));
+  let current = state;
+  if (state.key !== key) {
+    // A new key: show its draft from this render on (React re-renders before committing).
+    current = { key, text: key ? readDraft(key) : "" };
+    setState(current);
+  }
+  const pending = useRef<{ key: string; text: string } | null>(null);
+  const flush = useCallback(() => {
+    const p = pending.current;
+    pending.current = null;
+    if (p) writeDraft(p.key, p.text);
+  }, []);
   useEffect(() => {
-    if (keyRef.current === key) return;
-    keyRef.current = key;
-    setText(key ? readDraft(key) || "" : "");
-  }, [key]);
-  useEffect(() => {
-    if (!key) return;
-    const t = setTimeout(() => writeDraft(key, text), 400);
+    if (pending.current && pending.current.key !== state.key) flush();
+    if (!state.key) return;
+    // Typed back to what is stored: nothing to write, and an older pending text must not win.
+    if (state.text === readDraft(state.key)) {
+      pending.current = null;
+      return;
+    }
+    pending.current = { key: state.key, text: state.text };
+    const t = setTimeout(flush, DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [key, text]);
-  const set = useCallback((next: string | ((cur: string) => string)) => setText(next), []);
-  return [text, set];
+  }, [state, flush]);
+  useEffect(() => flush, [flush]);
+  const set = useCallback((next: string | ((cur: string) => string)) => setState((s) => ({ key: s.key, text: typeof next === "function" ? next(s.text) : next })), []);
+  return [current.text, set];
 }

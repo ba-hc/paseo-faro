@@ -59,6 +59,22 @@ export function elementPrompt(e: PickedElement): string {
   ].join("\n");
 }
 
+/** Spanish verbs a dictated rule starts with after "no": "no toques", "no cambie" (tú and usted). */
+const ES_DONT =
+  /^no (?:toque|cambie|modifique|use|añada|agregue|borre|elimine|quite|rompa|haga|ponga|meta|instale|suba|cree|edite|mueva|renombre|duplique|introduzca|deje|olvide|reescriba|refactorice|actualice|empuje|publique|ejecute|dependa)s?(?![a-záéíóúñ])/i;
+
+/**
+ * A spoken limit: "don't…", "never…", "avoid…", "without…", "no new deps"; in Spanish "no toques…",
+ * "nunca…", "sin…". A plain "No spinner shows" or "No files changed" describes the bug and stays in
+ * the goal: "no" counts only before words that make it a rule. Exported for tests.
+ */
+export function isLimit(sentence: string): boolean {
+  const s = sentence.trim();
+  if (/^(?:don'?t|do not|never|avoid|without|nunca|jamás|sin)(?:\s|,|$)/i.test(s)) return true;
+  if (/^no (?:new|more|extra|other|further|changes|edits|breaking|external|additional)\b/i.test(s)) return true;
+  return ES_DONT.test(s);
+}
+
 /**
  * Dictation into a prompt: sentences that forbid go under Limits, sentences about checking under
  * Done when, the rest is the task. A short dictation stays as it was said.
@@ -75,7 +91,7 @@ export function structureDictation(raw: string): string {
   const done: string[] = [];
   const task: string[] = [];
   for (const s of sentences) {
-    if (/^(don'?t|do not|never|avoid|no |without|no toques|no cambies|nunca|sin )/i.test(s)) limits.push(s);
+    if (isLimit(s)) limits.push(s);
     else if (/\b(make sure|check|verify|test|tests pass|should pass|asegúrate|comprueba|verifica|que pasen)\b/i.test(s)) done.push(s);
     else task.push(s);
   }
@@ -95,6 +111,8 @@ type Recognition = {
   interimResults: boolean;
   start(): void;
   stop(): void;
+  /** Stops without a final result (Chrome, Safari). */
+  abort?(): void;
   onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
   onend: (() => void) | null;
   onerror: ((e: { error?: string }) => void) | null;
@@ -109,7 +127,8 @@ export function speechRecognizer(): Recognition | null {
     const r = new Ctor();
     r.lang = g.navigator?.language ?? "en-US";
     r.continuous = true;
-    r.interimResults = false;
+    // Words show while you speak; only final results are kept.
+    r.interimResults = true;
     return r;
   } catch {
     return null;

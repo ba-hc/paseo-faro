@@ -235,7 +235,7 @@ In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the m
 
 Arrow keys move through the model, arena and Tools lists; Enter picks.
 
-**Queue**, next to Tools in a chat, parks up to three follow-ups while the agent works. When a turn ends without a question or a failure, the first one goes. A question, a failure or a stopped turn pauses the queue until you resume it or move the next message into the composer.
+**Queue**, next to Tools in a chat, parks up to three follow-ups while the agent works. When a turn ends without a question or a failure, the first one goes; queued while the agent sits idle, it goes at once. Rows move up and down and load back into the composer. A question, a failure or a stopped turn pauses the queue until you resume it or move the next message into the composer.
 
 ### Smaller things
 

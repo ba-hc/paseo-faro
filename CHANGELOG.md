@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.8.1 — 2026-11-29
+
+Fixes from the post-1.8.0 audit, each checked against the code first, and a lighter web layer.
+
+### Follow-up queue
+- A message queued while the agent sits idle goes now, instead of waiting for a turn that never comes. One left behind earlier goes first.
+- Each row shows two lines, moves up and down, and loads into the composer (or swaps with what is there). Remove has Restore; Clear asks for a second tap.
+- The composer's send and the turn-end hook take turns per agent and read the queue as it is now, so a message never goes twice and one queued meanwhile is never dropped.
+- `faro.queue` gains `move` and `kick`.
+
+### Things that failed quietly
+- Watch until green spends a fix only when Fix CI reached the agent, and stops after three failed sends with "PR watch stopped".
+- A schedule whose agent couldn't start (no quota, a host error) tries again every 10 minutes that day, without leaving an empty worktree behind each time; the day counts only once an agent started.
+- A council whose seats fail before the synthesis is marked failed and settles, instead of thinking forever.
+- Auto-Run commits the whole repository's changes without `.faro/shots` or progress notes; env files, private keys and credential files stay out and are logged (code like `src/lib/secrets.ts` and `.env.example` go in), also for a project in a subfolder; a task that changed nothing makes no empty commit.
+- Before/after checks that something listens at the preview first (1.5 s) and says "Nothing answers at …" when the dev server is down; a slow or self-signed one still counts as up. `.faro/shots` keeps the newest 40 screenshots, none older than two weeks.
+
+### Screens
+- Before/after: a loader, "Couldn't load it" and "Image gone" with Retry; Reject takes an optional note inline instead of a prompt.
+- Review notes: click a line number to leave a note; the code stays selectable, and notes show under their line with a remove button.
+- Home: the sidebar's **+** switches the project even while Home is already open; the council setup closes with Escape or when another panel opens, and its model list scrolls.
+- Dictation shows what it hears as you speak ("Listening…") and stops when you leave Home. A sentence that describes the bug ("No spinner shows") stays in the goal; only rules ("Don't touch the API", "No toques el API") go under Limits.
+- Drafts follow their chat: switching chats saves the pending text to the old one and never shows it in the new one.
+- Two hosts in one window chime once, through one audio context.
+- "Archived 1 agent", and Spanish for every new string.
+
+### Smoother
+- No more polling timers in the web layer: one observer and a resize listener, throttled. Elements are measured again after a resize or a class change.
+- No backdrop blur on cards and bubbles inside the scrolling chat; floating chrome keeps it.
+- Fonts load with a `<link>`, not a CSS `@import`.
+
 ## 1.8.0 — 2026-11-29
 
 A pass over every screen: one design system, what needs you first, fewer blind taps, and things you can copy, undo and inspect. Spanish interface.

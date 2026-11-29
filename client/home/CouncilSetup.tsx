@@ -1,6 +1,6 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import type { RoutePickOut } from "../../shared/contracts";
 import { COUNCIL_PACKS, COUNCIL_PACK_KEYS, type CouncilPack } from "../../shared/council";
 import { useT } from "../i18n";
@@ -74,6 +74,8 @@ function SeatPanel({
           }}
         />
       ) : null}
+      {/* A long model list scrolls in place, so Send stays on screen (like the model panel). */}
+      <ScrollView style={{ maxHeight: 320 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
       {showAuto ? (
         <Row
           c={c}
@@ -104,6 +106,7 @@ function SeatPanel({
         );
       })}
       {nav.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, fontFamily: SANS }}>{t("No match.")}</Text> : null}
+      </ScrollView>
     </Enter>
   );
 }
@@ -115,6 +118,8 @@ function SeatPanel({
  */
 export function CouncilSetup({
   c,
+  open,
+  onOpen,
   seats: seatPicks,
   size: councilSize,
   overridden,
@@ -132,6 +137,9 @@ export function CouncilSetup({
   onResetSeats,
 }: {
   c: Colors;
+  /** What is open under the row: a seat's list, the round options, or nothing. Home owns it, so one panel opens at a time and Escape closes it. */
+  open: number | "options" | null;
+  onOpen: (what: number | "options" | null) => void;
   seats: readonly RoutePickOut[];
   size: number;
   /** Whether the user picked seat `i`'s model by hand. */
@@ -152,9 +160,7 @@ export function CouncilSetup({
   onResetSeats: () => void;
 }) {
   const t = useT();
-  // One thing open at a time under the row: a seat's list or the round options.
-  const [open, setOpen] = useState<number | "options" | null>(null);
-  const toggle = (what: number | "options") => setOpen((cur) => (cur === what ? null : what));
+  const toggle = (what: number | "options") => onOpen(open === what ? null : what);
   const pack = COUNCIL_PACKS[councilPack];
   const rounds = quickCouncil ? t("1 round") : forceDebate ? t("2 rounds, always rebut") : t("2 rounds");
   const summary = [t(pack.label), rounds, seatsChanged ? t("seats picked") : null].filter(Boolean).join(" · ");
@@ -193,7 +199,7 @@ export function CouncilSetup({
           pool={pool}
           onPick={(key) => {
             onPickSeat(seatOpen, key);
-            setOpen(null);
+            onOpen(null);
           }}
         />
       ) : null}

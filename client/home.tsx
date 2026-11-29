@@ -26,7 +26,7 @@ import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
 import { R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, hairline, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
 import { Card, Chip, Dot, Enter, IconButton, Label, LinkButton, Mark, Segmented, Sheen, edge, glass, liquid, useEase } from "./ui";
-import { openFaro, shareNavigation, takeHomeProject } from "./nav";
+import { onHomeProject, openFaro, shareNavigation, takeHomeProject } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
 import { ProjectSelector } from "./home/ProjectSelector";
 import { CouncilSetup } from "./home/CouncilSetup";
@@ -175,6 +175,24 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const fetchIssue = useRpc(readIssue);
   const recognizer = useMemo(() => (Platform.OS === "web" ? speechRecognizer() : null), []);
   const [listening, setListening] = useState(false);
+  /** What the recognizer is hearing right now, before it settles into words. */
+  const [interim, setInterim] = useState("");
+  // Leaving Home turns the microphone off; nothing heard after that lands anywhere.
+  useEffect(
+    () => () => {
+      if (!recognizer) return;
+      recognizer.onresult = null;
+      recognizer.onend = null;
+      recognizer.onerror = null;
+      try {
+        if (recognizer.abort) recognizer.abort();
+        else recognizer.stop();
+      } catch {
+        // Already stopped.
+      }
+    },
+    [recognizer],
+  );
   /** Set once to land the cursor on a starter's first placeholder; cleared on the next move. */
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [showAllProjects, setShowAllProjects] = useState(false);
@@ -191,6 +209,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [picking, setPicking] = useState(false);
   /** The wand's panel (Structure, Sharpen, starters), and the prompt before its last change while it still shows. */
   const [wandOpen, setWandOpen] = useState(false);
+  /** The council row's panel: a seat's model list or the round options. One panel open in Home at a time. */
+  const [councilOpen, setCouncilOpen] = useState<number | "options" | null>(null);
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [themeKey, setThemeKey] = useState<FaroThemeKey | null>(() => currentThemeKey());
@@ -203,9 +223,13 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const triggerRef = useRef<{ focus?: () => void } | null>(null);
   // Escape also closes the project list (once its search is empty: the search's own Escape clears it first).
   useEffect(() => {
-    if ((!picking && !showAllProjects && !wandOpen) || Platform.OS !== "web" || typeof window === "undefined") return;
+    if ((!picking && !showAllProjects && !wandOpen && councilOpen === null) || Platform.OS !== "web" || typeof window === "undefined") return;
     const onKey = (e: { key: string }) => {
       if (e.key !== "Escape") return;
+      if (councilOpen !== null) {
+        setCouncilOpen(null);
+        return;
+      }
       if (wandOpen) {
         setWandOpen(false);
         return;
@@ -219,7 +243,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [picking, showAllProjects, projectQuery, wandOpen]);
+  }, [picking, showAllProjects, projectQuery, wandOpen, councilOpen]);
   const [councilInProject, setCouncilInProject] = useState(false);
   // Paseo's compact flag only knows the window; a side pane can be narrow on a wide screen.
   const [width, setWidth] = useState<number | null>(null);
@@ -231,9 +255,18 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     setModeState(next);
     setPicking(false);
     setWandOpen(false);
+    setCouncilOpen(null);
     setShowAllProjects(false);
     setProjectQuery("");
     setTriedSubmit(false);
+  };
+  /** Opening one of Home's panels closes the others, so they never stack under the composer. */
+  const openCouncilPanel = (what: number | "options" | null) => {
+    setCouncilOpen(what);
+    if (what === null) return;
+    setPicking(false);
+    setWandOpen(false);
+    setShowAllProjects(false);
   };
 
   // ── Presets: the launch setup, saved with the host's settings ──
@@ -297,14 +330,19 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   }, [params.mode, params.name, params.prompt]);
 
   // The sidebar's "+" on a project: start there. A chat has no project, so it becomes a project task.
-  useEffect(() => {
-    const id = takeHomeProject() ?? params.project ?? null;
+  const takeProject = (id: string | null) => {
     if (!id) return;
     setProjectId(id);
     if (council) setCouncilInProject(true);
     else if (mode === "chat" || mode === "new") setMode("project");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.n]);
+  };
+  const takeProjectRef = useRef(takeProject);
+  takeProjectRef.current = takeProject;
+  useEffect(() => {
+    takeProjectRef.current(takeHomeProject() ?? params.project ?? null);
+  }, [params.n, params.project]);
+  // Already mounted: the "+" tells this Home directly, whether or not new params arrive.
+  useEffect(() => onHomeProject(() => takeProjectRef.current(takeHomeProject())), []);
 
   const recent = useAgents({ where: isListed, orderBy: ["lastActivityAt", "desc"] }).slice(0, 5);
   const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
@@ -736,7 +774,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 showAll={showAllProjects}
                 query={projectQuery}
                 onQuery={setProjectQuery}
-                onToggleAll={() => setShowAllProjects((v) => !v)}
+                onToggleAll={() => {
+                  setCouncilOpen(null);
+                  setShowAllProjects((v) => !v);
+                }}
                 onNoProject={() => setCouncilInProject(false)}
                 onChoose={(id, fromList) => {
                   setProjectId(id);
@@ -774,6 +815,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               {council ? (
                 <CouncilSetup
                   c={c}
+                  open={councilOpen}
+                  onOpen={openCouncilPanel}
                   seats={seatPicks}
                   size={councilSize}
                   overridden={(i) => !!seatOverrides[i]}
@@ -790,6 +833,15 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   onToggleDebate={() => setForceDebate((v) => !v)}
                   onResetSeats={() => setSeatOverrides({})}
                 />
+              ) : null}
+
+              {listening ? (
+                <View accessibilityLiveRegion="polite" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
+                  <Dot color={c.statusDanger} live />
+                  <Text numberOfLines={2} style={{ flex: 1, color: interim ? c.foreground : c.foregroundMuted, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>
+                    {interim || t("Listening… speak, then press Stop.")}
+                  </Text>
+                </View>
               ) : null}
 
               {/* Send stays bottom-right while the controls wrap beside it. */}
@@ -819,6 +871,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       open={picking}
                       onPress={() => {
                         setWandOpen(false);
+                        setCouncilOpen(null);
                         setPicking((v) => !v);
                       }}
                       tile={<ModelTile c={c} auto={arenaAuto} vendor={arenaAuto ? undefined : "other"} size={20} />}
@@ -833,6 +886,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       open={picking}
                       onPress={() => {
                         setWandOpen(false);
+                        setCouncilOpen(null);
                         setPicking((v) => !v);
                       }}
                       tile={<ModelTile c={c} auto={!trigger.vendor} vendor={trigger.vendor ?? undefined} size={20} />}
@@ -884,16 +938,20 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                         }
                         let heard = "";
                         recognizer.onresult = (e) => {
+                          let pending = "";
                           for (let i = e.resultIndex; i < e.results.length; i++) {
                             const r = e.results[i]!;
                             if (r.isFinal) heard += ` ${r[0]?.transcript ?? ""}`;
+                            else pending += r[0]?.transcript ?? "";
                           }
+                          setInterim(`${heard} ${pending}`.replace(/\s+/g, " ").trim());
                         };
                         recognizer.onerror = (e) => {
                           if (e.error && e.error !== "no-speech" && e.error !== "aborted") toast.error(t("Dictation: {error}", { error: e.error }));
                         };
                         recognizer.onend = () => {
                           setListening(false);
+                          setInterim("");
                           const shaped = structureDictation(heard);
                           if (shaped) setPromptRaw((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${shaped}` : shaped));
                         };
@@ -920,6 +978,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   size={32}
                   onPress={() => {
                     setPicking(false);
+                    setCouncilOpen(null);
                     setWandOpen((v) => !v);
                   }}
                 />

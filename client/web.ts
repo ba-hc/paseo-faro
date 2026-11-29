@@ -46,9 +46,10 @@ declare const localStorage: {
   setItem(key: string, value: string): void;
 };
 declare const location: { reload(): void };
+type FaroMutation = { type: string; target: FaroElement };
 declare class MutationObserver {
-  constructor(callback: () => void);
-  observe(target: FaroElement, options: { childList?: boolean; characterData?: boolean; subtree?: boolean }): void;
+  constructor(callback: (records?: ArrayLike<FaroMutation>) => void);
+  observe(target: FaroElement, options: { childList?: boolean; characterData?: boolean; subtree?: boolean; attributes?: boolean; attributeFilter?: string[] }): void;
   disconnect(): void;
 }
 type KeyLike = {
@@ -224,7 +225,7 @@ export function releaseLook(): void {
 }
 
 function clearLook(): void {
-  for (const id of [CHROME_ID, DYN_ID, SCENERY_ID, ATMOS_ID, GRAIN_ID, DITHER_ID, ATMOS_STYLE_ID]) document.getElementById(id)?.remove();
+  for (const id of [CHROME_ID, DYN_ID, SCENERY_ID, ATMOS_ID, GRAIN_ID, DITHER_ID, ATMOS_STYLE_ID, FONTS_ID]) document.getElementById(id)?.remove();
   for (const el of Array.from(document.querySelectorAll(`[${GLASS}]`))) el.removeAttribute(GLASS);
   lastBubble = "";
 }
@@ -408,6 +409,22 @@ export function applyPresetOnce(): boolean {
 
 const CHROME_ID = "faro-chrome";
 const DYN_ID = "faro-chrome-dynamic";
+const FONTS_ID = "faro-fonts";
+const FONTS_URL =
+  "https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Pixelify+Sans:wght@500;600&display=swap";
+
+/**
+ * Faro's fonts as one <link>, added once. An @import inside the chrome stylesheet was parsed again
+ * on every theme change, and text flashed in the fallback font meanwhile.
+ */
+function ensureFonts(): void {
+  if (document.getElementById(FONTS_ID)) return;
+  const link = document.createElement("link");
+  link.id = FONTS_ID;
+  link.setAttribute("rel", "stylesheet");
+  link.setAttribute("href", FONTS_URL);
+  document.head.appendChild(link);
+}
 
 type ChromeState = { c: Colors; glassy: boolean } | null;
 let chromeState: ChromeState = null;
@@ -421,6 +438,7 @@ export function applyChrome(c: Colors | null, glassy = false): void {
     existing?.remove();
     document.getElementById(DYN_ID)?.remove();
     lastBubble = "";
+    chromeBubble = null;
     syncLoop();
     return;
   }
@@ -436,14 +454,17 @@ export function applyChrome(c: Colors | null, glassy = false): void {
   const ring = alpha(c.accent, light ? 0.16 : 0.24);
   // iOS-style tinted bubble: a little of the accent in a near-opaque fill.
   const bubble = light ? tint(c.accent, "#FFFFFF", 0.1, 0.94) : tint(c.accent, "#232328", 0.3, 0.92);
+  // Over a painting the bubble is glass, still with the theme's accent in it.
+  const bubbleGlass = light ? tint(c.accent, "#FFFFFF", 0.08, 0.88) : tint(c.accent, "#FFFFFF", 0.35, 0.12);
+  chromeBubble = bubble;
   // Liquid glass: a soft specular wash from the top edge down.
   const sheen = `linear-gradient(180deg, ${light ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.05)"} 0%, rgba(255, 255, 255, 0) 42%)`;
 
+  ensureFonts();
   const style = existing ?? document.createElement("style");
   style.id = CHROME_ID;
   style.textContent = `
-@import url('https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Pixelify+Sans:wght@500;600&display=swap');
-
+:root { --faro-bubble-glass: ${bubbleGlass}; }
 html, body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -518,13 +539,13 @@ html, body {
 }
 
 /* ── Cards in the stream: glass with a hairline edge ── */
+/* No backdrop-filter inside the chat scroller: the main pane is already frosted, and a blurred card */
+/* there makes the GPU re-sample what is behind it on every scrolled frame. */
 [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="permission-request-question"], [data-testid="turn-changes-card"] {
   border-radius: 18px !important;
   border-color: transparent !important;
   background-color: ${cardBg} !important;
   background-image: ${sheen};
-  -webkit-backdrop-filter: blur(18px) saturate(1.7);
-  backdrop-filter: blur(18px) saturate(1.7);
   box-shadow: ${edge} !important;
 }
 
@@ -566,6 +587,9 @@ html, body {
   lastRuleCount = -1;
   syncLoop();
 }
+
+/** The chrome's bubble fill as the browser reports it, so the bubble can be found under that tint. */
+let chromeBubble: string | null = null;
 
 // The user bubble has no test id of its own, so its class is found in the live stylesheet.
 let lastBubble = "";
@@ -621,8 +645,6 @@ function refreshBubble(): void {
   border-top-right-radius: 18px !important;
   padding: 9px 15px !important;
   box-shadow: none !important;
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
 }`;
 }
 
@@ -706,11 +728,10 @@ html, body { background: ${config.canvas} url("${image}") center / cover no-repe
 }
 [${GLASS}="clear"] { background-color: transparent !important; }
 [${GLASS}="bubble"] {
-  background-color: ${config.light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.075)"} !important;
+  /* The chrome's accent-tinted glass when it is on, so the theme's colour survives the painting. */
+  background-color: var(--faro-bubble-glass, ${config.light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.075)"}) !important;
   border-radius: 18px !important;
   box-shadow: ${config.light ? "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px rgba(22, 26, 34, 0.07), 0 6px 18px -10px rgba(0, 0, 0, 0.28)" : "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.09)"} !important;
-  -webkit-backdrop-filter: blur(14px) saturate(1.4);
-  backdrop-filter: blur(14px) saturate(1.4);
 }
 [data-testid="workspace-explorer-sidebar"] {
   background-color: ${alpha(config.canvas, Math.min(0.95, a.main + 0.08 + bump))} !important;
@@ -742,6 +763,16 @@ const KEEP = /message-input|composer|popover|menu|dialog|sheet|toast|tooltip|com
 const PANES = /^(split-group-child|workspace-pane|workspace-deck-entry)/;
 
 /**
+ * Elements already looked at, so a pass only measures what is new. Both reset when the colours
+ * they were checked against change (a theme switch) or the window is resized (a width verdict may
+ * no longer hold); an element whose class changes (a new background) is looked at again.
+ */
+let layersSeen = new WeakSet<FaroElement>();
+let layersKey = "";
+let bubblesSeen = new WeakSet<FaroElement>();
+let bubblesKey = "";
+
+/**
  * Paseo stacks several opaque layers of its base colour. Mark them clear so the painting shows,
  * then give the sidebar and the main pane one glass tint each.
  */
@@ -754,6 +785,11 @@ function glassify(): void {
       .filter((v): v is string => !!v),
   );
   for (const navCard of ["rgb(242, 242, 242)", "rgb(18, 18, 18)", "rgb(1, 1, 1)"]) base.add(navCard);
+  const key = [...base].join("|");
+  if (key !== layersKey) {
+    layersKey = key;
+    layersSeen = new WeakSet();
+  }
   const bg = (el: FaroElement) => getComputedStyle(el).backgroundColor;
   const mark = (el: FaroElement, role: string) => {
     if (el.getAttribute(GLASS) !== role) el.setAttribute(GLASS, role);
@@ -797,7 +833,8 @@ function glassify(): void {
     if (node.getAttribute(GLASS) !== "clear" && base.has(bg(node))) mark(node, "clear");
   }
 
-  // Full-width layers inside the main pane that repaint the base colour go clear as well.
+  // Full-width layers inside the main pane that repaint the base colour go clear as well. A layer
+  // seen before in another colour isn't measured again; its children still are.
   const width = main.offsetWidth;
   const queue: Array<{ el: FaroElement; depth: number }> = Array.from(main.children).map((el) => ({ el, depth: 0 }));
   let visited = 0;
@@ -809,7 +846,10 @@ function glassify(): void {
     // Wrappers with display: contents measure 0 but still hold the layers below.
     const wrapper = el.offsetWidth === 0;
     if (!wrapper && el.offsetWidth < width * 0.85 && !PANES.test(tid)) continue;
-    if (!wrapper && el.getAttribute(GLASS) !== "clear" && base.has(bg(el))) mark(el, "clear");
+    if (!wrapper && el.getAttribute(GLASS) !== "clear" && !layersSeen.has(el)) {
+      if (base.has(bg(el))) mark(el, "clear");
+      else layersSeen.add(el);
+    }
     if (depth < 40) for (const child of Array.from(el.children)) queue.push({ el: child, depth: depth + 1 });
   }
   markBubbles(root);
@@ -826,7 +866,8 @@ function glassify(): void {
 
 /**
  * The user bubble carries no test id in every build, so it is found by shape: a filled box in
- * the chat column, pushed to the right, outside any assistant message.
+ * the chat column, pushed to the right, outside any assistant message. Where messages carry
+ * `user-message`, only their boxes are measured; each box is measured once.
  */
 function markBubbles(root: { getPropertyValue(name: string): string }): void {
   const chat = document.querySelector('[data-testid="agent-chat-scroll"]');
@@ -834,12 +875,25 @@ function markBubbles(root: { getPropertyValue(name: string): string }): void {
   const fills = new Set(
     ["--colors-surface2", "--colors-surface3"].map((v) => rgbOf(root.getPropertyValue(v))).filter((v): v is string => !!v),
   );
+  // With the chrome on, the bubble is painted in its accent tint instead.
+  if (chromeBubble) fills.add(chromeBubble);
   if (!fills.size) return;
+  const key = [...fills].join("|");
+  if (key !== bubblesKey) {
+    bubblesKey = key;
+    bubblesSeen = new WeakSet();
+  }
   const col = chat.getBoundingClientRect();
-  for (const el of Array.from(chat.querySelectorAll("div"))) {
-    if (el.getAttribute(GLASS) === "bubble") continue;
+  const messages = Array.from(chat.querySelectorAll('[data-testid="user-message"]'));
+  const boxes = messages.length ? messages.flatMap((m) => Array.from(m.querySelectorAll("div"))) : Array.from(chat.querySelectorAll("div"));
+  for (const el of boxes) {
+    if (bubblesSeen.has(el) || el.getAttribute(GLASS) === "bubble") continue;
     const w = el.offsetWidth;
+    // Not laid out yet: look again on a later pass.
+    if (w === 0) continue;
+    // Too narrow or too wide for the column right now: not remembered, a resize may change it.
     if (w < 40 || w > col.width * 0.86) continue;
+    bubblesSeen.add(el);
     if (!fills.has(getComputedStyle(el).backgroundColor)) continue;
     const box = el.getBoundingClientRect();
     if (box.left < col.left + col.width * 0.12) continue;
@@ -858,29 +912,99 @@ function tidyComposer(): void {
   }
 }
 
-let loop: ReturnType<typeof setInterval> | null = null;
-let ticks = 0;
+/**
+ * The DOM pass (glass marks, the composer hint, the bubble's stylesheet rule) runs when the page
+ * changes, not on a clock: a MutationObserver on the body schedules it, at most every 350 ms and
+ * on an animation frame, so an idle window does no work and a streaming answer doesn't force a
+ * layout per token. The stylesheet scan for the bubble runs at most every 2.5 s.
+ */
+const SYNC_MIN_MS = 350;
+const BUBBLE_MIN_MS = 2_500;
+let observer: MutationObserver | null = null;
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSync = 0;
+let lastBubbleScan = 0;
+
+const safely = (step: () => void) => {
+  try {
+    step();
+  } catch {
+    // The DOM moved under this step; the next change runs it again.
+  }
+};
+
+function runSync(): void {
+  syncTimer = null;
+  if (!chromeState && !sceneryState) return;
+  lastSync = Date.now();
+  safely(glassify);
+  safely(tidyComposer);
+  const since = lastSync - lastBubbleScan;
+  if (since >= BUBBLE_MIN_MS) {
+    lastBubbleScan = lastSync;
+    safely(refreshBubble);
+  } else if (!bubbleTimer) {
+    bubbleTimer = setTimeout(() => {
+      bubbleTimer = null;
+      lastBubbleScan = Date.now();
+      safely(refreshBubble);
+    }, BUBBLE_MIN_MS - since);
+  }
+}
+
+function scheduleSync(): void {
+  if (syncTimer) return;
+  const raf = (globalThis as { requestAnimationFrame?: (fn: () => void) => number }).requestAnimationFrame;
+  syncTimer = setTimeout(
+    () => {
+      if (raf) raf(runSync);
+      else runSync();
+    },
+    Math.max(0, SYNC_MIN_MS - (Date.now() - lastSync)),
+  );
+}
+
+/** The window's resize events, where there is a window (tests have only a document). */
+const resizeTarget = () => globalThis as unknown as Partial<{ addEventListener(t: "resize", fn: () => void): void; removeEventListener(t: "resize", fn: () => void): void }>;
+
+/** A class change can give an element a new background: forget what was decided about it. */
+function onMutations(records?: ArrayLike<FaroMutation>): void {
+  if (records) {
+    for (const r of Array.from(records)) {
+      if (r.type !== "attributes") continue;
+      layersSeen.delete(r.target);
+      bubblesSeen.delete(r.target);
+    }
+  }
+  scheduleSync();
+}
+
+/** After a resize every width verdict is measured again. */
+function onResize(): void {
+  layersSeen = new WeakSet();
+  bubblesSeen = new WeakSet();
+  scheduleSync();
+}
+
 function syncLoop(): void {
   const active = !!chromeState || !!sceneryState;
-  if (active && !loop) {
-    // Each step on its own: when the DOM moves under one, the others still run and the next tick catches up.
-    const safely = (step: () => void) => {
-      try {
-        step();
-      } catch {
-        // Next tick.
-      }
-    };
-    const tick = () => {
-      safely(glassify);
-      safely(tidyComposer);
-      if (ticks++ % 4 === 0) safely(refreshBubble);
-    };
-    tick();
-    loop = setInterval(tick, 650);
-  } else if (!active && loop) {
-    clearInterval(loop);
-    loop = null;
+  if (active) {
+    if (!observer && typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(onMutations);
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+      resizeTarget().addEventListener?.("resize", onResize);
+    }
+    // A new look: measure again soon, with the bubble's stylesheet scan.
+    lastBubbleScan = 0;
+    scheduleSync();
+  } else {
+    observer?.disconnect();
+    if (observer) resizeTarget().removeEventListener?.("resize", onResize);
+    observer = null;
+    for (const t of [syncTimer, bubbleTimer]) if (t) clearTimeout(t);
+    syncTimer = null;
+    bubbleTimer = null;
   }
 }
 

@@ -7,12 +7,12 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { autorunAction, handBack, prAction, readClaims, readPr, worktreeSetup, worktreeStatus } from "../shared/contracts";
 import { useT } from "./i18n";
-import { diffLines, editorUrl, excerptAround, reviewMessage, type ReviewNote } from "./logic";
+import { diffLines, editorUrl, excerptAround, reviewMessage, type DiffLine, type ReviewNote } from "./logic";
 import { MONO, R, SANS, ago, alpha, hairline, type Colors, type Hover } from "./tokens";
-import { Chip, IconButton, Label, Loading, Sheen, listGlass, useArm } from "./ui";
+import { Chip, IconButton, InlineInput, Label, Loading, Sheen, listGlass, useArm, useEase } from "./ui";
 import { openExternal } from "./web";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -361,6 +361,7 @@ export function ReviewDiff({
   cut,
   notes,
   onAdd,
+  onRemove,
   canReview,
 }: {
   c: Colors;
@@ -369,66 +370,110 @@ export function ReviewDiff({
   cut: boolean;
   notes: readonly ReviewNote[];
   onAdd: (note: ReviewNote) => void;
+  /** Removes a note shown under its line. */
+  onRemove?: (note: ReviewNote) => void;
   canReview: boolean;
 }) {
   const t = useT();
   const lines = useMemo(() => diffLines(diff), [diff]);
   const [editing, setEditing] = useState<number | null>(null);
   const [text, setText] = useState("");
-  const noted = new Set(notes.filter((n) => n.path === path).map((n) => `${n.side}:${n.line}`));
+  const sideOf = (l: DiffLine) => (l.newNo !== null ? "new" : "old");
+  const mine = notes.filter((n) => n.path === path);
   const save = () => {
     if (editing === null || !text.trim()) return;
     const l = lines[editing]!;
-    onAdd({ path, line: l.newNo ?? l.oldNo, side: l.newNo !== null ? "new" : "old", excerpt: excerptAround(lines, editing), note: text.trim() });
+    onAdd({ path, line: l.newNo ?? l.oldNo, side: sideOf(l), excerpt: excerptAround(lines, editing), note: text.trim() });
     setText("");
     setEditing(null);
   };
   return (
-    <ScrollView style={{ maxHeight: 360 }} nestedScrollEnabled>
-      <ScrollView horizontal nestedScrollEnabled contentContainerStyle={{ flexDirection: "column", minWidth: "100%" }}>
-        {lines.map((l, i) => {
-          const color = l.kind === "add" ? c.statusSuccess : l.kind === "del" ? c.statusDanger : l.kind === "hunk" ? c.accent : c.foregroundMuted;
-          const commentable = canReview && (l.kind === "add" || l.kind === "del" || l.kind === "ctx");
-          const has = noted.has(`${l.newNo !== null ? "new" : "old"}:${l.newNo ?? l.oldNo}`);
-          return (
-            <View key={i}>
-              <Pressable
-                disabled={!commentable}
-                accessibilityRole={commentable ? "button" : undefined}
-                accessibilityLabel={commentable ? t("Comment on line {n}", { n: l.newNo ?? l.oldNo ?? "" }) : undefined}
-                onPress={() => {
-                  setEditing(editing === i ? null : i);
-                  setText("");
-                }}
-                style={(st) => ({ flexDirection: "row", backgroundColor: editing === i || has ? alpha(c.accent, 0.12) : (st as Hover).hovered && commentable ? alpha(c.foreground, 0.05) : "transparent" })}
-              >
-                <Text style={{ width: 34, color: alpha(c.foregroundMuted, 0.7), fontSize: 10.5, lineHeight: 15, fontFamily: MONO, textAlign: "right", paddingRight: 6 }}>
-                  {l.newNo ?? l.oldNo ?? ""}
-                </Text>
-                <Text selectable style={{ color, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
-                  {l.text || " "}
-                </Text>
-              </Pressable>
-              {editing === i ? (
-                <View style={{ flexDirection: "row", gap: 6, alignItems: "center", padding: 6, maxWidth: 520 }}>
-                  <TextInput
-                    autoFocus
-                    value={text}
-                    onChangeText={setText}
-                    onSubmitEditing={save}
-                    placeholder={t("What should change here?")}
-                    placeholderTextColor={c.foregroundMuted}
-                    style={{ flex: 1, minWidth: 200, color: c.foreground, fontSize: 12, fontFamily: SANS, paddingVertical: 6, paddingHorizontal: 8, borderRadius: R.control, borderWidth: 1, borderColor: hairline(c), backgroundColor: c.surface1 }}
+    <View style={{ gap: 6 }}>
+      {canReview ? <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>{t("Click a line number to leave a note. The code stays selectable.")}</Text> : null}
+      <ScrollView style={{ maxHeight: 360 }} nestedScrollEnabled>
+        <ScrollView horizontal nestedScrollEnabled contentContainerStyle={{ flexDirection: "column", minWidth: "100%" }}>
+          {lines.map((l, i) => {
+            const color = l.kind === "add" ? c.statusSuccess : l.kind === "del" ? c.statusDanger : l.kind === "hunk" ? c.accent : c.foregroundMuted;
+            const commentable = canReview && (l.kind === "add" || l.kind === "del" || l.kind === "ctx");
+            const here = commentable ? mine.filter((n) => n.side === sideOf(l) && n.line === (l.newNo ?? l.oldNo)) : [];
+            // Whole-row tints, like a code review tool; the line under a note or the editor gets the accent.
+            const bg = editing === i || here.length ? alpha(c.accent, 0.12) : l.kind === "add" ? alpha(c.statusSuccess, 0.08) : l.kind === "del" ? alpha(c.statusDanger, 0.08) : "transparent";
+            return (
+              <View key={i}>
+                <View style={{ flexDirection: "row", backgroundColor: bg }}>
+                  <GutterButton
+                    c={c}
+                    no={l.newNo ?? l.oldNo}
+                    active={editing === i}
+                    enabled={commentable}
+                    label={t("Comment on line {n}", { n: l.newNo ?? l.oldNo ?? "" })}
+                    onPress={() => {
+                      setEditing(editing === i ? null : i);
+                      setText("");
+                    }}
                   />
-                  <Chip c={c} icon="Plus" label={t("Add")} disabled={!text.trim()} onPress={save} />
+                  {/* Plain selectable text: dragging across it to copy never opens a note. */}
+                  <Text selectable style={{ color, fontSize: 11, lineHeight: 16, fontFamily: MONO, paddingRight: 10 }}>
+                    {l.text || " "}
+                  </Text>
                 </View>
-              ) : null}
-            </View>
-          );
-        })}
-        {cut ? <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>{`… ${t("(cut)")}`}</Text> : null}
+                {here.map((n, k) => (
+                  <View key={k} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, marginLeft: 40, marginVertical: 3, paddingVertical: 5, paddingHorizontal: 8, maxWidth: 520, borderRadius: R.control, backgroundColor: alpha(c.accent, 0.1) }}>
+                    <Icon name="MessageSquare" size={12} color={c.accent} />
+                    <Text selectable style={{ flex: 1, color: c.foreground, fontSize: 12, lineHeight: 16, fontFamily: SANS }}>
+                      {n.note}
+                    </Text>
+                    {onRemove ? <IconButton c={c} icon="X" label={t("Remove this note")} size={20} onPress={() => onRemove(n)} /> : null}
+                  </View>
+                ))}
+                {editing === i ? (
+                  <View style={{ paddingVertical: 6, paddingLeft: 40, paddingRight: 6 }}>
+                    <InlineInput
+                      c={c}
+                      value={text}
+                      onChange={setText}
+                      onSubmit={save}
+                      onCancel={() => {
+                        setEditing(null);
+                        setText("");
+                      }}
+                      placeholder={t("What should change here?")}
+                      submitLabel={t("Add")}
+                      submitIcon="Plus"
+                      maxWidth={560}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+          {cut ? <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>{`… ${t("(cut)")}`}</Text> : null}
+        </ScrollView>
       </ScrollView>
-    </ScrollView>
+    </View>
+  );
+}
+
+/** The line number, which becomes an accent "+" under the pointer: the one place a note starts. */
+function GutterButton({ c, no, active, enabled, label, onPress }: { c: Colors; no: number | null; active: boolean; enabled: boolean; label: string; onPress: () => void }) {
+  const ease = useEase("background-color, color", 120);
+  const number = (
+    <Text style={{ color: alpha(c.foregroundMuted, 0.7), fontSize: 10.5, lineHeight: 16, fontFamily: MONO, textAlign: "right" }}>{no ?? ""}</Text>
+  );
+  const box = { width: 40, alignItems: "flex-end", justifyContent: "center", paddingRight: 8 } as ViewStyle;
+  if (!enabled) return <View style={box}>{number}</View>;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={box}>
+      {(st) =>
+        (st as Hover).hovered || active ? (
+          <View style={[{ width: 16, height: 16, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: active ? c.accent : alpha(c.accent, 0.85) }, ease]}>
+            <Icon name={active ? "X" : "Plus"} size={11} color={c.accentForeground} />
+          </View>
+        ) : (
+          number
+        )
+      }
+    </Pressable>
   );
 }
 

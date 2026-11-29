@@ -170,9 +170,11 @@ function useUndoableArchive(t: Translate) {
   const label =
     waiting.length === 1 && waiting[0]!.title
       ? t("Archived “{title}”", { title: waiting[0]!.title.length > 40 ? `${waiting[0]!.title.slice(0, 39)}…` : waiting[0]!.title })
-      : waiting.length > 0
-        ? t("Archived {n} agents", { n: waiting.length })
-        : null;
+      : waiting.length === 1
+        ? t("Archived 1 agent")
+        : waiting.length > 0
+          ? t("Archived {n} agents", { n: waiting.length })
+          : null;
   return { hidden, archive, undo, label };
 }
 

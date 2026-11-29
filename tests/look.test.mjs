@@ -16,7 +16,9 @@ const element = (tag) => ({
   remove() { nodes.delete(this.id); },
 });
 const attach = (el) => nodes.set(el.id, el);
+// Title observers watch <head>; the look's DOM pass watches <body>. Only the first must be one per window.
 let observers = 0;
+let bodyObservers = 0;
 globalThis.document = {
   title: "Paseo",
   getElementById: (id) => nodes.get(id) ?? null,
@@ -30,11 +32,14 @@ globalThis.document = {
 };
 globalThis.getComputedStyle = () => ({ backgroundColor: "", getPropertyValue: () => "" });
 globalThis.MutationObserver = class {
-  constructor() { observers++; }
-  observe() {}
+  observe(target) {
+    if (target === document.head) observers++;
+    else if (target === document.body) bodyObservers++;
+  }
   disconnect() {}
 };
-globalThis.setInterval = () => 0;
+let intervals = 0;
+globalThis.setInterval = () => (intervals++, 0);
 globalThis.clearInterval = () => undefined;
 
 // Two hosts, two copies of Faro in one window.
@@ -67,6 +72,10 @@ assert.deepEqual(paints(), ["faro-chrome", "faro-scenery", "faro-atmosphere"]);
 a.releaseLook();
 assert.deepEqual(paints(), []);
 assert.equal(nodes.has("faro-grain"), false);
+
+// 1.8.1: the look follows the page with an observer on <body>, not a polling clock.
+assert.ok(bodyObservers >= 1);
+assert.equal(intervals, 0);
 
 // 4. An explicit "no painting" from the copy that draws is respected.
 a.applyScenery(scenery("data:a"));

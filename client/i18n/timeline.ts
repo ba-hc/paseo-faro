@@ -188,4 +188,10 @@ export const ES_TIMELINE: Readonly<Record<string, string>> = {
   "Send back": "Devolver",
   Approve: "Aprobar",
   Reject: "Rechazar",
+  // 1.8.1
+  "What looks wrong? (optional)": "¿Qué se ve mal? (opcional)",
+  "Couldn't load it": "No se pudo cargar",
+  "Image gone (cleaned up)": "La imagen ya no está (se limpió)",
+  "Approved.": "Aprobado.",
+  "Sent back to the agent.": "Devuelto al agente.",
 };

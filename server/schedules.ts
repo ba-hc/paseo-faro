@@ -74,14 +74,22 @@ async function projectFor(paseo: PaseoApi, cwd: string): Promise<string | null> 
   return null;
 }
 
+/** A start that failed (no quota, the daemon busy) is tried again this often, inside the 2 h window. */
+export const SCHEDULE_RETRY_MS = 10 * 60_000;
+
 export class Schedules {
   private running = false;
+  /** Schedule id → when a failed start may be tried again. In memory: a restart retries at once. */
+  private retryAt = new Map<string, number>();
 
   private lastRuns(): Record<string, string> {
     return { ...((faroState.get(STATE_KEY) as unknown as Record<string, string> | undefined) ?? {}) };
   }
 
-  /** Every minute from the timer. */
+  /**
+   * Every minute from the timer. The day is marked as run only once the agent started; a failed
+   * start is retried every 10 minutes while the schedule is still inside its window.
+   */
   async tick(paseo: PaseoApi, values: FaroValues | null, now = Date.now()): Promise<void> {
     if (this.running || !values?.schedules.length) return;
     this.running = true;
@@ -89,9 +97,17 @@ export class Schedules {
       const last = this.lastRuns();
       for (const s of values.schedules) {
         if (!isDue(s, now, values.timeZone, last[s.id])) continue;
+        if ((this.retryAt.get(s.id) ?? 0) > now) continue;
+        try {
+          await this.run(paseo, values, s);
+        } catch (error) {
+          this.retryAt.set(s.id, now + SCHEDULE_RETRY_MS);
+          console.error(`Faro: schedule "${s.name}": will retry in 10 min:`, error);
+          continue;
+        }
+        this.retryAt.delete(s.id);
         last[s.id] = localClock(now, values.timeZone).date;
         faroState.set(STATE_KEY, JSON.parse(JSON.stringify(last)));
-        await this.run(paseo, values, s).catch((error) => console.error(`Faro: schedule "${s.name}":`, error));
       }
     } finally {
       this.running = false;
@@ -107,13 +123,21 @@ export class Schedules {
       source: { kind: "worktree", cwd: s.cwd, projectId, action: "branch-off" },
       title: `⏰ ${s.name || "Scheduled"}`.slice(0, 70),
     } as never);
+    const wsId = (ws as { id: string }).id;
     const head = (await git(s.cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
-    const agent = await (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
-      config: pickConfig(pick),
-      prompt: schedulePrompt(s),
-      title: `⏰ ${s.name || "Scheduled"}`.slice(0, 70),
-      metadata: { ...routeMeta(pick, s.kind), [SCHEDULE_META]: { id: s.id, name: s.name, base: head, workspaceId: (ws as { id: string }).id } },
-    });
+    let agent: { id: string };
+    try {
+      agent = await (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
+        config: pickConfig(pick),
+        prompt: schedulePrompt(s),
+        title: `⏰ ${s.name || "Scheduled"}`.slice(0, 70),
+        metadata: { ...routeMeta(pick, s.kind), [SCHEDULE_META]: { id: s.id, name: s.name, base: head, workspaceId: wsId } },
+      });
+    } catch (error) {
+      // No agent, no use for the worktree: a retry makes a fresh one instead of piling them up.
+      await paseo.workspaces.archive(wsId).catch((e: unknown) => console.error("Faro: schedule cleanup:", e));
+      throw error;
+    }
     return { agentId: agent.id, lane: laneLabel(pick) };
   }
 

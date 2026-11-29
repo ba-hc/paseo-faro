@@ -217,6 +217,9 @@ const LOCKS: ReadonlyArray<[RegExp, string[]]> = [
 ];
 const SECRET = /(?:^|\/)\.env(?:\.[\w.-]+)?$|(?:^|\/)(?:id_rsa|id_ed25519)[^/]*$|\.(?:pem|key|p12|pfx)$|(?:^|\/)(?:credentials|secrets?)(?:\.[\w]+)?$/i;
 
+/** An env file, a private key or a credentials file: never committed on your behalf. */
+export const isSecretPath = (path: string): boolean => SECRET.test(path.replace(/\\/g, "/"));
+
 /** Paths named in a plan: anything that looks like a file or folder path. */
 export function planPaths(plan: string): string[] {
   const out = new Set<string>();

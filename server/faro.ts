@@ -136,7 +136,7 @@ export async function sweep(paseo: PaseoApi, values: FaroValues, dryRun: boolean
         try {
           await paseo.workspaces.archive(ws.id);
         } catch (error) {
-          console.error(`No se pudo archivar ${ws.id}:`, error);
+          console.error(`Faro: sweep: couldn't archive ${ws.id}:`, error);
           kept++;
           continue;
         }
