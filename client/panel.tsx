@@ -637,20 +637,23 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
                     {openFile.diff === null ? (
                       <Loading c={c} />
                     ) : (
-                      <ScrollView horizontal style={{ maxHeight: 320 }}>
-                        <Text selectable style={{ fontFamily: MONO, fontSize: 11, lineHeight: 15 }}>
-                          {openFile.diff.split("\n").map((line, i) => (
-                            <Text
-                              key={i}
-                              style={{
-                                color: line.startsWith("+") && !line.startsWith("+++") ? c.statusSuccess : line.startsWith("-") && !line.startsWith("---") ? c.statusDanger : line.startsWith("@@") ? c.accent : c.foregroundMuted,
-                              }}
-                            >
-                              {`${line}\n`}
-                            </Text>
-                          ))}
-                          {openFile.cut ? "… (cut)" : ""}
-                        </Text>
+                      // Vertical scroll outside, horizontal inside: a long diff scrolls down instead of being clipped.
+                      <ScrollView style={{ maxHeight: 320 }} nestedScrollEnabled>
+                        <ScrollView horizontal nestedScrollEnabled>
+                          <Text selectable style={{ fontFamily: MONO, fontSize: 11, lineHeight: 15 }}>
+                            {openFile.diff.split("\n").map((line, i) => (
+                              <Text
+                                key={i}
+                                style={{
+                                  color: line.startsWith("+") && !line.startsWith("+++") ? c.statusSuccess : line.startsWith("-") && !line.startsWith("---") ? c.statusDanger : line.startsWith("@@") ? c.accent : c.foregroundMuted,
+                                }}
+                              >
+                                {`${line}\n`}
+                              </Text>
+                            ))}
+                            {openFile.cut ? "… (cut)" : ""}
+                          </Text>
+                        </ScrollView>
                       </ScrollView>
                     )}
                   </View>

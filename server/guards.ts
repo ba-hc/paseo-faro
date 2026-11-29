@@ -1,5 +1,6 @@
 import type { PaseoApi } from "./paseo";
 import { CHECKPOINT_META, DELEGATED_BY, GUARD_DONE_META, GUARD_KIND, readGuardDone, type FaroValues } from "../shared/contracts";
+import { vendorOf } from "../shared/router";
 import { firstRequest, latestExchange } from "./timeline";
 import {
   STEERS,
@@ -210,7 +211,8 @@ export class Guards {
     const task = await firstRequest(paseo, threadId, page);
     this.strikes.clear(threadId);
     const kind = typeof thread.metadata?.["faro.route.kind"] === "string" ? (thread.metadata["faro.route.kind"] as string) : "build";
-    const vendor = (thread.provider ?? "").split("/")[0] ?? "";
+    // The vendor behind the model, not the runner: DeepSeek through OpenCode is DeepSeek.
+    const vendor = thread.provider ? vendorOf(thread.provider, thread.model ?? null) : "";
     const placed = task && this.route ? await this.route(paseo, { kind, cwd: thread.cwd, avoidVendors: vendor ? [vendor] : [] }).catch(() => null) : null;
     if (!task || !placed) {
       await paseo.agents

@@ -175,7 +175,10 @@ export function useAnswer(agentId: string, at?: string | null) {
 /** The parts of a DOM keydown event the shortcuts read (no DOM types in this build). */
 type KeyEv = { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat: boolean; preventDefault(): void };
 
-type ShortcutDoc = { activeElement?: { tagName?: string; isContentEditable?: boolean } | null; querySelector?: (selector: string) => unknown };
+type ShortcutDoc = {
+  activeElement?: { tagName?: string; isContentEditable?: boolean } | null;
+  querySelectorAll?: (selector: string) => ArrayLike<{ getClientRects?: () => ArrayLike<unknown> }>;
+};
 
 /**
  * Is the user busy elsewhere? Shortcuts stay out of the way while they type, and while a dialog,
@@ -185,7 +188,9 @@ function busyElsewhere(): boolean {
   const doc = (globalThis as { document?: ShortcutDoc }).document;
   const el = doc?.activeElement;
   if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return true;
-  return !!doc?.querySelector?.('[role="dialog"], [aria-modal="true"], [data-testid="command-center-panel"]');
+  // Only dialogs on screen count: an app may keep a closed drawer mounted with role="dialog".
+  const open = doc?.querySelectorAll?.('[role="dialog"], [aria-modal="true"], [data-testid="command-center-panel"]');
+  return !!open && Array.from(open).some((el) => (el.getClientRects?.().length ?? 0) > 0);
 }
 
 /** The options under a question in the chat, live only while it is still the open question. */
