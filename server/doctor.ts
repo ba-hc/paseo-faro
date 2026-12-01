@@ -16,7 +16,7 @@ import { sceneryStatus } from "./scenery";
 export type DoctorItem = { area: string; ok: boolean; warn?: boolean; detail: string };
 
 /** The paintings the themes ship with. */
-const PAINTINGS = ["atardecer", "aurora", "brasa", "lavanda", "matcha", "pixel"];
+const PAINTINGS = ["atardecer", "aurora", "brasa", "duna", "faro", "glaciar", "lavanda", "marea", "matcha", "medianoche", "nebula", "pixel", "prisma", "sakura", "seda", "tinta"];
 
 export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: string): Promise<DoctorItem[]> {
   const items: DoctorItem[] = [];

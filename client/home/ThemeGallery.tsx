@@ -1,13 +1,13 @@
 import { Pressable, View } from "react-native";
 import { useT } from "../i18n";
 import { useTooltip } from "../motion";
-import { FARO_THEMES, type FaroTheme, type FaroThemeKey } from "../themes";
+import { FARO_FAMILIES, themeByKey, type FaroFamily, type FaroThemeKey } from "../themes";
 import { alpha, isLight, type Colors, type Hover } from "../tokens";
 import { Enter, IconButton, edge, useEase } from "../ui";
 import { toggledTheme } from "../web";
 
-/** Two of the theme's swatches split in one circle (a circle on every theme, Pixel too). */
-function Swatch({ theme, size }: { theme: FaroTheme; size: number }) {
+/** Two of the painting's swatches split in one circle (a circle on every theme, Pixel too). */
+function Swatch({ theme, size }: { theme: FaroFamily; size: number }) {
   return (
     <View style={{ width: size, height: size, borderRadius: size / 2, overflow: "hidden", flexDirection: "row", transform: [{ rotate: "-45deg" }] }}>
       <View style={{ flex: 1, backgroundColor: theme.swatch[0] }} />
@@ -16,7 +16,7 @@ function Swatch({ theme, size }: { theme: FaroTheme; size: number }) {
   );
 }
 
-function ThemeDot({ c, theme, on, onPick }: { c: Colors; theme: FaroTheme; on: boolean; onPick: () => void }) {
+function ThemeDot({ c, theme, on, onPick }: { c: Colors; theme: FaroFamily; on: boolean; onPick: () => void }) {
   const t = useT();
   const tip = useTooltip(c, t(theme.name));
   const ease = useEase("transform, opacity", 160);
@@ -44,20 +44,20 @@ function ThemeDot({ c, theme, on, onPick }: { c: Colors; theme: FaroTheme; on: b
 }
 
 /**
- * Home's theme picker: a quiet row of colour dots and a light/dark switch, with nothing around them.
- * Each dot is named on hover; Settings → Appearance holds the rest.
+ * Home's theme picker: a quiet row of colour dots, one per painting, and a light/dark switch that
+ * keeps the painting. Each dot is named on hover; Settings → Appearance holds the rest.
  */
 export function ThemeGallery({ c, themeKey, onPick }: { c: Colors; narrow?: boolean; themeKey: FaroThemeKey | null; onPick: (key: FaroThemeKey) => void }) {
   const t = useT();
-  const active = FARO_THEMES.find((x) => x.key === themeKey) ?? null;
+  const active = themeByKey(themeKey);
   const appearance = active?.appearance ?? (isLight(c.surface0) ? "light" : "dark");
-  // toggledTheme() flips within the Faro family; from another app theme, go to the pair directly.
-  const flip = () => onPick(themeKey ? toggledTheme() : appearance === "light" ? "aurora" : "atardecer");
+  // toggledTheme() keeps the painting; from another app theme, go to Aurora or Sunset directly.
+  const flip = () => onPick(active ? toggledTheme() : appearance === "light" ? "aurora" : "atardecer");
   return (
     <Enter delay={200} style={{ marginTop: 10, alignItems: "center" }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        {FARO_THEMES.map((theme) => (
-          <ThemeDot key={theme.key} c={c} theme={theme} on={themeKey === theme.key} onPick={() => onPick(theme.key)} />
+        {FARO_FAMILIES.map((family) => (
+          <ThemeDot key={family.key} c={c} theme={family} on={active?.family === family.key} onPick={() => onPick(appearance === "dark" ? family.dark : family.light)} />
         ))}
         <View style={{ width: 1, height: 12, marginHorizontal: 2, backgroundColor: alpha(c.foreground, 0.14) }} />
         <IconButton

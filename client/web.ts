@@ -1,7 +1,7 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
 import { MONO, R, SANS, alpha, channels, isLight, setDarkLook, setStepped } from "./tokens";
-import { FARO_THEMES, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
+import { FARO_THEMES, pairOf, themeByKey, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface FaroStyle {
@@ -311,11 +311,12 @@ export function switchTheme(key: FaroThemeKey, queryClient: AppQueryClient | nul
   }
 }
 
-/** Light ↔ dark within the Faro family. */
+/** Light ↔ dark: the same painting in the other appearance. From a non-Faro theme, Sunset or Aurora. */
 export function toggledTheme(): FaroThemeKey {
   const current = currentThemeKey();
-  const appearance = FARO_THEMES.find((t) => t.key === current)?.appearance ?? "dark";
-  return appearance === "light" ? "aurora" : "atardecer";
+  const pair = current ? pairOf(current) : null;
+  if (pair) return pair;
+  return (themeByKey(current)?.appearance ?? "dark") === "light" ? "aurora" : "atardecer";
 }
 
 // ── App preset ────────────────────────────────────────────────────────────────────────────────
@@ -742,7 +743,8 @@ function refreshBubble(): void {
 // ── Scenery: the theme's painting behind glass panels ─────────────────────────────────────────
 
 export type GlassLevel = "high" | "medium" | "low";
-export type SceneryConfig = { image: string; canvas: string; side: string; light: boolean; level: GlassLevel };
+/** `shade`: a veil over a painting made for the other appearance (Sunset at night, Aurora by day). */
+export type SceneryConfig = { image: string; canvas: string; side: string; light: boolean; level: GlassLevel; shade?: string | null };
 
 const SCENERY_ID = "faro-scenery";
 const GLASS = "data-faro-glass";
@@ -799,7 +801,7 @@ function releaseSceneryBlob(): void {
 const SCENERY_FADE_ID = "faro-scenery-fade";
 const SCENERY_FADE_MS = 420;
 /** The painting on screen now (its URL and canvas), so a change can fade from it. */
-let sceneryShown: { image: string; canvas: string } | null = null;
+let sceneryShown: { image: string; canvas: string; shade: string | null } | null = null;
 
 declare function matchMedia(query: string): { matches: boolean };
 declare function requestAnimationFrame(fn: () => void): number;
@@ -810,7 +812,7 @@ declare function requestAnimationFrame(fn: () => void): number;
  * painting sits on <html> alone (the canvas) with <body> clear: a body background would paint
  * over this layer, since body is not a stacking context.
  */
-function fadeOutScenery(from: { image: string; canvas: string } | null): void {
+function fadeOutScenery(from: { image: string; canvas: string; shade: string | null } | null): void {
   document.getElementById(SCENERY_FADE_ID)?.remove();
   if (!from) return;
   try {
@@ -826,7 +828,7 @@ function fadeOutScenery(from: { image: string; canvas: string } | null): void {
     inset: "0",
     zIndex: "-1",
     pointerEvents: "none",
-    background: `${from.canvas} url("${from.image}") center / cover no-repeat`,
+    background: `${from.shade ? `linear-gradient(${from.shade}, ${from.shade}), ` : ""}${from.canvas} url("${from.image}") center / cover no-repeat`,
     opacity: "1",
     transition: `opacity ${SCENERY_FADE_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`,
   });
@@ -858,10 +860,12 @@ export function applyScenery(config: SceneryConfig | null): void {
   const style = existing ?? document.createElement("style");
   style.id = SCENERY_ID;
   const image = blobUrlFor(config.image);
-  if (sceneryShown && sceneryShown.image !== image) fadeOutScenery(sceneryShown);
-  sceneryShown = { image, canvas: config.canvas };
+  // A new painting, or the same one switching light and dark (its veil changes), fades over.
+  const shade = config.shade ?? null;
+  if (sceneryShown && (sceneryShown.image !== image || sceneryShown.shade !== shade)) fadeOutScenery(sceneryShown);
+  sceneryShown = { image, canvas: config.canvas, shade };
   style.textContent = `
-html { background: ${config.canvas} url("${image}") center / cover no-repeat fixed !important; }
+html { background: ${config.shade ? `linear-gradient(${config.shade}, ${config.shade}) fixed, ` : ""}${config.canvas} url("${image}") center / cover no-repeat fixed !important; }
 body { background: transparent !important; }
 :root:root { --colors-surface-sidebar: ${alpha(config.side, a.side + bump)} !important; }
 [${GLASS}="side"] { -webkit-backdrop-filter: blur(26px) saturate(1.5); backdrop-filter: blur(26px) saturate(1.5); }
@@ -1265,7 +1269,7 @@ function nextOf(el: FaroElement): FaroElement | null {
  * draw, so the first frame after a theme switch already has the new shapes.
  */
 export function syncLook(c: Colors): void {
-  setStepped(themeForSurface(c.surface0)?.key === "pixel");
+  setStepped(themeForSurface(c.surface0)?.family === "pixel");
   setDarkLook(!isLight(c.surface0));
 }
 

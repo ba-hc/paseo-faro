@@ -162,8 +162,9 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     }
     const canvas = faroTheme?.colors.background ?? theme.colors.surface0;
     const side = faroTheme?.colors.sidebar ?? canvas;
-    applyScenery({ image, canvas, side, light: isLight(canvas), level: glass });
-  }, [glassy, image, faroTheme, glass, theme.colors.surface0]);
+    // Your own image is shown as it is; a theme painting made for the other appearance gets its veil.
+    applyScenery({ image, canvas, side, light: isLight(canvas), level: glass, shade: customKey ? null : (faroTheme?.shade ?? null) });
+  }, [glassy, image, faroTheme, glass, theme.colors.surface0, customKey]);
 
   useEffect(() => {
     applyAtmosphere(faroTheme, backdrop === "plain" ? "off" : "vivid", grain, backdrop === "fields");

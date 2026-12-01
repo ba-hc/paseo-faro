@@ -22,7 +22,7 @@ import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLa
 import { useFleet } from "./fleet";
 import { useT, type Translate } from "./i18n";
 import { openAgentRef } from "./nav";
-import { FARO_THEMES } from "./themes";
+import { FARO_FAMILIES, themeByKey } from "./themes";
 import { Segmented } from "./ui";
 import { applyFaroLayout, currentThemeKey, hasLayoutBackup, restoreLayout, switchTheme } from "./web";
 import { BackupSettings, DomBridgeSettings, ScheduleSettings, SpendRows, WorkbenchSettings } from "./settings-extra";
@@ -513,11 +513,28 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
         />
         <SettingsSelect
           label={t("Theme")}
-          value={themeKey}
-          options={FARO_THEMES.map((th) => ({ label: `${th.name} · ${t(th.tagline)}`, value: th.key }))}
+          value={themeByKey(themeKey)?.family ?? ""}
+          options={FARO_FAMILIES.map((f) => ({ label: `${t(f.name)} · ${t(f.tagline)}`, value: f.key }))}
           onValueChange={(v) => {
-            setThemeKey(v);
-            switchTheme(v as (typeof FARO_THEMES)[number]["key"], queryClient);
+            // Another painting, in the appearance you're on now.
+            const family = FARO_FAMILIES.find((f) => f.key === v);
+            if (!family) return;
+            const next = (themeByKey(themeKey)?.appearance ?? "light") === "dark" ? family.dark : family.light;
+            setThemeKey(next);
+            switchTheme(next, queryClient);
+          }}
+        />
+        <SettingsSwitch
+          label={t("Dark")}
+          hint={t("The same painting, light or dark.")}
+          value={themeByKey(themeKey)?.appearance === "dark"}
+          disabled={!themeByKey(themeKey)}
+          onValueChange={(dark) => {
+            const family = FARO_FAMILIES.find((f) => f.key === themeByKey(themeKey)?.family);
+            if (!family) return;
+            const next = dark ? family.dark : family.light;
+            setThemeKey(next);
+            switchTheme(next, queryClient);
           }}
         />
         <SettingsSelect
