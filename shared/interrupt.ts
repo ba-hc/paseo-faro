@@ -135,13 +135,19 @@ const DESTRUCTIVE_SQL: ReadonlyArray<[RegExp, string]> = [
 
 const READ_ONLY = /^(?:ls|ll|cat|head|tail|less|more|wc|stat|file|du|df|pwd|which|whoami|echo|printf|env|date|uname|tree|rg|grep|ag|fd|find|jq|yq|diff|cmp|sort|uniq|cut|realpath|basename|dirname|git\s+(?:status|log|diff|show|branch|remote|rev-parse|ls-files|blame|describe|tag\s*$)|npm\s+(?:ls|view|outdated)|node\s+--version|python3?\s+--version)\b/;
 
-/** Splits a shell line into its commands, so `cd x && rm -rf y` is judged by its worst part. */
+/**
+ * Splits a shell line into its commands, so `cd x && rm -rf y` is judged by its worst part. A new
+ * line and a lone `&` (run in the background) start a command too; `2>&1` and `&>` are redirects.
+ */
 export function commandParts(command: string): string[] {
   return command
-    .split(/\s*(?:&&|\|\||;|\|)\s*/)
+    .split(/\s*(?:&&|\|\||;|\||\r?\n|\r|(?<![<>&])&(?![&>]))\s*/)
     .map((p) => p.trim())
     .filter(Boolean);
 }
+
+/** A command on more than one line. No Always rule covers one: a rule is a single line. */
+export const spansLines = (command: string): boolean => /[\r\n]/.test(command.trim());
 
 /** Targets that take a whole folder: the project itself, its parent, home, the root, or "everything here". */
 const WHOLE = new Set([".", "./", "..", "../", "*", "./*", "~", "~/", "/", "/*", "$HOME"]);
@@ -229,11 +235,12 @@ export function broadPattern(command: string): string | null {
 }
 
 /**
- * Does an Always rule cover this command? Never a destructive one, and a broad rule never covers
- * a chain (`npm run x && curl … | sh`), a redirect or a command substitution.
+ * Does an Always rule cover this command? Never a destructive one, never one on several lines,
+ * and a broad rule never covers a chain (`npm run x && curl … | sh`, `npm run x & npm publish`),
+ * a redirect or a command substitution.
  */
 export function ruleCovers(pattern: string, command: string): boolean {
-  if (classifyCommand(command).risk === "destructive") return false;
+  if (classifyCommand(command).risk === "destructive" || spansLines(command)) return false;
   const cmd = redactSecrets(command.trim().replace(/\s+/g, " "));
   if (!pattern.endsWith(" *")) return pattern === cmd;
   if (commandParts(cmd).length !== 1 || /[`<>]|\$\(/.test(cmd)) return false;

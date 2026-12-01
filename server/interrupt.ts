@@ -20,6 +20,7 @@ import {
   ruleCovers,
   ruleMatches,
   rulePattern,
+  spansLines,
   wakeLabel,
   type AlertType,
   type AllowRule,
@@ -239,7 +240,8 @@ export class Interrupts {
     const now = this.now();
     const list = (all[project] ?? []).filter(([, at]) => now - at < PAST_MS);
     const pattern = rulePattern(command);
-    if (pattern.length <= RULE_MAX) list.push([pattern, now]);
+    // Only what a rule could cover counts toward "matches N this week".
+    if (pattern.length <= RULE_MAX && !spansLines(command)) list.push([pattern, now]);
     all[project] = list.slice(-PAST_MAX);
     faroState.set(PAST_KEY, all as never);
   }
@@ -262,7 +264,7 @@ export class Interrupts {
       out.risk = risk.risk;
       if (risk.notes.length) out.notes = risk.notes.slice(0, 6);
       const exact = rulePattern(shell.command);
-      if (risk.risk !== "destructive" && exact.length <= RULE_MAX) {
+      if (risk.risk !== "destructive" && exact.length <= RULE_MAX && !spansLines(shell.command)) {
         const project = await this.project(paseo, context);
         const past = project ? this.past(project.id) : [];
         out.exact = exact;
@@ -347,7 +349,7 @@ export class Interrupts {
       if (risk === "destructive" && !input.held) throw new Error("Press and hold to run a command that can't be undone.");
       let rule: { project: string; name: string; pattern: string } | null = null;
       if (input.always) {
-        if (!shell || risk === "destructive") throw new Error("This one can't become a rule.");
+        if (!shell || risk === "destructive" || spansLines(shell.command)) throw new Error("This one can't become a rule.");
         const offered = [rulePattern(shell.command), broadPattern(shell.command)].filter((p): p is string => !!p && p.length <= RULE_MAX);
         if (!offered.includes(input.always)) throw new Error("The rule changed since it was shown. Look at it again.");
         const project = await this.project(paseo, { workspaceId: handle.workspaceId, cwd });

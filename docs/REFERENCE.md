@@ -35,7 +35,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `allowOwnFiles` | `true` | Don't ask before a thread edits or removes files it created itself, inside its project. A recursive delete still asks. |
 | `levelDefaults` | `{}` | Your starting level per kind of notice (`permission`, `plan`, `question`, `failure`, `limit`, `finished`): `passive`, `active` or `urgent`. `destructive` is always critical. |
 | `levelRules` | `[]` | Corrections made on a card: `{ type, project, name?, level, at }`, at most 60. They win over `levelDefaults`. |
-| `allowRules` | `[]` | Always rules: `{ project, name?, pattern, at }`, at most 100. `pattern` is an exact command or a prefix ending in ` *`, with secrets masked. Never covers a destructive command; a broad one never covers a chain, redirect or substitution. |
+| `allowRules` | `[]` | Always rules: `{ project, name?, pattern, at }`, at most 100. `pattern` is an exact command or a prefix ending in ` *`, with secrets masked. Never covers a destructive command or one on several lines; a broad one never covers a chain (`&&`, `||`, `;`, `|`, a lone `&`), redirect or substitution. |
 | `guardTurns` | `true` | A silent `git stash create` checkpoint before each top-level turn (Rewind turn in the Overview panel), and cards for loops, stuck threads and overlapping edits. |
 | `notifyPace` | `true` | One push per window when a subscription will run dry before it resets (under half left). |
 | `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |
