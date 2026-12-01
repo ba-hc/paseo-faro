@@ -7,8 +7,9 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 - **Quotas.** A dock in the sidebar shows every window, its reset and its pace.
 - **Quota limits.** When a turn hits a limit, a card offers another subscription, resume now, or resume after the reset.
 - **Home.** One composer with five modes: Chat, Project, New, Arena and Council.
-- **Arena.** The same task goes to 2–4 models in their own worktrees, then a judge from another vendor scores them.
-- **Council.** 2–4 models from different vendors debate a decision. They answer alone, rebut each other's unsigned positions, and a fresh chair decides with the dissent visible. The rebuttal is skipped when everyone agrees at 80% or more.
+- **Arena.** The same task goes to 2–4 models in their own worktrees; Faro runs each one's check, then a judge steered away from their vendors scores them.
+- **Council.** 2–4 strong models debate a decision, each through its own lens. They answer alone, rebut each other's unsigned positions, and a fresh chair from another vendor decides with the dissent visible. The rebuttal is skipped when everyone votes the same at 80% or more.
+- **Inbox and levels.** Everything that waits on you on one screen: approvals, questions and failures, then finished work and what you snoozed. Every notice is passive, active, urgent or critical; Quiet, Hold while busy and Send to phone decide who gets pinged. Permissions show what the command really runs, a destructive one needs a press and hold, and Always shows the rule before saving it.
 - **Notifications.** When an agent finishes, a push carries its summary, its question with the options, or its next step, and says when a claim wasn't checked. Questions and permissions push too. Threads, council seats and arena runs send one push when the group ends. Every few hours a digest lists what waits on you and what finished, only when that changed and never at night. `/digest` sends one now.
 - **Sidebar.** Needs you on top with what each agent waits on, then pinned, then projects. Unread finishes are bold with a dot. Checkouts named after a branch show the agent's title. The window title counts what waits on you.
 - **Mission Control.** Agents grouped into Needs you, Working and Done, or as a live tree, with inline replies and a Captain for orchestration.
@@ -17,8 +18,8 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 - **Repo trust.** A repo's `.faro/check` and `.faro/config.json` are ignored until you trust them in the Overview panel; any edit asks again.
 - **Turn guard.** Quiet cards when an agent goes in circles, a delegated thread comes back blocked (Escalate starts a stronger model from another vendor), or two agents edit the same files.
 - **Rewind turn.** A silent checkpoint before each turn; one button puts tracked files back, and what was there is kept as a stash.
-- **Calm pushes.** Finishes are grouped over about 12 seconds and none arrive while you're using Paseo. Questions still push at once.
-- **Restart fresh.** The agent writes `.faro/progress.md`, then a new agent with a clean context carries on from it. Mission Control flags chats past 60% context.
+- **Calm pushes.** Finishes are grouped over about 12 seconds and stay off your phone while you're using Paseo. Questions still push at once.
+- **Restart fresh.** The agent writes `.faro/progress-<id>.md`, then a new agent with a clean context carries on from it. Mission Control flags chats past 60% context.
 - **One-tap answers.** Lettered options at the end of an answer become buttons.
 - **Unverified.** A quiet badge when an answer claims done without a check.
 - **Composer.** In chats, Faro's model pill with effort. Tools holds Structure, Sharpen (poteto's `/sharpen`), the steers, the templates and Paste element. Queue parks up to three follow-ups for when the turn ends well.
@@ -34,7 +35,7 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 
 - **Faro discipline** (on by default) adds short working rules to every agent: smallest change, check first, prototype when an experiment can decide, verify before claiming, reply in the user's language.
 - Claude sessions compact at 400K tokens and read files in 10K chunks.
-- New agents start in full access unless you picked a mode.
+- Full access is off by default. Turned on, new agents start in it unless you picked a mode; judges, council seats and critics always ask first.
 - Delegated threads and council members are archived after 12 quiet hours. Nothing is deleted.
 - Only an unclear task's text leaves the machine, to the decision model you chose. Set it to rules only to keep everything local.
 

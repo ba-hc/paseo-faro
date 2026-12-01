@@ -1,6 +1,6 @@
 {
   "name": "paseo-faro",
-  "version": "1.11.1",
+  "version": "1.11.2",
   "description": "A Paseo plugin for running many coding agents at once: notifications first, a calmer sidebar, routing, councils and arenas.",
   "private": true,
   "license": "MIT",

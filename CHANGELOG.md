@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.11.2 — 2026-12-01
+
+A README that draws every flow, and a fix to Always rules found while drawing them.
+
+### Always rules
+- **A broad rule no longer covers a chain joined by a new line or a lone `&`.** `npm run *` matched `npm run build` with `npm publish` on the next line, or after `&`, and Faro allowed it without asking. Destructive commands were never covered. A new line and a background `&` now split a command the way `&&`, `;` and `|` do, no rule covers a command on several lines, and Always isn't offered for one. An exact rule saved for a multi-line command stops matching, so Faro asks again.
+- **What it runs reads every line.** A multi-line command whose first line only reads (`ls`, then `npm publish`) said "Only reads"; it says it writes now.
+
+### README
+- **Flows**: about forty diagrams of every path Faro takes, from Home to a merged PR. Starting work and what every agent gets; picking a model, with the full scoring table; delegation, checked results, claims, councils, arenas, the Captain and Auto-Run; turn start and end, the finish push, calm pushes, how an answer is read, quota limits and the queue; what needs you, levels, who gets pinged and when, the digest; answering a permission, What it runs, Always rules, own files and snooze; repo trust, the check, Verify and Commit, Rewind, Restart fresh, the PR loop, worktrees, schedules and Hand back. A big-picture map on top, and which Paseo hook drives which flow.
+- **Says what the code does** where it promised more:
+  - A quota limit pushes as well as showing its card. The card offers Continue on, Resume now and Don't auto-resume, and "continue" goes a minute after the reset.
+  - The reserve and extra-credit models are heavy penalties in the router, not exclusions. A delegated review is steered away from the calling agent's vendor. High effort gives way to the saver strategy or a workhorse's own effort.
+  - Council seats come from the strongest models and can share a vendor. The arena judge needs Auto-judge and two successes. Keep archives the other agents but leaves their worktrees.
+  - At night, thread, arena and council pushes are dropped, not held for the digest. Calm keeps level-based notices off your phone while a window has you, but not the digest or run reports.
+  - Plan first asks for phases; it doesn't switch to plan mode. Critic starts one reviewer. Scheduled agents commit themselves (Faro doesn't). Auto-Run ignores changes under `.faro/`.
+  - Inbox groups keep a fixed order. Always is for shell commands. Files a thread made aren't limited to its project. A PR snooze wakes when the checks finish, whatever the result.
+- OVERVIEW: full access is off by default, the progress file is per agent, and the inbox and levels are listed.
+
 ## 1.11.1 — 2026-12-01
 
 - **The hold texts match what Faro does.** While you type or review, active and urgent notices wait for your next pause; only critical ones come through at once. Settings → Interruptions and the inbox footer said urgent ones didn't wait. The footer now also drops the pause when Hold is off.
