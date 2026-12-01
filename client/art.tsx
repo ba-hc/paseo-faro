@@ -1,11 +1,13 @@
 /**
- * Faro's small drawings: each vendor's own mark, Faro's logo, and the line art of the empty
- * states. The marks and the logo are inline SVG drawn by Paseo's Icon, so phones get them too
- * (the strings live in logos.ts). The empty states are vectors on web; native shows an icon.
+ * Faro's small drawings: each vendor's own mark, Faro's logo, the ASCII lighthouse and the line
+ * art of the empty states. The marks and the logo are inline SVG drawn by Paseo's Icon, so phones
+ * get them too (the strings live in logos.ts). The lighthouse is text, the same everywhere (its
+ * frames live in lighthouse.ts). The line art is vectors on web; native shows an icon.
  */
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useId, useMemo, useRef, type ReactNode } from "react";
-import { Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { Fragment, createElement, useEffect, useId, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { Animated, Easing, Platform, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
+import { ASCII_CYCLE, ASCII_FRAME_MS, lighthouseFrame } from "./lighthouse";
 import { faroLogoSvg, markOf, markSvg } from "./logos";
 import { R, SANS, T, alpha, isLight, type Colors, type Hover } from "./tokens";
 import { edge, useEase, useReducedMotion } from "./ui";
@@ -118,6 +120,87 @@ export function FaroLogo({ size = 22, busy = false }: { size?: number; busy?: bo
   );
 }
 
+// ── The ASCII lighthouse ──────────────────────────────────────────────────────────────────────
+
+/**
+ * The prototype's Cascadia Mono, then faces that also draw the shade blocks (▓ ░) at the same
+ * width, so the tower stays straight. Phones take one family name: Menlo, or Android's monospace.
+ */
+const ASCII_FONT = Platform.select({ ios: "Menlo", android: "monospace", default: "'Cascadia Mono', Consolas, Menlo, ui-monospace, monospace" });
+
+type Source = { get: () => number; subscribe: (fn: () => void) => () => void };
+
+/** One clock for every lighthouse on screen: they turn together, on one timer that runs only while one shows. */
+const beacon: Source = (() => {
+  let frame = 0;
+  let id: ReturnType<typeof setInterval> | null = null;
+  const subs = new Set<() => void>();
+  return {
+    get: () => frame,
+    subscribe(fn) {
+      subs.add(fn);
+      if (!id) {
+        id = setInterval(() => {
+          frame = (frame + 1) % ASCII_CYCLE;
+          for (const s of subs) s();
+        }, ASCII_FRAME_MS);
+      }
+      return () => {
+        subs.delete(fn);
+        if (subs.size === 0 && id) {
+          clearInterval(id);
+          id = null;
+        }
+      };
+    },
+  };
+})();
+
+/** The held frame: the beam out to the right, as the prototype draws it before it turns. */
+const STILL_BEACON: Source = { get: () => 0, subscribe: () => () => undefined };
+
+/**
+ * Faro's lighthouse in characters, for empty states: in faint ink, its beam in the accent turning
+ * a quarter every 420ms while the sea moves under it. It holds its first frame with reduced motion
+ * or where the caller asks (light effects). `small` is the 7.5px one for a footer, set left; the
+ * caller gives it room around it (the prototype's 18px above, 12px below).
+ */
+export function AsciiLighthouse({ c, caption, small = false, still = false }: { c: Colors; caption?: string; small?: boolean; still?: boolean }) {
+  const reduce = useReducedMotion();
+  const source = reduce || still ? STILL_BEACON : beacon;
+  const n = useSyncExternalStore(source.subscribe, source.get, source.get);
+  const size = small ? 7.5 : 11;
+  const art: TextStyle = {
+    color: alpha(c.foreground, 0.24),
+    fontFamily: ASCII_FONT,
+    fontSize: size,
+    lineHeight: small ? 8.25 : 12.3,
+    includeFontPadding: false,
+    ...(WEB ? ({ whiteSpace: "pre", userSelect: "none" } as unknown as TextStyle) : null),
+  };
+  return (
+    <View style={{ alignItems: small ? "flex-start" : "center", gap: 10, opacity: small ? 0.8 : 1 }}>
+      <Text accessibilityElementsHidden importantForAccessibility="no" selectable={false} style={art}>
+        {lighthouseFrame(n).map((line, i) => (
+          <Fragment key={i}>
+            {i > 0 ? "\n" : null}
+            {line.map((run, j) =>
+              run.beam ? (
+                <Text key={j} style={{ color: c.accent }}>
+                  {run.text}
+                </Text>
+              ) : (
+                <Fragment key={j}>{run.text}</Fragment>
+              ),
+            )}
+          </Fragment>
+        ))}
+      </Text>
+      {caption ? <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 16, fontFamily: SANS, textAlign: "center" }}>{caption}</Text> : null}
+    </View>
+  );
+}
+
 // ── Empty states ──────────────────────────────────────────────────────────────────────────────
 
 export type EmptyArt = "lighthouse" | "radar" | "compass";
@@ -160,8 +243,8 @@ const ART: Record<EmptyArt, Shape[]> = {
 const ART_ICON: Record<EmptyArt, string> = { lighthouse: "Lightbulb", radar: "Radar", compass: "Compass" };
 
 /**
- * An empty list that says what would be here and how to get there: thin line art, a title, a
- * hint, and the one action that fills it.
+ * An empty list that says what would be here and how to get there: thin line art (or, as `ascii`,
+ * the turning ASCII lighthouse), a title, a hint, and the one action that fills it.
  */
 export function EmptyState({
   c,
@@ -172,7 +255,7 @@ export function EmptyState({
   compact = false,
 }: {
   c: Colors;
-  art: EmptyArt;
+  art: EmptyArt | "ascii";
   title: string;
   hint?: string;
   action?: { label: string; icon?: string; onPress: () => void };
@@ -183,9 +266,15 @@ export function EmptyState({
   const size = compact ? 44 : 64;
   return (
     <View style={{ alignItems: "center", gap: compact ? 6 : 8, paddingVertical: compact ? 14 : 24, paddingHorizontal: 16 }}>
-      <View style={{ opacity: light ? 0.32 : 0.38 }}>
-        {WEB ? svg(size, 64, ART[art], { stroke: c.foreground, strokeWidth: 1.25, strokeLinecap: "round", strokeLinejoin: "round", color: c.foreground }) : <Icon name={ART_ICON[art]} size={Math.round(size * 0.6)} color={c.foreground} />}
-      </View>
+      {art === "ascii" ? (
+        <View style={{ marginBottom: 2 }}>
+          <AsciiLighthouse c={c} />
+        </View>
+      ) : (
+        <View style={{ opacity: light ? 0.32 : 0.38 }}>
+          {WEB ? svg(size, 64, ART[art], { stroke: c.foreground, strokeWidth: 1.25, strokeLinecap: "round", strokeLinejoin: "round", color: c.foreground }) : <Icon name={ART_ICON[art]} size={Math.round(size * 0.6)} color={c.foreground} />}
+        </View>
+      )}
       <Text style={{ color: c.foreground, fontSize: compact ? T.small : T.body, fontWeight: "600", fontFamily: SANS, textAlign: "center" }}>{title}</Text>
       {hint ? <Text style={{ color: c.foregroundMuted, fontSize: T.small, lineHeight: 18, fontFamily: SANS, textAlign: "center", maxWidth: 320 }}>{hint}</Text> : null}
       {action ? (

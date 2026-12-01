@@ -239,9 +239,15 @@ function motionCss(): string {
 [data-faro-pulse] { animation: faro-pulse 1.5s ease-in-out infinite; will-change: opacity; }
 [data-faro-px] { opacity: 0.25; animation: faro-px ${PIXEL_MS}ms linear infinite; }
 ${steps}
+/* Mission's tree: light runs along the links of agents at work. */
+@keyframes faro-flow-x { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@keyframes faro-flow-y { from { background-position: 0 0; } to { background-position: 0 -200%; } }
+[data-faro-flow="x"] { background-size: 200% 100% !important; animation: faro-flow-x 1.6s linear infinite; }
+[data-faro-flow="y"] { background-size: 100% 200% !important; animation: faro-flow-y 2s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
   [data-faro-pulse] { animation: none; }
   [data-faro-px] { animation: none; opacity: 0.6; }
+  [data-faro-flow] { animation: none; }
 }`;
 }
 
@@ -814,7 +820,7 @@ html, body {
 }
 
 @keyframes faro-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
-[data-testid="turn-working-indicator"] div[dir="auto"] {
+[data-testid="turn-working-indicator"] div[dir="auto"], [data-faro-shimmer] {
   background: linear-gradient(90deg, ${c.foregroundMuted} 0%, ${c.foregroundMuted} 40%, ${c.foreground} 50%, ${c.foregroundMuted} 60%, ${c.foregroundMuted} 100%);
   background-size: 200% 100%;
   -webkit-background-clip: text;
@@ -905,7 +911,7 @@ div:has(> [data-testid="command-center-panel"]) > div:not([data-testid]) {
 ::-webkit-scrollbar-thumb:hover { background-color: ${alpha(c.foregroundMuted, 0.55)} !important; }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-testid="turn-working-indicator"] div[dir="auto"] { animation: none; color: ${c.foregroundMuted} !important; background: none; }
+  [data-testid="turn-working-indicator"] div[dir="auto"], [data-faro-shimmer] { animation: none; color: ${c.foregroundMuted} !important; background: none; }
   [role="button"], [data-testid="message-input-root"] { transition: none !important; }
   [data-testid="message-input-root"]::after, [data-faro-beam]::after { animation: none; }
   [data-faro-glow]::after, [data-faro-glow]::before { display: none; }
@@ -915,7 +921,7 @@ ${
     ? `/* Light effects: no blur anywhere and no looping motion. */
 *, *::before, *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 [data-testid="message-input-root"]::after, [data-faro-beam]::after { animation: none !important; }
-[data-testid="turn-working-indicator"] div[dir="auto"] { animation: none !important; color: ${c.foregroundMuted} !important; background: none !important; }
+[data-testid="turn-working-indicator"] div[dir="auto"], [data-faro-shimmer] { animation: none !important; color: ${c.foregroundMuted} !important; background: none !important; }
 [data-testid="command-center-panel"] { background-color: ${light ? "#FCFCFC" : "#232328"} !important; }`
     : ""
 }

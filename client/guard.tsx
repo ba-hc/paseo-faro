@@ -1,13 +1,13 @@
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import type { z } from "zod";
 import { CHECKPOINT_META, GUARD_DONE_META, guardAction, readGuardDone, type guardCard } from "../shared/contracts";
 import { useT } from "./i18n";
 import { openAgent } from "./nav";
-import { MONO, R, SANS, alpha, type Colors, type Hover } from "./tokens";
-import { IconButton, PixelLoader, Sheen, edge, glass, haloGlass, listGlass, useArm } from "./ui";
+import { MONO, SANS, T, isLight, neutral, type Colors } from "./tokens";
+import { Button, Card, IconButton, Resolved, ring, useArm } from "./ui";
 
 /** A dismissed card sits in the same list as acted-on ones, marked apart so it reads "dismissed". */
 const dismissMark = (at: string) => `x:${at}`;
@@ -91,81 +91,73 @@ export function GuardCard({ item, theme, agentId, host }: PluginTimelineItemProp
       setBusy(null);
     }
   };
-  const g = glass(c);
   if (used || dismissed || stale) {
+    // Handled here or elsewhere: the green row says so. Waved off or moved past: one quiet line.
+    if (used) {
+      return (
+        <View style={[COLUMN, { paddingVertical: 4 }]}>
+          <Resolved c={c} icon={look.icon} label={t("{title} · handled", { title: d.title })} />
+        </View>
+      );
+    }
     return (
       <View style={[COLUMN, { paddingVertical: 2 }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 4, opacity: 0.7 }}>
           <Icon name={look.icon} size={12} color={c.foregroundMuted} />
           <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-            {used ? t("{title} · handled", { title: d.title }) : dismissed ? t("{title} · dismissed", { title: d.title }) : d.title}
+            {dismissed ? t("{title} · dismissed", { title: d.title }) : d.title}
           </Text>
         </View>
       </View>
     );
   }
+  // Two agents on the same files is news, not trouble: a neutral well. A loop or a stuck thread is amber.
+  const same = d.variant === "overlap";
+  const k = neutral(isLight(c.surface0));
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[haloGlass(c, c.statusWarning), { borderRadius: R.card, padding: 12, gap: 8, overflow: "hidden" }]}>
-        <Sheen c={c} />
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          {/* The amber lives in the badge and a faint halo: the card is glass like its neighbours, so it stays quiet. */}
-          <View style={{ width: 22, height: 22, borderRadius: R.badge, backgroundColor: alpha(c.statusWarning, 0.16), alignItems: "center", justifyContent: "center" }}>
-            <Icon name={look.icon} size={13} color={c.statusWarning} />
-          </View>
-          <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{d.title}</Text>
-          {d.otherId && d.variant === "overlap" ? (
-            <Pressable accessibilityRole="link" accessibilityLabel={t("Open the other agent")} onPress={() => openAgent(d.otherId!, host.id)}>
-              <Text style={{ color: c.accent, fontSize: 11.5, fontFamily: SANS }}>{t("Open other")}</Text>
-            </Pressable>
+      <Card
+        c={c}
+        tone={same ? undefined : c.statusWarning}
+        padded={false}
+        style={{ flexDirection: "row", gap: 12, paddingVertical: 12, paddingLeft: 14, paddingRight: 36, ...(same ? { backgroundColor: k.well, ...ring(k.line2) } : null) }}
+      >
+        <View style={{ paddingTop: 1 }}>
+          <Icon name={look.icon} size={18} color={same ? c.foregroundMuted : c.statusWarning} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ color: c.foreground, fontSize: T.body, fontWeight: "600", fontFamily: SANS }}>{d.title}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: T.small, lineHeight: 19, fontFamily: SANS, marginTop: 2 }}>{d.body}</Text>
+          {d.files.length ? (
+            <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: MONO, marginTop: 4 }}>
+              {d.files.join("  ·  ")}
+            </Text>
           ) : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+            {look.actions.map(([key, label, primary]) => {
+              const rewinding = key === "rewind" && arming;
+              return (
+                <Button
+                  key={key}
+                  c={c}
+                  size="sm"
+                  variant={primary ? "primary" : "secondary"}
+                  armed={rewinding}
+                  label={rewinding ? t("Tap again to rewind") : t(label)}
+                  busy={busy === key}
+                  disabled={!!busy && busy !== key}
+                  onPress={() => void run(key)}
+                />
+              );
+            })}
+            {d.otherId && same ? <Button c={c} size="sm" variant="secondary" label={t("Open other")} accessibilityLabel={t("Open the other agent")} onPress={() => openAgent(d.otherId!, host.id)} /> : null}
+            {arming ? <Button c={c} size="sm" variant="ghost" label={t("Cancel")} accessibilityLabel={t("Cancel rewind")} onPress={disarm} /> : null}
+          </View>
+        </View>
+        <View style={{ position: "absolute", top: 8, right: 8 }}>
           <IconButton c={c} icon="X" size={24} label={t("Dismiss")} tip={t("Dismiss: a false alarm")} disabled={!!busy} onPress={() => void dismiss()} />
         </View>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>{d.body}</Text>
-        {d.files.length ? (
-          <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: MONO }}>
-            {d.files.join("  ·  ")}
-          </Text>
-        ) : null}
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {look.actions.map(([key, label, primary]) => {
-            const text = key === "rewind" && arming ? t("Tap again to rewind") : t(label);
-            return (
-              <Pressable
-                key={key}
-                accessibilityRole="button"
-                accessibilityLabel={text}
-                disabled={!!busy}
-                onPress={() => void run(key)}
-                style={(s) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  height: 28,
-                  paddingHorizontal: 11,
-                  borderRadius: R.chip,
-                  backgroundColor: primary ? c.accent : (s as Hover).hovered ? g.fill : "transparent",
-                  ...edge(primary ? null : key === "rewind" && arming ? c.statusDanger : g.edge),
-                  opacity: busy && busy !== key ? 0.5 : 1,
-                })}
-              >
-                {busy === key ? <PixelLoader color={primary ? c.accentForeground : c.foregroundMuted} size={2} /> : null}
-                <Text style={{ color: primary ? c.accentForeground : key === "rewind" && arming ? c.statusDanger : c.foreground, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{text}</Text>
-              </Pressable>
-            );
-          })}
-          {arming ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("Cancel rewind")}
-              onPress={disarm}
-              style={{ height: 28, paddingHorizontal: 11, borderRadius: R.chip, justifyContent: "center" }}
-            >
-              <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("Cancel")}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+      </Card>
     </View>
   );
 }

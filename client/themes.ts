@@ -19,7 +19,8 @@ export type Atmosphere = {
 };
 
 type Colors = Parameters<PluginClientContext["addTheme"]>[0]["colors"];
-type Display = { family: string; italic?: boolean; weight: "400" | "600" | "700"; tracking: number };
+/** A display face: Home's headline size in px and its tracking in em, so it scales with the size. */
+type Display = { family: string; italic?: boolean; weight: "400" | "600" | "650" | "700"; size: number; em: number };
 
 /** A row of the generated table (themes-data.ts): the display face by name. */
 export type FaroThemeSpec = {
@@ -46,11 +47,12 @@ export type FaroTheme = Omit<FaroThemeSpec, "display" | "swatch"> & {
   swatch: readonly [string, string, string];
 };
 
-const SERIF: Display = { family: "'Instrument Serif', 'Iowan Old Style', Georgia, serif", italic: true, weight: "400", tracking: -0.6 };
-/** SF Pro Display bold, tight like Apple's large titles (Inter Display off Apple devices). */
-const EPILOGUE: Display = { family: DISPLAY, weight: "700", tracking: -1.6 };
-const GROTESK: Display = { family: DISPLAY, weight: "600", tracking: -1.2 };
-const PIXEL: Display = { family: "'Pixelify Sans', 'Geist Mono', monospace", weight: "600", tracking: -0.4 };
+/** The prototype's four presets (SERIF, SANSD, GROT, PIXEL): a serif runs larger to match the others' cap height. */
+const SERIF: Display = { family: "'Instrument Serif', 'Iowan Old Style', Georgia, serif", italic: true, weight: "400", size: 56, em: -0.015 };
+/** Geist at 650, tight like Apple's large titles. */
+const EPILOGUE: Display = { family: DISPLAY, weight: "650", size: 44, em: -0.045 };
+const GROTESK: Display = { family: DISPLAY, weight: "600", size: 44, em: -0.048 };
+const PIXEL: Display = { family: "'Pixelify Sans', 'Geist Mono', monospace", weight: "600", size: 42, em: -0.01 };
 const DISPLAYS = { SERIF, EPILOGUE, GROTESK, PIXEL } as const;
 
 export const FARO_THEMES: ReadonlyArray<FaroTheme> = THEME_TABLE.map((spec) => ({

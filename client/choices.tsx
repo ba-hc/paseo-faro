@@ -1,14 +1,14 @@
 import { useAgent, useComposers, usePaseo, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import type { z } from "zod";
 import { restartAgent, type choicesCard } from "../shared/contracts";
 import { RECAP_META, answerFor, readRecap, type Choice } from "../shared/recap";
 import { useT } from "./i18n";
 import { useTooltip } from "./motion";
-import { R, SANS, T, alpha, type Colors, type Hover } from "./tokens";
-import { Enter, Kbd, PixelLoader, glass, useEase } from "./ui";
+import { SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { Badge, Button, Enter, Kbd, PixelLoader, Tag, ring, soft, useEase } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -68,11 +68,15 @@ export function ChoiceChips({
   answered?: string | null;
 }) {
   const t = useT();
-  const ease = useEase("background-color, border-color, transform, opacity");
+  const ease = useEase("background-color, box-shadow, transform, opacity");
   const fade = useEase("opacity", 140);
   const [tapped, setTapped] = useState<string | null>(null);
   const sending = answered ? null : pending !== undefined ? pending : disabled ? tapped : null;
   const settled = answered ?? null;
+  const light = isLight(c.surface0);
+  const k = neutral(light);
+  // The prototype's ink4: the hairline a hovered option darkens to.
+  const ink4 = alpha(c.foreground, light ? 0.22 : 0.26);
   return (
     <View style={{ gap: 6 }}>
       {choices.map((choice, i) => (
@@ -90,12 +94,16 @@ export function ChoiceChips({
             onLongPress={onNote ? () => onNote(choice) : undefined}
           >
             {(state) => {
-              const hovered = !!(state as Hover).hovered;
-              const pressed = !!(state as { pressed?: boolean }).pressed;
-              const lead = choice.recommended ? c.accent : c.foregroundMuted;
+              const hovered = !!(state as Hover).hovered && !disabled;
+              const pressed = !!(state as { pressed?: boolean }).pressed && !disabled;
               // The chosen option stays lit while it sends, and once sent; the rest step back.
               const chosen = sending === choice.letter;
               const sent = settled === choice.letter;
+              // Sent turns the option green; the recommended one carries the accent; the rest are a
+              // hairline that darkens on hover. Rings are drawn inside the edge, so nothing moves.
+              const tone = sent ? c.statusSuccess : choice.recommended ? c.accent : null;
+              const fill = tone ? soft(c, tone) : hovered ? k.hover : "transparent";
+              const edgeTone = sent ? c.statusSuccess : choice.recommended ? alpha(c.accent, hovered ? 0.65 : 0.45) : hovered ? ink4 : k.line;
               return (
                 <View
                   style={[
@@ -103,17 +111,16 @@ export function ChoiceChips({
                       flexDirection: "row",
                       alignItems: "center",
                       gap: 10,
-                      minHeight: compact ? 34 : 40,
-                      paddingVertical: 7,
-                      paddingLeft: 8,
+                      minHeight: compact ? 36 : 42,
+                      paddingVertical: 8,
+                      paddingLeft: 10,
                       paddingRight: 12,
-                      borderRadius: R.control,
-                      backgroundColor: hovered ? glass(c).fill : glass(c).soft,
-                      borderWidth: 1,
-                      borderColor: choice.recommended ? alpha(c.accent, hovered ? 0.7 : 0.45) : hovered ? alpha(c.foreground, 0.16) : alpha(c.foreground, 0.08),
-                      opacity: chosen || sent ? 1 : sending || settled ? 0.4 : disabled ? 0.5 : 1,
-                      transform: [{ translateY: hovered && !pressed ? -1 : 0 }, { scale: pressed ? 0.985 : 1 }],
-                    },
+                      borderRadius: 10,
+                      backgroundColor: fill,
+                      ...ring(edgeTone, sent ? 1.5 : 1),
+                      opacity: chosen || sent ? 1 : sending || settled ? 0.42 : disabled ? 0.5 : 1,
+                      transform: [{ scale: pressed ? 0.99 : 1 }],
+                    } as ViewStyle,
                     ease,
                   ]}
                 >
@@ -121,28 +128,27 @@ export function ChoiceChips({
                     style={{
                       width: 22,
                       height: 22,
-                      borderRadius: R.badge,
+                      borderRadius: 7,
                       alignItems: "center",
                       justifyContent: "center",
-                      backgroundColor: choice.recommended ? c.accent : alpha(c.foreground, 0.08),
+                      backgroundColor: sent ? "transparent" : choice.recommended ? c.accent : k.well,
+                      ...(sent || choice.recommended ? null : ring(k.line2)),
                     }}
                   >
                     {sent ? (
-                      <Icon name="Check" size={13} color={choice.recommended ? c.accentForeground : c.statusSuccess} />
+                      <Icon name="CircleCheck" size={18} color={c.statusSuccess} />
                     ) : chosen ? (
                       <PixelLoader color={choice.recommended ? c.accentForeground : c.foreground} size={2} />
                     ) : (
-                      <Text style={{ color: choice.recommended ? c.accentForeground : lead, fontSize: 12, fontWeight: "700", fontFamily: SANS }}>
+                      <Text style={{ color: choice.recommended ? c.accentForeground : c.foregroundMuted, fontSize: T.micro, fontWeight: "600", fontFamily: SANS }}>
                         {choice.letter}
                       </Text>
                     )}
                   </View>
-                  <Text numberOfLines={compact ? 1 : 2} style={{ flex: 1, color: c.foreground, fontSize: compact ? 12.5 : 13.5, lineHeight: compact ? 17 : 19, fontFamily: SANS }}>
+                  <Text numberOfLines={compact ? 1 : 2} style={{ flex: 1, color: c.foreground, fontSize: compact ? 12.5 : 13, lineHeight: compact ? 17 : 19, fontFamily: SANS }}>
                     {choice.text}
                   </Text>
-                  {choice.recommended ? (
-                    <Text style={{ color: c.accent, fontSize: T.micro, fontWeight: "600", letterSpacing: 0.3, fontFamily: SANS }}>{t("RECOMMENDED")}</Text>
-                  ) : null}
+                  {choice.recommended && !sent ? <Badge c={c} tone={c.accent} label={t("Recommended")} /> : null}
                   {/* Always laid out, faded in on hover: mounting them on hover shifted the row. */}
                   {keys && WEB ? (
                     <View style={[{ opacity: hovered ? 1 : 0 }, fade]}>
@@ -160,9 +166,12 @@ export function ChoiceChips({
         <Enter delay={40 + choices.length * 45}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("Other answer")} onPress={() => onNote(null)} disabled={disabled}>
             {(state) => (
-              <Text style={{ color: (state as Hover).hovered ? c.foreground : c.foregroundMuted, fontSize: 12, fontFamily: SANS, paddingHorizontal: 10, paddingVertical: 4 }}>
-                {t("Other answer…")}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 34, paddingHorizontal: 10, borderRadius: 10, backgroundColor: (state as Hover).hovered ? k.hover : "transparent" }}>
+                <View style={{ width: 22, alignItems: "center" }}>
+                  <Icon name="Pencil" size={13} color={c.foregroundMuted} />
+                </View>
+                <Text style={{ color: (state as Hover).hovered ? c.foreground : c.foregroundMuted, fontSize: T.body, fontFamily: SANS }}>{t("Other answer…")}</Text>
+              </View>
             )}
           </Pressable>
         </Enter>
@@ -337,12 +346,8 @@ export function RecapLine({ c, metadata, lines = 2 }: { c: Colors; metadata: Rea
 function Unverified({ c }: { c: Colors }) {
   const t = useT();
   return (
-    <View
-      accessibilityLabel={t("Claims done with no check shown")}
-      style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", paddingHorizontal: 7, height: 18, borderRadius: R.chip, backgroundColor: alpha(c.statusWarning, 0.14) }}
-    >
-      <Icon name="ShieldQuestion" size={10} color={c.statusWarning} />
-      <Text style={{ color: c.statusWarning, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t("unverified")}</Text>
+    <View accessibilityLabel={t("Claims done with no check shown")} style={{ alignSelf: "flex-start" }}>
+      <Tag c={c} tone={c.statusWarning} icon="ShieldQuestion" label={t("unverified")} />
     </View>
   );
 }
@@ -362,40 +367,32 @@ export function ContextMeter({ c, metadata, agentId, idle }: { c: Colors; metada
   const offer = !!agentId && share >= 0.75 && idle !== false;
   return (
     <View accessibilityLabel={t("Context {pct}%", { pct: Math.round(share * 100) })} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <View style={{ width: 22, height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.1), overflow: "hidden" }}>
+      <View style={{ width: 22, height: 4, borderRadius: 2, backgroundColor: neutral(isLight(c.surface0)).line, overflow: "hidden" }}>
         <View style={{ width: `${Math.round(share * 100)}%`, height: 4, backgroundColor: tone }} />
       </View>
       <Text style={{ color: tone, fontSize: T.micro, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${Math.round(share * 100)}%`}</Text>
       {offer ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("Restart fresh: write progress, then continue in a clean agent")}
-          disabled={busy}
-          onPress={async () => {
-            setBusy(true);
-            try {
-              toast.show((await restart({ agentId: agentId! })).message);
-            } catch (e) {
-              toast.error(e instanceof Error ? e.message : String(e));
-            } finally {
-              setBusy(false);
-            }
-          }}
-          style={(s) => ({
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 3,
-            height: 18,
-            paddingHorizontal: 6,
-            marginLeft: 2,
-            borderRadius: R.chip,
-            backgroundColor: alpha(c.statusWarning, (s as Hover).hovered ? 0.22 : 0.12),
-            opacity: busy ? 0.6 : 1,
-          })}
-        >
-          <Icon name="RotateCcw" size={10} color={c.statusWarning} />
-          <Text style={{ color: c.statusWarning, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t("Restart fresh")}</Text>
-        </Pressable>
+        <View style={{ marginLeft: 2 }}>
+          <Button
+            c={c}
+            size="xs"
+            variant="ghost"
+            icon="RotateCcw"
+            label={t("Restart fresh")}
+            accessibilityLabel={t("Restart fresh: write progress, then continue in a clean agent")}
+            busy={busy}
+            onPress={async () => {
+              setBusy(true);
+              try {
+                toast.show((await restart({ agentId: agentId! })).message);
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : String(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        </View>
       ) : null}
     </View>
   );

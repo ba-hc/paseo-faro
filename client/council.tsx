@@ -10,8 +10,8 @@ import { vendorColor } from "./fleet";
 import { useT, type Translate } from "./i18n";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { openAgent, openAgentRef } from "./nav";
-import { R, SANS, T, agentBucket, alpha, hairline, type Colors, type Hover } from "./tokens";
-import { Chip, Dot, Elapsed, Enter, PixelLoader, Sheen, Sigil, glideFill, listGlass, useEase, useGlide } from "./ui";
+import { R, SANS, T, agentBucket, alpha, hairline, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { Button, Card, CardFoot, CardHeader, Dot, Elapsed, Enter, IconButton, PixelLoader, Sigil, Tag, glideFill, useEase, useGlide } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -71,8 +71,8 @@ function Confidence({ c, value }: { c: Colors; value: number }) {
   const fill = useGlide(value / 100);
   return (
     <View accessibilityLabel={t("Confidence {pct}%", { pct: value })} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-      <View style={{ width: 34, height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.1), overflow: "hidden" }}>
-        <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: c.foreground, opacity: 0.75 }]} />
+      <View style={{ width: 34, height: 4, borderRadius: 2, backgroundColor: neutral(isLight(c.surface0)).line, overflow: "hidden" }}>
+        <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: c.foreground, opacity: 0.6 }]} />
       </View>
       <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], minWidth: 26, fontFamily: SANS }}>{`${value}%`}</Text>
     </View>
@@ -117,6 +117,7 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
   // What it held before it moved: the badge alone says it changed, not from what.
   const before = moved ? member.rounds[0] : undefined;
   const doing = stage === "rebuttals" ? t("rebutting") : t("thinking");
+  const k = neutral(isLight(c.surface0));
   return (
     <Pressable
       accessibilityRole="button"
@@ -132,11 +133,12 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
               flexDirection: "row",
               gap: 11,
               paddingVertical: 10,
-              paddingHorizontal: 12,
+              paddingLeft: 14,
+              paddingRight: 12,
               borderTopWidth: first ? 0 : 1,
-              borderTopColor: hairline(c),
-              backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.035) : "transparent",
-              transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
+              borderTopColor: k.line2,
+              backgroundColor: (st as Hover).hovered ? k.hover : "transparent",
+              transform: [{ scale: (st as Hover).pressed ? 0.99 : 1 }],
             },
             ease,
           ]}
@@ -181,10 +183,7 @@ function MemberRow({ c, member, stage, first }: { c: Colors; member: CouncilMemb
             ) : null}
             {moved ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, height: 18, borderRadius: R.chip, backgroundColor: alpha(c.accent, 0.14) }}>
-                  <Icon name="RefreshCw" size={10} color={c.accent} />
-                  <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t("changed mind")}</Text>
-                </View>
+                <Tag c={c} tone={c.accent} icon="RefreshCw" label={t("changed mind")} />
                 {before?.stance ? (
                   <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, opacity: 0.8, fontSize: 11.5, fontFamily: SANS }}>
                     {before.confidence != null
@@ -322,13 +321,8 @@ type CouncilVerb = "force" | "implement" | "captain" | "adr" | "retry";
 function CopiedPill({ c }: { c: Colors }) {
   const t = useT();
   return (
-    <View
-      accessibilityLiveRegion="polite"
-      accessibilityLabel={t("Copied")}
-      style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 12, borderRadius: R.chip, backgroundColor: alpha(c.statusSuccess, 0.14) }}
-    >
-      <Icon name="Check" size={13} color={c.statusSuccess} />
-      <Text style={{ color: c.statusSuccess, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{t("Copied")}</Text>
+    <View accessibilityLiveRegion="polite" accessibilityLabel={t("Copied")} style={{ height: 26, justifyContent: "center" }}>
+      <Tag c={c} tone={c.statusSuccess} icon="Check" label={t("Copied")} />
     </View>
   );
 }
@@ -366,14 +360,16 @@ function CouncilActions({ c, state, convened, hostId, retried }: { c: Colors; st
       setBusy(null);
     }
   };
+  // Copy sits at the far end as an icon, like the prototype's footer: the actions lead.
   const copy = !state.members.some((m) => finalRound(m)) ? null : copied ? (
     <CopiedPill c={c} />
   ) : (
-    <Chip
+    <IconButton
       c={c}
       icon="Copy"
-      label={t("Copy summary")}
-      accessibilityLabel={t("Copy the question, votes and dissent as Markdown")}
+      size={26}
+      label={t("Copy the question, votes and dissent as Markdown")}
+      tip={t("Copy summary")}
       onPress={() =>
         void copyText(councilSummary(state, t))
           .then(flashCopied)
@@ -381,14 +377,22 @@ function CouncilActions({ c, state, convened, hostId, retried }: { c: Colors; st
       }
     />
   );
+  const tail = copy ? (
+    <>
+      <View style={{ flex: 1 }} />
+      {copy}
+    </>
+  ) : null;
   if (state.stage === "failed") {
     return (
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
+      <CardFoot c={c}>
         {again ? (
-          <Chip c={c} icon="ArrowUpRight" label={t("Open new council")} accessibilityLabel={t("Open the council convened again")} onPress={() => openAgent(again, hostId)} />
+          <Button c={c} size="sm" variant="primary" icon="ArrowUpRight" label={t("Open new council")} accessibilityLabel={t("Open the council convened again")} onPress={() => openAgent(again, hostId)} />
         ) : (
-          <Chip
+          <Button
             c={c}
+            size="sm"
+            variant="primary"
             icon="RotateCcw"
             label={t("Retry")}
             accessibilityLabel={t("Convene the council again: same question, models and lenses")}
@@ -397,21 +401,32 @@ function CouncilActions({ c, state, convened, hostId, retried }: { c: Colors; st
             onPress={() => void run("retry")}
           />
         )}
-        {copy}
-      </View>
+        {tail}
+      </CardFoot>
     );
   }
   if (state.stage === "done") {
     return (
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
+      <CardFoot c={c}>
         {built ? (
-          <Chip c={c} icon="ArrowUpRight" label={t("Open build")} accessibilityLabel={t("Open the agent building the decision")} onPress={() => openAgent(built, hostId)} />
+          <Button c={c} size="sm" variant="primary" icon="ArrowUpRight" label={t("Open build")} accessibilityLabel={t("Open the agent building the decision")} onPress={() => openAgent(built, hostId)} />
         ) : (
-          <Chip c={c} icon="Hammer" label={t("Implement")} accessibilityLabel={t("Implement the decision in a new agent")} busy={busy === "implement"} disabled={!!busy} onPress={() => void run("implement")} />
+          <Button
+            c={c}
+            size="sm"
+            variant="primary"
+            icon="Hammer"
+            label={t("Implement")}
+            accessibilityLabel={t("Implement the decision in a new agent")}
+            busy={busy === "implement"}
+            disabled={!!busy}
+            onPress={() => void run("implement")}
+          />
         )}
         {convened ? (
-          <Chip
+          <Button
             c={c}
+            size="sm"
             icon={sent ? "Check" : "Send"}
             label={sent ? t("Sent to captain") : t("Send to captain")}
             busy={busy === "captain"}
@@ -419,8 +434,9 @@ function CouncilActions({ c, state, convened, hostId, retried }: { c: Colors; st
             onPress={() => void run("captain")}
           />
         ) : null}
-        <Chip
+        <Button
           c={c}
+          size="sm"
           icon={saved ? "Check" : "FileText"}
           label={saved ? t("Saved as ADR") : t("Save as ADR")}
           accessibilityLabel={t("Save the decision to docs/adr")}
@@ -428,17 +444,18 @@ function CouncilActions({ c, state, convened, hostId, retried }: { c: Colors; st
           disabled={!!busy || saved}
           onPress={() => void run("adr")}
         />
-        {copy}
-      </View>
+        {tail}
+      </CardFoot>
     );
   }
   const force = canForce(state);
   if (!force && !copy) return null;
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14, paddingBottom: 12 }}>
+    <CardFoot c={c}>
       {force ? (
-        <Chip
+        <Button
           c={c}
+          size="sm"
           icon="FastForward"
           label={t("Decide without the rest")}
           accessibilityLabel={t("Force the synthesis now: members still thinking count as silent")}
@@ -447,8 +464,8 @@ function CouncilActions({ c, state, convened, hostId, retried }: { c: Colors; st
           onPress={() => void run("force")}
         />
       ) : null}
-      {copy}
-    </View>
+      {tail}
+    </CardFoot>
   );
 }
 
@@ -470,51 +487,46 @@ export function CouncilCard({ theme, agentId, host }: PluginTimelineItemProps<z.
   // Who has answered the round under way; members that failed it don't count.
   const round = state.stage === "positions" ? 0 : state.stage === "rebuttals" ? 1 : -1;
   const answered = round < 0 ? 0 : state.members.filter((m) => m.rounds[round] && !m.rounds[round]!.failed).length;
+  const k = neutral(isLight(c.surface0));
   return (
     <Enter style={{ ...COLUMN, paddingVertical: 8 }}>
-      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
-        <Sheen c={c} />
-        <View style={{ padding: 14, paddingBottom: 12, gap: 10 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
-            <View style={{ width: 24, height: 24, borderRadius: R.mark, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}>
-              <Icon name="Scale" size={14} color={c.accentForeground} />
+      <Card c={c} padded={false}>
+        <CardHeader
+          c={c}
+          icon="Scale"
+          iconColor={c.accent}
+          title={t("Council · {n} members", { n: state.members.length })}
+          sub={round >= 0 ? t("{n}/{total} answered", { n: answered, total: state.members.length }) : null}
+          trailing={
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
+              <Effort c={c} ids={[...state.members.map((m) => m.id), state.chairId]} rounds={roundsOf(state)} models={models} />
+              {live ? (
+                <Elapsed since={state.startedAt} style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }} />
+              ) : state.stage === "done" ? (
+                <Tag c={c} tone={c.statusSuccess} icon="Gavel" label={t("Decided")} />
+              ) : (
+                <Tag c={c} tone={c.statusDanger} icon="CircleAlert" label={t("Failed")} />
+              )}
             </View>
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
-              {t("Council · {n} members", { n: state.members.length })}
-            </Text>
-            <View style={{ flex: 1 }} />
-            {round >= 0 ? (
-              <Text numberOfLines={1} style={{ color: answered ? c.foreground : c.foregroundMuted, fontSize: T.micro, fontWeight: "600", fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
-                {t("{n}/{total} answered", { n: answered, total: state.members.length })}
-              </Text>
-            ) : null}
-            <Effort c={c} ids={[...state.members.map((m) => m.id), state.chairId]} rounds={roundsOf(state)} models={models} />
-            {live ? (
-              <Elapsed since={state.startedAt} style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }} />
-            ) : state.stage === "done" ? (
-              <Icon name="CircleCheck" size={15} color={c.statusSuccess} />
-            ) : (
-              <Icon name="CircleAlert" size={15} color={c.statusDanger} />
-            )}
-          </View>
+          }
+        />
+        <View style={{ paddingHorizontal: 14, paddingBottom: 12, gap: 10 }}>
           <Text style={{ color: c.foreground, fontSize: 15.5, lineHeight: 22, fontWeight: "600", letterSpacing: -0.2, fontFamily: SANS }} numberOfLines={4}>
             {state.question}
           </Text>
           <Stepper c={c} stage={state.stage} unanimous={state.unanimous} />
         </View>
-        <View style={{ borderTopWidth: 1, borderTopColor: hairline(c) }}>
+        <View style={{ borderTopWidth: 1, borderTopColor: k.line2 }}>
           {state.members.map((m, i) => (
             <MemberRow key={m.id} c={c} member={m} stage={state.stage} first={i === 0} />
           ))}
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: alpha(c.foreground, 0.025) }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: 1, borderTopColor: k.line2 }}>
           {state.stage === "synthesis" ? <PixelLoader color={c.accent} size={2} /> : <Icon name={state.stage === "done" ? "ArrowDown" : "Info"} size={12} color={c.foregroundMuted} />}
           <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{footer(state, t)}</Text>
         </View>
-        <View style={{ backgroundColor: alpha(c.foreground, 0.025) }}>
-          <CouncilActions c={c} state={state} convened={convened} hostId={host.id} retried={retried ?? null} />
-        </View>
-      </View>
+        <CouncilActions c={c} state={state} convened={convened} hostId={host.id} retried={retried ?? null} />
+      </Card>
     </Enter>
   );
 }
@@ -553,10 +565,9 @@ export function CouncilStepLine({ item, theme }: PluginTimelineItemProps<z.outpu
       {/* The gap lives inside the fold, so closing leaves no step behind. */}
       <Collapse open={open}>
         <View style={{ paddingTop: 8 }}>
-          <View style={[listGlass(c), { borderRadius: R.card, padding: 14, overflow: "hidden" }]}>
-            <Sheen c={c} />
+          <Card c={c} glow={false}>
             <Markdown>{item.data.text}</Markdown>
-          </View>
+          </Card>
         </View>
       </Collapse>
     </View>

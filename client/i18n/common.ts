@@ -68,6 +68,10 @@ export const ES_COMMON: Readonly<Record<string, string>> = {
   "Show {n} more": "Mostrar {n} más",
   " and {n} more": " y {n} más",
 
+  // Overlays: the model picker's footer and headings
+  "Auto weighs the task, your quotas and who is already busy.": "Auto sopesa la tarea, tus cuotas y quién ya está ocupado.",
+  "model and effort": "modelo y esfuerzo",
+
   // States and values
   "Loading…": "Cargando…",
   "Reading…": "Leyendo…",
@@ -101,4 +105,16 @@ export const ES_COMMON: Readonly<Record<string, string>> = {
   "Every day": "Todos los días",
   "1 day": "1 día",
   "{n} days": "{n} días",
+
+  // Sidebar thread list (1.12)
+  Today: "Hoy",
+  Yesterday: "Ayer",
+  "This week": "Esta semana",
+  Earlier: "Antes",
+  "{n}w": "{n} sem",
+  snoozed: "pospuesto",
+  Group: "Agrupar",
+  Previews: "Vistas previas",
+  "View options": "Opciones de vista",
+  "Next waiting": "Siguiente en espera",
 };

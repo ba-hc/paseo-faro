@@ -10,6 +10,7 @@ import { useT } from "./i18n";
 import { MONO, R, SANS, alpha, hairline, type Colors, type Hover } from "./tokens";
 import { Enter, PixelLoader, StatusSquare, glideFill, useGlide, useNow } from "./ui";
 import { hasVendorMark, VendorMark } from "./art";
+import { quotaPill } from "./logic";
 import { Chevron, Collapse } from "./motion";
 
 type Provider = z.output<typeof providerInfo>;
@@ -217,14 +218,19 @@ function lowestLeft(rows: readonly Row[]): number | null {
   return low;
 }
 
-/** Sidebar footer: one quiet line, opening to each subscription's windows. */
+/**
+ * Sidebar footer: one quiet 28px pill, opening to each subscription's windows. With a single
+ * subscription the pill is that subscription ("Claude 62% · resets in 3h"); with several it sums
+ * them up ("Quotas", and the lowest share once it runs low).
+ */
 export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
   const t = useT();
   const fleet = useFleet(hostId);
   const [open, setOpen] = useState(false);
   const [legend, setLegend] = useState(false);
-  // "Resets in 2h" and the pace tick move on their own: tick while the panel is open.
-  const now = useNow(30_000, open);
+  // "Resets in 2h" and the pace tick move on their own: every 30 s while the panel is open, every
+  // minute for the closed pill.
+  const now = useNow(open ? 30_000 : 60_000);
   // The open panel scrolls inside the sidebar instead of running over the footer rows below it.
   const { height: windowHeight } = useWindowDimensions();
   const rows = fleet.data ? rowsOf(fleet.data.providers, fleet.data.quotas) : [];
@@ -236,6 +242,9 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
   const lowTone = lowPct != null && lowPct < 15 ? c.statusDanger : c.statusWarning;
   // A window that will run out before it resets tints the gauge, so the closed line still warns.
   const dry = rows.some((r) => !r.problem && r.windows.some((w) => runsDry(w, now)));
+  const pill = quotaPill(rows);
+  const pillUntil = pill ? untilLabel(pill.resetsAt, now) : null;
+  const pillTone = pill?.pct != null && pill.pct < 35 ? (pill.pct < 15 ? c.statusDanger : c.statusWarning) : null;
   if (fleet.isLoading) {
     return (
       <View style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
@@ -245,12 +254,16 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
   }
   if (rows.length === 0) return null;
   return (
-    <View style={{ flexShrink: 1, minHeight: 0, borderTopWidth: 1, borderTopColor: hairline(c), paddingHorizontal: 6, paddingTop: 4, paddingBottom: 6 }}>
+    <View style={{ flexShrink: 1, minHeight: 0, borderTopWidth: 1, borderTopColor: hairline(c), paddingHorizontal: 8, paddingTop: 10, paddingBottom: 10 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={[
-          t("Quotas: {healthy} of {total} available.", { healthy, total: rows.length }),
-          lowPct != null ? t("Lowest {pct}% left.", { pct: lowPct }) : null,
+          pill
+            ? [pill.label, pill.pct != null ? t("{pct}% left", { pct: pill.pct }) : null, pillUntil ? t("resets in {time}", { time: pillUntil === "now" ? t("now") : pillUntil }) : null]
+                .filter(Boolean)
+                .join(", ") + "."
+            : t("Quotas: {healthy} of {total} available.", { healthy, total: rows.length }),
+          !pill && lowPct != null ? t("Lowest {pct}% left.", { pct: lowPct }) : null,
           open ? t("Hide") : t("Show"),
         ]
           .filter(Boolean)
@@ -259,20 +272,38 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
         style={(s) => ({
           flexDirection: "row",
           alignItems: "center",
-          gap: 8,
-          height: 30,
-          paddingHorizontal: 8,
-          borderRadius: R.control,
-          backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
+          gap: 6,
+          height: 28,
+          paddingHorizontal: 9,
+          borderRadius: R.badge + 2,
+          backgroundColor: (s as Hover).hovered || open ? alpha(c.foreground, 0.06) : "transparent",
         })}
       >
-        <Icon name="Gauge" size={13} color={lowPct != null ? lowTone : dry ? c.statusWarning : c.foregroundMuted} />
-        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>
-          {t("Quotas")}
-          {lowPct != null ? <Text style={{ color: lowTone, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{` · ${lowPct}%`}</Text> : null}
-        </Text>
-        <View style={{ flex: 1 }} />
-        <Chevron open={open} from={180} to={0} size={13} color={c.foregroundMuted} />
+        {(s) => {
+          const lit = !!(s as Hover).hovered || open;
+          const ink = lit ? c.foreground : c.foregroundMuted;
+          return (
+            <>
+              <Icon name="Gauge" size={14} color={pill ? (pillTone ?? (dry ? c.statusWarning : ink)) : lowPct != null ? lowTone : dry ? c.statusWarning : ink} />
+              {pill ? (
+                <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: 11.5, fontFamily: SANS }}>
+                  {pill.label}
+                  {pill.pct != null ? (
+                    <Text style={{ color: pillTone ?? ink, fontWeight: "500", fontVariant: ["tabular-nums"] }}>{` ${pill.pct}%`}</Text>
+                  ) : null}
+                  {pillUntil ? <Text style={{ opacity: 0.72 }}>{` · ${t("resets in {time}", { time: pillUntil === "now" ? t("now") : pillUntil })}`}</Text> : null}
+                </Text>
+              ) : (
+                <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>
+                  {t("Quotas")}
+                  {lowPct != null ? <Text style={{ color: lowTone, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{` · ${lowPct}%`}</Text> : null}
+                </Text>
+              )}
+              <View style={{ flex: 1 }} />
+              <Chevron open={open} from={180} to={0} size={12} color={c.foregroundMuted} />
+            </>
+          );
+        }}
       </Pressable>
       <Collapse open={open} style={{ flexShrink: 1, minHeight: 0 }}>
         <ScrollView style={{ flexShrink: 1, maxHeight: Math.max(160, Math.round(windowHeight * 0.45)) }} contentContainerStyle={{ paddingTop: 2 }}>

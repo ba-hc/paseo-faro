@@ -189,4 +189,15 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   "Chat in the repo": "Chat en el repo",
   "On a new worktree": "En un worktree nuevo",
   "Arena, in Home": "Arena, en Inicio",
+
+  // 1.12: the Mission board, list and tree from the prototype
+  "{n} done": "{n} listos",
+  "Mission view": "Vista de Mission",
+  "Quiet · last active {time}": "En calma · activo {time}",
+  "Looking across {n} agents…": "Revisando {n} agentes…",
+  "Tell the captain what to do across agents": "Dile al capitán qué hacer con tus agentes",
+  When: "Cuándo",
+  "Past 60%. A fresh agent would think clearer.": "Pasó el 60 %. Un agente nuevo pensaría con más claridad.",
+  "Archive finished": "Archivar terminados",
+  "Stop subtree": "Detener rama",
 };

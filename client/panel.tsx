@@ -11,9 +11,10 @@ import {
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import {
   CHECKPOINT_META,
+  CHECK_META,
   LABEL_ROLE,
   ROLE_CRITIC,
   ROUTE_META,
@@ -36,11 +37,11 @@ import {
 import { failureExcerpt } from "../shared/clean";
 import { vendorOf } from "../shared/router";
 import { useT } from "./i18n";
-import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, hairline, inkOn, modelLabel, type Colors, type Hover } from "./tokens";
-import { Chevron, Collapse, Fold, useFlash } from "./motion";
+import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, inkOn, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { Collapse, Fold, useFlash } from "./motion";
 import { shareNavigation, useCoarsePointer } from "./nav";
-import { Chip, DiffStat, Dot, IconButton, Label, Loading, Mark, PixelLoader, Segmented, useArm, useEase } from "./ui";
-import { AutoRunSection, ClaimsSection, HandoverRow, PrSection, ReviewBar, ReviewDiff, TintCard, WorktreeCard, copyText, reviewMessage } from "./workbench";
+import { Button, Chip, DiffStat, Dot, Enter, IconButton, Label, Loading, Mark, PixelLoader, Segmented, StatusPill, Tag, dataAttr, pillKind, ring, soft, useArm, useEase, type PillKind } from "./ui";
+import { AutoRunSection, ClaimsSection, HandoverRow, PrSection, ReviewBar, ReviewDiff, WorktreeCard, copyText, reviewMessage } from "./workbench";
 import type { ReviewNote } from "./logic";
 import { readDraft, writeDraft } from "./draft";
 
@@ -50,6 +51,34 @@ const FILES_SHOWN = 40;
 const STATUS_TONE: Record<string, "success" | "danger" | "warning" | "muted"> = { A: "success", D: "danger", M: "warning", R: "warning", C: "warning" };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const WEB = Platform.OS === "web";
+
+// ── Panel steps ── (pure: tests/controls-port.test.mjs reads this block)
+/** The one next step the ship card offers: commit what is dirty, else open a PR for what is ahead. */
+export type ShipStep = { kind: "commit"; files: number } | { kind: "pr"; ahead: number } | null;
+export function shipStep(s: { isRepo: boolean; files: number; ahead: number; lead: boolean; commitWithLead: boolean }): ShipStep {
+  if (!s.isRepo) return null;
+  if (s.files > 0) return s.lead || !s.commitWithLead ? { kind: "commit", files: s.files } : null;
+  return s.ahead > 0 && s.lead ? { kind: "pr", ahead: s.ahead } : null;
+}
+/** What the trust card says about the latest check: passed since the last turn began, before it, failed, or never ran. */
+export type TrustKind = "ok" | "stale" | "failed" | "none";
+export function trustState(
+  last: { ok?: unknown; command?: unknown; at?: unknown } | null | undefined,
+  turnAt: string | null,
+): { kind: TrustKind; command: string | null; at: string | null } {
+  if (!last || typeof last.at !== "string") return { kind: "none", command: null, at: null };
+  const command = typeof last.command === "string" && last.command ? last.command : null;
+  if (last.ok !== true) return { kind: "failed", command, at: last.at };
+  return { kind: turnAt && turnAt > last.at ? "stale" : "ok", command, at: last.at };
+}
+// ── End of panel steps ──
+
+/** The panel's three views. */
+type Tab = "overview" | "changes" | "checks";
+
+const PILL_LABEL: Record<PillKind, string> = { working: "Working", needs: "Needs you", failed: "Failed", done: "Done" };
 
 function AgentLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onOpen: (id: string, host: string) => void }) {
   const t = useT();
@@ -69,8 +98,8 @@ function AgentLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onO
         paddingVertical: 7,
         paddingHorizontal: 8,
         paddingLeft: agent.parentAgentId ? 24 : 8,
-        borderRadius: R.control,
-        backgroundColor: (s as Hover).hovered ? c.surface2 : "transparent",
+        borderRadius: 10,
+        backgroundColor: (s as Hover).hovered ? neutral(isLight(c.surface0)).hover : "transparent",
       })}
     >
       <Mark seed={agent.id} size={18} />
@@ -84,18 +113,6 @@ function AgentLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onO
       </View>
       <Dot color={bucket === "rest" ? c.border : tone.color} live={bucket === "running"} size={6} />
     </Pressable>
-  );
-}
-
-/** A small titled block of actions, so related ones read as a group. */
-function ActionGroup({ c, title, children }: { c: Colors; title: string; children: ReactNode }) {
-  return (
-    <View style={{ gap: 6 }}>
-      <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "600", letterSpacing: 0.5, textTransform: "uppercase", fontFamily: SANS, paddingHorizontal: 2 }}>
-        {title}
-      </Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>{children}</View>
-    </View>
   );
 }
 
@@ -129,15 +146,15 @@ function CautionChip({
               flexDirection: "row",
               alignItems: "center",
               gap: 6,
-              height: 30,
-              paddingHorizontal: 12,
+              height: 26,
+              paddingHorizontal: 11,
               borderRadius: R.chip,
               backgroundColor: armed ? tone : alpha(tone, !off && (st as Hover).hovered ? 0.2 : 0.12),
               opacity: disabled && !busy ? 0.45 : 1,
             }}
           >
             {busy ? <PixelLoader color={ink} size={2} /> : <Icon name="Undo2" size={13} color={ink} />}
-            <Text numberOfLines={1} style={{ color: armed ? ink : c.foreground, fontSize: 13, fontWeight: armed ? "600" : "500", letterSpacing: -0.1, fontFamily: SANS }}>
+            <Text numberOfLines={1} style={{ color: armed ? ink : c.foreground, fontSize: 12, fontWeight: armed ? "600" : "500", fontFamily: SANS }}>
               {label}
             </Text>
           </View>
@@ -147,17 +164,83 @@ function CautionChip({
   );
 }
 
-/** A tinted card for notices in the panel: check results, trust, scope drift. */
+/** A soft tinted card for what waits on you in the panel: repo trust. Radius 12, icon to the left. */
 function Notice({ c, tone, icon, title, trailing, children }: { c: Colors; tone: string; icon: string; title: string; trailing?: ReactNode; children?: ReactNode }) {
   return (
-    <TintCard c={c} tone={tone} gap={8}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name={icon} size={14} color={tone} />
-        <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
-        {trailing}
+    <View style={{ flexDirection: "row", gap: 10, padding: 12, borderRadius: 12, backgroundColor: soft(c, tone) }}>
+      <View style={{ paddingTop: 1 }}>
+        <Icon name={icon} size={16} color={tone} />
       </View>
-      {children}
-    </TintCard>
+      <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 18 }}>
+          <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
+          {trailing}
+        </View>
+        {children}
+      </View>
+    </View>
+  );
+}
+
+/**
+ * What was checked: green once the check passed on the latest changes, amber when it failed or the
+ * agent changed files since, a quiet well when nothing ran yet.
+ */
+function TrustCard({ c, kind, title, body, age, children }: { c: Colors; kind: TrustKind; title: string; body: string; age?: string; children?: ReactNode }) {
+  const k = neutral(isLight(c.surface0));
+  const tone = kind === "ok" ? c.statusSuccess : kind === "none" ? c.foregroundMuted : c.statusWarning;
+  const icon = kind === "ok" ? "ShieldCheck" : kind === "none" ? "CircleDashed" : "ShieldAlert";
+  return (
+    <View
+      accessibilityLabel={`${title}. ${body}`}
+      style={{ flexDirection: "row", gap: 10, padding: 12, borderRadius: 12, ...(kind === "none" ? { backgroundColor: k.well, ...ring(k.line2) } : { backgroundColor: soft(c, tone) }) }}
+    >
+      <Icon name={icon} size={18} color={tone} />
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
+          {age ? <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{age}</Text> : null}
+        </View>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{body}</Text>
+        {children ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>{children}</View> : null}
+      </View>
+    </View>
+  );
+}
+
+/** The one next step to ship: a quiet outlined row (radius 12) that lifts its fill on hover and presses in. */
+function ShipCard({ c, icon, title, sub, busy, disabled, onPress, accessibilityLabel }: { c: Colors; icon: string; title: string; sub: string; busy: boolean; disabled: boolean; onPress: () => void; accessibilityLabel?: string }) {
+  const k = neutral(isLight(c.surface0));
+  const ease = useEase("transform, background-color", 180);
+  const off = busy || disabled;
+  return (
+    <Pressable
+      ref={WEB ? (dataAttr("data-faro-glow", "") as never) : undefined}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? `${title}. ${sub}`}
+      accessibilityState={{ disabled: off, busy }}
+      disabled={off}
+      onPress={onPress}
+      style={(st) => [{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 11,
+        paddingVertical: 11,
+        paddingHorizontal: 12,
+        borderRadius: 12,
+        ...ring(k.line),
+        backgroundColor: !off && (st as Hover).hovered ? k.hover : "transparent",
+        opacity: disabled && !busy ? 0.5 : 1,
+        transform: [{ scale: !off && (st as Hover).pressed ? 0.985 : 1 }],
+      } as ViewStyle, ease]}
+    >
+      <Icon name={icon} size={17} color={c.foregroundMuted} />
+      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+        <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
+        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{sub}</Text>
+      </View>
+      {busy ? <PixelLoader color={c.foregroundMuted} size={2} /> : <Icon name="ChevronRight" size={13} color={c.foregroundMuted} />}
+    </Pressable>
   );
 }
 
@@ -189,8 +272,8 @@ function CommitRow({ c, commit, onCopy }: { c: Colors; commit: { hash: string; s
         gap: 8,
         paddingVertical: 4,
         paddingHorizontal: 8,
-        borderRadius: R.control,
-        backgroundColor: (st as Hover).hovered ? c.surface2 : "transparent",
+        borderRadius: 9,
+        backgroundColor: (st as Hover).hovered ? neutral(isLight(c.surface0)).hover : "transparent",
         transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
       } as ViewStyle, press]}
     >
@@ -212,24 +295,6 @@ function CommitRow({ c, commit, onCopy }: { c: Colors; commit: { hash: string; s
           </>
         );
       }}
-    </Pressable>
-  );
-}
-
-/** A plain accent text button for secondary actions inside a row. */
-function TextAction({ c, label, onPress, busy, disabled, accessibilityLabel }: { c: Colors; label: string; onPress: () => void; busy?: boolean; disabled?: boolean; accessibilityLabel?: string }) {
-  const off = !!busy || !!disabled;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled: off, busy: !!busy }}
-      disabled={off}
-      onPress={onPress}
-      style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 2, opacity: disabled && !busy ? 0.45 : (st as Hover).hovered ? 0.7 : 1 })}
-    >
-      {busy ? <PixelLoader color={c.accent} size={2} /> : null}
-      <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{label}</Text>
     </Pressable>
   );
 }
@@ -268,8 +333,10 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [allFiles, setAllFiles] = useState(false);
-  const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean } | null>(null);
-  const [showOutput, setShowOutput] = useState(false);
+  /** The latest check run from this panel, with when it ended so the trust card can weigh it. */
+  const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean; at: string } | null>(null);
+  /** Overview, Changes or Checks: the 50px top bar's segmented tabs. */
+  const [tab, setTab] = useState<Tab>("overview");
   const [outputCopied, flashOutput] = useFlash();
   /** No hover to rely on: the file rows' own buttons stay visible. */
   const touch = useCoarsePointer();
@@ -328,6 +395,17 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     return typeof cp?.at === "string" ? cp.at : null;
   });
   const leadRunning = useAgent(lead ?? "", (a) => a.status === "running") ?? false;
+  /** The lead's state for the top bar's pill: working, needs you, failed or done. */
+  const leadPill = useAgent(lead ?? "", (a) => pillKind(agentBucket(a), a.status === "error"));
+  /** Evidence of the latest Verify, written on the lead by the daemon: `{ ok, command, ms, at }`. */
+  const leadCheck = useAgent(
+    lead ?? "",
+    (a) => {
+      const v = (a.metadata as Record<string, unknown> | null | undefined)?.[CHECK_META];
+      return v && typeof v === "object" ? (v as { ok?: unknown; command?: unknown; at?: unknown }) : null;
+    },
+    (x, y) => x === y || (!!x && !!y && x.at === y.at && x.ok === y.ok && x.command === y.command),
+  );
   const cwd = ws?.directory ?? "";
   const busy = useAgents({ where: (a) => a.workspaceId === workspaceId && a.status === "running" }).length > 0;
   /** "now", "yesterday" and "4m", in the interface language. */
@@ -466,8 +544,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     setChecking(true);
     try {
       const result = await check({ cwd });
-      setCheckRun(result);
-      setShowOutput(!result.ok);
+      setCheckRun({ ...result, at: new Date().toISOString() });
       if (result.ok) toast.show(t("Check passed in {s} s", { s: Math.max(1, Math.round(result.ms / 1000)) }));
     } catch (e) {
       toast.error(errText(e));
@@ -481,10 +558,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     try {
       setChecking(true);
       const result = await verifyHere({ cwd, agentId: lead?.id ?? null });
-      if (result.command) {
-        setCheckRun(result);
-        setShowOutput(!result.ok);
-      }
+      if (result.command) setCheckRun({ ...result, at: new Date().toISOString() });
       toast.show(result.message);
     } catch (e) {
       toast.error(errText(e));
@@ -595,7 +669,13 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   // Offered only when there is no config here (or in a worktree's source) and nothing untrusted waits.
   const canConfigure = !!data?.isRepo && !data.untrusted && !!repo.data && !repo.data.hasConfig && repo.data.trusted;
   const turnCount = turn.data?.files.length ?? 0;
-  const pad = 14;
+  const k = neutral(isLight(c.surface0));
+  // The one next step: commit what is dirty, else open a PR for commits not pushed yet.
+  const ship = shipStep({ isRepo: !!data?.isRepo, files: data?.files.length ?? 0, ahead: data?.ahead ?? 0, lead: !!lead, commitWithLead: commitWith === "lead" });
+  // The newer of the lead's recorded Verify and a run from this panel.
+  const localCheck = checkRun?.command ? { ok: checkRun.ok, command: checkRun.command, at: checkRun.at } : null;
+  const trust = trustState(localCheck && localCheck.at > (typeof leadCheck?.at === "string" ? leadCheck.at : "") ? localCheck : leadCheck, checkpointAt ?? null);
+  const canVerify = !busyAction && !checking && (!!lead || !!data?.check);
 
   if (!ws) {
     return (
@@ -624,8 +704,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               gap: 8,
               paddingVertical: 4,
               paddingHorizontal: 8,
-              borderRadius: R.control,
-              backgroundColor: isOpen || (st as Hover).hovered ? c.surface2 : "transparent",
+              borderRadius: 9,
+              backgroundColor: isOpen ? k.sel : (st as Hover).hovered ? k.hover : "transparent",
               transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
             } as ViewStyle, press]}
           >
@@ -664,7 +744,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             <Held value={isOpen ? openFile : null}>
               {(open) => (
                 <View style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 6 }}>
-                  <View style={{ padding: 8, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.04) }}>
+                  <View style={{ padding: 8, borderRadius: 10, backgroundColor: k.code, ...ring(k.line2) }}>
                     {open.diff === null ? (
                       <Loading c={c} />
                     ) : (
@@ -691,10 +771,32 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     });
 
   const muted = { color: c.foregroundMuted, fontSize: 12, fontFamily: SANS } as const;
+  const openPr = () =>
+    void guarded("pr", () =>
+      send(
+        data?.fullCheck
+          ? `Run the full check \`${data.fullCheck}\` first and fix what fails. Then push the branch and open a PR saying what changed, why, and how it was tested.`
+          : "Push the branch and open a PR saying what changed, why, and how it was tested.",
+        t("Sent"),
+      ),
+    );
+  const verifyButton = (
+    <Button
+      c={c}
+      size="xs"
+      variant="secondary"
+      icon="FlaskConical"
+      label={t("Verify")}
+      busy={busyAction === "verify"}
+      disabled={!canVerify}
+      onPress={() => void guarded("verify", verify)}
+      accessibilityLabel={data?.check ? t("Verify: run {command} here; only a failure goes to the agent", { command: data.check }) : t("Verify")}
+    />
+  );
 
-  return (
-    <ScrollView style={{ flex: 1, backgroundColor: "transparent" }} contentContainerStyle={{ padding: pad, gap: 18, paddingBottom: 40 }}>
-      {/* Header */}
+  // ── Overview: where it stands, what was checked, and the one next step. ──
+  const overview = (
+    <>
       <View style={{ gap: 8 }}>
         <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 16, fontWeight: "600", letterSpacing: -0.3, fontFamily: SANS }}>
           {ws.title?.trim() || ws.name}
@@ -703,205 +805,27 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
           {data?.branch ? <Chip c={c} icon="GitBranch" label={data.branch} /> : null}
           {data && (data.ahead || data.behind) ? <Chip c={c} icon="ArrowUpDown" label={`↑${data.ahead} ↓${data.behind}`} /> : null}
           {data ? <DiffStat c={c} add={data.additions} del={data.deletions} /> : null}
-          <View style={{ flex: 1 }} />
-          <IconButton c={c} icon="RefreshCw" label={t("Refresh")} size={26} onPress={() => void summary.refetch()} />
         </View>
       </View>
-
-      {/* Actions: review, then ship; Rewind stands apart. */}
-      <View style={{ gap: 10 }}>
-        <Label c={c}>{t("Actions")}</Label>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 20, rowGap: 12 }}>
-          <ActionGroup c={c} title={t("Review")}>
-            <Chip c={c} icon="ShieldCheck" label={t("Critic")} busy={busyAction === "critic"} disabled={!!busyAction} onPress={() => void guarded("critic", () => critic(1))} />
-            <Chip
-              c={c}
-              icon="Crosshair"
-              label={t("Cross-examine")}
-              busy={busyAction === "cross"}
-              disabled={!!busyAction}
-              onPress={() => void guarded("cross", () => critic(2))}
-              accessibilityLabel={t("Two critics from different vendors")}
-            />
-          </ActionGroup>
-          <ActionGroup c={c} title={t("Ship")}>
-            <Chip
-              c={c}
-              icon="FlaskConical"
-              label={t("Verify")}
-              busy={busyAction === "verify"}
-              disabled={!!busyAction || checking || (!lead && !data?.check)}
-              onPress={() => void guarded("verify", verify)}
-              accessibilityLabel={data?.check ? t("Verify: run {command} here; only a failure goes to the agent", { command: data.check }) : t("Verify")}
-            />
-            <Chip
-              c={c}
-              icon="GitCommitHorizontal"
-              label={t("Commit")}
-              busy={busyAction === "commit"}
-              disabled={!!busyAction || (!lead && commitWith === "lead") || clean}
-              onPress={() => void guarded("commit", commit)}
-              accessibilityLabel={clean ? t("Commit: nothing to commit") : t("Commit")}
-            />
-            <Chip
-              c={c}
-              icon="GitPullRequest"
-              label={t("Open PR")}
-              busy={busyAction === "pr"}
-              disabled={!!busyAction || !lead || nothingToShip}
-              onPress={() =>
-                void guarded("pr", () =>
-                  send(
-                    data?.fullCheck
-                      ? `Run the full check \`${data.fullCheck}\` first and fix what fails. Then push the branch and open a PR saying what changed, why, and how it was tested.`
-                      : "Push the branch and open a PR saying what changed, why, and how it was tested.",
-                    t("Sent"),
-                  ),
-                )
-              }
-              accessibilityLabel={nothingToShip ? t("Open PR: nothing to push") : t("Open PR")}
-            />
-          </ActionGroup>
-        </View>
-        {data?.check ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 2 }}>
-            <Icon name="FlaskConical" size={12} color={c.foregroundMuted} />
-            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{t("Check")}</Text>
-            <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 11.5, fontFamily: MONO }} accessibilityLabel={t("Check: {command}", { command: data.check })}>
-              {data.check}
-            </Text>
-            {/* Verify's quieter sibling: the same run without involving the agent. */}
-            <TextAction
-              c={c}
-              label={t("Check only")}
-              busy={checking && busyAction !== "verify"}
-              disabled={checking}
-              onPress={() => void runLocally()}
-              accessibilityLabel={t("Run {command} here, without an agent", { command: data.check })}
-            />
-          </View>
-        ) : null}
-        {canConfigure ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 2 }}>
-            <Icon name="FileCog" size={12} color={c.foregroundMuted} />
-            <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-              {t("No .faro/config.json yet")}
-            </Text>
-            <TextAction
-              c={c}
-              label={t("Configure repo")}
-              busy={busyAction === "configure"}
-              disabled={!!busyAction}
-              onPress={() => void guarded("configure", configure)}
-              accessibilityLabel={
-                repo.data?.check
-                  ? t("Write .faro/config.json with the check {command} and trust it", { command: repo.data.check })
-                  : t("Write a starting .faro/config.json and trust it")
-              }
-            />
-          </View>
-        ) : null}
-        {checkRun ? (
-          <Notice
-            c={c}
-            tone={checkRun.ok ? c.statusSuccess : c.statusDanger}
-            icon={checkRun.ok ? "CircleCheck" : "CircleX"}
-            title={
-              checkRun.command === null
-                ? t("No check found")
-                : checkRun.ok
-                  ? t("Passed in {s} s", { s: Math.max(1, Math.round(checkRun.ms / 1000)) })
-                  : checkRun.timedOut
-                    ? t("Timed out after 5 min")
-                    : t("Failed")
-            }
-            trailing={
-              <>
-                <TextAction c={c} label={showOutput ? t("Hide output") : t("Output")} onPress={() => setShowOutput((v) => !v)} />
-                <IconButton
-                  c={c}
-                  icon={outputCopied ? "Check" : "Copy"}
-                  tone={outputCopied ? c.statusSuccess : undefined}
-                  label={outputCopied ? t("Copied") : t("Copy output")}
-                  size={22}
-                  onPress={() =>
-                    void copy(checkRun.output).then((ok) => {
-                      if (ok) flashOutput();
-                    })
-                  }
-                />
-                <IconButton c={c} icon="X" label={t("Dismiss")} size={22} onPress={() => setCheckRun(null)} />
-              </>
-            }
-          >
-            <Fold open={showOutput} gap={8}>
-              <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
-                <Text selectable style={{ color: c.foreground, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
-                  {checkRun.output}
-                </Text>
-              </ScrollView>
-            </Fold>
-            {!checkRun.ok && checkRun.command && lead ? (
-              <View style={{ flexDirection: "row" }}>
-                <Chip
-                  c={c}
-                  icon="Send"
-                  label={t("Send failure to agent")}
-                  busy={busyAction === "failure"}
-                  disabled={!!busyAction}
-                  onPress={() =>
-                    void guarded("failure", () =>
-                      send(
-                        `\`${checkRun.command}\` fails. Fix what your changes broke and run it again, quoting the output.\n\n\`\`\`text\n${failureExcerpt(checkRun.output, 2500)}\n\`\`\``,
-                        t("Sent to the agent"),
-                      ),
-                    )
-                  }
-                />
-              </View>
-            ) : null}
-          </Notice>
-        ) : null}
-        {checkpointAt && !leadRunning ? (
-          <View style={{ gap: 10 }}>
-            <View style={{ height: 1, backgroundColor: hairline(c) }} />
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <CautionChip
-                c={c}
-                label={rewindArm.armed ? t("Tap again to rewind") : t("Rewind · {age}", { age: when(checkpointAt) })}
-                armed={rewindArm.armed}
-                busy={busyAction === "rewind"}
-                disabled={!!busyAction}
-                onPress={() => void guarded("rewind", rewind)}
-                accessibilityLabel={t("Rewind to before the last turn ({age}). What is there now is kept as a git stash.", { age: when(checkpointAt) })}
-              />
-              {turn.data?.base ? (
-                <Pressable accessibilityRole="button" onPress={() => setView("turn")} style={(st) => ({ opacity: (st as Hover).hovered ? 0.7 : 1 })}>
-                  <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-                    {turnCount === 1 ? t("Undoes 1 file") : t("Undoes {n} files", { n: turnCount })}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
-        ) : null}
-      </View>
-
-      {cwd ? <HandoverRow c={c} cwd={cwd} leadId={lead?.id ?? null} editor={editor} file={openFile?.path ?? null} leadRunning={leadRunning} /> : null}
 
       {data?.untrusted?.detected && data.untrusted.check ? (
         // A check Faro found in the repo's build files: agents hear about it either way, but the
         // daemon runs a cloned repo's own code only once you said so.
         <Notice c={c} tone={c.statusWarning} icon="ShieldQuestion" title={t("Let Faro run this repo's check?")}>
-          <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
             {t("Faro found it in {source}. With your OK it runs it on its own: on subagent results, Auto-Run, Arena and Schedules. Run check and Verify work either way.", { source: data.untrusted.detected })}
           </Text>
-          <Text selectable style={{ color: c.foreground, fontSize: 11.5, fontFamily: MONO }}>
-            {data.untrusted.check}
-          </Text>
+          <View style={{ flexDirection: "row", gap: 8, paddingVertical: 8, paddingHorizontal: 11, borderRadius: 9, backgroundColor: k.code, ...ring(k.line2) }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: MONO }}>$</Text>
+            <Text selectable style={{ flex: 1, color: c.foreground, fontSize: 12, fontFamily: MONO }}>
+              {data.untrusted.check}
+            </Text>
+          </View>
           <View style={{ flexDirection: "row" }}>
-            <Chip
+            <Button
               c={c}
+              size="xs"
+              variant="primary"
               icon="ShieldCheck"
               label={t("Allow")}
               busy={busyAction === "trust"}
@@ -925,7 +849,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         </Notice>
       ) : data?.untrusted ? (
         <Notice c={c} tone={c.statusWarning} icon="ShieldQuestion" title={t("Trust this repo's .faro files?")}>
-          <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
             {[
               data.untrusted.check ? t("A check command (below) that agents would run.") : "",
               data.untrusted.commands?.length ? t("{n} more commands Faro would run (below).", { n: data.untrusted.commands.length }) : "",
@@ -937,15 +861,18 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             {t("Ignored until you trust them; any edit asks again.")}
           </Text>
           {data.untrusted.check || data.untrusted.commands?.length ? (
-            <Text selectable style={{ color: c.foreground, fontSize: 11.5, fontFamily: MONO }}>
-              {[
-                data.untrusted.check ?? "",
-                data.untrusted.fullCheck ? t("Before a PR: {command}", { command: data.untrusted.fullCheck }) : "",
-                ...(data.untrusted.commands ?? []),
-              ]
-                .filter(Boolean)
-                .join("\n")}
-            </Text>
+            <View style={{ flexDirection: "row", gap: 8, paddingVertical: 8, paddingHorizontal: 11, borderRadius: 9, backgroundColor: k.code, ...ring(k.line2) }}>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: MONO }}>$</Text>
+              <Text selectable style={{ flex: 1, color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: MONO }}>
+                {[
+                  data.untrusted.check ?? "",
+                  data.untrusted.fullCheck ? t("Before a PR: {command}", { command: data.untrusted.fullCheck }) : "",
+                  ...(data.untrusted.commands ?? []),
+                ]
+                  .filter(Boolean)
+                  .join("\n")}
+              </Text>
+            </View>
           ) : null}
           {data.untrusted.tooBig?.length ? (
             <Text style={{ color: c.statusDanger, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
@@ -953,23 +880,6 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             </Text>
           ) : null}
           {/* What Trust would trust, word for word: the same files its hash covers. */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: inspect }}
-            onPress={() => setInspect((v) => !v)}
-            style={(st) => [{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              alignSelf: "flex-start",
-              paddingVertical: 2,
-              opacity: (st as Hover).hovered ? 0.7 : 1,
-              transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
-            } as ViewStyle, press]}
-          >
-            <Chevron open={inspect} color={c.accent} size={13} from={-90} to={0} />
-            <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{inspect ? t("Hide files") : t("Inspect files")}</Text>
-          </Pressable>
           <Fold open={inspect} gap={8}>
             {repo.isLoading ? (
               <Loading c={c} />
@@ -979,7 +889,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               repo.data.files.map((f) => (
                 <View key={f.path} style={{ gap: 4 }}>
                   <Text style={{ color: c.foregroundMuted, fontSize: 11, fontWeight: "600", fontFamily: MONO }}>{f.path}</Text>
-                  <ScrollView style={{ maxHeight: 220, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.05) }} contentContainerStyle={{ padding: 8 }} nestedScrollEnabled>
+                  <ScrollView style={{ maxHeight: 220, borderRadius: 10, backgroundColor: k.code, ...ring(k.line2) }} contentContainerStyle={{ padding: 8 }} nestedScrollEnabled>
                     <Text selectable style={{ color: c.foreground, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
                       {f.text}
                       {f.cut ? `\n… ${t("(cut)")}` : ""}
@@ -989,9 +899,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               ))
             )}
           </Fold>
-          <View style={{ flexDirection: "row" }}>
-            <Chip
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <Button
               c={c}
+              size="xs"
+              variant="primary"
               icon="ShieldCheck"
               label={t("Trust")}
               busy={busyAction === "trust"}
@@ -1013,17 +925,72 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               }
               accessibilityLabel={t("Trust this repo's .faro/check and .faro/config.json as they are now")}
             />
+            <Button c={c} size="xs" variant="ghost" icon={inspect ? "ChevronUp" : "ChevronDown"} label={inspect ? t("Hide files") : t("Inspect files")} onPress={() => setInspect((v) => !v)} />
           </View>
         </Notice>
       ) : null}
 
+      {canConfigure ? (
+        // No config yet: one quiet outlined row offers to write it.
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 9, paddingLeft: 12, paddingRight: 10, borderRadius: 12, ...ring(k.line2) }}>
+          <Icon name="FileCog" size={15} color={c.foregroundMuted} />
+          <Text style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
+            {t("No .faro/config.json yet")}
+          </Text>
+          <Button
+            c={c}
+            size="xs"
+            variant="secondary"
+            label={t("Configure repo")}
+            busy={busyAction === "configure"}
+            disabled={!!busyAction}
+            onPress={() => void guarded("configure", configure)}
+            accessibilityLabel={
+              repo.data?.check ? t("Write .faro/config.json with the check {command} and trust it", { command: repo.data.check }) : t("Write a starting .faro/config.json and trust it")
+            }
+          />
+        </View>
+      ) : null}
+
+      {cwd && data?.isRepo && (lead || data.check) ? (
+        trust.kind === "ok" ? (
+          <TrustCard c={c} kind="ok" title={t("Verified")} age={when(trust.at)} body={trust.command ? t("{command} passed on the latest changes.", { command: trust.command }) : t("The check passed on the latest changes.")} />
+        ) : trust.kind === "stale" ? (
+          <TrustCard c={c} kind="stale" title={t("Not verified")} age={when(trust.at)} body={t("The check passed, but the agent has changed files since.")}>
+            {verifyButton}
+          </TrustCard>
+        ) : trust.kind === "failed" ? (
+          <TrustCard c={c} kind="failed" title={t("Not verified")} age={when(trust.at)} body={trust.command ? t("{command} failed.", { command: trust.command }) : t("The check failed.")}>
+            {verifyButton}
+            {checkRun && !checkRun.ok ? <Button c={c} size="xs" variant="ghost" icon="TerminalSquare" label={t("Output")} onPress={() => setTab("checks")} /> : null}
+          </TrustCard>
+        ) : (
+          <TrustCard
+            c={c}
+            kind="none"
+            title={t("Nothing verified yet")}
+            body={data.check ? t("Verify runs {command} here; only a failure goes to the agent.", { command: data.check }) : t("No check command here: Verify asks the agent to check its work.")}
+          >
+            {verifyButton}
+          </TrustCard>
+        )
+      ) : null}
+
       {driftNote ? (
-        <Notice c={c} tone={c.statusWarning} icon="TriangleAlert" title={t("Scope drift?")}>
-          <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{driftNote}</Text>
-          {lead ? (
-            <View style={{ flexDirection: "row" }}>
-              <Chip
+        // Scope drift: an amber hairline, not a fill, so it reads as a question rather than an alarm.
+        <View style={{ flexDirection: "row", gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, ...ring(alpha(c.statusWarning, 0.3)) }}>
+          <View style={{ paddingTop: 1 }}>
+            <Icon name="TriangleAlert" size={15} color={c.statusWarning} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: 8, alignItems: "flex-start" }}>
+            <Text style={{ color: c.statusWarning, fontSize: 12, lineHeight: 18, fontFamily: SANS }}>
+              <Text style={{ fontWeight: "600", fontFamily: SANS }}>{t("Scope drift?")}</Text> {driftNote}
+            </Text>
+            {lead ? (
+              <Button
                 c={c}
+                size="xs"
+                variant="secondary"
                 icon="Undo2"
                 label={t("Only what I asked")}
                 busy={busyAction === "scope"}
@@ -1037,25 +1004,48 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
                   )
                 }
               />
-            </View>
-          ) : null}
-        </Notice>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {ship?.kind === "commit" ? (
+        <ShipCard
+          c={c}
+          icon="GitCommitHorizontal"
+          title={ship.files === 1 ? t("Commit 1 file") : t("Commit {n} files", { n: ship.files })}
+          sub={t("Then open a pull request")}
+          busy={busyAction === "commit"}
+          disabled={!!busyAction}
+          onPress={() => void guarded("commit", commit)}
+        />
+      ) : ship?.kind === "pr" ? (
+        <ShipCard
+          c={c}
+          icon="GitPullRequest"
+          title={t("Open a pull request")}
+          sub={data?.fullCheck ? t("Runs {command} first, then pushes", { command: data.fullCheck }) : ship.ahead === 1 ? t("Pushes 1 commit") : t("Pushes {n} commits", { n: ship.ahead })}
+          busy={busyAction === "pr"}
+          disabled={!!busyAction}
+          onPress={openPr}
+        />
       ) : null}
 
       {cwd ? <WorktreeCard c={c} cwd={cwd} hostId={host.id} /> : null}
       {cwd && data?.isRepo ? <PrSection c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} editor={editor} /> : null}
       {cwd && data?.isRepo ? <AutoRunSection c={c} cwd={cwd} hostId={host.id} workspaceId={workspaceId} /> : null}
 
-      {/* Agents */}
-      <View style={{ gap: 4 }}>
-        <Label c={c} count={agents.length}>
+      <View style={{ gap: 2 }}>
+        <Label c={c} small count={agents.length}>
           {t("Agents")}
         </Label>
         {agents.length === 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 2 }}>
             <Text style={[muted, { flex: 1 }]}>{t("No agents here yet.")}</Text>
-            <Chip
+            <Button
               c={c}
+              size="sm"
+              variant="secondary"
               icon="Plus"
               label={t("Start agent here")}
               busy={busyAction === "start"}
@@ -1065,38 +1055,80 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             />
           </View>
         ) : (
-          agents.map((ref) => (
-            <AgentLine key={ref.key} agentRef={ref} c={c} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
-          ))
+          agents.map((ref) => <AgentLine key={ref.key} agentRef={ref} c={c} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />)
         )}
       </View>
 
       {cwd ? <ClaimsSection c={c} cwd={cwd} hostId={host.id} busy={busy} /> : null}
 
-      {/* Changes: on the branch, or since the lead's last turn began. */}
-      <View style={{ gap: 4 }}>
-        <Label
+      {/* Review: a second pair of eyes, routed away from the vendor that wrote the code. */}
+      <View style={{ gap: 6 }}>
+        <Label c={c} small>
+          {t("Review")}
+        </Label>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button c={c} size="sm" variant="secondary" icon="ShieldCheck" label={t("Critic")} busy={busyAction === "critic"} disabled={!!busyAction} onPress={() => void guarded("critic", () => critic(1))} />
+          <Button
+            c={c}
+            size="sm"
+            variant="secondary"
+            icon="Crosshair"
+            label={t("Cross-examine")}
+            busy={busyAction === "cross"}
+            disabled={!!busyAction}
+            onPress={() => void guarded("cross", () => critic(2))}
+            accessibilityLabel={t("Two critics from different vendors")}
+          />
+          {/* The ship card offers Commit while files are dirty; a PR can still go straight away. */}
+          {ship?.kind === "commit" && lead && !nothingToShip ? (
+            <Button c={c} size="sm" variant="secondary" icon="GitPullRequest" label={t("Open PR")} busy={busyAction === "pr"} disabled={!!busyAction} onPress={openPr} />
+          ) : null}
+        </View>
+      </View>
+
+      {cwd ? <HandoverRow c={c} cwd={cwd} leadId={lead?.id ?? null} editor={editor} file={openFile?.path ?? null} leadRunning={leadRunning} /> : null}
+    </>
+  );
+
+  // ── Changes: on the branch, or since the lead's last turn began; Rewind lives here. ──
+  const changes = (
+    <>
+      {hasCheckpoint && data?.isRepo ? (
+        <Segmented
           c={c}
-          count={turnView ? turnCount : data?.files.length}
-          trailing={
-            hasCheckpoint && data?.isRepo ? (
-              <Segmented
-                c={c}
-                stretch={false}
-                label={t("Which changes")}
-                value={turnView ? "turn" : "branch"}
-                onChange={(k) => {
-                  setView(k);
-                  setAllFiles(false);
-                }}
-                options={[
-                  { key: "branch", label: t("Branch") },
-                  { key: "turn", label: t("Last turn") },
-                ]}
-              />
-            ) : undefined
-          }
-        >
+          label={t("Which changes")}
+          value={turnView ? "turn" : "branch"}
+          onChange={(key) => {
+            setView(key);
+            setAllFiles(false);
+          }}
+          options={[
+            { key: "branch", label: t("Branch") },
+            { key: "turn", label: t("Last turn") },
+          ]}
+        />
+      ) : null}
+      {checkpointAt && !leadRunning ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <CautionChip
+            c={c}
+            label={rewindArm.armed ? t("Tap again to rewind") : t("Rewind · {age}", { age: when(checkpointAt) })}
+            armed={rewindArm.armed}
+            busy={busyAction === "rewind"}
+            disabled={!!busyAction}
+            onPress={() => void guarded("rewind", rewind)}
+            accessibilityLabel={t("Rewind to before the last turn ({age}). What is there now is kept as a git stash.", { age: when(checkpointAt) })}
+          />
+          {turn.data?.base ? (
+            <Pressable accessibilityRole="button" onPress={() => setView("turn")} style={(st) => ({ opacity: (st as Hover).hovered ? 0.7 : 1 })}>
+              <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{turnCount === 1 ? t("Undoes 1 file") : t("Undoes {n} files", { n: turnCount })}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      <View style={{ gap: 2 }}>
+        <Label c={c} small count={turnView ? turnCount : data?.files.length} trailing={data && !turnView ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} /> : undefined}>
           {t("Changes")}
         </Label>
         <ReviewBar
@@ -1169,13 +1201,164 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
 
       {/* Commits: tap one to copy its hash. */}
       {data?.commits.length ? (
-        <View style={{ gap: 4 }}>
-          <Label c={c}>{t("Commits")}</Label>
+        <View style={{ gap: 2 }}>
+          <Label c={c} small>
+            {t("Commits")}
+          </Label>
           {data.commits.map((commit) => (
             <CommitRow key={commit.hash} c={c} commit={commit} onCopy={copy} />
           ))}
         </View>
       ) : null}
-    </ScrollView>
+    </>
+  );
+
+  // ── Checks: the project's check, run here (Check only) or with the agent behind it (Verify). ──
+  const checkTag = checkRun
+    ? checkRun.command === null
+      ? <Tag c={c} label={t("No check found")} />
+      : checkRun.ok
+        ? <Tag c={c} tone={c.statusSuccess} icon="Check" label={t("Passed in {s} s", { s: Math.max(1, Math.round(checkRun.ms / 1000)) })} />
+        : <Tag c={c} tone={c.statusDanger} icon="X" label={checkRun.timedOut ? t("Timed out after 5 min") : t("Failed")} />
+    : null;
+  const checks = (
+    <>
+      <View style={{ gap: 8 }}>
+        <Label c={c} small trailing={checkTag ?? undefined}>
+          {t("Project check")}
+        </Label>
+        {data?.check ? (
+          <View accessibilityLabel={t("Check: {command}", { command: data.check })} style={{ flexDirection: "row", gap: 8, paddingVertical: 9, paddingHorizontal: 11, borderRadius: 9, backgroundColor: k.code, ...ring(k.line2) }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: MONO }}>$</Text>
+            <Text selectable style={{ flex: 1, color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: MONO }}>
+              {data.check}
+            </Text>
+          </View>
+        ) : summary.isLoading ? (
+          <Loading c={c} />
+        ) : (
+          <Text style={muted}>{lead ? t("No check command here: Verify asks the agent to check its work.") : t("No check found")}</Text>
+        )}
+        {canConfigure ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 9, paddingLeft: 12, paddingRight: 10, borderRadius: 12, ...ring(k.line2) }}>
+            <Icon name="FileCog" size={15} color={c.foregroundMuted} />
+            <Text style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("No .faro/config.json yet")}</Text>
+            <Button c={c} size="xs" variant="secondary" label={t("Configure repo")} busy={busyAction === "configure"} disabled={!!busyAction} onPress={() => void guarded("configure", configure)} />
+          </View>
+        ) : null}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
+          <Button
+            c={c}
+            size="sm"
+            variant="primary"
+            icon="FlaskConical"
+            label={t("Verify")}
+            busy={busyAction === "verify"}
+            disabled={!canVerify}
+            onPress={() => void guarded("verify", verify)}
+            accessibilityLabel={data?.check ? t("Verify: run {command} here; only a failure goes to the agent", { command: data.check }) : t("Verify")}
+          />
+          {data?.check ? (
+            <Button
+              c={c}
+              size="sm"
+              variant="secondary"
+              label={t("Check only")}
+              busy={checking && busyAction !== "verify"}
+              disabled={checking}
+              onPress={() => void runLocally()}
+              accessibilityLabel={t("Run {command} here, without an agent", { command: data.check })}
+            />
+          ) : null}
+          <View style={{ flex: 1 }} />
+          {checkRun ? (
+            <>
+              <Button
+                c={c}
+                size="sm"
+                variant="ghost"
+                icon={outputCopied ? "Check" : "Copy"}
+                label={outputCopied ? t("Copied") : t("Copy output")}
+                onPress={() =>
+                  void copy(checkRun.output).then((ok) => {
+                    if (ok) flashOutput();
+                  })
+                }
+              />
+              <IconButton c={c} icon="X" label={t("Dismiss")} size={26} onPress={() => setCheckRun(null)} />
+            </>
+          ) : null}
+        </View>
+      </View>
+      {checkRun?.output ? (
+        <View style={{ gap: 8 }}>
+          <Label c={c} small>
+            {t("Output")}
+          </Label>
+          <ScrollView style={{ maxHeight: 220, borderRadius: 10, backgroundColor: k.code, ...ring(k.line2) }} contentContainerStyle={{ paddingVertical: 10, paddingHorizontal: 12 }} nestedScrollEnabled>
+            <Text selectable style={{ color: c.foreground, fontSize: 11.5, lineHeight: 18, fontFamily: MONO }}>
+              {checkRun.output}
+            </Text>
+          </ScrollView>
+          {!checkRun.ok && checkRun.command && lead ? (
+            <View style={{ flexDirection: "row" }}>
+              <Button
+                c={c}
+                size="sm"
+                variant="secondary"
+                icon="Send"
+                label={t("Send failure to agent")}
+                busy={busyAction === "failure"}
+                disabled={!!busyAction}
+                onPress={() =>
+                  void guarded("failure", () =>
+                    send(
+                      `\`${checkRun.command}\` fails. Fix what your changes broke and run it again, quoting the output.\n\n\`\`\`text\n${failureExcerpt(checkRun.output, 2500)}\n\`\`\``,
+                      t("Sent to the agent"),
+                    ),
+                  )
+                }
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </>
+  );
+
+  return (
+    <View style={{ flex: 1, backgroundColor: "transparent" }}>
+      {/* The 50px top bar: the three views, the lead's state, refresh. */}
+      <View style={{ height: 50, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 10 }}>
+        <Segmented
+          c={c}
+          stretch={false}
+          label={t("Panel view")}
+          value={tab}
+          onChange={setTab}
+          options={[
+            { key: "overview", label: t("Overview") },
+            { key: "changes", label: t("Changes") },
+            { key: "checks", label: t("Checks") },
+          ]}
+        />
+        <View style={{ flex: 1 }} />
+        {leadPill ? (
+          <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
+            <StatusPill c={c} kind={leadPill} label={t(PILL_LABEL[leadPill])} />
+          </View>
+        ) : null}
+        <IconButton c={c} icon="RefreshCw" label={t("Refresh")} size={26} onPress={() => void summary.refetch()} />
+      </View>
+      {/* The body fades out over its last 24px on web, so a cut row never ends on a hard edge. */}
+      <ScrollView
+        style={[{ flex: 1 }, WEB ? ({ maskImage: "linear-gradient(to bottom, #000 calc(100% - 24px), transparent)", WebkitMaskImage: "linear-gradient(to bottom, #000 calc(100% - 24px), transparent)" } as unknown as ViewStyle) : null]}
+        contentContainerStyle={{ paddingTop: 2, paddingHorizontal: 14, paddingBottom: 28 }}
+      >
+        <Enter key={tab} style={{ gap: 16 }}>
+          {tab === "overview" ? overview : tab === "changes" ? changes : checks}
+        </Enter>
+      </ScrollView>
+    </View>
   );
 }

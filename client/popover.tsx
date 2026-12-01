@@ -1,26 +1,33 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Easing, Modal, Platform, Pressable, View, useWindowDimensions, type ViewStyle } from "react-native";
-import { R, isLight, type Colors } from "./tokens";
-import { edge, glass, liquid, useReducedMotion } from "./ui";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Animated, Easing, Modal, Platform, Pressable, Text, View, useWindowDimensions, type ViewStyle } from "react-native";
+import { SPRING } from "./motion";
+import { placePopover, type Rect } from "./overlays";
+import { EASE_OUT, R, SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { edge, useReducedMotion } from "./ui";
 import { anchorRect } from "./web";
 
 /**
- * A liquid-glass panel that floats from the control that opened it, like a macOS menu: it grows
- * out of its anchor (below it when there's room, else above), over a dense, blurred sheet of
- * glass, and closes on a click outside or Escape. On a phone it is a sheet from the bottom edge.
+ * A frosted panel that floats from the control that opened it, like a macOS menu: it springs out
+ * of its anchor (below it when there's room, else above) and closes on a click outside or Escape.
+ * On a phone it is a sheet from the bottom edge. It never leaves the window: a long list shrinks
+ * and scrolls inside it.
  *
  * It renders in a Modal, so no scroller or clipped card can cut it off, and Paseo's own Escape
  * and focus handling carry over: focus moves into it when it opens and back when it closes.
+ *
+ * The rows, headings and dividers that go inside (PopRow, PopHeader, PopDivider) share one
+ * geometry: 6 of padding around 34px rows rounded 12, so the panel's corner (18) is concentric.
  */
 
 const WEB = Platform.OS === "web";
 const NATIVE_DRIVER = !WEB;
-/** Apple's sheet curve: a quick start that settles without a bounce. */
-const SETTLE = Easing.bezier(0.32, 0.72, 0, 1);
-/** Space kept between the panel and the window's edges. */
-const MARGIN = 12;
-
-type Rect = { x: number; y: number; w: number; h: number };
+/** How a popover lets go: a quick fade and shrink that speeds up as it leaves. */
+const LET_GO = Easing.bezier(0.4, 0, 1, 1);
+const CLOSE_MS = 120;
+const SHEET_CLOSE_MS = 200;
+/** The panel's padding: rows sit 6 in from its edge. */
+export const POP_PAD = 6;
 
 /** Where the anchor is now: its bounding box on web, measureInWindow on native. */
 function measure(node: unknown): Promise<Rect | null> {
@@ -38,6 +45,20 @@ function measure(node: unknown): Promise<Rect | null> {
 let swallowUntil = 0;
 export function swallowEscape(): void {
   swallowUntil = Date.now() + 400;
+}
+
+/**
+ * The popover material: the neutral pop fill, frosted on web (blur 40, saturate 1.8) under the pop
+ * shadow (a hairline, a close soft drop and a long one). Native draws no backdrop blur, so the
+ * fill there is opaque. Toasts wear it too, with `extra` shadow layers under it.
+ */
+export function popSurface(c: Colors, extra?: string): ViewStyle {
+  const light = isLight(c.surface0);
+  const n = neutral(light);
+  const shadow = extra ? `${n.shadowPop}, ${extra}` : n.shadowPop;
+  if (!WEB) return { backgroundColor: light ? "#FCFCFC" : "#222227", ...edge(shadow) };
+  const frost = "blur(40px) saturate(1.8)";
+  return { backgroundColor: n.pop, boxShadow: shadow, backdropFilter: frost, WebkitBackdropFilter: frost } as unknown as ViewStyle;
 }
 
 export function Popover({
@@ -69,20 +90,32 @@ export function Popover({
   const reduce = useReducedMotion();
   const win = useWindowDimensions();
   const [mounted, setMounted] = useState(open);
+  const [closing, setClosing] = useState(false);
   const [rect, setRect] = useState<Rect | null>(null);
+  // Whether the anchor has been looked for: one that can't be measured opens as a sheet.
+  const [measured, setMeasured] = useState(false);
   const v = useRef(new Animated.Value(0)).current;
+  const sheet = compact || !rect;
 
   // Open: mount, then find the anchor. Close: play the exit, then unmount.
   useEffect(() => {
     let live = true;
     if (open) {
+      setClosing(false);
       setMounted(true);
       void measure(anchor.current).then((r) => {
-        if (live) setRect(r);
+        if (!live) return;
+        setRect(r);
+        setMeasured(true);
       });
     } else if (mounted) {
-      Animated.timing(v, { toValue: 0, duration: reduce ? 0 : 150, easing: Easing.in(Easing.quad), useNativeDriver: NATIVE_DRIVER }).start(({ finished }) => {
-        if (finished && live) setMounted(false);
+      setClosing(true);
+      Animated.timing(v, { toValue: 0, duration: reduce ? 0 : sheet ? SHEET_CLOSE_MS : CLOSE_MS, easing: LET_GO, useNativeDriver: NATIVE_DRIVER }).start(({ finished }) => {
+        if (!finished || !live) return;
+        setMounted(false);
+        // The next open measures again before it springs, so it never starts from a stale spot.
+        setRect(null);
+        setMeasured(false);
       });
     }
     return () => {
@@ -116,40 +149,38 @@ export function Popover({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, compact]);
 
-  const placed = compact || !!rect;
+  // Once it knows where it goes, it springs open (stiff and well damped: no wobble, just life).
+  const placed = compact || measured;
   useEffect(() => {
     if (!open || !placed) return;
-    Animated.timing(v, { toValue: 1, duration: reduce ? 0 : 280, easing: SETTLE, useNativeDriver: NATIVE_DRIVER }).start();
+    if (reduce) {
+      v.setValue(1);
+      return;
+    }
+    const anim = Animated.spring(v, { toValue: 1, ...SPRING.popover, useNativeDriver: NATIVE_DRIVER });
+    anim.start();
+    return () => anim.stop();
   }, [open, placed, reduce, v]);
+
+  const frame = !sheet && rect ? placePopover(rect, win, { width, maxHeight, align }) : null;
+  const from = frame?.from ?? "bottom";
+  // A menu drops 4px into place from its anchor's side; a sheet rises from the bottom edge.
+  const shift = sheet ? 28 : from === "top" ? -4 : 4;
+  const motion = useMemo(
+    () => ({
+      opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0, 1], extrapolate: "clamp" }),
+      translateY: v.interpolate({ inputRange: [0, 1], outputRange: [closing && !sheet ? 0 : shift, 0] }),
+      scale: v.interpolate({ inputRange: [0, 1], outputRange: [sheet ? 1 : closing ? 0.97 : 0.96, 1] }),
+    }),
+    [v, closing, sheet, shift],
+  );
 
   if (!mounted) return null;
 
   const light = isLight(c.surface0);
-  const g = glass(c);
-  // A popover floats higher than a card: a longer, softer drop under the same lit edge.
-  const lift = light
-    ? `${g.edge}, 0 28px 70px -20px rgba(20, 24, 36, 0.32)`
-    : `${g.edge}, 0 32px 80px -24px rgba(0, 0, 0, 0.85)`;
-
-  let frame: ViewStyle;
-  let from: "top" | "bottom" = "top";
-  if (compact || !rect) {
-    frame = { left: 8, right: 8, bottom: 8, maxHeight: Math.round(win.height * 0.84) };
-    from = "bottom";
-  } else {
-    const w = Math.min(width, win.width - MARGIN * 2);
-    const x = Math.max(MARGIN, Math.min(align === "end" ? rect.x + rect.w - w : rect.x, win.width - w - MARGIN));
-    const below = win.height - (rect.y + rect.h) - 8 - MARGIN;
-    const above = rect.y - 8 - MARGIN;
-    const down = below >= Math.min(maxHeight, 420) || below >= above;
-    const room = Math.max(160, Math.min(maxHeight, down ? below : above));
-    frame = down
-      ? { left: x, width: w, top: rect.y + rect.h + 8, maxHeight: room }
-      : { left: x, width: w, bottom: win.height - rect.y + 8, maxHeight: room };
-    from = down ? "top" : "bottom";
-  }
-  const sheet = compact || !rect;
-  const shift = sheet ? 28 : from === "top" ? -6 : 6;
+  const place: ViewStyle = frame
+    ? { left: frame.left, width: frame.width, maxHeight: frame.maxHeight, ...(frame.top !== undefined ? { top: frame.top } : { bottom: frame.bottom }) }
+    : { left: 8, right: 8, bottom: 8, maxHeight: Math.round(win.height * 0.84) };
   const origin = WEB ? ({ transformOrigin: sheet ? "50% 100%" : `${align === "end" ? "100%" : "0%"} ${from === "top" ? "0%" : "100%"}` } as unknown as ViewStyle) : null;
 
   return (
@@ -161,32 +192,139 @@ export function Popover({
         onPress={onClose}
         style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
       >
-        {sheet ? <Animated.View style={{ flex: 1, backgroundColor: light ? "rgba(20, 24, 36, 0.18)" : "rgba(0, 0, 0, 0.4)", opacity: v }} /> : null}
+        {sheet ? <Animated.View style={{ flex: 1, backgroundColor: light ? "rgba(20, 24, 36, 0.18)" : "rgba(0, 0, 0, 0.4)", opacity: motion.opacity }} /> : null}
       </Pressable>
       <Animated.View
         accessibilityViewIsModal
         accessibilityLabel={label}
         style={[
-          {
-            position: "absolute",
-            borderRadius: sheet ? R.float + 4 : R.float - 4,
-            overflow: "hidden",
-            ...liquid(c, "thick", 40),
-            ...edge(lift),
-          } as ViewStyle,
-          frame,
+          { position: "absolute", borderRadius: sheet ? R.float + 4 : R.control + POP_PAD, overflow: "hidden", ...popSurface(c) } as ViewStyle,
+          place,
           origin,
-          {
-            opacity: v,
-            transform: [
-              { translateY: v.interpolate({ inputRange: [0, 1], outputRange: [shift, 0] }) },
-              { scale: v.interpolate({ inputRange: [0, 1], outputRange: [sheet ? 1 : 0.96, 1] }) },
-            ],
-          },
+          { opacity: motion.opacity, transform: [{ translateY: motion.translateY }, { scale: motion.scale }] },
         ]}
       >
         {children}
       </Animated.View>
     </Modal>
   );
+}
+
+// ── Rows ──────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The fill of a line in a list: a faint wash under the pointer, a firmer one for the keyboard's
+ * highlight (what Enter picks), firmer still while pressed. The choice itself is the tick and the
+ * bolder name, so a chosen row at rest stays clear.
+ */
+export function rowFill(c: Colors, st: Hover, highlighted: boolean): string {
+  const light = isLight(c.surface0);
+  if (st.pressed) return alpha(c.foreground, light ? 0.1 : 0.13);
+  if (highlighted) return neutral(light).sel;
+  if (st.hovered) return neutral(light).hover;
+  return "transparent";
+}
+
+/** A crisp 100ms fade between row fills on web; none with reduced motion. */
+export function useRowEase(): ViewStyle | null {
+  const reduce = useReducedMotion();
+  if (!WEB || reduce) return null;
+  return { transitionProperty: "background-color", transitionDuration: "100ms", transitionTimingFunction: EASE_OUT } as unknown as ViewStyle;
+}
+
+/** Keeps a highlighted line in view while the arrows move through a list that scrolls. */
+export function useKeepInView(highlighted: boolean) {
+  const ref = useRef<unknown>(null);
+  useEffect(() => {
+    if (highlighted && WEB) (ref.current as { scrollIntoView?: (o: object) => void } | null)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [highlighted]);
+  return ref;
+}
+
+/**
+ * One line of a popover's list: 34px, rounded 12, its content 8 in from the row's edge. `selected`
+ * draws the accent tick at the end unless `check` is off (rows that act rather than choose).
+ */
+export function PopRow({
+  c,
+  label,
+  onPress,
+  children,
+  selected = false,
+  highlighted = false,
+  dim = false,
+  check = true,
+  height = 34,
+}: {
+  c: Colors;
+  label: string;
+  onPress: () => void;
+  children: ReactNode;
+  selected?: boolean;
+  /** The keyboard highlight: what Enter picks. */
+  highlighted?: boolean;
+  /** A row that can't be picked now (a full arena). */
+  dim?: boolean;
+  check?: boolean;
+  height?: number;
+}) {
+  const ease = useRowEase();
+  const ref = useKeepInView(highlighted);
+  return (
+    <Pressable
+      ref={ref as never}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected }}
+      onPress={onPress}
+      style={(st) => [
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          height,
+          paddingHorizontal: 8,
+          borderRadius: R.control,
+          opacity: dim ? 0.42 : 1,
+          backgroundColor: rowFill(c, st as Hover, highlighted),
+        } as ViewStyle,
+        ease,
+      ]}
+    >
+      {children}
+      {check && selected ? <Icon name="Check" size={14} color={c.accent} /> : null}
+    </Pressable>
+  );
+}
+
+/**
+ * A group's heading in a popover's list: 28px with its words at the foot, 11.5/500 in grey, an
+ * optional mark before them and a note on the right ("62% left", "model and effort").
+ */
+export function PopHeader({ c, title, mark, right, rightColor, label }: { c: Colors; title: string; mark?: ReactNode; right?: string | null; rightColor?: string; label?: string }) {
+  return (
+    <View
+      accessible
+      accessibilityRole="header"
+      accessibilityLabel={label ?? (right ? `${title}, ${right}` : title)}
+      style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", gap: 8, height: 28, paddingHorizontal: 8, paddingBottom: 5 }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}>
+        {mark ? <View style={{ opacity: 0.9 }}>{mark}</View> : null}
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>
+          {title}
+        </Text>
+      </View>
+      {right ? (
+        <Text numberOfLines={1} style={{ color: rightColor ?? alpha(c.foregroundMuted, 0.8), fontSize: T.micro, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
+          {right}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** The hairline between a popover's parts, 2 in from the padding. */
+export function PopDivider({ c }: { c: Colors }) {
+  return <View style={{ height: 1, marginVertical: 4, marginHorizontal: 2, backgroundColor: neutral(isLight(c.surface0)).line2 }} />;
 }

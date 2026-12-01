@@ -231,4 +231,6 @@ export const ES_TIMELINE: Readonly<Record<string, string>> = {
   "Saved {path}.": "Guardado en {path}.",
   "Already saved as {path}.": "Ya se guardó como {path}.",
   "Building on {lane}.": "Construyendo con {lane}.",
+  // 1.12: the recommended option's badge.
+  Recommended: "Recomendada",
 };

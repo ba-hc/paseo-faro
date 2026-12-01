@@ -2,7 +2,7 @@ import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspaces, type
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, ScrollView, Text, View, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
+import { Animated, Platform, Pressable, ScrollView, Text, View, useWindowDimensions, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
 import {
   LABEL_ROLE,
   ROLE_SWARM,
@@ -18,37 +18,44 @@ import {
 import { seatsFor, type CouncilPack } from "../shared/council";
 import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
-import { ArenaPanel, ModelMark, ModelPanel, ModelTrigger, launchOf, matches, optionLaunch, profileLaunch, triggerFor, triggerSpoken, useModels, type Launch, type ModelChoice } from "./picker";
-import { Collapse, Fold } from "./motion";
+import { ArenaPanel, ModelMark, ModelPanel, ModelTrigger, effortLabel, launchOf, matches, optionLaunch, profileLaunch, triggerFor, triggerSpoken, useModels, type Launch, type ModelChoice } from "./picker";
+import { Fold } from "./motion";
 import { Popover } from "./popover";
 import { routedAgent } from "./launch";
-import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
+import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
-import { MONO, R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, hairline, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
-import { Card, Chip, Dot, Enter, IconButton, LinkButton, Segmented, Sheen, edge, glass, liquid, useEase, useReducedMotion } from "./ui";
+import { SANS, agentBucket, alpha, ago, folderName, hairline, isLight, isListed, isUnread, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { Chip, Dot, IconButton, PixelLoader, Segmented, StatusSquare, dataAttr, edge, useEase } from "./ui";
 import { onHomeProject, openFaro, shareNavigation, takeHomeProject, type HomeAsk } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
-import { ProjectSelector } from "./home/ProjectSelector";
+import { WherePicker } from "./home/ProjectSelector";
 import { CouncilSetup } from "./home/CouncilSetup";
-import { MAX_PRESETS, PresetBar } from "./home/PresetBar";
+import { MAX_PRESETS, PresetMenu } from "./home/PresetBar";
 import { ThemeGallery } from "./home/ThemeGallery";
-import { COUNCIL_STARTERS, HEADLINES, MODES, PLAN_FIRST, STARTERS, type Mode } from "./home/constants";
+import { ComposerIcon } from "./home/Chips";
+import { Headline, ModeCapsule, WhyLine, homeGlass, useFirstHome, useRise, withBold, type Why } from "./home/Hero";
+import { COUNCIL_STARTERS, HEADLINES, HOME_GLASS, KIND_PHRASE, MODES, PLACEHOLDERS, PLAN_FIRST, STARTERS, heroInk, type Mode } from "./home/constants";
+import { homeTop, insideRoot, riseOf } from "./home/fx";
 import { HOME_PROMPT_ID, WandPanel } from "./home/Wand";
 import { shapePrompt, type Shape } from "./composer";
 import { useT } from "./i18n";
 import { useDraft } from "./draft";
 import { ELEMENT_TAG, elementPrompt, parseElement, speechRecognizer, structureDictation } from "./bridge";
 
+const WEB = Platform.OS === "web";
 const ISSUE_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\S*$/;
 
 /** A stable empty list, so the merged projects memo holds while the list loads. */
 const NO_PROJECTS: never[] = [];
 
-/** Each half of the headline's crossfade when the mode changes. */
-const HEADLINE_FADE_MS = 130;
 /** A draft this long, or on several lines (pasted, dictated), gets a Clear button. */
 const LONG_DRAFT = 80;
+/** How many recent threads Home lists, and the window height below which it lists none. */
+const RECENT_ROWS = 3;
+const RECENT_MIN_HEIGHT = 600;
+/** The Mission Control link's fade under the pointer (a fixed style: it sits in a render callback). */
+const LINK_FADE = WEB ? ({ transitionProperty: "opacity", transitionDuration: "150ms" } as unknown as ViewStyle) : null;
 
 /** The one DOM call Home needs; the app's TS config has no DOM lib. */
 declare const window: { addEventListener(type: "keydown", fn: (e: { key: string }) => void): void; removeEventListener(type: "keydown", fn: (e: { key: string }) => void): void };
@@ -71,48 +78,75 @@ function useAppQueryClient() {
   }
 }
 
-
 // ── Recent thread row ─────────────────────────────────────────────────────────────────────────
 
-function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colors; first: boolean; onOpen: (id: string, host: string) => void }) {
+/** A recent row's glass: 70 % of the sheet at rest, the full sheet under the pointer, a 1 px edge of light. */
+function rowGlass(light: boolean, on: boolean): ViewStyle {
+  const g = light ? HOME_GLASS.light : HOME_GLASS.dark;
+  return { ...homeGlass(light, on ? 1 : 0.7, 24, 1.4), ...edge(`inset 0 0 0 1px ${g.edge}`) };
+}
+
+/**
+ * One recent thread on its own glass strip: what it's doing (a pixel loader while it works, a
+ * square when it needs you, a dot when unread), its title and folder, and when it last moved.
+ * It lifts a pixel under the pointer, and a soft light follows the pointer across it.
+ */
+function RecentRow({ agentRef, c, light, onOpen }: { agentRef: AgentRef; c: Colors; light: boolean; onOpen: (id: string, host: string) => void }) {
   const agent = useAgent(agentRef);
   const t = useT();
-  const ease = useEase("background-color, transform", 120);
+  const ease = useEase("background-color, box-shadow, transform", 200);
+  const glow = useMemo(() => (WEB ? dataAttr("data-faro-glow", "") : undefined), []);
   if (!agent) return null;
+  const g = light ? HOME_GLASS.light : HOME_GLASS.dark;
   const bucket = agentBucket(agent);
-  const tone = bucketTone(bucket, c, agent.status === "error");
+  const unread = isUnread(agent);
+  const lead =
+    bucket === "running" ? (
+      <PixelLoader color={c.accent} size={3} />
+    ) : bucket === "needs" ? (
+      <StatusSquare color={agent.status === "error" ? c.statusDanger : c.statusWarning} size={7} />
+    ) : unread ? (
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} />
+    ) : (
+      <View style={{ width: 7, height: 7, borderRadius: 3.5, borderWidth: 1.2, borderColor: g.ink3 }} />
+    );
   return (
-    <View>
-      {first ? null : <View style={{ height: 1, marginLeft: 14, backgroundColor: hairline(c) }} />}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("Open {title}", { title: agent.title ?? t("thread") })}
-        onPress={() => onOpen(agent.id, agent.hostId)}
-        style={(s) => [{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 11,
-          minHeight: 48,
-          paddingVertical: 8,
-          paddingHorizontal: 14,
-          backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.04) : "transparent",
-          transform: [{ scale: (s as Hover).pressed ? 0.985 : 1 }],
-        } as ViewStyle, ease]}
-      >
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: isUnread(agent) ? "600" : "500", fontFamily: SANS }}>
-            {agent.title?.trim() || t("Untitled")}
-          </Text>
-          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 1, fontFamily: SANS }}>
-            {folderName(agent.cwd)}
-          </Text>
-        </View>
-        {bucket !== "rest" ? <Dot color={tone.color} live={bucket === "running"} /> : isUnread(agent) ? <Dot color={c.accent} size={6} /> : null}
-        <Text style={{ color: c.foregroundMuted, fontSize: T.micro + 0.5, fontVariant: ["tabular-nums"], minWidth: 34, textAlign: "right", fontFamily: SANS }}>
-          {t(ago(agent.lastActivityAt))}
+    <Pressable
+      ref={glow}
+      accessibilityRole="button"
+      accessibilityLabel={t("Open {title}", { title: agent.title ?? t("thread") })}
+      onPress={() => onOpen(agent.id, agent.hostId)}
+      style={(st) => {
+        const hovered = !!(st as Hover).hovered;
+        const pressed = !!(st as Hover).pressed;
+        return [
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            height: 34,
+            paddingHorizontal: 10,
+            borderRadius: 10,
+            ...rowGlass(light, hovered),
+            transform: [{ translateY: hovered && !pressed ? -1 : 0 }, { scale: pressed ? 0.99 : 1 }],
+          } as ViewStyle,
+          ease,
+        ];
+      }}
+    >
+      <View style={{ width: 16, alignItems: "center", justifyContent: "center" }}>{lead}</View>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 8 }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: g.ink, fontSize: 12.5, fontWeight: unread ? "600" : "500", letterSpacing: -0.05, fontFamily: SANS }}>
+          {agent.title?.trim() || t("Untitled")}
         </Text>
-      </Pressable>
-    </View>
+        <Text numberOfLines={1} style={{ flexShrink: 2, color: g.ink3, fontSize: 11.5, fontFamily: SANS }}>
+          {folderName(agent.cwd)}
+        </Text>
+      </View>
+      <Text numberOfLines={1} style={{ maxWidth: 170, color: g.ink3, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
+        {bucket === "running" ? t("working") : t(ago(agent.lastActivityAt))}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -130,42 +164,27 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
   const display = (activeFaroTheme(c.surface0) ?? FARO_THEMES[0]!).display;
   const light = isLight(c.surface0);
+  const ink = heroInk(light);
   const t = useT();
-  const g = glass(c);
+  const win = useWindowDimensions();
   // Phones and compact panes have no hover: row actions (preset rename and remove) always show.
   const touch = Platform.OS !== "web" || layout.compact;
-  const heroShadow = light ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.45)";
-  // Over a painting or a custom image the headline can land on a busy patch: give it a soft
-  // glass capsule so it always reads. Plain and colour-field backdrops don't need one.
+  // Over a painting, the dots or a custom image the headline can land on a busy patch: a soft pool
+  // of the theme's paper sits behind it. Plain and colour-field backdrops don't need one.
   const busyBackdrop =
     settings.status === "ready" && (settings.values.backdrop === "painting" || settings.values.backdrop === "dots" || !!settings.values.wallpaperPath.trim());
-  const tabEase = useEase("background-color, box-shadow, transform", 200);
-  const slide = useEase("left, width", 220);
-  const headlineEase = useEase("opacity", HEADLINE_FADE_MS);
-  const reduce = useReducedMotion();
+
+  // The first Home of a session rises slowly, piece by piece; later visits lift in quickly.
+  const first = useFirstHome();
+  const riseHeadline = useRise(0, first, true);
+  const riseModes = useRise(1, first);
+  const riseComposer = useRise(2, first, true);
+  const riseRecent = useRise(4, first);
+  const riseBar = useRise(5, first);
+  const whyDelay = riseOf(first, 3).delay + (first ? 420 : 120);
 
   const modeOf = (value: string | undefined): Mode | null => (["chat", "project", "new", "swarm", "council"] as const).find((m) => m === value) ?? null;
-  const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "chat");
-  // Web: one raised pill slides behind the mode tabs to the active one, placed from each tab's
-  // layout. Until the tabs are measured (and on native) the active tab raises itself.
-  const [tabBoxes, setTabBoxes] = useState<Partial<Record<Mode, { x: number; w: number }>>>({});
-  const tabBox = Platform.OS === "web" ? tabBoxes[mode] : undefined;
-  // The headline fades out, changes and fades back in when the mode changes.
-  const [shownMode, setShownMode] = useState<Mode>(mode);
-  const [swapping, setSwapping] = useState(false);
-  useEffect(() => {
-    if (mode === shownMode) {
-      setSwapping(false);
-      return;
-    }
-    if (Platform.OS !== "web" || reduce) {
-      setShownMode(mode);
-      return;
-    }
-    setSwapping(true);
-    const id = setTimeout(() => setShownMode(mode), HEADLINE_FADE_MS);
-    return () => clearTimeout(id);
-  }, [mode, shownMode, reduce]);
+  const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "project");
   const [name, setName] = useState(params.name ?? "");
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
   const [prompt, setPromptRaw] = useDraft("home", params.prompt ?? "");
@@ -209,17 +228,20 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const inputRef = useRef<NativeTextInput | null>(null);
   /**
-   * Home's one open panel: the model list, the wand (Structure, Sharpen, starters), the full project
-   * list, or the council row's panel (a seat's model list by its index, or the round options).
+   * Home's one open panel: the model list, the wand (Structure, Sharpen, starters), the where-picker,
+   * the presets, or the council row's panel (a seat's model list by its index, or the round options).
    * Opening one closes the others, and one Escape closes whichever is open.
    */
-  const [panel, setPanel] = useState<"model" | "wand" | "projects" | "options" | number | null>(null);
-  const togglePanel = (what: "model" | "wand" | "projects") => setPanel((p) => (p === what ? null : what));
+  const [panel, setPanel] = useState<"model" | "wand" | "where" | "presets" | "options" | number | null>(null);
+  const togglePanel = (what: "model" | "wand" | "where" | "presets") => setPanel((p) => (p === what ? null : what));
   const picking = panel === "model";
   const wandOpen = panel === "wand";
-  const showAllProjects = panel === "projects";
   const councilOpen = typeof panel === "number" || panel === "options" ? panel : null;
   const [projectQuery, setProjectQuery] = useState("");
+  const closeWhere = () => {
+    setPanel(null);
+    setProjectQuery("");
+  };
   const [triedSubmit, setTriedSubmit] = useState(false);
   /** Council: a lane key per seat the user changed by tapping it; unset seats follow the router. */
   const [seatOverrides, setSeatOverrides] = useState<Record<number, string>>({});
@@ -240,15 +262,15 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [quickCouncil, setQuickCouncil] = useState(false);
   // Escape closes the open panel; closing the model or arena list puts focus back on its button.
   const triggerRef = useRef<{ focus?: () => void } | null>(null);
-  // The project list waits for an empty search: the search's own Escape clears it first.
+  // The where-picker waits for an empty search: the search's own Escape clears it first.
   useEffect(() => {
     if (panel === null || Platform.OS !== "web" || typeof window === "undefined") return;
     const onKey = (e: { key: string }) => {
       if (e.key !== "Escape") return;
-      if (panel === "projects" && projectQuery.trim()) return;
+      if (panel === "where" && projectQuery.trim()) return;
       setPanel(null);
       if (panel === "model") triggerRef.current?.focus?.();
-      if (panel === "projects") setProjectQuery("");
+      if (panel === "where") setProjectQuery("");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -258,6 +280,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [width, setWidth] = useState<number | null>(null);
   const narrow = layout.compact || (width !== null && width < 640);
   const convene = useRpc(startCouncil);
+  // The composer's moving ring of light (web.ts draws it on anything with this attribute).
+  const beam = useMemo(() => dataAttr("data-faro-beam", "1"), []);
 
   /** Changing mode closes the open panel, so the layout doesn't jump under it. */
   const setMode = (next: Mode) => {
@@ -280,7 +304,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     ...(mode === "council" ? { councilPack, quickCouncil } : {}),
   };
   // Something worth keeping: not the plain starting setup, and not already saved.
-  const plain = mode === "chat" && !choice && !isolate && !planFirst;
+  const plain = mode === "project" && !choice && !isolate && !planFirst;
   const canSavePreset = settings.status === "ready" && !plain && presets.length < MAX_PRESETS && !presets.some((p) => samePreset(p, currentPreset));
   const applyPreset = (p: PresetShape) => {
     setMode(p.mode);
@@ -348,7 +372,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   // Already mounted: the "+" tells this Home directly, whether or not new params arrive.
   useEffect(() => onHomeProject(() => takeProjectRef.current(takeHomeProject())), []);
 
-  const recent = useAgents({ where: isListed, orderBy: ["lastActivityAt", "desc"] }).slice(0, 5);
+  const recent = useAgents({ where: isListed, orderBy: ["lastActivityAt", "desc"] }).slice(0, RECENT_ROWS);
   const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
   // The same count as the sidebar's "Needs you" and the tab title.
   const waiting = useNeedsYou().refs.length;
@@ -375,11 +399,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const arenaPicks = arenaIds.map((id) => launchOf(id, models.options, list)).filter((l): l is Launch => !!l);
   const arenaAuto = mode === "swarm" && arenaIds.length === 0;
   const council = mode === "council";
-  // Classified once typing pauses: the Auto pill doesn't flicker and no route RPC fires per keystroke.
+  // Classified once typing pauses: the why line doesn't flicker and no route RPC fires per keystroke.
   // Launching re-routes from the full text, so the pause never decides the model.
   const settled = useDebounced(prompt, 350);
   const typed = useMemo(() => classify(settled), [settled]);
-  const kind = council ? "plan" : typed;
+  // An imported issue's suggested kind holds while its brief is unchanged, as it does at launch.
+  const kind = council ? "plan" : intake && intake.prompt === settled ? intake.kind : typed;
   const routeCount = mode === "swarm" ? 3 : council ? councilSize : 1;
   const routing = useQuery({
     queryKey: ["faro-route", host.id, kind, routeCount],
@@ -406,6 +431,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const projectsDir = (settings.status === "ready" && settings.values.projectsDir.trim()) || "~/Work";
   const chatsDir = (settings.status === "ready" && settings.values.chatsDir.trim()) || "~/Paseo/Chats";
   const slug = slugify(name);
+  // Agents working in this project's own checkout right now (a worktree is out of their way).
+  const projectRoot = project?.projectRootPath ?? "";
+  const busyHere = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" && insideRoot(a.cwd, projectRoot) }).length;
 
   const needsProject = mode === "project" || mode === "swarm";
   const blocker = submitBlocker({
@@ -422,7 +450,6 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     routeLoading: routing.isLoading,
   });
   const canSubmit = blocker === null;
-  const shownProjects = recentProjects(projects, project?.projectId ?? null);
   const q = projectQuery.trim().toLowerCase();
   const allProjects = projects.filter((p) => matches(q, p.projectDisplayName, p.projectRootPath));
 
@@ -504,7 +531,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           ? await paseo.workspaces.create({ source: { kind: "directory", path: project.projectRootPath, projectId: project.projectId }, title })
           : await paseo.workspaces.create({ source: { kind: "directory", path: (await prepare({ kind: "chat" })).path }, title });
         const seats = seatsChanged ? seatPicks.map((p) => p.key) : undefined;
-        const { chairId, members } = await convene({ question: prompt.trim(), workspaceId: workspace.id, size: councilSize,
+        const { chairId, members } = await convene({
+          question: prompt.trim(),
+          workspaceId: workspace.id,
+          size: councilSize,
           seats,
           debate: (forceDebate && !quickCouncil) || undefined,
           quick: quickCouncil || undefined,
@@ -621,177 +651,105 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     }
   }
 
+  const k = neutral(light);
   const s = useMemo(
     () => ({
+      // The prototype's composer: an opaque raised sheet (white, or #1F1F23 on dark) with a deep
+      // warm shadow, so it reads as the one solid thing over the painting.
       composer: {
-        ...liquid(c, "fill", 28),
-        borderRadius: R.composer,
-        borderWidth: 0,
-        paddingHorizontal: 16,
+        backgroundColor: k.raised,
+        borderRadius: 20,
         paddingTop: 14,
+        paddingRight: 10,
         paddingBottom: 10,
+        paddingLeft: 16,
         gap: 10,
-      },
+        ...edge(k.shadowHome),
+      } as ViewStyle,
       input: {
         color: c.foreground,
-        fontSize: 15,
-        lineHeight: 23,
-        minHeight: narrow ? 64 : 84,
+        fontSize: 14.5,
+        lineHeight: 22.5,
+        minHeight: 48,
         // Room for the Clear button, kept even without it so the text never reflows when it shows.
         paddingRight: 28,
+        paddingLeft: 0,
+        paddingVertical: 0,
         textAlignVertical: "top" as const,
         outlineWidth: 0,
         borderWidth: 0,
         fontFamily: SANS,
       },
-      toolbar: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6, flexWrap: "wrap" as const },
     }),
-    [c, narrow],
+    [c, k],
   );
 
-  const placeholder =
-    mode === "chat"
-      ? t("Ask anything…")
-      : mode === "new"
-        ? t("What to build…")
-        : mode === "swarm"
-          ? t("One task, several models…")
-          : council
-            ? t("The decision, with context…")
-            : t("Task for {project}…", { project: project?.projectDisplayName ?? t("the project") });
-  const headline = HEADLINES[shownMode];
+  const placeholder = t(PLACEHOLDERS[mode], { project: project?.projectDisplayName ?? t("the project") });
 
+  /** Where it runs, in full, for screen readers on the where chip. */
   const pathHint =
-    mode === "new" && slug
-      ? `${projectsDir}/${slug}`
+    mode === "new"
+      ? `${projectsDir}/${slug || "…"}`
       : (needsProject || (council && councilInProject)) && project
         ? project.projectRootPath
         : `${host.label}  ·  ${chatsDir}`;
 
+  // ── The why line: what will happen when you press send ──
+  const judged = settings.status === "ready" && settings.values.autoJudge;
+  const why: Why | null = (() => {
+    if (council) {
+      return {
+        icon: "Users",
+        parts: [t(quickCouncil ? "{count} seats answer once, then a chair writes the decision." : "{count} seats answer and rebut, then a chair writes the decision.", { count: councilSize })],
+        link: { label: t(quickCouncil ? "Let them debate" : "Answer once instead"), onPress: () => setQuickCouncil((v) => !v) },
+      };
+    }
+    if (mode === "swarm") {
+      if (arenaAuto) {
+        const n = route.picks.length || 3;
+        return { icon: "Scale", parts: [t("Auto picks {count} contenders from different vendors, each in its own worktree.", { count: n }), judged ? ` ${t("A judge will compare them.")}` : ""] };
+      }
+      if (arenaPicks.length < 2) return null;
+      return { icon: "Scale", parts: [t("{count} contenders, each in its own worktree.", { count: arenaPicks.length }), judged ? ` ${t("A judge will compare them.")}` : ""] };
+    }
+    if (!auto) {
+      if (!manual) return null;
+      const effort = trigger.effort ? ` · ${t("Effort: {effort}", { effort: t(effortLabel(trigger.effort)) })}` : "";
+      return {
+        lead: <ModelMark c={c} vendor={trigger.vendor} model={trigger.model} size={12} />,
+        parts: [...withBold(t("You picked {model}"), "model", t(trigger.title)), effort],
+      };
+    }
+    if (routePick && settled.trim()) {
+      const parts = withBold(t("Auto picks {model} for {kind}", { kind: t(KIND_PHRASE[kind]) }), "model", routePick.modelLabel ?? routePick.label);
+      if (routePick.quota) parts.push(` · ${t("{pct}% left", { pct: Math.round(routePick.quota.remaining * 100) })}`);
+      if (mode === "project" && !isolate && busyHere > 0) parts.push(` · ${busyHere === 1 ? t("1 agent already on this project") : t("{count} agents already on this project", { count: busyHere })}`);
+      return { icon: "Sparkles", parts };
+    }
+    if (mode === "chat") return { icon: "MessageCircle", parts: [t("Just a conversation. No project is touched.")] };
+    return null;
+  })();
+
+  const showRecent = recent.length > 0 && win.height >= RECENT_MIN_HEIGHT;
+  const recentSummary = [waiting > 0 ? t("{count} need you", { count: waiting }) : null, working > 0 ? t("{count} working", { count: working }) : null].filter(Boolean).join(" · ") || t("Recent");
+  const currentLabel = mode === "new" ? t("New project") : t(MODES.find((m) => m.key === mode)?.label ?? "Project");
+  const glow = busyBackdrop ? alpha(c.surface0, light ? 0.5 : 0.42) : null;
+
   return (
     <View testID="faro-home" style={{ flex: 1, backgroundColor: "transparent" }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <ScrollView
-        contentContainerStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center", padding: narrow ? 16 : 40, paddingBottom: 56 }}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ flexGrow: 1, alignItems: "center", paddingHorizontal: narrow ? 16 : 32, paddingTop: homeTop(win.height, narrow), paddingBottom: 110 }}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={{ width: "100%", maxWidth: 700, gap: 18 }}>
-          {/* Hero */}
-          <Enter style={{ alignItems: "center", gap: 6, alignSelf: "center", paddingHorizontal: narrow ? 8 : 24 }}>
-            {/* Over a painting the headline sits on the sky itself: a soft, borderless glow of the
-                theme's paper behind it lifts the contrast without drawing a box. */}
-            {busyBackdrop && Platform.OS === "web" ? (
-              <View
-                pointerEvents="none"
-                style={
-                  {
-                    position: "absolute",
-                    left: narrow ? -24 : -90,
-                    right: narrow ? -24 : -90,
-                    top: -36,
-                    bottom: -30,
-                    backgroundImage: `radial-gradient(closest-side, ${alpha(c.surface0, light ? 0.6 : 0.5)}, ${alpha(c.surface0, light ? 0.28 : 0.22)} 55%, ${alpha(c.surface0, 0)})`,
-                  } as unknown as ViewStyle
-                }
-              />
-            ) : null}
-            <View style={[{ alignItems: "center", gap: 6, opacity: swapping ? 0 : 1 }, headlineEase]}>
-              <Text
-                style={{
-                  color: c.foreground,
-                  fontFamily: display.family,
-                  fontStyle: display.italic ? "italic" : "normal",
-                  fontWeight: display.weight,
-                  fontSize: narrow ? 30 : 42,
-                  lineHeight: narrow ? 36 : 50,
-                  letterSpacing: display.tracking,
-                  textAlign: "center",
-                  textShadowColor: heroShadow,
-                  textShadowRadius: busyBackdrop ? 24 : 18,
-                  textShadowOffset: { width: 0, height: busyBackdrop ? 2 : 0 },
-                }}
-              >
-                {t(headline.title)}
-              </Text>
-            </View>
-            {working + waiting > 0 ? (
-              <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
-                {waiting > 0 ? <Chip c={c} dot={c.statusWarning} label={t("{count} need you", { count: waiting })} onPress={() => openFaro("inbox")} /> : null}
-                {working > 0 ? <Chip c={c} dot={c.accent} label={t("{count} working", { count: working })} onPress={() => openFaro("mission")} /> : null}
-              </View>
-            ) : null}
-          </Enter>
+        <View style={{ width: "100%", maxWidth: 690 }}>
+          <Headline text={t(HEADLINES[mode].title)} display={display} light={light} narrow={narrow} rise={riseHeadline} glow={glow} />
 
-          {/* Mode tabs: one glass capsule, active mode raised */}
-          <Enter delay={40} style={{ alignItems: "center" }}>
-            <View style={[liquid(c, "soft", 20), { flexDirection: "row", justifyContent: "center", gap: 2, padding: 3, borderRadius: R.chip }]}>
-            {tabBox ? (
-              <View
-                pointerEvents="none"
-                style={[{ position: "absolute", top: 3, bottom: 3, left: tabBox.x, width: tabBox.w, borderRadius: R.chip, backgroundColor: g.fill, ...edge(g.edge) } as ViewStyle, slide]}
-              />
-            ) : null}
-            {MODES.map((m) => {
-              const active = mode === m.key;
-              const raised = active && !tabBox;
-              return (
-                <Pressable
-                  key={m.key}
-                  accessibilityRole="tab"
-                  accessibilityLabel={`${t(m.label)}: ${t(m.hint)}`}
-                  accessibilityState={{ selected: active }}
-                  onPress={() => setMode(m.key)}
-                  onLayout={
-                    Platform.OS === "web"
-                      ? (e) => {
-                          const { x, width } = e.nativeEvent.layout;
-                          setTabBoxes((b) => (b[m.key]?.x === x && b[m.key]?.w === width ? b : { ...b, [m.key]: { x, w: width } }));
-                        }
-                      : undefined
-                  }
-                  style={(st) => [
-                    {
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 6,
-                      height: 30,
-                      paddingHorizontal: narrow ? 11 : 13,
-                      borderRadius: R.chip,
-                      backgroundColor: raised ? g.fill : !active && (st as Hover).hovered ? g.soft : "transparent",
-                      borderWidth: 0,
-                      ...edge(raised ? g.edge : "none"),
-                      transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
-                    } as ViewStyle,
-                    tabEase,
-                  ]}
-                >
-                  <Text style={{ color: active ? c.foreground : c.foregroundMuted, fontSize: 13, fontWeight: active ? "600" : "500", letterSpacing: -0.1, fontFamily: SANS }}>{t(m.label)}</Text>
-                </Pressable>
-              );
-            })}
-            </View>
-          </Enter>
-
-          {/* Presets: saved setups, one tap to restore; hover for rename and remove. With none
-              saved and nothing to save the row isn't there; it folds open when it has something. */}
-          <Collapse open={settings.status === "loading" || presets.length > 0 || canSavePreset}>
-            {settings.status === "loading" ? <View style={{ height: 30 }} /> : null}
-            <PresetBar
-              c={c}
-              touch={touch}
-              presets={presets}
-              current={currentPreset}
-              canSave={canSavePreset}
-              onApply={applyPreset}
-              onRemove={removePreset}
-              onRename={renamePreset}
-              onSave={savePreset}
-            />
-          </Collapse>
+          <ModeCapsule c={c} light={light} mode={mode} narrow={narrow} onPick={setMode} rise={riseModes} />
 
           {/* Composer */}
-          <Enter delay={80}>
-            <View style={s.composer}>
-              <Sheen c={c} inset={24} />
+          <Animated.View style={riseComposer}>
+            <View ref={beam} style={s.composer}>
               {mode === "new" ? (
                 <TextInput
                   value={name}
@@ -805,37 +763,13 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     fontWeight: "600",
                     fontFamily: SANS,
                     paddingVertical: 4,
+                    marginRight: 6,
                     borderBottomWidth: 1,
                     borderBottomColor: hairline(c),
                     outlineWidth: 0,
                   }}
                 />
               ) : null}
-
-              <ProjectSelector
-                c={c}
-                council={council}
-                needsProject={needsProject}
-                councilInProject={councilInProject}
-                project={project}
-                projects={projects}
-                shownProjects={shownProjects}
-                allProjects={allProjects}
-                loading={projectsQuery.isLoading}
-                showAll={showAllProjects}
-                query={projectQuery}
-                onQuery={setProjectQuery}
-                onToggleAll={() => togglePanel("projects")}
-                onNoProject={() => setCouncilInProject(false)}
-                onChoose={(id, fromList) => {
-                  setProjectId(id);
-                  if (council) setCouncilInProject(true);
-                  if (fromList) {
-                    setPanel(null);
-                    setProjectQuery("");
-                  }
-                }}
-              />
 
               <View>
                 <TextInput
@@ -864,7 +798,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 />
                 {/* Over the text's top-right corner, in room the input keeps free: nothing moves when it shows. */}
                 {prompt.length > LONG_DRAFT || prompt.includes("\n") ? (
-                  <View style={{ position: "absolute", top: -3, right: -8 }}>
+                  <View style={{ position: "absolute", top: -3, right: -2 }}>
                     <IconButton c={c} icon="X" label={t("Clear")} size={26} onPress={clearPrompt} />
                   </View>
                 ) : null}
@@ -894,7 +828,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               ) : null}
 
               {listening ? (
-                <View accessibilityLiveRegion="polite" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
+                <View accessibilityLiveRegion="polite" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 4 }}>
                   <Dot color={c.statusDanger} live />
                   <Text numberOfLines={2} style={{ flex: 1, color: interim ? c.foreground : c.foregroundMuted, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>
                     {interim || t("Listening… speak, then press Stop.")}
@@ -902,11 +836,48 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 </View>
               ) : null}
 
-              {/* Send stays bottom-right while the controls wrap beside it. */}
-              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
-                <View style={[s.toolbar, { flex: 1, minWidth: 0 }]}>
+              {/* The chip row: where it runs, the model, the wand and presets; send stays bottom-right while the rest wraps. */}
+              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 4, marginLeft: -6 }}>
+                <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 2 }}>
+                  {mode === "chat" ? null : (
+                    <WherePicker
+                      c={c}
+                      compact={narrow}
+                      newProject={mode === "new"}
+                      council={council}
+                      councilInProject={councilInProject}
+                      project={project}
+                      projects={projects}
+                      matching={allProjects}
+                      loading={projectsQuery.isLoading}
+                      isGit={isGit && mode !== "swarm"}
+                      isolate={isolate}
+                      projectsDir={projectsDir}
+                      where={pathHint}
+                      open={panel === "where"}
+                      onToggle={() => (panel === "where" ? closeWhere() : togglePanel("where"))}
+                      onClose={closeWhere}
+                      query={projectQuery}
+                      onQuery={setProjectQuery}
+                      onChoose={(id) => {
+                        setProjectId(id);
+                        if (council) setCouncilInProject(true);
+                        if (mode === "new") setMode("project");
+                        closeWhere();
+                      }}
+                      onNoProject={() => {
+                        setCouncilInProject(false);
+                        closeWhere();
+                      }}
+                      onIsolate={() => {
+                        setIsolate((v) => !v);
+                        closeWhere();
+                      }}
+                      onNewProject={() => setMode("new")}
+                    />
+                  )}
                   {council ? (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
                       <Segmented
                         c={c}
                         stretch={false}
@@ -917,10 +888,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                           const size = Number(n);
                           setCouncilSize(size);
                           // Taps on seats that no longer exist would ride along with the next council.
-                          setSeatOverrides((o) => Object.fromEntries(Object.entries(o).filter(([k]) => Number(k) < size)));
+                          setSeatOverrides((o) => Object.fromEntries(Object.entries(o).filter(([key]) => Number(key) < size)));
                         }}
                       />
-                      <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>{t("members")}</Text>
+                      <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{t("members")}</Text>
                     </View>
                   ) : mode === "swarm" ? (
                     <ModelTrigger
@@ -948,9 +919,6 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       label={t("Model: {model}. Change", { model: triggerSpoken(t, trigger) })}
                     />
                   )}
-                  {mode === "project" && isGit ? (
-                    <Chip c={c} flat icon="GitBranch" label={t("Worktree")} active={isolate} onPress={() => setIsolate((v) => !v)} accessibilityLabel={t("Use a worktree")} />
-                  ) : null}
                   {ISSUE_URL.test(prompt.trim()) ? (
                     <Chip
                       c={c}
@@ -975,35 +943,42 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   ) : intake && intake.prompt === prompt ? (
                     <Chip c={c} flat icon="CircleDot" label={`#${intake.number} · ${intake.kind}`} active accessibilityLabel={t("Routed as {kind} work, as the issue suggests", { kind: intake.kind })} />
                   ) : null}
-                  {/* Where it runs, quietly after the controls, when it says more than "a chat". */}
-                  {mode === "chat" && !(council && councilInProject) ? null : (
-                  <View
-                    accessible
-                    accessibilityLabel={pathHint}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 30, flexShrink: 1, minWidth: 0, maxWidth: "100%", paddingHorizontal: 4 }}
-                  >
-                    <Icon name={needsProject || mode === "new" || (council && councilInProject) ? "FolderOpen" : "Server"} size={11} color={c.foregroundMuted} />
-                    <Text numberOfLines={1} ellipsizeMode="head" style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: T.micro, fontFamily: MONO }}>
-                      {pathHint}
-                    </Text>
-                  </View>
-                  )}
+                  <ComposerIcon
+                    c={c}
+                    icon="Wand2"
+                    label={wandOpen ? t("Close the wand") : t("Refine the prompt: Structure, Sharpen, starters")}
+                    on={wandOpen || canRevert}
+                    onPress={() => togglePanel("wand")}
+                  />
+                  <PresetMenu
+                    c={c}
+                    compact={narrow}
+                    touch={touch}
+                    open={panel === "presets"}
+                    onToggle={() => togglePanel("presets")}
+                    onClose={() => setPanel(null)}
+                    presets={presets}
+                    current={currentPreset}
+                    currentLabel={currentLabel}
+                    canSave={canSavePreset}
+                    onApply={applyPreset}
+                    onRemove={removePreset}
+                    onRename={renamePreset}
+                    onSave={savePreset}
+                  />
                 </View>
-                {blocker && (triedSubmit || prompt.trim()) && !busy ? (
-                  <Text numberOfLines={1} accessibilityLiveRegion="polite" style={{ color: triedSubmit ? c.statusWarning : c.foregroundMuted, fontSize: 11.5, alignSelf: "center", fontFamily: SANS }}>
+                {blocker && (triedSubmit || prompt.trim()) && !busy && !narrow ? (
+                  <Text numberOfLines={1} accessibilityLiveRegion="polite" style={{ flexShrink: 1, color: triedSubmit ? c.statusWarning : c.foregroundMuted, fontSize: 11.5, alignSelf: "center", marginRight: 2, fontFamily: SANS }}>
                     {t(blocker)}
                   </Text>
                 ) : null}
-                {!council ? (
-                  <IconButton c={c} icon="ListChecks" label={planFirst ? t("Plan first: on") : t("Plan first")} tone={planFirst ? c.accent : undefined} size={32} onPress={() => setPlanFirst((v) => !v)} />
-                ) : null}
+                {!council ? <ComposerIcon c={c} icon="ListChecks" label={planFirst ? t("Plan first: on") : t("Plan first")} on={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
                 {recognizer ? (
-                  <IconButton
+                  <ComposerIcon
                     c={c}
                     icon={listening ? "MicOff" : "Mic"}
                     label={listening ? t("Stop dictation") : t("Dictate the task; Faro sorts it into goal, limits and done-when")}
                     tone={listening ? c.statusDanger : undefined}
-                    size={32}
                     onPress={() => {
                       if (listening) {
                         recognizer.stop();
@@ -1037,29 +1012,23 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     }}
                   />
                 ) : null}
-                <IconButton
-                  c={c}
-                  icon="Wand2"
-                  label={wandOpen ? t("Close the wand") : t("Refine the prompt: Structure, Sharpen, starters")}
-                  tone={wandOpen || canRevert ? c.accent : undefined}
-                  size={32}
-                  onPress={() => togglePanel("wand")}
-                />
-                <IconButton
-                  c={c}
-                  icon="ArrowUp"
-                  busy={busy}
-                  label={blocker && !busy ? t("Can't start: {why}", { why: t(blocker) }) : t(mode === "swarm" ? "Start arena" : council ? "Start council" : "Start")}
-                  onPress={() => void submit()}
-                  filled
-                  size={34}
-                  disabled={busy}
-                  // Still pressable when it can't start, so a press says why; it just looks off.
-                  dimmed={!canSubmit}
-                />
+                <View style={{ marginLeft: 2 }}>
+                  <IconButton
+                    c={c}
+                    icon="ArrowUp"
+                    busy={busy}
+                    label={blocker && !busy ? t("Can't start: {why}", { why: t(blocker) }) : t(mode === "swarm" ? "Start arena" : council ? "Start council" : "Start")}
+                    onPress={() => void submit()}
+                    filled
+                    size={30}
+                    disabled={busy}
+                    // Still pressable when it can't start, so a press says why; it just looks off.
+                    dimmed={!canSubmit}
+                  />
+                </View>
               </View>
 
-              {/* The composer's gap is 10: each panel folds open below the toolbar with it. */}
+              {/* The composer's gap is 10: the wand folds open below the chip row with it. */}
               <Fold open={wandOpen} gap={10}>
                 <WandPanel
                   c={c}
@@ -1083,57 +1052,72 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 {mode === "swarm" ? (
                   <ArenaPanel c={c} ids={arenaIds} onChange={setArenaIds} profiles={list} models={models} route={route} compact={narrow} onDone={() => setPanel(null)} />
                 ) : (
-                <ModelPanel
-                  c={c}
-                  compact={narrow}
-                  choice={current}
-                  onChoose={(next, done) => {
-                    setChoice(next);
-                    if (done) setPanel(null);
-                  }}
-                  profiles={list}
-                  models={models}
-                  route={route}
-                  refreshing={models.refreshing || routing.isFetching}
-                  onRefresh={() => {
-                    void models
-                      .refresh()
-                      .then(() => routing.refetch())
-                      .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
-                  }}
-                />
+                  <ModelPanel
+                    c={c}
+                    compact={narrow}
+                    choice={current}
+                    onChoose={(next, done) => {
+                      setChoice(next);
+                      if (done) setPanel(null);
+                    }}
+                    profiles={list}
+                    models={models}
+                    route={route}
+                    refreshing={models.refreshing || routing.isFetching}
+                    onRefresh={() => {
+                      void models
+                        .refresh()
+                        .then(() => routing.refetch())
+                        .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
+                    }}
+                  />
                 )}
               </Popover>
             </View>
-          </Enter>
+          </Animated.View>
+
+          {/* What will happen: who Auto picks and why, who you picked, how an arena or council runs. */}
+          <WhyLine c={c} light={light} why={why} appearDelay={whyDelay} />
 
           {/* Recent */}
-          {recent.length > 0 ? (
-            <Enter delay={160} style={{ marginTop: 6 }}>
-              <Card c={c} padded={false}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8, paddingTop: 10, paddingBottom: 6 }}>
-                  <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 12.5, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{t("Recent")}</Text>
-                  <LinkButton c={c} label={t("Mission Control")} onPress={() => openFaro("mission")} />
-                </View>
-                {recent.map((ref, i) => (
-                  <RecentRow key={ref.key} agentRef={ref} c={c} first={i === 0} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
+          {showRecent ? (
+            <Animated.View style={[{ alignSelf: "center", width: "100%", maxWidth: 560, marginTop: 22, padding: 6, borderRadius: 16, ...homeGlass(light, 1, 24, 1.6) } as ViewStyle, riseRecent]}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 26, paddingHorizontal: 10, marginBottom: 4 }}>
+                <Text numberOfLines={1} style={{ flex: 1, color: ink.color, opacity: 0.6, fontSize: 11.5, fontFamily: SANS }}>
+                  {recentSummary}
+                </Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={t("Open Mission Control")} hitSlop={6} onPress={() => openFaro("mission")}>
+                  {(st) => (
+                    <View style={[{ flexDirection: "row", alignItems: "center", gap: 4, opacity: (st as Hover).hovered ? 1 : 0.6 } as ViewStyle, LINK_FADE]}>
+                      <Text style={{ color: ink.color, fontSize: 11.5, fontFamily: SANS }}>{t("Mission Control")}</Text>
+                      <Icon name="ArrowRight" size={12} color={ink.color} />
+                    </View>
+                  )}
+                </Pressable>
+              </View>
+              <View style={{ gap: 5 }}>
+                {recent.map((ref) => (
+                  <RecentRow key={ref.key} agentRef={ref} c={c} light={light} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
                 ))}
-              </Card>
-            </Enter>
+              </View>
+            </Animated.View>
           ) : null}
-
-          {/* Theme gallery */}
-          <ThemeGallery
-            c={c}
-            narrow={narrow}
-            themeKey={themeKey}
-            onPick={(key) => {
-              setThemeKey(key);
-              switchTheme(key, queryClient);
-            }}
-          />
         </View>
       </ScrollView>
+
+      {/* The theme bar floats at the foot of the screen, over the scroll. */}
+      <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, bottom: 18, alignItems: "center", paddingHorizontal: 16 }}>
+        <ThemeGallery
+          c={c}
+          narrow={narrow}
+          themeKey={themeKey}
+          rise={riseBar}
+          onPick={(key, origin) => {
+            setThemeKey(key);
+            switchTheme(key, queryClient, origin);
+          }}
+        />
+      </View>
     </View>
   );
 }

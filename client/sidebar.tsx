@@ -13,31 +13,58 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
-import { LABEL_ROLE, autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, reportPresence, routeTask, wallpaperKey, type RoutePickOut } from "../shared/contracts";
-import { MONO, R, SANS, agentBucket, alpha, byActivity, isLight, isListed, isStepped, markFor, modelLabel, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Animated, Easing, LayoutAnimation, Platform, Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
+import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, reportPresence, routeTask, wallpaperKey, type RoutePickOut } from "../shared/contracts";
+import { EASE, MONO, R, SANS, agentBucket, alpha, byActivity, hairline, isLight, isListed, isStepped, markFor, neutral, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap, waitsOnAnswer } from "../shared/recap";
-import { readSnooze, readWaiting } from "../shared/waiting";
-import { Enter, PixelLoader, StatusSquare, edge, useArm, useEase } from "./ui";
+import { readFailed, readSnooze, readWaiting } from "../shared/waiting";
+import { Enter, PixelLoader, Segmented, StatusSquare, edge, useArm, useEase, useNow, useReducedMotion } from "./ui";
 import { FleetDock } from "./fleet";
-import { bubbledPress, monogram, rowBucket, rowTitle } from "./logic";
+import {
+  TIME_SECTIONS,
+  bootDelay,
+  bubbledPress,
+  cutRows,
+  inTimeOrder,
+  lastActive,
+  monogram,
+  nextInList,
+  rowBucket,
+  rowGlyph,
+  rowLines,
+  rowMeta,
+  rowPreview,
+  rowSince,
+  rowTitle,
+  shortAge,
+  showsRow,
+  timeSection,
+  type Age,
+  type RowGlyph,
+  type RowMeta,
+  type ShowFilter,
+} from "./logic";
 import { quickStart, type ProjectTarget, type QuickWhere } from "./launch";
-import { useT } from "./i18n";
+import { useT, type Translate } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
-import { openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
+import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
 import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, liteEffects, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
 import { useQueryClient } from "@tanstack/react-query";
 import { useInbox } from "./inbox";
 import { levelRank } from "../shared/interrupt";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { usePendingArchives } from "./pending";
-import { EmptyState } from "./art";
+import { EmptyState, VendorMark } from "./art";
+import { Braille } from "./braille";
+import { Popover } from "./popover";
 
-const recency = (ws: PluginWorkspaceSnapshot) => ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
-const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => recency(b).localeCompare(recency(a));
+const WEB = Platform.OS === "web";
+const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => lastActive(b).localeCompare(lastActive(a));
 const PROJECT_LIMIT = 5;
+/** This week and Earlier can run long: the first few, then "n older". */
+const TIME_LIMIT = 8;
 
 // ── Header items: Home and Mission Control ───────────────────────────────────────────────────
 
@@ -246,11 +273,23 @@ function useAppQueryClient() {
 /** Waits before asking for the painting again after a failed read. */
 const PAINTING_RETRY_MS = [1_500, 4_000, 10_000, 30_000];
 
+/** Light effects (Settings → Appearance) hold looping motion still: the spinners stop turning. */
+function useLite(): boolean {
+  const settings = useSettings(faroSettings);
+  const effects = settings.status === "ready" ? settings.values.effects : "auto";
+  return useMemo(() => liteEffects(effects), [effects]);
+}
+
 /**
  * What needs you, by workspace: Paseo's own "needs" state, plus workspaces whose agent ended its
  * turn on a question. The sidebar's "Needs you", the tab title and Home's chip all count this.
+ * `snoozed` holds the workspaces whose waits are all snoozed: the sidebar's "Snoozed".
  */
-export function useNeedsYou(): { refs: readonly WorkspaceRef[]; waiting: (ws: PluginWorkspaceSnapshot) => boolean } {
+export function useNeedsYou(): {
+  refs: readonly WorkspaceRef[];
+  waiting: (ws: PluginWorkspaceSnapshot) => boolean;
+  snoozed: ReadonlySet<string>;
+} {
   const askingGroups = useAgents({ where: (a) => isListed(a) && !a.parentAgent && waitsOnAnswer(a), groupBy: (a) => a.workspace.key });
   const asking = useMemo(() => new Set(askingGroups.map((g) => g.key)), [askingGroups]);
   // A workspace whose agents were all just archived in Mission Control (Undo still open) stops
@@ -267,25 +306,30 @@ export function useNeedsYou(): { refs: readonly WorkspaceRef[]; waiting: (ws: Pl
     where: (a) => isListed(a) && !a.parentAgent && (agentBucket(a) === "needs" || waitsOnAnswer(a)),
     groupBy: (a) => `${a.workspace.key}\u0000${readSnooze(a.metadata) ? "z" : "o"}`,
   });
-  const resting = useMemo(() => {
+  const { resting, snoozed } = useMemo(() => {
     const open = new Set<string>();
     const rest = new Set<string>();
+    const dozing = new Set<string>();
     for (const g of needGroups) {
       const cut = g.key.lastIndexOf("\u0000");
       const ws = g.key.slice(0, cut);
-      const snoozed = g.key.slice(cut + 1) === "z";
-      const live = !snoozed && g.items.some((ref) => !pendingIds.has(ref.id));
+      const asleep = g.key.slice(cut + 1) === "z";
+      const live = !asleep && g.items.some((ref) => !pendingIds.has(ref.id));
+      if (asleep) dozing.add(ws);
       if (live) open.add(ws);
       else rest.add(ws);
     }
-    for (const ws of open) rest.delete(ws);
-    return rest;
+    for (const ws of open) {
+      rest.delete(ws);
+      dozing.delete(ws);
+    }
+    return { resting: rest, snoozed: dozing as ReadonlySet<string> };
   }, [needGroups, pendingIds]);
   const hiddenNow = (key: string) => !!archiving?.has(key) || resting.has(key);
   const waiting = (ws: PluginWorkspaceSnapshot) => !hiddenNow(ws.ref.key) && (workspaceBucket(ws) === "needs" || asking.has(ws.ref.key));
   const all = useWorkspaces({ where: (ws) => !ws.background && (workspaceBucket(ws) === "needs" || asking.has(ws.ref.key)), orderBy: byRecency });
   const refs = useMemo(() => (archiving || resting.size ? all.filter((ref) => !hiddenNow(ref.key)) : all), [all, archiving, resting]);
-  return { refs, waiting };
+  return { refs, waiting, snoozed };
 }
 
 /** "Inbox" in the sidebar: how many need you (red when one is urgent), and a moon while Quiet is on. */
@@ -321,11 +365,17 @@ export function InboxItem({ currentScreen, openScreen, theme }: PluginSidebarIte
   );
 }
 
+/**
+ * "Mission Control": a spinner while agents work, and the amber square when a card on its board
+ * waits on you, so the board is worth a look without opening it.
+ */
 export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
   const t = useT();
+  const lite = useLite();
   const running = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
+  // A snoozed card rests in its lane; only one still waiting lights the square.
+  const waits = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "needs" && !readSnooze(a.metadata) }).length > 0;
   const c = theme.colors;
-  // What needs you is counted on Inbox, just above; Mission shows only that work is moving.
   return (
     <SidebarRow
       icon="LayoutGrid"
@@ -333,9 +383,10 @@ export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarI
       active={currentScreen?.screenId === "mission"}
       onPress={() => openScreen({ screenId: "mission" })}
       trailing={
-        running > 0 ? (
-          <View style={{ flexDirection: "row", alignItems: "center", paddingRight: 10 }}>
-            <PixelLoader color={c.accent} size={2.5} />
+        running > 0 || waits ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 10 }}>
+            {running > 0 ? <Braille color={c.accent} size={11} still={lite} /> : null}
+            {waits ? <StatusSquare color={c.statusWarning} size={6} /> : null}
           </View>
         ) : undefined
       }
@@ -371,32 +422,68 @@ function outer(fn: () => void) {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/**
+ * The prototype's corners (10 a row, 8 a header, 7 a small line), or the theme's own control
+ * radius when Pixel steps every corner down.
+ */
+const corner = (px: number) => (isStepped() ? Math.min(px, R.control) : px);
+
+/** The quietest ink: times, counts, carets and the project on a row's meta line. */
+const faint = (c: Colors) => alpha(c.foreground, isLight(c.surface0) ? 0.56 : 0.46);
+
 /** A small icon button for a row or a header, with a tooltip. */
-function RowButton({ c, icon, label, onPress, tone, busy = false, dim = false }: { c: Colors; icon: string; label: string; onPress: () => void; tone?: string; busy?: boolean; dim?: boolean }) {
-  const tip = useTooltip(c, label);
+function RowButton({
+  c,
+  icon,
+  label,
+  onPress,
+  tone,
+  ink,
+  shortcut,
+  size = 22,
+  busy = false,
+  dim = false,
+  disabled = false,
+}: {
+  c: Colors;
+  icon: string;
+  label: string;
+  onPress: () => void;
+  /** A colour for the icon and a soft fill of it behind: armed, or on. */
+  tone?: string;
+  /** The icon's colour when there is no tone. */
+  ink?: string;
+  shortcut?: string;
+  size?: number;
+  busy?: boolean;
+  dim?: boolean;
+  disabled?: boolean;
+}) {
+  const tip = useTooltip(c, label, shortcut);
   const ease = useEase("background-color, opacity", 120);
   return (
     <Pressable
       {...tip}
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled }}
       hitSlop={4}
-      disabled={busy}
+      disabled={busy || disabled}
       onPress={inner(onPress)}
       style={(s) => [
         {
-          width: 22,
-          height: 22,
+          width: size,
+          height: size,
           borderRadius: R.badge,
           alignItems: "center" as const,
           justifyContent: "center" as const,
-          opacity: dim && !(s as Hover).hovered ? 0.45 : 1,
-          backgroundColor: tone ? alpha(tone, 0.14) : (s as Hover).hovered ? alpha(c.foreground, 0.1) : "transparent",
+          opacity: disabled ? 0.35 : dim && !(s as Hover).hovered ? 0.45 : 1,
+          backgroundColor: tone ? alpha(tone, 0.14) : (s as Hover).hovered && !disabled ? alpha(c.foreground, 0.1) : "transparent",
         },
         ease,
       ]}
     >
-      {busy ? <PixelLoader color={c.foregroundMuted} size={1.5} /> : <Icon name={icon} size={13} color={tone ?? c.foreground} />}
+      {busy ? <PixelLoader color={c.foregroundMuted} size={1.5} /> : <Icon name={icon} size={size >= 24 ? 14 : 13} color={tone ?? ink ?? c.foreground} />}
     </Pressable>
   );
 }
@@ -405,42 +492,142 @@ function RowButton({ c, icon, label, onPress, tone, busy = false, dim = false }:
  * A project's mark: its initial on the project's own colour, a small flat squircle like an app's
  * icon in a Finder sidebar. The same colour on every device.
  */
-function Monogram({ name, size = 18 }: { name: string; size?: number }) {
+function Monogram({ name, size = 16 }: { name: string; size?: number }) {
   const m = markFor(`project:${name.trim().toLowerCase()}`);
   return (
     <View
       style={{
         width: size,
         height: size,
-        borderRadius: isStepped() ? R.badge : Math.round(size * 0.28),
+        borderRadius: size <= 16 ? R.mark : isStepped() ? R.badge : Math.round(size * 0.28),
         backgroundColor: m.bg,
         alignItems: "center",
         justifyContent: "center",
         ...(m.ring ? edge(`inset 0 0 0 0.5px ${m.ring}`) : null),
       }}
     >
-      <Text style={{ color: m.fg, fontSize: Math.round(size * 0.5), lineHeight: size, fontWeight: "700", fontFamily: SANS }}>{monogram(name).charAt(0)}</Text>
+      <Text style={{ color: m.fg, fontSize: Math.round(size * 0.6 * 2) / 2, lineHeight: size, fontWeight: "700", fontFamily: SANS }}>{monogram(name).charAt(0)}</Text>
     </View>
   );
 }
 
-// ── Sidebar view: a crew roster ───────────────────────────────────────────────────────────────
+// ── Boot: the list slides in once ─────────────────────────────────────────────────────────────
 
-type Fills = { selected: string; hover: string; edge: string | undefined };
+/** How long a row takes to slide in, and how long after the list first fills rows still do. */
+const BOOT_MS = 550;
+const BOOT_WINDOW_MS = 900;
+/** The list slid in once this session; switching views and back doesn't replay it. */
+let booted = false;
 
-function fillsFor(c: Colors): Fills {
-  // The open thread is a soft wash, as in a Finder sidebar: no edge, no shadow.
-  return isLight(c.surface0)
-    ? { selected: "rgba(255, 255, 255, 0.62)", hover: "rgba(255, 255, 255, 0.3)", edge: undefined }
-    : { selected: "rgba(255, 255, 255, 0.09)", hover: "rgba(255, 255, 255, 0.045)", edge: undefined };
+/**
+ * True from the first render that has rows until the boot window closes, once per session. Rows
+ * that mount inside the window slide in; any later row (a new thread) appears as usual.
+ */
+function useBoot(ready: boolean): boolean {
+  const [on, setOn] = useState(() => !booted);
+  useEffect(() => {
+    if (!on || !ready) return;
+    booted = true;
+    const id = setTimeout(() => setOn(false), BOOT_WINDOW_MS);
+    return () => clearTimeout(id);
+  }, [on, ready]);
+  return on && ready;
 }
 
-/** `id` seeds the row's avatar, so a workspace wears the same colour as its lead agent's Mark. */
-type Lead = { id: string | null; title: string | null; reason: string | null; question: string | null; asks: boolean; role: string | null; model: string | null };
-const NO_LEAD: Lead = { id: null, title: null, reason: null, question: null, asks: false, role: null, model: null };
+/** Each header's and row's place in the list while it boots (null after): the stagger's order. */
+const BootContext = createContext<ReadonlyMap<string, number> | null>(null);
+
+/**
+ * Slides its child in from 10px left, 26ms after the one above it, the first time the list shows.
+ * Decided once when it mounts, so a row never replays it. Web runs it as a CSS transition (the
+ * compositor's work); phones on the native driver. Still with reduced motion.
+ */
+function BootIn({ id, children }: { id: string | null; children: ReactNode }) {
+  const order = useContext(BootContext);
+  const reduce = useReducedMotion();
+  const [delay] = useState(() => (reduce || !order || id === null ? null : bootDelay(order.get(id) ?? -1)));
+  const [lit, setLit] = useState(delay === null);
+  const [settled, setSettled] = useState(delay === null);
+  const v = useRef(new Animated.Value(delay === null ? 1 : 0)).current;
+  useEffect(() => {
+    if (delay === null) return;
+    if (!WEB) {
+      const anim = Animated.timing(v, { toValue: 1, duration: BOOT_MS, delay, easing: Easing.bezier(0.2, 0.8, 0.2, 1), useNativeDriver: true });
+      anim.start();
+      return () => anim.stop();
+    }
+    // One frame hidden first, so the browser has a start value to transition from.
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setLit(true));
+    });
+    const done = setTimeout(() => setSettled(true), delay + BOOT_MS + 60);
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+      clearTimeout(done);
+    };
+  }, [delay, v]);
+  if (id === null) return <>{children}</>;
+  if (!WEB) {
+    return (
+      <Animated.View style={delay === null ? undefined : { opacity: v, transform: [{ translateX: v.interpolate({ inputRange: [0, 1], outputRange: [-10, 0] }) }] }}>{children}</Animated.View>
+    );
+  }
+  const slide =
+    delay === null || settled
+      ? undefined
+      : ({
+          opacity: lit ? 1 : 0,
+          transform: [{ translateX: lit ? 0 : -10 }],
+          transitionProperty: "opacity, transform",
+          transitionDuration: `${BOOT_MS}ms`,
+          transitionDelay: `${delay}ms`,
+          transitionTimingFunction: EASE,
+        } as unknown as ViewStyle);
+  return <View style={slide}>{children}</View>;
+}
+
+/** Rows that change places glide there on phones (web has no layout animation without measuring). */
+const REORDER = LayoutAnimation.create(320, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity);
+
+// ── Sidebar view: the thread list ─────────────────────────────────────────────────────────────
+
+type Fills = { selected: string; hover: string };
+
+/** The prototype's neutral washes: the open thread a shade deeper than a hovered one. */
+function fillsFor(c: Colors): Fills {
+  const n = neutral(isLight(c.surface0));
+  return { selected: n.sel, hover: n.hover };
+}
+
+/** What a row shows from its workspace's latest top-level agent. */
+type Lead = {
+  id: string | null;
+  title: string | null;
+  reason: string | null;
+  asks: boolean;
+  /** Who made the model, for the mark a resting row leads with. */
+  provider: string | null;
+  model: string | null;
+  /** The two-line preview, when previews are on. */
+  preview: string | null;
+  /** When a snoozed lead wakes, for a timed snooze. */
+  wakeAt: string | null;
+};
+const NO_LEAD: Lead = { id: null, title: null, reason: null, asks: false, provider: null, model: null, preview: null, wakeAt: null };
 const sameLead = (a: Lead | null, b: Lead | null) =>
   a === b ||
-  (!!a && !!b && a.id === b.id && a.title === b.title && a.reason === b.reason && a.question === b.question && a.asks === b.asks && a.role === b.role && a.model === b.model);
+  (!!a &&
+    !!b &&
+    a.id === b.id &&
+    a.title === b.title &&
+    a.reason === b.reason &&
+    a.asks === b.asks &&
+    a.provider === b.provider &&
+    a.model === b.model &&
+    a.preview === b.preview &&
+    a.wakeAt === b.wakeAt);
 
 type RouteFn = (input: { text: string }) => Promise<{ kind: string; picks: RoutePickOut[]; blocked: string[] }>;
 
@@ -454,8 +641,14 @@ type Roster = {
   filter: string;
   /** While filtering: the workspaces that match themselves (not through a child). */
   hits: ReadonlySet<string> | null;
-  /** Project groups with a workspace working, keyed like the groups. */
+  /** Groups with a thread working, by group id, for the spinner a folded group shows. */
   busy: ReadonlySet<string>;
+  /** Workspaces whose waits are all snoozed. */
+  snoozed: ReadonlySet<string>;
+  /** One line per thread (no preview). */
+  dense: boolean;
+  /** Light effects: spinners hold still. */
+  lite: boolean;
   /** No reliable hover (touch, native): hover-only controls stay visible. */
   touch: boolean;
   /** Opens a workspace Faro just created, once it shows up in the window's state. */
@@ -469,18 +662,79 @@ const RosterContext = createContext<Roster>({
   filter: "",
   hits: null,
   busy: new Set(),
+  snoozed: new Set(),
+  dense: true,
+  lite: false,
   touch: false,
   openWhenReady: () => undefined,
   route: () => Promise.reject(new Error("No router.")),
 });
 
-/** Right edge of a row: a loader while working, a square when it needs you, a dot when unread. */
-function RowStatus({ ws, c, asks }: { ws: PluginWorkspaceSnapshot; c: Colors; asks: boolean }) {
-  const bucket = rowBucket(ws, asks);
-  if (bucket === "running") return <PixelLoader color={c.accent} />;
-  if (bucket === "needs") return <StatusSquare color={ws.indicator === "failed" ? c.statusDanger : c.statusWarning} />;
-  if (workspaceUnread(ws)) return <View style={{ width: 6, height: 6, borderRadius: R.chip, backgroundColor: c.accent, marginRight: 3 }} />;
-  return null;
+/** The 14px lead mark: a spinner, an amber or red square, a dot when unread, else its maker's mark. */
+function LeadMark({ glyph, lead, c, lite }: { glyph: RowGlyph; lead: Lead; c: Colors; lite: boolean }) {
+  switch (glyph) {
+    case "working":
+      return <Braille color={c.accent} size={13} still={lite} />;
+    case "needs":
+      return <StatusSquare color={c.statusWarning} size={8} />;
+    case "failed":
+      return <StatusSquare color={c.statusDanger} size={8} />;
+    case "snoozed":
+      return <StatusSquare color={alpha(c.statusWarning, 0.4)} size={8} />;
+    case "unread":
+      return <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.foreground }} />;
+    default:
+      return lead.provider ? <VendorMark vendor={lead.provider} model={lead.model} size={14} color={c.foreground} /> : null;
+  }
+}
+
+const ageText = (t: Translate, age: Age): string => (age.unit === "now" ? t("now") : age.unit === "w" ? t("{n}w", { n: age.n }) : `${age.n}${age.unit}`);
+
+/** The time at a row's right edge. One shared minute clock for every row. */
+function RowClock({ since, c }: { since: string; c: Colors }) {
+  const t = useT();
+  const now = useNow(60_000);
+  const age = shortAge(since, now);
+  if (!age) return null;
+  return <Text style={{ color: faint(c), fontSize: 11.5, lineHeight: 18, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{ageText(t, age)}</Text>;
+}
+
+/** A snoozed row's right edge: a moon, and when it wakes if it is a time ("16:00", "3/12"). */
+function WakeTime({ at, c }: { at: string | null; c: Colors }) {
+  const color = faint(c);
+  const d = at ? new Date(at) : null;
+  const ok = !!d && Number.isFinite(d.getTime());
+  const today = ok && d!.toDateString() === new Date().toDateString();
+  const when = !ok ? null : today ? `${d!.getHours()}:${String(d!.getMinutes()).padStart(2, "0")}` : `${d!.getDate()}/${d!.getMonth() + 1}`;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+      <Icon name="Moon" size={11} color={color} />
+      {when ? <Text style={{ color, fontSize: 11.5, lineHeight: 18, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{when}</Text> : null}
+    </View>
+  );
+}
+
+/** Under the title: what it waits on (amber, red when failed), then its project. */
+function MetaLine({ meta, gap, c, glide }: { meta: RowMeta; gap: number; c: Colors; glide: ViewStyle }) {
+  const t = useT();
+  const ink = faint(c);
+  const loud = meta.tone === "wait" || meta.tone === "bad";
+  const tone = meta.tone === "bad" ? c.statusDanger : meta.tone === "wait" ? c.statusWarning : ink;
+  return (
+    <View style={[{ flexDirection: "row", alignItems: "center", height: 16, marginTop: gap, marginLeft: 23, overflow: "hidden" }, glide]}>
+      {meta.label ? (
+        <Text numberOfLines={1} style={{ flexShrink: 0, color: tone, fontSize: 11.5, lineHeight: 16, fontWeight: loud ? "500" : "400", fontFamily: SANS }}>
+          {t(meta.label)}
+        </Text>
+      ) : null}
+      {meta.label && meta.project ? <View style={{ width: 5 }} /> : null}
+      {meta.project ? (
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>
+          {meta.project}
+        </Text>
+      ) : null}
+    </View>
+  );
 }
 
 /** On hover (or the selected row on touch): pin, a new worktree off this checkout, archive (two taps). */
@@ -499,12 +753,14 @@ function RowActions({ ws, c }: { ws: PluginWorkspaceSnapshot; c: Colors }) {
       .finally(() => setBusy(null));
   };
   const pinned = !!ws.pinnedAt;
+  const ink = faint(c);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 1, marginRight: -4 }}>
-      <RowButton c={c} icon={pinned ? "PinOff" : "Pin"} label={pinned ? t("Unpin") : t("Pin")} busy={busy === "pin"} onPress={() => run("pin", () => paseo.workspaces.ref(ws.ref).setPinned(!pinned))} />
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 0, marginVertical: -3, marginRight: -4 }}>
+      <RowButton c={c} ink={ink} icon={pinned ? "PinOff" : "Pin"} label={pinned ? t("Unpin") : t("Pin")} busy={busy === "pin"} onPress={() => run("pin", () => paseo.workspaces.ref(ws.ref).setPinned(!pinned))} />
       {ws.projectKind === "git" ? (
         <RowButton
           c={c}
+          ink={ink}
           icon="GitBranch"
           label={t("New worktree from here")}
           busy={busy === "worktree"}
@@ -515,6 +771,7 @@ function RowActions({ ws, c }: { ws: PluginWorkspaceSnapshot; c: Colors }) {
       ) : null}
       <RowButton
         c={c}
+        ink={ink}
         icon="Archive"
         label={arm.armed ? t("Archive? Tap again") : t("Archive")}
         tone={arm.armed ? c.statusDanger : undefined}
@@ -536,19 +793,17 @@ type RowProps = {
   active: WorkspaceRef | null;
   open: (ref: WorkspaceRef) => void;
   depth?: number;
-  /** In "Needs you": the project and what it waits on, on a second line. */
+  /** In "Needs you" and "Snoozed": no worktrees under it and no hover actions; its clock stays. */
   inbox?: boolean;
-  /** The last of its parent's worktrees: its guide line stops at its own row. */
-  last?: boolean;
+  /** Inside its project's own group: the project goes without saying, and rows sit a step in. */
+  inProject?: boolean;
 };
 
-/** Where a row's text starts: under its project's name (8 margin, 10 padding, 18 mark, 8 gap), then 14 per level. */
-const textLeft = (depth: number) => 34 + depth * 14;
-
-/** A row reads the workspace's latest top-level agent for its title and what it waits on. */
+/** A row reads the workspace's latest top-level agent for its title, mark, preview and what it waits on. */
 const WorkspaceRow = memo(function WorkspaceRow(props: RowProps) {
   const lead = useContext(RosterContext).leads.get(props.reference.key);
-  return lead ? <LeadRow {...props} agent={lead} /> : <RowView {...props} lead={NO_LEAD} />;
+  // The slide wraps the lead switch, so a row whose agent arrives a beat later doesn't slide twice.
+  return <BootIn id={props.depth ? null : props.reference.key}>{lead ? <LeadRow {...props} agent={lead} /> : <RowView {...props} lead={NO_LEAD} />}</BootIn>;
 });
 
 /** One subscription per row; it redraws only when one of these fields changes. */
@@ -556,48 +811,64 @@ function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
   const lead =
     useAgent(
       agent,
-      (a): Lead => ({
-        id: a.id,
-        title: a.title?.trim() || null,
-        reason: a.status === "error" ? "error" : readWaiting(a.metadata)?.kind ?? a.attentionReason ?? null,
-        question: readRecap(a.metadata)?.question ?? null,
-        asks: waitsOnAnswer(a),
-        role: a.labels?.[LABEL_ROLE] ?? null,
-        model: a.provider ? modelLabel(a.provider, a.model) : null,
-      }),
+      (a): Lead => {
+        const recap = readRecap(a.metadata);
+        const waiting = readWaiting(a.metadata);
+        const wake = readSnooze(a.metadata)?.wake;
+        return {
+          id: a.id,
+          title: a.title?.trim() || null,
+          reason: a.status === "error" ? "error" : waiting?.kind ?? a.attentionReason ?? null,
+          asks: waitsOnAnswer(a),
+          provider: a.provider || null,
+          model: a.model,
+          preview: rowPreview({ failed: readFailed(a.metadata)?.message, question: recap?.question, gist: recap?.gist, waiting: waiting?.title }),
+          wakeAt: wake?.kind === "time" ? wake.at : null,
+        };
+      },
       sameLead,
     ) ?? NO_LEAD;
   return <RowView {...props} lead={lead} />;
 }
 
-function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, last = false, lead }: RowProps & { lead: Lead }) {
+/**
+ * A thread: its mark, title and time on the first line; with previews on, two lines of what it
+ * last said; then what it waits on and its project. Dense folds the preview away.
+ */
+function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, inProject = false, lead }: RowProps & { lead: Lead }) {
   const t = useT();
   const ws = useWorkspace(reference);
   const roster = useContext(RosterContext);
   const children = roster.children.get(reference.key) ?? [];
-  const ease = useEase("background-color, box-shadow", 140);
+  const ease = useEase("background-color", 140);
+  // The meta line follows the preview as it folds, as the prototype's .45s collapse.
+  const glide = useEase("margin-top", 450);
   if (!ws) return null;
   // Top-level rows are filtered by the view. A child shows when it matches or its parent does, so
   // a matching worktree keeps its parent row (as context) without dragging in its siblings.
   if (roster.hits && depth > 0 && !roster.hits.has(reference.key) && !(ws.parentWorkspace && roster.hits.has(ws.parentWorkspace.key))) return null;
-  // The same rule from the parent's side, so the guide line knows which visible child is last.
+  // The same rule from the parent's side.
   const kids = roster.hits && !roster.hits.has(reference.key) ? children.filter((k) => roster.hits!.has(k.key)) : children;
   const selected = active?.key === reference.key;
   const title = rowTitle(ws, lead.title);
   const bucket = rowBucket(ws, lead.asks);
   const unread = workspaceUnread(ws);
-  const quiet = bucket === "rest" && !unread && !selected;
   const failed = ws.indicator === "failed" || lead.reason === "error";
-  const waitingOn = failed
-    ? t("Failed")
-    : lead.reason === "plan"
-      ? t("Wants plan approval")
-      : lead.reason === "question"
-        ? t("Has a question")
-        : lead.reason === "permission"
-          ? t("Wants permission")
-          : lead.question || (lead.asks ? t("Asks you to choose") : t("Waiting for you"));
-  const state = bucket === "running" ? t("working") : bucket === "needs" ? (failed ? t("failed") : t("needs you")) : unread ? t("unread") : t("idle");
+  const glyph = rowGlyph({ bucket, failed, unread, snoozed: roster.snoozed.has(reference.key) });
+  const meta = rowMeta({ glyph, reason: lead.reason, asks: lead.asks, project: ws.projectDisplayName, inProject: inProject || depth > 0 });
+  const lines = rowLines(roster.dense, lead.preview);
+  const state =
+    glyph === "working"
+      ? t("working")
+      : glyph === "failed"
+        ? t("failed")
+        : glyph === "needs"
+          ? t("needs you")
+          : glyph === "snoozed"
+            ? t("snoozed")
+            : unread
+              ? t("unread")
+              : t("idle");
   return (
     <View>
       <Pressable
@@ -605,68 +876,103 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
         accessibilityLabel={`${title}, ${state}`}
         accessibilityState={{ selected }}
         onPress={outer(() => open(reference))}
-        style={(s) => [{
-          flexDirection: "row" as const,
-          alignItems: "center" as const,
-          gap: 8,
-          minHeight: inbox ? 42 : 30,
-          paddingVertical: inbox ? 5 : 0,
-          paddingLeft: textLeft(depth),
-          paddingRight: 10,
-          marginHorizontal: 8,
-          borderRadius: R.control,
-          backgroundColor: selected ? fills.selected : (s as Hover).hovered ? fills.hover : "transparent",
-        }, ease]}
+        style={(s) => [
+          {
+            paddingTop: 7,
+            paddingBottom: 8,
+            paddingLeft: (inProject ? 16 : 9) + depth * 14,
+            paddingRight: 9,
+            marginHorizontal: 8,
+            borderRadius: corner(10),
+            backgroundColor: selected ? fills.selected : (s as Hover).hovered ? fills.hover : "transparent",
+          },
+          ease,
+        ]}
       >
         {(s) => {
           const hovered = !!(s as Hover).hovered;
           const actions = !inbox && (hovered || (roster.touch && selected));
           return (
             <>
-              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", height: 18, gap: 9 }}>
+                <View style={{ width: 14, height: 18, alignItems: "center", justifyContent: "center" }}>
+                  <LeadMark glyph={glyph} lead={lead} c={c} lite={roster.lite} />
+                </View>
                 <Text
                   numberOfLines={1}
                   style={{
+                    flex: 1,
+                    minWidth: 0,
                     color: c.foreground,
                     fontSize: depth > 0 ? 12.5 : 13,
-                    fontWeight: unread || bucket === "needs" ? "600" : selected ? "500" : "400",
-                    letterSpacing: -0.1,
-                    opacity: quiet ? 0.82 : 1,
+                    lineHeight: 18,
+                    fontWeight: unread ? "600" : "500",
+                    letterSpacing: -0.08,
                     fontFamily: SANS,
                   }}
                 >
                   {title}
                 </Text>
-                {inbox ? (
-                  <Text numberOfLines={1} style={{ color: failed ? c.statusDanger : c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-                    {`${ws.projectDisplayName} · ${waitingOn}`}
-                  </Text>
-                ) : null}
+                {actions ? <RowActions ws={ws} c={c} /> : glyph === "snoozed" ? <WakeTime at={lead.wakeAt} c={c} /> : <RowClock since={rowSince(ws)} c={c} />}
               </View>
-              {actions ? <RowActions ws={ws} c={c} /> : <RowStatus ws={ws} c={c} asks={lead.asks} />}
+              {lead.preview ? (
+                <Collapse open={lines.preview} duration={450}>
+                  <Text numberOfLines={2} style={{ marginTop: 2, marginLeft: 23, color: c.foregroundMuted, fontSize: 12, lineHeight: 16, fontFamily: SANS }}>
+                    {lead.preview}
+                  </Text>
+                </Collapse>
+              ) : null}
+              {meta ? <MetaLine meta={meta} gap={lines.metaGap} c={c} glide={glide} /> : null}
             </>
           );
         }}
       </Pressable>
-      {inbox
-        ? null
-        : kids.map((child, i) => (
-            <WorkspaceRow key={child.key} reference={child} c={c} fills={fills} active={active} open={open} depth={depth + 1} last={i === kids.length - 1} />
-          ))}
+      {inbox ? null : kids.map((child) => <WorkspaceRow key={child.key} reference={child} c={c} fills={fills} active={active} open={open} depth={depth + 1} />)}
     </View>
   );
 }
 
+/** "n older" under a long section, and "Show less" once it is open. */
+function MoreRow({ c, fills, label, onPress, inProject = false }: { c: Colors; fills: Fills; label: string; onPress: () => void; inProject?: boolean }) {
+  const ease = useEase("background-color", 140);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={(s) => [
+        {
+          height: 26,
+          justifyContent: "center",
+          marginHorizontal: 8,
+          paddingLeft: (inProject ? 16 : 9) + 23,
+          borderRadius: corner(7),
+          backgroundColor: (s as Hover).hovered ? fills.hover : "transparent",
+        },
+        ease,
+      ]}
+    >
+      {(s) => <Text style={{ color: (s as Hover).hovered ? c.foregroundMuted : faint(c), fontSize: 11.5, fontFamily: SANS }}>{label}</Text>}
+    </Pressable>
+  );
+}
+
+/**
+ * A section: Needs you, Snoozed, Pinned, Today… A 34px header, caret then name, the count in
+ * amber for what needs you (or quietly while folded), and buttons at the right. A project's
+ * group has its own header: its mark, its name in ink, its count, and "+" on hover.
+ */
 function Group({
   id,
   title,
   count,
   c,
+  fills,
   collapsed,
   toggle,
-  marker,
-  lead,
+  tone,
   busy = false,
+  trailing,
+  project = false,
   onAdd,
   addLabel,
   adding = false,
@@ -677,15 +983,17 @@ function Group({
   title: string;
   count: number;
   c: Colors;
+  fills: Fills;
   collapsed: boolean;
   toggle: (id: string) => void;
-  /** A coloured square before the title, for "Needs you". */
-  marker?: string;
-  /** A project's monogram before the title: a project header, not a section label. */
-  lead?: ReactNode;
-  /** Something inside is working: a loader shows while the group is folded. */
+  /** The count's colour, always shown: amber for "Needs you". */
+  tone?: string;
+  /** Something inside is working: a spinner shows while the group is folded. */
   busy?: boolean;
-  /** A "+" on the header, always there (faint until hover): a new thread in this project. */
+  /** Buttons at the right of a section header. */
+  trailing?: ReactNode;
+  /** A project's group: its mark and "+" instead of a caret. */
+  project?: boolean;
   onAdd?: () => void;
   addLabel?: string;
   /** The "+" composer is open: the button shows it. */
@@ -696,52 +1004,84 @@ function Group({
 }) {
   const t = useT();
   const fade = useEase("opacity", 120);
-  const { touch } = useContext(RosterContext);
-  return (
-    <View style={{ marginTop: 10 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${title}, ${count}. ${collapsed ? t("Expand") : t("Collapse")}`}
-        accessibilityState={{ expanded: !collapsed }}
-        onPress={outer(() => toggle(id))}
-        style={(s) => ({
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-          height: 30,
+  const ease = useEase("background-color", 140);
+  const { touch, lite } = useContext(RosterContext);
+  const ink = faint(c);
+  const label = `${title}, ${count}. ${collapsed ? t("Expand") : t("Collapse")}`;
+  const spinner = busy && collapsed ? <Braille color={c.accent} size={11} still={lite} /> : null;
+  const header = project ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ expanded: !collapsed }}
+      onPress={outer(() => toggle(id))}
+      style={(s) => [
+        {
+          flexDirection: "row" as const,
+          alignItems: "center" as const,
+          gap: 9,
+          height: 32,
+          marginTop: 4,
           marginHorizontal: 8,
-          paddingLeft: 8,
-          paddingRight: onAdd ? 4 : 10,
-          borderRadius: R.control,
-          backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.035) : "transparent",
-        })}
-      >
-        {(s) => {
-          const hovered = !!(s as Hover).hovered;
-          return (
-            <>
-              <View style={{ width: 18, alignItems: "center", justifyContent: "center" }}>{lead ?? (marker ? <StatusSquare color={marker} size={7} /> : null)}</View>
-              <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13, fontWeight: "600", letterSpacing: -0.15, fontFamily: SANS }}>
-                {title}
-              </Text>
-              {/* Folded or not shows on hover, beside the name, as in Finder. */}
-              <View style={[{ opacity: hovered || collapsed ? 1 : 0 }, fade]}>
-                <Chevron open={!collapsed} from={-90} to={0} size={11} color={c.foregroundMuted} />
+          paddingLeft: 9,
+          paddingRight: 6,
+          borderRadius: corner(8),
+          backgroundColor: (s as Hover).hovered ? fills.hover : "transparent",
+        },
+        ease,
+      ]}
+    >
+      {(s) => {
+        const hovered = !!(s as Hover).hovered;
+        return (
+          <>
+            {/* A folded project dims its mark, the way the prototype says "closed". */}
+            <View style={[{ marginLeft: -1, opacity: collapsed ? 0.6 : 1 }, fade]}>
+              <Monogram name={title} size={16} />
+            </View>
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 12.5, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
+              {title}
+            </Text>
+            <Text style={{ color: ink, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{count}</Text>
+            <View style={{ flex: 1 }} />
+            {spinner}
+            {onAdd ? (
+              <View style={[{ opacity: adding || hovered || touch ? 1 : 0 }, fade]}>
+                <RowButton c={c} size={24} ink={ink} icon={adding ? "X" : "Plus"} label={adding ? t("Close") : (addLabel ?? t("New chat"))} onPress={onAdd} tone={adding ? c.accent : undefined} />
               </View>
-              <View style={{ flex: 1 }} />
-              {busy && collapsed ? <PixelLoader color={c.accent} size={2} /> : null}
-              {onAdd ? (
-                <View style={[{ opacity: adding || hovered || touch ? 1 : 0 }, fade]}>
-                  <RowButton c={c} icon={adding ? "X" : "Plus"} label={adding ? t("Close") : (addLabel ?? t("New chat"))} onPress={onAdd} tone={adding ? c.accent : undefined} />
-                </View>
-              ) : null}
-            </>
-          );
-        }}
-      </Pressable>
+            ) : null}
+          </>
+        );
+      }}
+    </Pressable>
+  ) : (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ expanded: !collapsed }}
+      onPress={outer(() => toggle(id))}
+      style={{ flexDirection: "row", alignItems: "flex-end", gap: 4, height: 34, marginHorizontal: 8, paddingLeft: 8, paddingRight: 4, paddingBottom: 7 }}
+    >
+      <View style={{ height: 16, justifyContent: "center" }}>
+        <Chevron open={!collapsed} from={-90} to={0} size={10} color={ink} />
+      </View>
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, lineHeight: 16, fontWeight: "500", fontFamily: SANS }}>
+        {title}
+      </Text>
+      {tone || collapsed ? (
+        <Text style={{ color: tone ?? ink, fontSize: 12, lineHeight: 16, fontWeight: tone ? "500" : "400", fontVariant: ["tabular-nums"], fontFamily: SANS }}>{count}</Text>
+      ) : null}
+      <View style={{ flex: 1 }} />
+      {spinner ? <View style={{ height: 16, justifyContent: "center", marginRight: 4 }}>{spinner}</View> : null}
+      {trailing ? <View style={{ flexDirection: "row", alignItems: "center", marginBottom: -5 }}>{trailing}</View> : null}
+    </Pressable>
+  );
+  return (
+    <View>
+      <BootIn id={`s:${id}`}>{header}</BootIn>
       {above}
-      <Collapse open={!collapsed}>
-        <View style={{ gap: 1, marginTop: 1 }}>{children}</View>
+      <Collapse open={!collapsed} duration={260}>
+        <View>{children}</View>
       </Collapse>
     </View>
   );
@@ -825,6 +1165,8 @@ function QuickComposer({ c, target, title, onClose }: { c: Colors; target: Proje
   );
 }
 
+type ListGroup = { key: string; title?: string | null; items: readonly WorkspaceRef[] };
+
 function ProjectGroup({
   group,
   c,
@@ -834,7 +1176,7 @@ function ProjectGroup({
   collapsed,
   toggle,
 }: {
-  group: { key: string; title?: string | null; items: readonly WorkspaceRef[] };
+  group: ListGroup;
   c: Colors;
   fills: Fills;
   active: WorkspaceRef | null;
@@ -846,7 +1188,7 @@ function ProjectGroup({
   const [all, setAll] = useState(false);
   const [composing, setComposing] = useState(false);
   const { filter, busy: busyGroups } = useContext(RosterContext);
-  const busy = busyGroups.has(group.key);
+  const id = `p:${group.key}`;
   // Two checkouts of one repo share a group; "+" starts in the most recent one's project. A plain
   // folder with no project record still has a root to start in.
   const target = useWorkspace(
@@ -855,19 +1197,19 @@ function ProjectGroup({
     sameTarget,
   );
   // The open workspace always shows, even past the fold; a filter searches the whole project.
-  const shown = all || filter ? group.items : group.items.filter((r, i) => i < PROJECT_LIMIT || r.key === active?.key);
-  const hidden = group.items.length - shown.length;
+  const { shown, hidden } = cutRows(group.items, PROJECT_LIMIT, { all: all || !!filter, keyOf: (r) => r.key, active: active?.key ?? null });
   const title = group.title ?? t("No project");
   return (
     <Group
-      id={`p:${group.key}`}
+      id={id}
       title={title}
-      lead={<Monogram name={title} />}
+      project
       count={group.items.length}
       c={c}
+      fills={fills}
       collapsed={collapsed}
       toggle={toggle}
-      busy={busy}
+      busy={busyGroups.has(id)}
       onAdd={target?.root ? () => setComposing((v) => !v) : undefined}
       adding={composing}
       addLabel={t("New thread in {project}", { project: title })}
@@ -878,31 +1220,231 @@ function ProjectGroup({
       }
     >
       {shown.map((ref) => (
-        <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active} open={open} />
+        <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active} open={open} inProject />
       ))}
-      {hidden > 0 || all ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setAll((v) => !v)}
-          style={(s) => ({ height: 26, justifyContent: "center", paddingLeft: textLeft(0) + 8, opacity: (s as Hover).hovered ? 1 : 0.75 })}
-        >
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{all ? t("Show less") : t("{n} older", { n: hidden })}</Text>
-        </Pressable>
+      {hidden > 0 || (all && group.items.length > PROJECT_LIMIT) ? (
+        <MoreRow c={c} fills={fills} inProject label={all ? t("Show less") : t("{n} older", { n: hidden })} onPress={() => setAll((v) => !v)} />
       ) : null}
     </Group>
   );
 }
 
-export function FaroSidebarView({ theme, active, navigation }: PluginSidebarViewProps) {
+/** Today, Yesterday, This week, Earlier. The last two show their first few, then "n older". */
+function TimeGroup({
+  group,
+  c,
+  fills,
+  active,
+  open,
+  collapsed,
+  toggle,
+}: {
+  group: ListGroup;
+  c: Colors;
+  fills: Fills;
+  active: WorkspaceRef | null;
+  open: (ref: WorkspaceRef) => void;
+  collapsed: boolean;
+  toggle: (id: string) => void;
+}) {
+  const t = useT();
+  const [all, setAll] = useState(false);
+  const { filter, busy: busyGroups } = useContext(RosterContext);
+  const id = `t:${group.key}`;
+  const limit = group.key === "week" || group.key === "earlier" ? TIME_LIMIT : Infinity;
+  const { shown, hidden } = cutRows(group.items, limit, { all: all || !!filter, keyOf: (r) => r.key, active: active?.key ?? null });
+  const title = TIME_SECTIONS.find((s) => s.key === group.key)?.title ?? "Earlier";
+  return (
+    <Group id={id} title={t(title)} count={group.items.length} c={c} fills={fills} collapsed={collapsed} toggle={toggle} busy={busyGroups.has(id)}>
+      {shown.map((ref) => (
+        <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active} open={open} />
+      ))}
+      {hidden > 0 || (all && group.items.length > limit) ? (
+        <MoreRow c={c} fills={fills} label={all ? t("Show less") : t("{n} older", { n: hidden })} onPress={() => setAll((v) => !v)} />
+      ) : null}
+    </Group>
+  );
+}
+
+/** An on/off switch, 40 by 20, its thumb sliding 14px. */
+function Toggle({ c, on }: { c: Colors; on: boolean }) {
+  const fill = useEase("background-color", 300);
+  const slide = useEase("transform", 300);
+  return (
+    <View
+      style={[
+        { width: 40, height: 20, borderRadius: 10, padding: 2, backgroundColor: on ? c.accent : alpha(c.foreground, isLight(c.surface0) ? 0.13 : 0.17) },
+        fill,
+      ]}
+    >
+      <View
+        style={[
+          { width: 22, height: 16, borderRadius: 8, backgroundColor: "#FFFFFF", transform: [{ translateX: on ? 14 : 0 }], ...edge("0 1px 2px rgba(0, 0, 0, 0.22)") },
+          slide,
+        ]}
+      />
+    </View>
+  );
+}
+
+function OptionLine({ c, label, children }: { c: Colors; label: string; children: ReactNode }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+      <Text numberOfLines={1} style={{ width: 54, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
+        {label}
+      </Text>
+      <View style={{ flex: 1 }}>{children}</View>
+    </View>
+  );
+}
+
+/** The view menu: group by time or project, show all, unread or working, previews on or off. */
+function ViewOptions({
+  c,
+  listBy,
+  dense,
+  show,
+  onListBy,
+  onDense,
+  onShow,
+}: {
+  c: Colors;
+  listBy: "time" | "project";
+  dense: boolean;
+  show: ShowFilter;
+  onListBy: (v: "time" | "project") => void;
+  onDense: () => void;
+  onShow: (v: ShowFilter) => void;
+}) {
+  const t = useT();
+  return (
+    <View style={{ padding: 8, gap: 8 }}>
+      <OptionLine c={c} label={t("Group")}>
+        <Segmented
+          c={c}
+          label={t("Group")}
+          value={listBy}
+          onChange={onListBy}
+          options={[
+            { key: "time", label: t("Time") },
+            { key: "project", label: t("Project") },
+          ]}
+        />
+      </OptionLine>
+      <OptionLine c={c} label={t("Show")}>
+        <Segmented
+          c={c}
+          label={t("Show")}
+          value={show}
+          onChange={onShow}
+          options={[
+            { key: "all", label: t("All") },
+            { key: "unread", label: t("Unread") },
+            { key: "working", label: t("Working") },
+          ]}
+        />
+      </OptionLine>
+      <View style={{ height: 1, marginHorizontal: -8, backgroundColor: hairline(c) }} />
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityLabel={t("Previews")}
+        accessibilityState={{ checked: !dense }}
+        onPress={onDense}
+        style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 28 }}
+      >
+        <Icon name="AlignLeft" size={14} color={c.foregroundMuted} />
+        <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontFamily: SANS }}>{t("Previews")}</Text>
+        <Toggle c={c} on={!dense} />
+      </Pressable>
+    </View>
+  );
+}
+
+/**
+ * The top of the list: the filter, always there, and the view menu at its right end. A tinted
+ * icon says the view isn't the default one.
+ */
+function ListBar({
+  c,
+  query,
+  setQuery,
+  compact,
+  options,
+  tuned,
+}: {
+  c: Colors;
+  query: string;
+  setQuery: (q: string) => void;
+  compact: boolean;
+  options: ReactNode;
+  tuned: boolean;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<View>(null);
+  const light = isLight(c.surface0);
+  const ink = faint(c);
+  return (
+    <View style={{ paddingHorizontal: 8, paddingTop: 4, paddingBottom: 4 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 7,
+          height: 30,
+          paddingLeft: 9,
+          paddingRight: 3,
+          borderRadius: corner(9),
+          backgroundColor: light ? "rgba(255, 255, 255, 0.34)" : "rgba(255, 255, 255, 0.05)",
+        }}
+      >
+        <Icon name="Search" size={13} color={ink} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t("Filter")}
+          placeholderTextColor={ink}
+          accessibilityLabel={t("Filter threads")}
+          onKeyPress={(e) => {
+            if ((e.nativeEvent as { key: string }).key === "Escape") setQuery("");
+          }}
+          style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 12.5, paddingVertical: 0, borderWidth: 0, outlineWidth: 0, fontFamily: SANS }}
+        />
+        {query ? <RowButton c={c} ink={ink} icon="X" label={t("Clear filter")} onPress={() => setQuery("")} /> : null}
+        <View ref={anchor} collapsable={false}>
+          <RowButton c={c} size={24} ink={ink} icon="SlidersHorizontal" label={t("View options")} tone={tuned || open ? c.accent : undefined} onPress={() => setOpen((v) => !v)} />
+        </View>
+      </View>
+      <Popover c={c} open={open} onClose={() => setOpen(false)} anchor={anchor} compact={compact} width={280} maxHeight={300} align="end" label={t("View options")}>
+        {options}
+      </Popover>
+    </View>
+  );
+}
+
+export function FaroSidebarView({ theme, active, navigation, layout }: PluginSidebarViewProps) {
   const t = useT();
   const c = theme.colors;
   const touch = useCoarsePointer();
+  const reduce = useReducedMotion();
   const fills = fillsFor(c);
   useEffect(() => setRefOpener(navigation.openAgent), [navigation.openAgent]);
   const dockHost = useThisHost();
   const device = useSettings(faroDevice);
+  const look = useSettings(faroSettings);
+  const listBy = look.status === "ready" ? look.values.listBy : "time";
+  const dense = look.status === "ready" ? look.values.dense : true;
+  const effects = look.status === "ready" ? look.values.effects : "auto";
+  const lite = useMemo(() => liteEffects(effects), [effects]);
+  const saveLook = (patch: { listBy?: "time" | "project"; dense?: boolean }) => {
+    if (look.status !== "ready") return;
+    void look.save({ ...look.values, ...patch }, look.revision).catch(() => undefined);
+  };
   const [query, setQuery] = useState("");
+  const [show, setShow] = useState<ShowFilter>("all");
   const filter = query.trim().toLowerCase();
+  // Time sections count from local midnight; a slow tick carries a thread into Yesterday overnight.
+  const now = useNow(5 * 60_000);
   const collapsedList = device.status === "ready" ? device.values.collapsed : [];
   const toggle = (id: string) => {
     if (device.status !== "ready") return;
@@ -914,8 +1456,8 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
 
   const topLevel = (ws: PluginWorkspaceSnapshot) => !ws.background && !ws.parentWorkspace;
   // Workspaces whose agent ended on a question count too; Paseo shows them as merely unread.
-  // What needs you rises to the top; everything else keeps its place in its project.
-  const { waiting } = useNeedsYou();
+  // What needs you rises to the top; snoozed waits rest under it; the rest go by time or project.
+  const { waiting, snoozed } = useNeedsYou();
 
   // The filter matches a workspace's title, name or project, or its lead agent's title. It runs
   // here, before grouping, so groups with no match disappear and their counts are what is shown.
@@ -928,19 +1470,23 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
   // Parents of matching children stay, so the child has a row to hang from.
   const childHits = useWorkspaces({ where: (ws) => !!filter && !ws.background && !!ws.parentWorkspace && selfMatch(ws), groupBy: (ws) => ws.parentWorkspace!.key });
   const parentKeys = useMemo(() => new Set(childHits.map((g) => String(g.key))), [childHits]);
-  const shows = (ws: PluginWorkspaceSnapshot) => !hits || hits.has(ws.ref.key) || parentKeys.has(ws.ref.key);
+  const shows = (ws: PluginWorkspaceSnapshot) => (!hits || hits.has(ws.ref.key) || parentKeys.has(ws.ref.key)) && showsRow(show, ws);
+  const listed = (ws: PluginWorkspaceSnapshot) => topLevel(ws) && !waiting(ws) && !snoozed.has(ws.ref.key) && shows(ws);
 
   const needs = useWorkspaces({ where: (ws) => !ws.background && waiting(ws) && shows(ws), orderBy: byRecency });
-  const pinned = useWorkspaces({ where: (ws) => topLevel(ws) && !!ws.pinnedAt && !waiting(ws) && shows(ws), orderBy: byRecency });
+  const dozing = useWorkspaces({ where: (ws) => !ws.background && snoozed.has(ws.ref.key) && !waiting(ws) && shows(ws), orderBy: byRecency });
+  const pinned = useWorkspaces({ where: (ws) => listed(ws) && !!ws.pinnedAt, orderBy: byRecency });
   // Two checkouts of one repo read as one project.
   const projectOf = (ws: PluginWorkspaceSnapshot) => ({ key: `${ws.hostId}:${ws.projectDisplayName.trim().toLowerCase()}`, title: ws.projectDisplayName });
-  const projects = useWorkspaces({
-    where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws) && shows(ws),
-    orderBy: byRecency,
-    groupBy: projectOf,
+  // Both groupings are asked for every render (hooks can't be skipped); the one not shown matches nothing.
+  const byTime = useWorkspaces({ where: (ws) => listBy === "time" && listed(ws) && !ws.pinnedAt, orderBy: byRecency, groupBy: (ws) => timeSection(lastActive(ws), now) });
+  const projects = useWorkspaces({ where: (ws) => listBy === "project" && listed(ws) && !ws.pinnedAt, orderBy: byRecency, groupBy: projectOf });
+  const timeGroups = useMemo(() => inTimeOrder(byTime), [byTime]);
+  // One subscription for every group's "working" spinner, keyed by group id, not one per group.
+  const busyGroups = useWorkspaces({
+    where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws) && workspaceBucket(ws) === "running",
+    groupBy: (ws) => (listBy === "time" ? `t:${timeSection(lastActive(ws), now)}` : `p:${projectOf(ws).key}`),
   });
-  // One subscription for every project's "working" mark, not one per group.
-  const busyGroups = useWorkspaces({ where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws) && workspaceBucket(ws) === "running", groupBy: projectOf });
   const busy = useMemo(() => new Set(busyGroups.map((g) => String(g.key))), [busyGroups]);
   const open = (ref: WorkspaceRef) => navigation.openWorkspace(ref);
 
@@ -971,87 +1517,147 @@ export function FaroSidebarView({ theme, active, navigation }: PluginSidebarView
       filter,
       hits,
       busy,
+      snoozed,
+      dense,
+      lite,
       touch,
       openWhenReady,
       route,
     }),
-    [leadGroups, childGroups, filter, hits, busy, touch, openWhenReady, route],
+    [leadGroups, childGroups, filter, hits, busy, snoozed, dense, lite, touch, openWhenReady, route],
   );
-  const total = needs.length + pinned.length + projects.reduce((n, g) => n + g.items.length, 0);
-  const light = isLight(c.surface0);
+  const groups: readonly ListGroup[] = listBy === "time" ? timeGroups : projects;
+  const total = needs.length + dozing.length + pinned.length + groups.reduce((n, g) => n + g.items.length, 0);
   // While filtering, folded groups open so their matches show; the fold itself isn't changed.
   const folded = (id: string) => !filter && collapsedList.includes(id);
 
+  // "Next waiting" walks "Needs you" from the open thread, wrapping.
+  const nextKey = nextInList(
+    needs.map((r) => r.key),
+    active.workspace?.key ?? null,
+  );
+  const nextRef = nextKey ? (needs.find((r) => r.key === nextKey) ?? null) : null;
+
+  // The first time the list fills, headers and rows slide in, top to bottom.
+  const booting = useBoot(total > 0);
+  const order = useMemo(() => {
+    if (!booting) return null;
+    const m = new Map<string, number>();
+    let i = 0;
+    const section = (id: string, refs: readonly WorkspaceRef[], limit = Infinity) => {
+      if (refs.length === 0) return;
+      m.set(`s:${id}`, i++);
+      if (folded(id)) return;
+      for (const r of refs.slice(0, limit)) m.set(r.key, i++);
+    };
+    section("needs", needs);
+    section("snoozed", dozing);
+    section("pinned", pinned);
+    for (const g of groups) section(listBy === "time" ? `t:${g.key}` : `p:${g.key}`, g.items, listBy === "project" ? PROJECT_LIMIT : g.key === "week" || g.key === "earlier" ? TIME_LIMIT : Infinity);
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [booting, needs, dozing, pinned, groups, listBy, collapsedList, filter]);
+
+  // Phones: a thread that changes places (it needs you now, you prompted it) glides there. Web
+  // would need to measure the rows (FLIP), which a React Native view can't; it moves at once.
+  // Not while the list boots: the rows are sliding in already.
+  const shape = `${listBy}|${[needs, dozing, pinned, ...groups.map((g) => g.items)].map((l) => l.map((r) => r.key).join(",")).join("|")}`;
+  const lastShape = useRef(shape);
+  if (lastShape.current !== shape) {
+    lastShape.current = shape;
+    if (!WEB && !reduce && !booting) LayoutAnimation.configureNext(REORDER);
+  }
+
+  const clearAll = () => {
+    setQuery("");
+    setShow("all");
+  };
+
   return (
     <RosterContext.Provider value={roster}>
-    <View style={{ flex: 1 }}>
-      {total > 8 || filter ? (
-        <View style={{ paddingHorizontal: 8, paddingTop: 6, paddingBottom: 2 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 8,
-              height: 30,
-              paddingHorizontal: 9,
-              borderRadius: R.control,
-              backgroundColor: light ? "rgba(255, 255, 255, 0.34)" : "rgba(255, 255, 255, 0.05)",
-            }}
-          >
-            <Icon name="Search" size={13} color={c.foregroundMuted} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder={t("Filter")}
-              placeholderTextColor={c.foregroundMuted}
-              accessibilityLabel={t("Filter threads")}
-              onKeyPress={(e) => {
-                if ((e.nativeEvent as { key: string }).key === "Escape") setQuery("");
-              }}
-              style={{ flex: 1, color: c.foreground, fontSize: 13, paddingVertical: 0, borderWidth: 0, outlineWidth: 0, fontFamily: SANS }}
-            />
-            {query ? (
-              <Pressable accessibilityRole="button" accessibilityLabel={t("Clear filter")} onPress={() => setQuery("")}>
-                <Icon name="X" size={12} color={c.foregroundMuted} />
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-      ) : null}
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }} showsVerticalScrollIndicator={false}>
-        {filter && total === 0 ? (
-          <EmptyState c={c} art="compass" compact title={t("No matching threads")} action={{ label: t("Clear filter"), icon: "X", onPress: () => setQuery("") }} />
-        ) : null}
-        {needs.length > 0 ? (
-          <Group id="needs" title={t("Needs you")} marker={c.statusWarning} count={needs.length} c={c} collapsed={folded("needs")} toggle={toggle}>
-            {needs.map((ref) => (
-              <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active.workspace} open={open} inbox />
-            ))}
-          </Group>
-        ) : null}
-        {pinned.length > 0 ? (
-          <Group id="pinned" title={t("Pinned")} lead={<Icon name="Pin" size={12} color={c.foregroundMuted} />} count={pinned.length} c={c} collapsed={folded("pinned")} toggle={toggle}>
-            {pinned.map((ref) => (
-              <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active.workspace} open={open} />
-            ))}
-          </Group>
-        ) : null}
-        {projects.map((group) => (
-          <ProjectGroup
-            key={group.key}
-            group={group}
+      <BootContext.Provider value={order}>
+        <View style={{ flex: 1 }}>
+          <ListBar
             c={c}
-            fills={fills}
-            active={active.workspace}
-            open={open}
-            collapsed={folded(`p:${group.key}`)}
-            toggle={toggle}
+            query={query}
+            setQuery={setQuery}
+            compact={layout.compact}
+            tuned={show !== "all" || listBy !== "time" || !dense}
+            options={
+              <ViewOptions
+                c={c}
+                listBy={listBy}
+                dense={dense}
+                show={show}
+                onListBy={(v) => saveLook({ listBy: v })}
+                onDense={() => saveLook({ dense: !dense })}
+                onShow={setShow}
+              />
+            }
           />
-        ))}
-      </ScrollView>
-      {/* The sidebar spans hosts and has no host of its own; its RPCs go to the one it was loaded from. */}
-      {dockHost ? <FleetDock c={c} hostId={dockHost} /> : null}
-    </View>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 22 }} showsVerticalScrollIndicator={false}>
+            {(filter || show !== "all") && total === 0 ? (
+              <EmptyState c={c} art="compass" compact title={t("No matching threads")} action={{ label: t("Clear filter"), icon: "X", onPress: clearAll }} />
+            ) : null}
+            {needs.length > 0 ? (
+              <Group
+                id="needs"
+                title={t("Needs you")}
+                tone={c.statusWarning}
+                count={needs.length}
+                c={c}
+                fills={fills}
+                collapsed={folded("needs")}
+                toggle={toggle}
+                trailing={
+                  <>
+                    <RowButton c={c} size={24} ink={faint(c)} icon="Inbox" label={t("Inbox")} onPress={() => openFaro("inbox")} />
+                    <RowButton
+                      c={c}
+                      size={24}
+                      ink={faint(c)}
+                      icon="CornerDownRight"
+                      label={t("Next waiting")}
+                      shortcut="Ctrl Shift ."
+                      disabled={!nextRef}
+                      onPress={() => {
+                        if (nextRef) open(nextRef);
+                      }}
+                    />
+                  </>
+                }
+              >
+                {needs.map((ref) => (
+                  <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active.workspace} open={open} inbox />
+                ))}
+              </Group>
+            ) : null}
+            {dozing.length > 0 ? (
+              <Group id="snoozed" title={t("Snoozed")} count={dozing.length} c={c} fills={fills} collapsed={folded("snoozed")} toggle={toggle}>
+                {dozing.map((ref) => (
+                  <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active.workspace} open={open} inbox />
+                ))}
+              </Group>
+            ) : null}
+            {pinned.length > 0 ? (
+              <Group id="pinned" title={t("Pinned")} count={pinned.length} c={c} fills={fills} collapsed={folded("pinned")} toggle={toggle}>
+                {pinned.map((ref) => (
+                  <WorkspaceRow key={ref.key} reference={ref} c={c} fills={fills} active={active.workspace} open={open} />
+                ))}
+              </Group>
+            ) : null}
+            {listBy === "time"
+              ? timeGroups.map((group) => (
+                  <TimeGroup key={group.key} group={group} c={c} fills={fills} active={active.workspace} open={open} collapsed={folded(`t:${group.key}`)} toggle={toggle} />
+                ))
+              : projects.map((group) => (
+                  <ProjectGroup key={group.key} group={group} c={c} fills={fills} active={active.workspace} open={open} collapsed={folded(`p:${group.key}`)} toggle={toggle} />
+                ))}
+          </ScrollView>
+          {/* The sidebar spans hosts and has no host of its own; its RPCs go to the one it was loaded from. */}
+          {dockHost ? <FleetDock c={c} hostId={dockHost} /> : null}
+        </View>
+      </BootContext.Provider>
     </RosterContext.Provider>
   );
 }

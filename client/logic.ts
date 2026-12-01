@@ -1,6 +1,7 @@
 /**
  * The decisions behind Home and the sidebar, without React or React Native, so they run in Node
- * tests: why Start is disabled, what Enter does, where a starter puts the cursor, a row's bucket.
+ * tests: why Start is disabled, what Enter does, where a starter puts the cursor, a row's bucket,
+ * its time section and what its lines say.
  */
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { workspaceBucket, type Bucket } from "./tokens";
@@ -373,4 +374,195 @@ export function snapStop(fraction: number, stops: number): number {
 /** The vendors in a list, once each, in the order they first appear. */
 export function vendorsOf(vendors: readonly string[]): string[] {
   return [...new Set(vendors.filter(Boolean))];
+}
+
+// ── 1.12: the sidebar thread list ──
+
+type TimedWorkspace = Pick<PluginWorkspaceSnapshot, "lastPromptAt" | "statusEnteredAt" | "createdAt">;
+
+/**
+ * When a thread was last yours: the last prompt, else when its status last changed, else when it
+ * was made. Reading a thread changes its status, so the prompt comes first: opening a row never
+ * moves it.
+ */
+export function lastActive(ws: TimedWorkspace): string {
+  return ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
+}
+
+/**
+ * Where a row's clock counts from: while it works, waits or sits unread, since that began ("9m"
+ * working, "4m" waiting); otherwise since it was last yours.
+ */
+export function rowSince(ws: TimedWorkspace & Pick<PluginWorkspaceSnapshot, "indicator">): string {
+  const live = ws.indicator === "running" || ws.indicator === "needs_input" || ws.indicator === "failed" || ws.indicator === "attention";
+  return (live ? ws.statusEnteredAt : null) ?? lastActive(ws);
+}
+
+export type Age = { n: number; unit: "now" | "m" | "h" | "d" | "w" };
+
+/** A row's age in one short unit: now, 4m, 3h, 2d, 5w. Null when the time can't be read. */
+export function shortAge(iso: string | null | undefined, now: number): Age | null {
+  const at = Date.parse(iso ?? "");
+  if (!Number.isFinite(at)) return null;
+  const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+  if (minutes < 1) return { n: 0, unit: "now" };
+  if (minutes < 60) return { n: minutes, unit: "m" };
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return { n: hours, unit: "h" };
+  const days = Math.floor(hours / 24);
+  if (days < 7) return { n: days, unit: "d" };
+  return { n: Math.floor(days / 7), unit: "w" };
+}
+
+export type TimeSection = "today" | "yesterday" | "week" | "earlier";
+
+/** The sidebar's time sections, in the order they show. Titles are English keys for `t()`. */
+export const TIME_SECTIONS: ReadonlyArray<{ key: TimeSection; title: string }> = [
+  { key: "today", title: "Today" },
+  { key: "yesterday", title: "Yesterday" },
+  { key: "week", title: "This week" },
+  { key: "earlier", title: "Earlier" },
+];
+
+/** Local midnight, `back` calendar days before `now`'s day. Built from the date, so a DST change can't shift it. */
+function midnight(now: number, back = 0): number {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
+}
+
+/**
+ * A thread's time section in the user's own calendar: today, yesterday, the five days before
+ * those, or earlier. A time ahead of the clock (another device's clock) counts as today; one that
+ * can't be read, as earlier.
+ */
+export function timeSection(iso: string | null | undefined, now: number): TimeSection {
+  const at = Date.parse(iso ?? "");
+  if (!Number.isFinite(at)) return "earlier";
+  if (at >= midnight(now)) return "today";
+  if (at >= midnight(now, 1)) return "yesterday";
+  if (at >= midnight(now, 6)) return "week";
+  return "earlier";
+}
+
+/** Groups keyed by time section, in the sections' own order (Today first) whatever order they came in. */
+export function inTimeOrder<G extends { key: string }>(groups: readonly G[]): G[] {
+  const rank = (key: string) => {
+    const i = TIME_SECTIONS.findIndex((s) => s.key === key);
+    return i < 0 ? TIME_SECTIONS.length : i;
+  };
+  return [...groups].sort((a, b) => rank(a.key) - rank(b.key));
+}
+
+/** The list's own filter: every thread, the unread ones, or the ones working now. */
+export type ShowFilter = "all" | "unread" | "working";
+
+export function showsRow(show: ShowFilter, ws: Pick<PluginWorkspaceSnapshot, "indicator">): boolean {
+  if (show === "unread") return ws.indicator === "attention";
+  if (show === "working") return ws.indicator === "running";
+  return true;
+}
+
+/** What a row's 14px lead mark says, one meaning per colour: working, waiting, failed, snoozed, unread, or its maker. */
+export type RowGlyph = "working" | "needs" | "failed" | "snoozed" | "unread" | "mark";
+
+export function rowGlyph(s: { bucket: Bucket; failed: boolean; unread: boolean; snoozed: boolean }): RowGlyph {
+  // Work in progress shows first: a snoozed thread that picked up again is working, not asleep.
+  if (s.bucket === "running") return "working";
+  if (s.snoozed) return "snoozed";
+  if (s.failed) return "failed";
+  if (s.bucket === "needs") return "needs";
+  if (s.unread) return "unread";
+  return "mark";
+}
+
+/**
+ * The meta line under a row's title: what it waits on (amber, red when it failed) and its
+ * project. Inside a project's own group the project goes without saying, so a plain row there has
+ * no meta line at all. `label` is an English key for `t()`.
+ */
+export type RowMeta = { label: string | null; tone: "wait" | "bad" | "quiet" | null; project: string | null };
+
+export function rowMeta(s: { glyph: RowGlyph; reason: string | null; asks: boolean; project: string; inProject: boolean }): RowMeta | null {
+  const project = s.inProject ? null : s.project.trim() || null;
+  switch (s.glyph) {
+    case "snoozed":
+      return { label: "Snoozed", tone: "quiet", project };
+    case "failed":
+      return { label: "Failed", tone: "bad", project };
+    case "needs":
+      return {
+        label: s.reason === "plan" ? "Plan approval" : s.reason === "permission" ? "Permission" : s.reason === "question" || s.asks ? "Question" : "Needs you",
+        tone: "wait",
+        project,
+      };
+    default:
+      return project ? { label: null, tone: null, project } : null;
+  }
+}
+
+/**
+ * A row's preview, from what Faro already keeps on the agent: why it failed, the question it
+ * ended on, the gist of its last answer, or what it asks permission for. One line of text, cut.
+ */
+export function rowPreview(s: { failed?: string | null; question?: string | null; gist?: string | null; waiting?: string | null }): string | null {
+  const pick = [s.failed, s.question, s.gist, s.waiting].find((x) => !!x && !!x.trim());
+  if (!pick) return null;
+  const one = pick.replace(/\s+/g, " ").trim();
+  return one.length > 240 ? `${one.slice(0, 239).trimEnd()}…` : one;
+}
+
+/**
+ * Which lines a row shows. Dense hides the preview (and the meta line moves up under the title);
+ * with previews on, a row with nothing to preview stays as compact as a dense one.
+ */
+export function rowLines(dense: boolean, preview: string | null): { preview: boolean; metaGap: number } {
+  const show = !dense && !!preview;
+  return { preview: show, metaGap: show ? 5 : 1 };
+}
+
+/**
+ * A long section's rows: the first `limit`, plus the open one wherever it sits; all of them when
+ * expanded. `hidden` is how many the "n older" line stands for.
+ */
+export function cutRows<T>(items: readonly T[], limit: number, opts: { all: boolean; keyOf: (item: T) => string; active: string | null }): { shown: T[]; hidden: number } {
+  if (opts.all || items.length <= limit) return { shown: [...items], hidden: 0 };
+  const shown = items.filter((item, i) => i < limit || opts.keyOf(item) === opts.active);
+  return { shown, hidden: items.length - shown.length };
+}
+
+/** The thread after `current` in a list, wrapping to the first; null when there is no other one. */
+export function nextInList(keys: readonly string[], current: string | null): string | null {
+  if (keys.length === 0) return null;
+  const i = current == null ? -1 : keys.indexOf(current);
+  const next = keys[(i + 1) % keys.length]!;
+  return next === current ? null : next;
+}
+
+/** Rows past this many are below the fold when the app opens: they appear without the slide. */
+export const BOOT_ROWS = 24;
+
+/** The boot stagger: each row 26ms after the one above it, the first 60ms in. Null past the fold. */
+export function bootDelay(index: number): number | null {
+  if (!Number.isInteger(index) || index < 0 || index >= BOOT_ROWS) return null;
+  return 60 + index * 26;
+}
+
+/** A quota source as the sidebar foot reads it. */
+type QuotaRowLike = { label: string; problem: string | null; windows: ReadonlyArray<{ remainingPct: number | null; resetsAt: string | null }> };
+
+/**
+ * The quota foot as one pill ("Claude 62% · resets in 3h") when there is one subscription and it
+ * is healthy: its name, its tightest window and when that one resets. Null otherwise; the foot
+ * then sums up every source.
+ */
+export function quotaPill(rows: readonly QuotaRowLike[]): { label: string; pct: number | null; resetsAt: string | null } | null {
+  if (rows.length !== 1) return null;
+  const row = rows[0]!;
+  if (row.problem) return null;
+  let low: { remainingPct: number; resetsAt: string | null } | null = null;
+  for (const w of row.windows) {
+    if (w.remainingPct == null) continue;
+    if (!low || w.remainingPct < low.remainingPct) low = { remainingPct: w.remainingPct, resetsAt: w.resetsAt };
+  }
+  return { label: row.label, pct: low ? Math.round(low.remainingPct) : null, resetsAt: low?.resetsAt ?? null };
 }
