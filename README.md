@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need, only as lo
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.11.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.11.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -483,7 +483,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.11.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.11.1
 ```
 
 Or from a checkout:
