@@ -138,7 +138,7 @@ function IslandIcon({ theme, size }: PluginButtonIconProps) {
   const sum = useSummary();
   const look = useMotionLook();
   return (
-    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+    <View testID="faro-hb-island" style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
       {sum.glyph === "calm" ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: "#4CC27A" }} /> : <StateGlyph kind={sum.glyph} c={theme.colors} seed={sum.seed} look={look} />}
     </View>
   );

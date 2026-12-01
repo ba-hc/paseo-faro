@@ -203,14 +203,30 @@ export function ago(iso: string | null | undefined): string {
   return days === 1 ? "yesterday" : `${days}d`;
 }
 
+/** Brand spellings a model id writes in lower case. */
+const MODEL_WORD: Record<string, string> = { deepseek: "DeepSeek", glm: "GLM", minimax: "MiniMax", openai: "OpenAI", xai: "xAI", qwen: "Qwen", kimi: "Kimi" };
+
+/**
+ * A model's name as people write it: "claude-opus-4-5" is "Opus 4.5", "gpt-6-mini" is "GPT-6 Mini",
+ * "deepseek-v4.1-flash" is "DeepSeek V4.1 Flash". Short words with a digit ("o3") keep their case.
+ */
 export function modelLabel(provider: string, model?: string | null): string {
   const raw = (model ?? provider).split("/").pop() ?? provider;
-  return raw
+  const words = raw
     .replace(/^claude-/, "")
     .replace(/-(\d+)-(\d+)$/, " $1.$2")
-    .replace(/^gpt-/, "GPT-")
-    .replace(/-/g, " ")
-    .replace(/\b(opus|sonnet|haiku|fable)\b/i, (m) => m[0]!.toUpperCase() + m.slice(1));
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((w) => {
+      const brand = MODEL_WORD[w.toLowerCase()];
+      if (brand) return brand;
+      if (/^gpt$/i.test(w)) return "GPT";
+      if (/^v\d/i.test(w)) return w.toUpperCase();
+      return /^[a-z]{2,}/.test(w) ? w[0]!.toUpperCase() + w.slice(1) : w;
+    });
+  // "GPT 6" is written "GPT-6".
+  if (words[0] === "GPT" && words[1] && /^\d/.test(words[1])) words.splice(0, 2, `GPT-${words[1]}`);
+  return words.join(" ");
 }
 
 export function folderName(path: string): string {

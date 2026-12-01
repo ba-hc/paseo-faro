@@ -19,7 +19,7 @@ import { usePendingArchives } from "./pending";
 import { useHostPatch, useRules } from "./rules";
 import { say } from "./sheets";
 import { R, SANS, T, ago, agentBucket, alpha, folderName, hairline, isCaptain, isListed, isUnread, type Colors, type Hover } from "./tokens";
-import { Enter, Kbd, Label, Progress, Sheen, liquid, useReducedMotion } from "./ui";
+import { Button, Enter, Kbd, Label, Progress, Sheen, liquid, raised, useReducedMotion } from "./ui";
 import { UndoToast, offerUndo, useAnswered } from "./undo";
 import { installKeys, setReviewing } from "./web";
 
@@ -377,60 +377,61 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
   const pad = layout.compact ? 16 : 28;
   let first = true;
 
-  return (
-    <View testID="faro-inbox" style={{ flex: 1, backgroundColor: "transparent" }}>
-      <ScrollView contentContainerStyle={{ padding: pad, paddingBottom: 120, alignItems: "center" }} keyboardShouldPersistTaps="handled">
-        <View style={{ width: "100%", maxWidth: 720, gap: 18 }}>
-          {/* Header */}
-          <Enter style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ color: c.foreground, fontSize: layout.compact ? 24 : 28, fontWeight: "700", letterSpacing: -0.8, fontFamily: SANS }}>{t("Inbox")}</Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>
-                {open.length === 1 ? t("1 needs you") : open.length ? t("{n} need you", { n: open.length }) : t("Nothing needs you")}
-                {snoozed.length === 1 ? ` · ${t("1 snoozed")}` : snoozed.length ? ` · ${t("{n} snoozed", { n: snoozed.length })}` : ""}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityState={{ checked: quiet }}
-              accessibilityLabel={t("Quiet")}
-              onPress={toggleQuiet}
-              style={(s) => ({
-                height: touch ? 44 : 34,
-                paddingHorizontal: touch && layout.compact ? 12 : 12,
-                borderRadius: R.chip,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                backgroundColor: quiet ? alpha(c.accent, 0.16) : alpha(c.foreground, (s as Hover).hovered ? 0.09 : 0.05),
-              })}
-            >
-              <Icon name="Moon" size={15} color={quiet ? c.accent : c.foregroundMuted} />
-              {layout.compact ? null : <Text style={{ color: quiet ? c.accent : c.foreground, fontSize: T.body, fontWeight: "500", fontFamily: SANS }}>{t("Quiet")}</Text>}
-            </Pressable>
-            {open.length ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={processing ? t("Show all") : t("Process")}
-                onPress={() => setProcessing((v) => !v)}
-                style={(s) => ({
-                  height: touch ? 44 : 34,
-                  paddingHorizontal: 14,
-                  borderRadius: R.chip,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  backgroundColor: processing ? alpha(c.foreground, (s as Hover).hovered ? 0.1 : 0.06) : c.accent,
-                })}
-              >
-                <Icon name={processing ? "List" : "Play"} size={14} color={processing ? c.foreground : c.accentForeground} />
-                <Text style={{ color: processing ? c.foreground : c.accentForeground, fontSize: T.body, fontWeight: "600", fontFamily: SANS }}>{processing ? t("Show all") : t("Process")}</Text>
-              </Pressable>
-            ) : null}
-          </Enter>
+  // As the prototype: a sheet in the middle of the page, its header and foot fixed and the groups
+  // scrolling between them. On a phone the sheet is the whole screen.
+  const sheet = !layout.compact;
+  const needLine = open.length === 1 ? t("1 needs you") : open.length ? t("{n} need you", { n: open.length }) : t("Nothing needs you");
+  const subtitle = [
+    needLine,
+    snoozed.length === 1 ? t("1 snoozed") : snoozed.length ? t("{n} snoozed", { n: snoozed.length }) : null,
+    load.lines ? t("{lines} lines to review", { lines: digits(load.lines) }) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
+  return (
+    <View testID="faro-inbox" style={{ flex: 1, backgroundColor: "transparent", alignItems: "center", paddingHorizontal: sheet ? 28 : 0, paddingTop: sheet ? 52 : 0, paddingBottom: sheet ? 40 : 0 }}>
+      <Enter
+        style={{
+          width: "100%",
+          maxWidth: sheet ? 620 : undefined,
+          maxHeight: "100%",
+          flexShrink: 1,
+          ...(sheet ? { ...raised(c), borderRadius: 18, overflow: "hidden" } : { flex: 1 }),
+        }}
+      >
+        {/* Header: the title and what waits, then Quiet, Process. */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: sheet ? 16 : pad, paddingBottom: 10, paddingHorizontal: sheet ? 20 : pad }}>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={{ color: c.foreground, fontSize: sheet ? 17 : 24, fontWeight: "600", letterSpacing: sheet ? -0.3 : -0.7, fontFamily: SANS }}>{t("Inbox")}</Text>
+            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
+              {subtitle}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: quiet }}
+            accessibilityLabel={t("Quiet")}
+            onPress={toggleQuiet}
+            style={(st) => ({
+              width: touch ? 44 : 30,
+              height: touch ? 44 : 30,
+              borderRadius: 8,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: quiet ? alpha(c.accent, 0.16) : (st as Hover).hovered ? alpha(c.foreground, 0.08) : "transparent",
+            })}
+          >
+            <Icon name="Moon" size={16} color={quiet ? c.accent : c.foregroundMuted} />
+          </Pressable>
+          {open.length ? (
+            <Button c={c} size="sm" variant={processing ? "secondary" : "primary"} icon={processing ? "List" : "Play"} label={processing ? t("Show all") : t("Process")} onPress={() => setProcessing((v) => !v)} />
+          ) : null}
+        </View>
+
+        <ScrollView style={{ flexGrow: sheet ? 0 : 1, flexShrink: 1 }} contentContainerStyle={{ paddingHorizontal: sheet ? 14 : pad, paddingTop: 2, paddingBottom: sheet ? 16 : 120, gap: 16 }} keyboardShouldPersistTaps="handled">
           {quiet ? (
-            <View style={[liquid(c, "soft", 18), { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, minHeight: 36, borderRadius: R.chip, alignSelf: "flex-start" }]}>
+            <View style={[liquid(c, "soft", 18), { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, minHeight: 34, borderRadius: R.chip, alignSelf: "flex-start" }]}>
               <Icon name="Moon" size={13} color={c.accent} />
               <Text style={{ color: c.foreground, fontSize: T.small, fontFamily: SANS }}>
                 {held === 1 ? t("Quiet · 1 waits in the inbox") : held ? t("Quiet · {n} wait in the inbox", { n: held }) : t("Quiet · only urgent and critical break through")}
@@ -498,19 +499,22 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
               </View>
             </Enter>
           ) : null}
+        </ScrollView>
 
-          {!processing ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", paddingHorizontal: 2 }}>
-              <Text style={{ flex: 1, minWidth: 200, color: c.foregroundMuted, fontSize: T.small, lineHeight: 17, fontFamily: SANS }}>
-                {hold ? t("Passive notices only show up here. The rest wait for your next pause, except critical ones.") : t("Passive notices only show up here.")}
-              </Text>
-              <Pressable accessibilityRole="link" onPress={openRules} hitSlop={8}>
-                <Text style={{ color: c.accent, fontSize: T.small, fontWeight: "500", fontFamily: SANS }}>{t("Rules")}</Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-      </ScrollView>
+        {/* Foot: when the rest arrives, and the rules that decide it. */}
+        {!processing ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: sheet ? 20 : pad, paddingVertical: 11, borderTopWidth: 1, borderTopColor: hairline(c) }}>
+            <Text style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.small, lineHeight: 17, fontFamily: SANS }}>
+              {quiet
+                ? t("Quiet is on: only urgent and critical break through.")
+                : hold
+                  ? t("Passive notices only show up here. The rest wait for your next pause, except critical ones.")
+                  : t("Passive notices only show up here.")}
+            </Text>
+            <Button c={c} size="xs" variant="ghost" label={t("Rules")} onPress={openRules} />
+          </View>
+        ) : null}
+      </Enter>
       <UndoToast c={c} bottom={layout.compact ? 16 : 22} />
     </View>
   );

@@ -1692,6 +1692,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                 onFocus={orders.onFocus}
                 onBlur={orders.onBlur}
                 multiline
+                // One line to start, as the prototype's field (a web textarea would open at two).
+                numberOfLines={1}
                 placeholder={t("Tell the captain: “merge #15”, “wait till Monday”…")}
                 placeholderTextColor={c.foregroundMuted}
                 accessibilityLabel={t("Task for the captain")}
@@ -1963,10 +1965,11 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
       <View ref={rootRef} testID="faro-mission" style={{ flex: 1, backgroundColor: "transparent" }}>
         {/* The header stays put while the board scrolls under it, so search and views are always a key away. */}
         <View style={{ paddingTop: layout.compact ? 14 : 20, paddingBottom: 14, paddingHorizontal: pad, alignItems: "center" }}>
-          <Enter style={{ width: "100%", maxWidth: MAX_W, ...(layout.compact ? { gap: 10 } : { flexDirection: "row", alignItems: "center", gap: 8 }) }}>
+          {/* As the prototype: the views, search and New task sit on the title's line, Your queue under it. */}
+          <Enter style={{ width: "100%", maxWidth: MAX_W, ...(layout.compact ? { gap: 10 } : { flexDirection: "row", alignItems: "flex-start", gap: 8 }) }}>
             {titleBlock}
             {layout.compact ? null : <View style={{ flex: 1 }} />}
-            {tools}
+            {layout.compact ? tools : <View style={{ marginTop: -2 }}>{tools}</View>}
           </Enter>
         </View>
         <ScrollView

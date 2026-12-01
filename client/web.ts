@@ -1,6 +1,7 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { EASE_FLUID, EASE_OUT, MONO, R, SANS, alpha, channels, isLight, isStepped, neutral, setDarkLook, setStepped } from "./tokens";
+import { EASE_FLUID, EASE_OUT, MONO, R, SANS, alpha, channels, isLight, isStepped, markFor, neutral, setDarkLook, setStepped } from "./tokens";
+import { monogram } from "./logic";
 import { FARO_THEMES, pairOf, themeByKey, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 import { startHalftone, type Halftone } from "./halftone";
 
@@ -1573,6 +1574,7 @@ function runSync(): void {
   safely(() => framePanes(panes));
   safely(tidyComposer);
   safely(markTabs);
+  safely(markCrumb);
   const since = lastSync - lastBubbleScan;
   if (since >= BUBBLE_MIN_MS) {
     lastBubbleScan = lastSync;
@@ -2130,6 +2132,87 @@ type Pressable = FaroElement & { click?: () => void; outerHTML?: string };
  * plugin's popover) still opens there when the Faro menu presses it. Better Paseo's history
  * arrows go too: the prototype's top line has no room for them.
  */
+// ── The thread header's look (web) ──
+
+const HEADER_LOOK_ID = "faro-header-look";
+const HB = (kind: string) => `button:has([data-testid="faro-hb-${kind}"])`;
+const HB_WRAP = (kind: string) => `[role="toolbar"] > div:has([data-testid="faro-hb-${kind}"])`;
+
+/**
+ * Faro's header buttons as the prototype draws them: Transcript and Side chat are bare 28 px icons
+ * that fill on hover, the status pill, the island and the diff are outlined pills, and the
+ * popover chevron goes. They lead the toolbar: status, island, then the rest. Other plugins'
+ * buttons and Paseo's own keep their look.
+ */
+export function applyHeaderLook(on: boolean): void {
+  if (!isWeb()) return;
+  const existing = document.getElementById(HEADER_LOOK_ID);
+  if (!on) {
+    existing?.remove();
+    return;
+  }
+  // A reloaded Faro rewrites the sheet in place, so a newer look never waits for a restart.
+  const style = existing ?? document.createElement("style");
+  style.id = HEADER_LOOK_ID;
+  const quiet = [HB("tx"), HB("side")].join(", ");
+  const pills = [HB("state"), HB("island"), HB("diff")].join(", ");
+  style.textContent = `
+${quiet}, ${pills} { height: 28px !important; border-radius: 8px !important; transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease !important; }
+${quiet} { width: 28px !important; padding: 0 !important; justify-content: center !important; border-color: transparent !important; background-color: transparent !important; }
+${quiet.split(", ").map((s) => `${s}:hover`).join(", ")} { background-color: rgba(127, 127, 127, 0.14) !important; }
+${pills} { padding: 0 10px !important; }
+${pills.split(", ").map((s) => `${s}:hover`).join(", ")} { background-color: rgba(127, 127, 127, 0.10) !important; }
+${HB("island")} { border-radius: 999px !important; padding: 0 12px !important; }
+/* Paseo sizes a button's icon box to the icon; the pills draw their text inside it. */
+${[HB("state"), HB("diff")].map((s) => `${s} > div:has(> [data-testid^="faro-hb-"])`).join(", ")} { width: auto !important; height: auto !important; overflow: visible !important; }
+${[HB("state"), HB("diff"), HB("island")].join(", ")} { max-width: 420px !important; }
+${HB("tx")} [data-testid="plugin-button-chevron"] { display: none !important; }
+${[HB("tx"), HB("side"), HB("state"), HB("island"), HB("diff")].map((s) => `${s}:active`).join(", ")} { transform: scale(0.96); }
+${HB_WRAP("state")} { order: -2; }
+/* The breadcrumb as the prototype's: the project's mark and name, a slash, then the thread in bold. */
+div:has(> [data-testid="workspace-header-subtitle"]) { order: -1; margin-right: 4px; }
+[data-testid="workspace-header-title"][data-faro-title] { font-size: 0 !important; }
+[data-testid="workspace-header-title"][data-faro-title]::before { content: attr(data-faro-title); display: block; max-width: 420px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--faro-crumb-size, 14px); }
+[data-testid="workspace-header-subtitle"] { display: inline-flex !important; align-items: center; gap: 8px; }
+[data-testid="workspace-header-subtitle"][data-faro-mono]::before { content: attr(data-faro-mono); display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: var(--faro-mono-bg, rgba(127,127,127,.25)); color: var(--faro-mono-fg, inherit); font: 700 11px/18px ${SANS}; }
+[data-testid="workspace-header-subtitle"]::after { content: "/"; margin: 0 2px 0 2px; opacity: 0.45; }
+[data-testid="workspace-header-title"] { font-weight: 600 !important; letter-spacing: -0.1px; }
+body:has([data-testid="${SIDE_MARK}"]) [data-testid="composer-dock-header"] [data-testid="menu-button"][aria-label="Close menu"] { display: none !important; }
+${HB_WRAP("island")} { order: -1; margin-right: 6px; }
+/* The header's diff pill is the thread's diff: the composer's copy of it goes. */
+[data-testid^="workspace-deck-entry-"]:has([data-testid="faro-hb-diff"]) [data-testid="composer-diff-stat-pill"] { display: none !important; }
+`;
+  if (!existing) document.head.appendChild(style);
+}
+
+const PANEL_STATE_KEY = "panel-state";
+const SIDE_WIDTH_DONE = "faro:side-width-268";
+/** The prototype's sidebar is 268 px; Paseo starts at 320. */
+const PROTOTYPE_SIDE = 268;
+const PASEO_DEFAULT_SIDE = 320;
+
+/**
+ * Once, at launch: a sidebar still at Paseo's default width moves to the prototype's 268 px. Paseo
+ * keeps the width in its own store, read at startup, so the new width is saved and the window
+ * reloads in its first seconds. A width you dragged yourself stays; later launches do nothing.
+ */
+export function narrowSideOnce(): void {
+  if (!isWeb() || typeof localStorage === "undefined") return;
+  try {
+    if (localStorage.getItem(SIDE_WIDTH_DONE)) return;
+    localStorage.setItem(SIDE_WIDTH_DONE, "1");
+    const up = (globalThis as unknown as { performance?: { now(): number } }).performance?.now() ?? 0;
+    if (up > 10_000) return;
+    const stored = readJson<{ state?: Record<string, unknown>; version?: number }>(PANEL_STATE_KEY, {});
+    const width = stored.state?.sidebarWidth;
+    if (!stored.state || (width !== undefined && width !== PASEO_DEFAULT_SIDE)) return;
+    localStorage.setItem(PANEL_STATE_KEY, JSON.stringify({ ...stored, state: { ...stored.state, sidebarWidth: PROTOTYPE_SIDE } }));
+    location.reload();
+  } catch {
+    // Storage unavailable: Paseo's width stays.
+  }
+}
+
 export function applySideChrome(on: boolean): void {
   if (!isWeb()) return;
   const existing = document.getElementById(SIDE_CHROME_ID);
@@ -2137,9 +2220,12 @@ export function applySideChrome(on: boolean): void {
     existing?.remove();
     return;
   }
-  if (existing) return;
-  const style = document.createElement("style");
+  // A reloaded Faro rewrites the sheet in place.
+  const style = existing ?? document.createElement("style");
   style.id = SIDE_CHROME_ID;
+  // In a browser the bar holds no window controls: with the sidebar open, Faro's screens start at
+  // the top as the prototype's do. The desktop app keeps it for its controls and drag area.
+  const browser = !/Electron/i.test((navigator as { userAgent?: string } | undefined)?.userAgent ?? "");
   style.textContent = `
 ${SIDE} { position: relative; }
 ${SIDE} > [data-testid="sidebar-nav-scroll"], ${SIDE} > [data-testid="sidebar-footer"] {
@@ -2162,12 +2248,13 @@ ${FARO_SCREEN} [data-testid="composer-dock-header"] :is([data-testid="plugin-sur
 }
 ${FARO_SCREEN} [data-testid="composer-dock-header"] > div > div { border-bottom-color: transparent !important; }
 body:has([data-testid="${SIDE_MARK}"]) ${FARO_SCREEN} [data-testid="composer-dock-header"] [data-testid="menu-button"][aria-label="Close menu"] { visibility: hidden !important; }
+${browser ? `body:has([data-testid="${SIDE_MARK}"]):not(:has([data-testid="desktop-window-controls"])) ${FARO_SCREEN} [data-testid="composer-dock-header"]:has([data-testid="menu-button"][aria-label="Close menu"]) { height: 0 !important; min-height: 0 !important; overflow: hidden !important; }` : ""}
 [data-testid="workspace-tabs-row"][${SOLO}] {
   height: 0 !important; min-height: 0 !important; overflow: hidden !important; opacity: 0 !important;
   border-width: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important;
 }
 `;
-  document.head.appendChild(style);
+  if (!existing) document.head.appendChild(style);
 }
 
 const SOLO = "data-faro-solo";
@@ -2176,6 +2263,60 @@ const SOLO = "data-faro-solo";
  * A pane whose tab row holds a single tab: the row folds away (the prototype's thread has none).
  * It stays in the page, 0 high, so New tab (Ctrl T) and its menu still work from it.
  */
+/** Each workspace's thread title, as the sidebar names it (set by the thread bar). */
+let crumbTitles = new Map<string, string>();
+export function setCrumbTitles(next: Map<string, string>): void {
+  crumbTitles = next;
+  if (isWeb()) safely(markCrumb);
+}
+
+type CrumbEl = FaroElement & {
+  getAttribute(n: string): string | null;
+  setAttribute(n: string, v: string): void;
+  removeAttribute(n: string): void;
+  closest(sel: string): (FaroElement & { getAttribute(n: string): string | null }) | null;
+  style: FaroStyle & { setProperty(k: string, v: string): void };
+};
+
+/**
+ * The breadcrumb as the prototype's: the project's mark (its initial and colour, as the sidebar's
+ * project headers draw it), then the thread's title where Paseo shows a branch or folder name.
+ */
+function markCrumb(): void {
+  const titles = document.querySelectorAll('[data-testid="workspace-header-title"]') as unknown as ArrayLike<CrumbEl>;
+  for (let i = 0; i < titles.length; i++) {
+    const el = titles[i]!;
+    const deck = el.closest('[data-testid^="workspace-deck-entry-"]');
+    const key = deck?.getAttribute("data-testid") ?? "";
+    const wsId = key.slice(key.lastIndexOf(":") + 1);
+    // Another host's Faro names its own threads.
+    if (!crumbTitles.has(wsId)) continue;
+    const want = crumbTitles.get(wsId) ?? null;
+    const shown = el.getAttribute("data-faro-title");
+    if (want && want !== (el.textContent ?? "").trim()) {
+      if (shown === want) continue;
+      if (!shown) {
+        const size = (globalThis as unknown as { getComputedStyle?: (e: unknown) => { fontSize: string } }).getComputedStyle?.(el)?.fontSize;
+        if (size && size !== "0px") el.style.setProperty("--faro-crumb-size", size);
+      }
+      el.setAttribute("data-faro-title", want);
+    } else if (shown) el.removeAttribute("data-faro-title");
+  }
+  const els = document.querySelectorAll('[data-testid="workspace-header-subtitle"]') as unknown as ArrayLike<FaroElement & { getAttribute(n: string): string | null; setAttribute(n: string, v: string): void; style: FaroStyle & { setProperty(k: string, v: string): void } }>;
+  for (let i = 0; i < els.length; i++) {
+    const el = els[i]!;
+    const name = (el.textContent ?? "").trim();
+    if (!name) continue;
+    const initial = monogram(name).charAt(0);
+    if (el.getAttribute("data-faro-mono") === initial && el.getAttribute("data-faro-mono-of") === name) continue;
+    const m = markFor(`project:${name.toLowerCase()}`);
+    el.setAttribute("data-faro-mono", initial);
+    el.setAttribute("data-faro-mono-of", name);
+    el.style.setProperty("--faro-mono-bg", m.bg);
+    el.style.setProperty("--faro-mono-fg", m.fg);
+  }
+}
+
 function markTabs(): void {
   for (const row of Array.from(document.querySelectorAll('[data-testid="workspace-tabs-row"]'))) {
     const solo = row.querySelectorAll('[data-testid^="workspace-tab-"]').length <= 1;

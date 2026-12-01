@@ -136,14 +136,13 @@ function RecentRow({ agentRef, c, light, onOpen }: { agentRef: AgentRef; c: Colo
       }}
     >
       <View style={{ width: 16, alignItems: "center", justifyContent: "center" }}>{lead}</View>
-      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-        <Text numberOfLines={1} style={{ flexShrink: 1, color: g.ink, fontSize: 12.5, fontWeight: unread ? "600" : "500", letterSpacing: -0.05, fontFamily: SANS }}>
-          {agent.title?.trim() || t("Untitled")}
-        </Text>
-        <Text numberOfLines={1} style={{ flexShrink: 2, color: g.ink3, fontSize: 11.5, fontFamily: SANS }}>
-          {folderName(agent.cwd)}
-        </Text>
-      </View>
+      {/* As the prototype: the title on the left, where it runs on the right beside the time. */}
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: g.ink, fontSize: 12.5, fontWeight: "500", letterSpacing: -0.05, fontFamily: SANS }}>
+        {agent.title?.trim() || t("Untitled")}
+      </Text>
+      <Text numberOfLines={1} style={{ flexShrink: 2, maxWidth: 160, color: g.ink3, fontSize: 11.5, fontFamily: SANS }}>
+        {folderName(agent.cwd)}
+      </Text>
       <Text numberOfLines={1} style={{ maxWidth: 170, color: g.ink3, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
         {bucket === "running" ? t("working") : t(ago(agent.lastActivityAt))}
       </Text>

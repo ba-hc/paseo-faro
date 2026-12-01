@@ -43,9 +43,11 @@ import { useT } from "./i18n";
 import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, inkOn, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
 import { Collapse, Fold, useFlash } from "./motion";
 import { shareNavigation, useCoarsePointer } from "./nav";
-import { Button, Chip, DiffStat, Dot, Enter, IconButton, Label, Loading, Mark, PixelLoader, Segmented, StatusPill, Tag, dataAttr, pillKind, ring, soft, useArm, useEase, type PillKind } from "./ui";
+import { Button, Chip, DiffStat, Dot, Enter, IconButton, Label, Loading, Mark, PixelLoader, Segmented, Tag, dataAttr, ring, soft, useArm, useEase } from "./ui";
 import { AutoRunSection, ClaimsSection, HandoverRow, ReviewBar, ReviewDiff, WorktreeCard, copyText, reviewMessage } from "./workbench";
 import { PrPanel, waitTitle } from "./prpanel";
+import { ModelMark, effortLabel } from "./picker";
+import { homeShort } from "./logic";
 import { readWait } from "../shared/prcare";
 import { ApproveRow } from "./approve";
 import { HardChecksSection } from "./review";
@@ -94,7 +96,6 @@ export function trustState(
 /** The panel's three views. */
 type Tab = "overview" | "changes" | "checks";
 
-const PILL_LABEL: Record<PillKind, string> = { working: "Working", needs: "Needs you", failed: "Failed", done: "Done" };
 
 function AgentLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onOpen: (id: string, host: string) => void }) {
   const t = useT();
@@ -359,6 +360,18 @@ function DoneReviewingRow({ c, id }: { c: Colors; id: string }) {
   );
 }
 
+
+/** One of the Overview's facts: a muted label column, then the value. */
+function Fact({ c, label, children }: { c: Colors; label: string; children: ReactNode }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", minHeight: 30, gap: 8 }}>
+      <Text style={{ width: 76, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{label}</Text>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 7 }}>{children}</View>
+    </View>
+  );
+}
+
+
 export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWorkspacePanelProps) {
   const c = theme.colors;
   const t = useT();
@@ -447,6 +460,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const leadProvider = useAgent(lead ?? "", (a) => a.provider);
   // The model too: DeepSeek through OpenCode is DeepSeek's vendor, not OpenCode's.
   const leadModel = useAgent(lead ?? "", (a) => a.model ?? null);
+  const leadEffort = useAgent(lead ?? "", (a) => a.thinkingOptionId ?? null);
   const leadKind = useAgent(lead ?? "", (a) => {
     const kind = (a.metadata as Record<string, unknown> | null | undefined)?.[ROUTE_META.kind];
     return typeof kind === "string" ? kind : null;
@@ -460,8 +474,6 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   /** "Waiting for checks on #13": what the thread waits on while its PR is looked after. */
   const waitJson = useAgent(lead ?? "", (a) => JSON.stringify(readWait(a.metadata as Record<string, unknown> | null | undefined)));
   const leadWait = waitJson && waitJson !== "null" ? (JSON.parse(waitJson) as NonNullable<ReturnType<typeof readWait>>) : null;
-  /** The lead's state for the top bar's pill: working, needs you, failed or done. */
-  const leadPill = useAgent(lead ?? "", (a) => pillKind(agentBucket(a), a.status === "error"));
   /** Evidence of the latest Verify, written on the lead by the daemon: `{ ok, command, ms, at }`. */
   const leadCheck = useAgent(
     lead ?? "",
@@ -937,15 +949,38 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   // ── Overview: where it stands, what was checked, and the one next step. ──
   const overview = (
     <>
-      <View style={{ gap: 8 }}>
-        <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 16, fontWeight: "600", letterSpacing: -0.3, fontFamily: SANS }}>
-          {ws.title?.trim() || ws.name}
-        </Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-          {data?.branch ? <Chip c={c} icon="GitBranch" label={data.branch} /> : null}
-          {data && (data.ahead || data.behind) ? <Chip c={c} icon="ArrowUpDown" label={`↑${data.ahead} ↓${data.behind}`} /> : null}
-          {data ? <DiffStat c={c} add={data.additions} del={data.deletions} /> : null}
-        </View>
+      {/* The prototype's facts: branch, worktree and model, one quiet row each. */}
+      <View style={{ gap: 2 }}>
+        {data?.branch ? (
+          <Fact c={c} label={t("Branch")}>
+            <Icon name="GitBranch" size={13} color={c.foregroundMuted} />
+            <Text numberOfLines={1} selectable style={{ flexShrink: 1, color: c.foreground, fontSize: 12.5, fontFamily: MONO }}>
+              {data.branch}
+            </Text>
+            {data.ahead || data.behind ? (
+              <View style={{ paddingHorizontal: 6, height: 18, borderRadius: 6, justifyContent: "center", ...ring(k.line2) }}>
+                <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>{`↑${data.ahead} ↓${data.behind}`}</Text>
+              </View>
+            ) : null}
+          </Fact>
+        ) : null}
+        {cwd ? (
+          <Fact c={c} label={ws.kind === "worktree" ? t("Worktree") : t("Folder")}>
+            <Icon name="Folder" size={13} color={c.foregroundMuted} />
+            <Text numberOfLines={1} selectable style={{ flexShrink: 1, color: c.foreground, fontSize: 12.5, fontFamily: MONO }}>
+              {homeShort(cwd)}
+            </Text>
+          </Fact>
+        ) : null}
+        {leadProvider ? (
+          <Fact c={c} label={t("Model")}>
+            <ModelMark c={c} vendor={vendorOf(leadProvider, leadModel)} model={leadModel} size={13} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13, fontWeight: "500", fontFamily: SANS }}>
+              {modelLabel(leadProvider, leadModel).replace(/^./, (m) => m.toUpperCase())}
+            </Text>
+            {leadEffort ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{`· ${t(effortLabel(leadEffort))}`}</Text> : null}
+          </Fact>
+        ) : null}
       </View>
 
       {data?.untrusted?.detected && data.untrusted.check ? (
@@ -1565,7 +1600,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
-      {/* The 50px top bar: the three views, the lead's state, refresh. */}
+      {/* The 50px top bar: the three views and refresh. The thread's state is the header's pill. */}
       <View style={{ height: 50, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 10 }}>
         <Segmented
           c={c}
@@ -1580,18 +1615,14 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
           ]}
         />
         <View style={{ flex: 1 }} />
-        {leadWait && !leadRunning ? (
-          <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
-            <Tag c={c} tone={leadWait.what === "you" ? c.statusWarning : leadWait.what === "ready" ? c.statusSuccess : undefined} icon={leadWait.what === "you" ? "CircleAlert" : leadWait.what === "ready" ? "CircleCheck" : "Hourglass"} label={waitTitle(leadWait.what, leadWait.pr, t)} />
-          </View>
-        ) : null}
-        {leadPill ? (
-          <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
-            <StatusPill c={c} kind={leadPill} label={t(PILL_LABEL[leadPill])} />
-          </View>
-        ) : null}
         <IconButton c={c} icon="RefreshCw" label={t("Refresh")} size={26} onPress={() => void summary.refetch()} />
       </View>
+      {/* What the thread waits on while its PR is looked after: a row of its own, never cut. */}
+      {leadWait && !leadRunning ? (
+        <Enter style={{ flexDirection: "row", paddingHorizontal: 14, paddingBottom: 8 }}>
+          <Tag c={c} tone={leadWait.what === "you" ? c.statusWarning : leadWait.what === "ready" ? c.statusSuccess : undefined} icon={leadWait.what === "you" ? "CircleAlert" : leadWait.what === "ready" ? "CircleCheck" : "Hourglass"} label={waitTitle(leadWait.what, leadWait.pr, t)} />
+        </Enter>
+      ) : null}
       {/* The body fades out over its last 24px on web, so a cut row never ends on a hard edge. */}
       <ScrollView
         style={[{ flex: 1 }, WEB ? ({ maskImage: "linear-gradient(to bottom, #000 calc(100% - 24px), transparent)", WebkitMaskImage: "linear-gradient(to bottom, #000 calc(100% - 24px), transparent)" } as unknown as ViewStyle) : null]}

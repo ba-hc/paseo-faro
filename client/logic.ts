@@ -570,3 +570,34 @@ export function quotaPill(rows: readonly QuotaRowLike[]): { label: string; pct: 
   const label = pick.label.replace(/\s*\([^)]*\)\s*$/, "").trim() || pick.label;
   return { label, pct: pick.low ? Math.round(pick.low.remainingPct) : null, resetsAt: pick.low?.resetsAt ?? null };
 }
+
+// ── The thread header and the Overview's facts ──
+
+/** 206, 4.4k, 171k: the pill stays short on a big branch. */
+export function compact(n: number): string {
+  if (n < 10_000) return String(n);
+  if (n < 100_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+/** "+206 −322", or nothing when the branch has no changes. */
+export function diffLabel(stat: { additions?: number | null; deletions?: number | null } | null | undefined): string | null {
+  const add = stat?.additions ?? 0;
+  const del = stat?.deletions ?? 0;
+  if (add <= 0 && del <= 0) return null;
+  return `+${compact(add)} −${compact(del)}`;
+}
+
+/** "4:20" under an hour, "1:04:20" past it. */
+export function clockOf(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+/** "~/Work/paseo-faro" for a path under the home folder, on Windows, macOS and Linux. */
+export function homeShort(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+}

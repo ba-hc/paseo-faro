@@ -102,7 +102,7 @@ Colours, here and in every flow: **amber** is you, **green** an agent, **blue** 
 
 ![Inbox](docs/screenshots/inbox.jpg)
 
-Everything that waits on you, on one screen: **Approvals**, **Questions** and **Failures**, in that order and the loudest, then the oldest, first within each; then **To review** (finished work) and **Coming up** (what you snoozed). It sits first in the sidebar with a count, and in the Command Center; `/inbox` opens it.
+Everything that waits on you, on one sheet in the middle of the page: **Approvals**, **Questions** and **Failures**, in that order and the loudest, then the oldest, first within each; then **To review** (finished work) and **Coming up** (what you snoozed). Its top says what waits and the lines you owe, with **Quiet** (the moon) and **Process**; its foot says when the rest arrives and opens the rules. On a phone the sheet fills the screen. It sits first in the sidebar with a count, and in the Command Center; `/inbox` opens it.
 
 A mission that left its contract waits here as a question ("Off the plan"), and a thread whose vendor stopped answering as a failure. Each card answers in place, and it's the same card in Mission Control. The verbs that fit the request sit on top: Allow once, Always… and Deny on a permission; the options of a question the agent ended on; Retry on a failure. A plan, or a question asked mid-turn, has **Open to approve** or **Open to answer**. Below the verbs, one line says how loud the notice is and why, with Reply, Snooze and Open at its end. An allow or a deny waits five seconds before it goes out, and the toast names what it undoes (Undo allow, Undo deny). Snoozes and level changes apply at once, and the same toast undoes them. ⌘Z / Ctrl+Z takes the last one back. Up to three toasts stack, each with its own five seconds; point at the stack to fan it out, and a fourth answer sends the oldest at once.
 
@@ -169,7 +169,8 @@ While you're in the app, a notice is a small card at the top that opens the inbo
 Select it in **Settings → Sidebar → View → Faro**.
 
 - **Faro's row** on top: the logo (its beam breathes while agents work) opens a menu with your hosts, New workspace, History, Schedules, Add project, the rows other plugins add, What's new, Keyboard shortcuts, Language, Faro settings and Help. Beside it, Search (Ctrl K), Mission (Ctrl M, with a dot when a card waits) and Hide sidebar (Ctrl B). Paseo's own rows live in that menu.
-- **New thread** opens Home; the filter next to it holds the view menu.
+- **New thread** opens Home; the filter next to it holds the view menu, and lights while a filter, a Show other than All, Group by Project or Dense is on.
+- **268 px wide**, as the prototype. The first launch of 1.12 moves a sidebar still at Paseo's 320 px there and reloads the window once; a width you dragged stays.
 - **Needs you** on top of the list: every agent waiting on a permission, a plan approval, a question or a failure, or a mission that went off its plan, with its project and what it waits on. A small tag counts the questions an agent asked without stopping.
 - **Snoozed**, **Pinned**, then the rest **by time** (Today, Yesterday, This week and Earlier; the last two show eight, then "n older") or **by project** (five recent workspaces each, "n older" behind a tap). The view menu at the end of the filter switches Group (Time or Project), Show (All, Unread or Working) and Previews (a line per thread, or its preview too). The active workspace always shows.
 - **One glyph per state**: thinking, running, needs you, compacting, to review, snoozed and failed. Each has its own shape and motion, on one clock with a phase taken from the thread's id, so no two rows pulse in step. Settings → Agents & Alerts → Motion draws the set. A vendor that is down shows as "Anthropic overloaded · try 3 of 6" in place of the preview.
@@ -186,6 +187,8 @@ Select it in **Settings → Sidebar → View → Faro**.
 <br clear="right">
 
 ### Status button and review load
+
+**The thread header** reads "[P] paseo-faro / Faro 1.10 redesign": the project's mark and name, then the thread's title as the sidebar names it, where Paseo shows the branch or folder. Faro's buttons follow: a status pill while the thread works, waits or failed ("Working 4:20"), which opens the Overview; the status button; **Transcript** (Everything, Hide passing steps or Zen); **Side chat**; and a diff pill in green and red ("+206 −322", "+172k" on a big branch) that opens the Overview on Changes. Where the header shows the diff, Paseo's copy above the composer hides.
 
 A button in each workspace's header, because Paseo gives a plugin no slot in the window's own chrome. Its icon is the glyph of what leads, and its label says "2 need you · 1 working" or "All quiet", then "· 1,240 lines to review" when you owe some. Its panel holds the same answer cards as the inbox, the threads working, and what waits for review; back at a thread it adds "Since you looked".
 
@@ -360,7 +363,8 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 
 **Overview**
 
-- the branch, divergence and changed lines, and the agents in the workspace with their state;
+- three facts on top: **Branch** with ↑ ahead ↓ behind, **Worktree** or **Folder** ("~/Work/paseo-faro") and **Model** with its effort; the changed lines are the header's diff pill, and the thread's state its status pill;
+- the agents in the workspace with their state;
 - a card that says whether the work is **Verified**: a check passed after the agent's last edit. Otherwise it says why not (the check failed, the agent changed files after it, only other commands ran, nothing ran) and what the agent said it didn't cover, with **Verify now**. See [Evidence under an answer](#evidence-under-an-answer);
 - a **Trust** card when the repo has a `.faro/check` or `.faro/config.json` you haven't trusted yet: Faro ignores them until you do, and asks again after any edit. **Inspect files** shows what you'd trust first;
 - **Configure repo** when there's no `.faro/config.json`: a starting one with the check Faro found, trusted in the same tap, never over an existing file;

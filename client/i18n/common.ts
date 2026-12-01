@@ -2,6 +2,7 @@
 export const ES_COMMON: Readonly<Record<string, string>> = {
   // Status
   "Needs you": "Te necesita",
+  "What the thread is doing": "Qué está haciendo el hilo",
   Working: "Trabajando",
   Done: "Listo",
   Failed: "Falló",

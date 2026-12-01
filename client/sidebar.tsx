@@ -53,7 +53,7 @@ import { useT, type Translate } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { SIDE_MARK, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, liteEffects, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { SIDE_MARK, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, liteEffects, narrowSideOnce, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
 import { useStageHeld } from "./stage";
 import { FaroIntro } from "./intro";
 import { useQueryClient } from "@tanstack/react-query";
@@ -1706,6 +1706,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   const chrome = useSideChrome();
   useEffect(() => {
     applySideChrome(chrome);
+    if (chrome) narrowSideOnce();
     return () => applySideChrome(false);
   }, [chrome]);
   const device = useSettings(faroDevice);
@@ -1965,7 +1966,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
               <NewThreadRow
                 c={c}
                 compact={layout.compact}
-                tuned={!!filter || show !== "all" || listBy !== "time" || !dense}
+                tuned={!!filter || show !== "all" || listBy !== "time" || dense}
                 menu={(close) => (
                   <ViewMenu
                     c={c}

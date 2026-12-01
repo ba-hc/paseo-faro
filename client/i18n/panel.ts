@@ -387,6 +387,7 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
 
   // Worktree
   Worktree: "Worktree",
+  Folder: "Carpeta",
   "{n} copied": "{n} copiados",
   "{n} missing": "{n} faltan",
   "Copied from the source repo: {files}": "Copiados del repo de origen: {files}",

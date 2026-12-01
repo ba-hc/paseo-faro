@@ -308,7 +308,8 @@ export function NewThreadRow({ c, compact, tuned, menu }: { c: Colors; compact: 
           {t("New thread")}
         </Text>
       </Pressable>
-      <SideIconButton c={c} icon="ListFilter" label={t("Filter and view")} on={open} tone={tuned ? c.accent : undefined} anchor={anchor} onPress={() => setOpen((v) => !v)} />
+      {/* Lit while the list is tuned (dense, filtered, a Show or a Group), as the prototype's view button. */}
+      <SideIconButton c={c} icon="ListFilter" label={t("Filter and view")} on={open || tuned} anchor={anchor} onPress={() => setOpen((v) => !v)} />
       <Popover c={c} open={open} onClose={() => setOpen(false)} anchor={anchor} width={288} maxHeight={360} align="end" compact={compact} label={t("Filter and view")}>
         {menu(() => setOpen(false))}
       </Popover>
