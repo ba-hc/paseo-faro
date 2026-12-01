@@ -24,7 +24,7 @@ interface FaroElement {
   contains(node: FaroElement): boolean;
   closest(selector: string): FaroElement | null;
   querySelectorAll(selector: string): ArrayLike<FaroElement>;
-  getBoundingClientRect(): { left: number; right: number; width: number };
+  getBoundingClientRect(): { left: number; right: number; width: number; top: number; bottom: number };
   remove(): void;
   animate?(keyframes: Array<Record<string, string | number>>, options: { duration: number; easing: string }): { cancel(): void };
 }
@@ -280,6 +280,23 @@ ${steps}
 @supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
   [data-faro-edges="x"] { animation: faro-edges linear both; animation-timeline: scroll(self inline); }
 }
+/* Layouts that morph: Faro's own View Transitions (the root carries data-faro-morph while one
+   runs). The page itself isn't captured, so only the marked elements move; each glides on the
+   spring, and its before and after keep their size instead of stretching. */
+/* Section headers that stick while their rows pass under them, frosted once stuck (scroll-state
+   queries, Chromium 133). Where those are missing the headers scroll as before. */
+@supports (container-type: scroll-state) {
+  [data-faro-stick] { position: sticky; top: 0; z-index: 2; container-type: scroll-state; }
+  @container scroll-state(stuck: top) {
+    [data-faro-stick] > * { background: var(--faro-stick-bg); -webkit-backdrop-filter: var(--faro-stick-blur); backdrop-filter: var(--faro-stick-blur); box-shadow: 0 1px 0 var(--faro-stick-line); }
+  }
+}
+:root[data-faro-morph] { view-transition-name: none; }
+:root[data-faro-morph]::view-transition-group(*) { animation-duration: ${SPRING_MOVE_CSS.ms}ms; animation-timing-function: ${SPRING_MOVE_CSS.easing}; }
+:root[data-faro-morph]::view-transition-old(*), :root[data-faro-morph]::view-transition-new(*) { animation-duration: 150ms; height: 100%; object-fit: none; object-position: left top; }
+/* What leaves goes quickly; what arrives waits for the rest to start moving, so the two never read on top of each other. */
+:root[data-faro-morph]::view-transition-old(*):only-child { animation-duration: 110ms; }
+:root[data-faro-morph]::view-transition-new(*):only-child { animation-duration: 220ms; animation-delay: 90ms; animation-fill-mode: both; }
 @media (prefers-reduced-motion: reduce) {
   [data-faro-pulse] { animation: none; }
   [data-faro-px] { animation: none; opacity: 0.6; }
@@ -331,6 +348,11 @@ export function flipList(node: unknown): () => void {
   };
   read();
   const moves = new MutationObserver(() => {
+    // A View Transition is moving the rows already: only note where they are now.
+    if (document.documentElement.getAttribute("data-faro-morph") !== null) {
+      read();
+      return;
+    }
     for (const el of Array.from(list.children)) {
       const was = places.get(el);
       const x = el.offsetLeft;
@@ -1997,12 +2019,211 @@ function uninstallGlow(): void {
   g.listener = null;
 }
 
+/**
+ * A section header that sticks to the top of its scroller while its rows pass under it, and is
+ * frosted, with a hairline, once stuck: a scroll-state container query, so the browser knows when
+ * it is stuck with no scroll listener. `blur` false is Lite's solid glass. Web only.
+ */
+export function stickyHead(node: unknown, bg: string, line: string, blur: boolean): void {
+  const el = node as FaroElement | null;
+  if (!isWeb() || !el?.setAttribute) return;
+  ensureMotionCss();
+  el.setAttribute("data-faro-stick", "");
+  const style = el.style as { setProperty?: (name: string, value: string) => void };
+  style.setProperty?.("--faro-stick-bg", bg);
+  style.setProperty?.("--faro-stick-line", line);
+  style.setProperty?.("--faro-stick-blur", blur ? "blur(20px) saturate(1.4)" : "none");
+}
+
+// ── Layouts that morph ────────────────────────────────────────────────────────────────────────
+
+type MorphRun = { finished: Promise<unknown>; ready?: Promise<unknown> };
+type MorphDoc = { startViewTransition?: (update: () => Promise<void>) => MorphRun };
+/** The longest the page holds its old picture while a change lands, and the stillness that ends it sooner. */
+const MORPH_MAX_MS = 360;
+const MORPH_QUIET_MS = 40;
+/** A key as a CSS name: anything but letters, digits, - and _ becomes _. */
+const morphName = (key: string) => `faro-vt-${key.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+
+/** Names the marked elements on screen (a key once: the first wins), so the browser pairs them across the change. */
+function nameMorphs(): void {
+  const height = (globalThis as { innerHeight?: number }).innerHeight ?? 2000;
+  const seen = new Set<string>();
+  for (const el of Array.from(document.querySelectorAll("[data-faro-vt]"))) {
+    const box = el.getBoundingClientRect();
+    const name = morphName(el.getAttribute("data-faro-vt") ?? "");
+    if (box.width <= 0 || box.bottom < -40 || box.top > height + 40 || seen.has(name)) {
+      el.style.viewTransitionName = "";
+      continue;
+    }
+    seen.add(name);
+    el.style.viewTransitionName = name;
+  }
+}
+
+function clearMorphs(): void {
+  for (const el of Array.from(document.querySelectorAll("[data-faro-vt]"))) el.style.viewTransitionName = "";
+  document.documentElement.removeAttribute("data-faro-morph");
+}
+
+/** Resolves once the page has changed and held still a moment, or after a short cap. */
+function settled(): Promise<void> {
+  return new Promise((resolve) => {
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    let cap: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      watch.disconnect();
+      if (quiet) clearTimeout(quiet);
+      if (cap) clearTimeout(cap);
+      resolve();
+    };
+    const watch = new MutationObserver(() => {
+      if (quiet) clearTimeout(quiet);
+      quiet = setTimeout(done, MORPH_QUIET_MS);
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    cap = setTimeout(done, MORPH_MAX_MS);
+  });
+}
+
+let morphing = false;
+
+/**
+ * Makes a change to a layout as a View Transition (Chromium 111, Safari 18, Firefox 144): every
+ * marked element on screen (`data-faro-vt`, its key) is captured before and after, and the browser
+ * glides each from where it was to where it is, on the spring, while what left fades out and what
+ * arrived fades in. The rest of the page changes at once. Without the API, when `still`, or while
+ * one runs, the change is simply made.
+ */
+export function viewMorph(update: () => void, still: boolean): void {
+  const doc = document as unknown as MorphDoc;
+  if (!isWeb() || still || morphing || typeof doc.startViewTransition !== "function") {
+    update();
+    return;
+  }
+  ensureMotionCss();
+  morphing = true;
+  document.documentElement.setAttribute("data-faro-morph", "");
+  nameMorphs();
+  let ran = false;
+  const end = () => {
+    morphing = false;
+    clearMorphs();
+  };
+  try {
+    const run = doc.startViewTransition.call(document, async () => {
+      ran = true;
+      update();
+      await settled();
+      nameMorphs();
+    });
+    run.ready?.catch(() => undefined);
+    run.finished.then(end, end);
+  } catch {
+    end();
+    if (!ran) update();
+  }
+}
+
 // ── Effects for this machine ──────────────────────────────────────────────────────────────────
 
 export type EffectsSetting = "auto" | "full" | "light";
-export type EffectsReason = "cores" | "memory" | "transparency" | "saver";
+export type EffectsReason = "cores" | "memory" | "transparency" | "saver" | "busy" | "battery";
 
-/** What Auto sees here: 4 cores or fewer, 4 GB or less, Reduce transparency, or Data Saver mean light effects. */
+type Pressure = "nominal" | "fair" | "serious" | "critical";
+declare const PressureObserver:
+  | (new (callback: (records: Array<{ state: Pressure }>) => void) => { observe(source: "cpu", options?: { sampleInterval?: number }): Promise<void>; disconnect(): void })
+  | undefined;
+type BatteryLike = { charging: boolean; level: number; addEventListener(type: string, fn: () => void): void };
+type Strain = { busy: boolean; battery: boolean; version: number; started: boolean; heat?: ReturnType<typeof setTimeout>; calm?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
+
+/** One window, one watch: every copy of Faro reads the same strain. */
+const strain = () => shared<Strain>("__faroStrain", () => ({ busy: false, battery: false, version: 0, started: false, listeners: new Set() }));
+/**
+ * Lite comes after this long of serious pressure (a build, not a spike while a screen renders) and
+ * goes after this long of calm, so a build's pauses don't flicker the look.
+ */
+const HEAT_MS = 6_000;
+const CALM_MS = 30_000;
+
+/**
+ * Watches how hard this machine works, for Auto: the Compute Pressure API (Chromium 125) reports
+ * the processor's pressure, and the Battery API a laptop on battery. A build, a test run or a few
+ * local agents push the pressure to serious; after 6 seconds of it Faro drops its blur, grain and
+ * loops until the machine has been calm for 30 seconds. Below 20 % on battery it stays light until charging.
+ */
+function watchStrain(): void {
+  const s = strain();
+  if (s.started || !isWeb()) return;
+  s.started = true;
+  const emit = () => {
+    s.version++;
+    for (const l of Array.from(s.listeners)) l();
+  };
+  try {
+    if (typeof PressureObserver === "function") {
+      const watch = new PressureObserver((records) => {
+        const last = records[records.length - 1];
+        if (!last) return;
+        if (last.state === "serious" || last.state === "critical") {
+          if (s.calm) clearTimeout(s.calm);
+          s.calm = undefined;
+          if (!s.busy && !s.heat) {
+            s.heat = setTimeout(() => {
+              s.heat = undefined;
+              s.busy = true;
+              emit();
+            }, HEAT_MS);
+          }
+        } else {
+          if (s.heat) clearTimeout(s.heat);
+          s.heat = undefined;
+          if (s.busy && !s.calm) {
+            s.calm = setTimeout(() => {
+              s.calm = undefined;
+              s.busy = false;
+              emit();
+            }, CALM_MS);
+          }
+        }
+      });
+      void watch.observe("cpu", { sampleInterval: 2_000 }).catch(() => undefined);
+    }
+  } catch {
+    // No pressure readings here: Auto goes by the machine alone.
+  }
+  const nav = navigator as { getBattery?: () => Promise<BatteryLike> } | undefined;
+  void nav
+    ?.getBattery?.()
+    .then((battery) => {
+      const read = () => {
+        const low = !battery.charging && battery.level <= 0.2;
+        if (low === s.battery) return;
+        s.battery = low;
+        emit();
+      };
+      read();
+      battery.addEventListener("levelchange", read);
+      battery.addEventListener("chargingchange", read);
+    })
+    .catch(() => undefined);
+}
+
+/** For useSyncExternalStore: tells a listener when the strain changes, and starts the watch. */
+export function subscribeStrain(listener: () => void): () => void {
+  const s = strain();
+  watchStrain();
+  s.listeners.add(listener);
+  return () => {
+    s.listeners.delete(listener);
+  };
+}
+export const strainVersion = (): number => strain().version;
+
+/**
+ * What Auto sees here: 4 cores or fewer, 4 GB or less, Reduce transparency or Data Saver mean light
+ * effects, and so do, for as long as they last, a busy processor and a low battery (watchStrain).
+ */
 export function probeEffects(): { lite: boolean; cores: number; memory: number; why: EffectsReason[] } {
   const cores = navigator?.hardwareConcurrency ?? 8;
   const memory = navigator?.deviceMemory ?? 0;
@@ -2015,6 +2236,9 @@ export function probeEffects(): { lite: boolean; cores: number; memory: number; 
     // No media queries here: nothing to read.
   }
   if (navigator?.connection?.saveData) why.push("saver");
+  const s = strain();
+  if (s.busy) why.push("busy");
+  if (s.battery) why.push("battery");
   return { lite: why.length > 0, cores, memory, why };
 }
 

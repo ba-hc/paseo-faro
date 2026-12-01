@@ -45,7 +45,7 @@ import {
 import { isMarkedRead, markAgentsRead, openFaro, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { enterSends, monogram } from "./logic";
 import { useT, type Translate } from "./i18n";
-import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, edgeFade, liquid, raised, useArm, useEase, useFlip, useNow, useReducedMotion, DiffStat, Elapsed } from "./ui";
+import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, edgeFade, liquid, morph, morphMark, raised, useArm, useEase, useFlip, useNow, useReducedMotion, DiffStat, Elapsed } from "./ui";
 import { AgentGlyph, AgentTree, FoldButton, MessageGraph, SectionLabel, StateDot, agentMatches, dotState, useFluid } from "./graph";
 import { fuzzyHas } from "./fuzzy";
 import { useDraft } from "./draft";
@@ -523,12 +523,14 @@ const BoardCard = memo(function BoardCard({ agentRef, c, actions, threads, touch
     register(agentRef.id, target);
     return () => register(agentRef.id, null);
   }, [register, agentRef.id, target]);
+  const mark = useMemo(() => morphMark(`m-${agentRef.id}`), [agentRef.id]);
   const place = useCallback(
     (node: View | null) => {
       anchor.current = node;
       glow?.(node);
+      mark(node);
     },
-    [glow],
+    [glow, mark],
   );
   if (!agent) return null;
   const k = neutral(isLight(c.surface0));
@@ -705,6 +707,14 @@ const ListRow = memo(function ListRow({ agentRef, c, actions, wide, touch, last 
   const bucketNow = agent ? agentBucket(agent) : "rest";
   const kind = peekKindOf(bucketNow);
   const target = useMemo<PeekTarget>(() => ({ key: agentRef.key, ref: agentRef, kind, anchor }), [agentRef.key, kind]);
+  const mark = useMemo(() => morphMark(`m-${agentRef.id}`), [agentRef.id]);
+  const place = useCallback(
+    (node: View | null) => {
+      anchor.current = node;
+      mark(node);
+    },
+    [mark],
+  );
   const { register } = mission;
   useEffect(() => {
     register(agentRef.id, target);
@@ -743,7 +753,7 @@ const ListRow = memo(function ListRow({ agentRef, c, actions, wide, touch, last 
   );
   return (
     <Pressable
-      ref={anchor}
+      ref={place}
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${now}`}
       onPress={() => actions.open(agent)}
@@ -1191,7 +1201,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
 
   const layoutPref: MissionView = device.status === "ready" ? device.values.missionLayout : "board";
   const setLayoutPref = (value: MissionView) => {
-    if (device.status === "ready") void device.save({ ...device.values, missionLayout: value }, device.revision).catch(() => undefined);
+    // Board, List and Tree share their cards: switching glides each to its place in the new view.
+    if (device.status === "ready") morph(() => void device.save({ ...device.values, missionLayout: value }, device.revision).catch(() => undefined));
   };
   const setPrefs = (patch: Partial<MissionValues>) => {
     if (missionSettings.status === "ready") void missionSettings.save({ ...missionSettings.values, ...patch }, missionSettings.revision).catch(() => undefined);

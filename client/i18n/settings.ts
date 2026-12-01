@@ -36,6 +36,8 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   "little memory": "poca memoria",
   "Reduce transparency is on": "«Reducir transparencia» está activo",
   "Data Saver is on": "el ahorro de datos está activo",
+  "the processor is busy": "el procesador está ocupado",
+  "the battery is low": "queda poca batería",
   High: "Alto",
   Medium: "Medio",
   Low: "Bajo",

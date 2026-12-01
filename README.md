@@ -538,6 +538,9 @@ Sixteen themes, each in light and dark. Fifteen carry a painting behind frosted 
 - **Skeletons, not spinners.** While the Overview's changes, a file's diff, the project check or the files Trust would read are loading, rows shaped like them stand in, with a light running down them (still on Calm), and what replaces them fades in where they were.
 - **Lighter motion.** Faro's spring is now a CSS curve (`linear()`), so presses, hovers and entrances land on it with no JavaScript per frame. On the web, entrances, the swarm's pings, waves and lanes, the skeleton's light and the clock's rolling digits run in CSS on the compositor. A working swarm's card went from about 50 frames of JavaScript a second to about 8.
 - **Lists that glide.** When threads in a sidebar group, cards in a Mission lane or answers in the inbox change places, the others glide to their new spots instead of jumping (FLIP). A second move during the first carries on from where it is.
+- **Layouts that morph.** Switching the sidebar's Group, Show or Previews, or Mission between Board, List, Tree and Graph, no longer redraws the screen at once: each thread and card on both sides moves and resizes into its new place, the ones that leave fade out quickly and the new ones fade in after them, in about half a second (View Transitions, in Chromium 111, Safari 18 and Firefox 144; elsewhere, and with Reduced motion, the change is instant).
+- **Headers that stay.** In the sidebar a group's header (Today, Yesterday, a project) sticks to the top of the list while its threads scroll under it, turns frosted once it sticks, and is pushed away by the next group's header (scroll-state container queries, Chromium 133; elsewhere headers scroll with the list). Lite keeps the strip solid.
+- **Effects that step aside.** On Auto, Faro also turns Lite while the machine works hard: after 6 seconds of serious processor pressure (a build, a test run, a local model) until it has been calm for 30 seconds, and on a laptop below 20 % that isn't charging. Settings → Appearance says why ("the processor is busy"). It reads the Compute Pressure API (Chromium 125) and the Battery API; nothing leaves the machine.
 - **Icons that answer the pointer.** On buttons, chips and icon buttons: refresh turns, an arrow steps where it points, a bell tips, close turns a quarter, a spark pops. Leaving midway turns them back from where they are; reduced motion keeps them still.
 - **Edges that say there is more.** On a phone the Captain's quick orders scroll sideways, and the row's edges fade only where there is more to see, following the scroll (scroll-driven animations, in Chromium 115 and Safari 26; elsewhere the right edge fades).
 
@@ -570,6 +573,7 @@ Every path Faro takes, as the code runs it. Numbers are the defaults; the settin
 | **Getting your attention** | [What needs you](#what-needs-you) · [How loud a notice is](#how-loud-a-notice-is) · [Who gets pinged](#who-gets-pinged) · [Hold while busy](#hold-while-busy) · [Where a push goes](#where-a-push-goes) · [The digest](#the-digest) · [Peek](#peek) · [The status button](#the-status-button) · [Review load](#review-load) |
 | **Answering** | [Answering a permission](#answering-a-permission) · [What it runs](#what-it-runs) · [Always rules](#always-rules) · [Files a thread made](#files-a-thread-made) · [Snooze](#snooze-and-wake) |
 | **Shipping** | [Repo trust](#repo-trust) · [The project check](#the-project-check) · [Verify and Commit](#verify-and-commit) · [Evidence under an answer](#evidence-under-an-answer) · [Guided review](#guided-review) · [Approve for me](#approve-for-me) · [Turn guard and Rewind](#turn-guard-and-rewind) · [Restart fresh](#restart-fresh) · [Look after this PR](#look-after-this-pr) · [Pins](#pins) · [Worktree setup](#worktree-setup) · [Scheduled agents](#scheduled-agents) · [Hand back](#hand-back) |
+| **Look** | [Effects on Auto](#effects-on-auto) |
 
 ### Starting work
 
@@ -2079,6 +2083,24 @@ sequenceDiagram
     F->>F: diff the tree against the snapshot, plus new or edited untracked files
     F->>A: only your changes (12k chars): build on them, don't revert them
 ```
+
+### Look
+
+#### Effects on Auto
+
+```mermaid
+flowchart TD
+    S[Effects: Auto] --> M{A modest machine?<br/>few cores, little memory,<br/>Reduce transparency, Data Saver}
+    M -- yes --> L[Lite: no blur, grain or loops]
+    M -- no --> P{Processor pressure serious<br/>or critical for 6 s?}
+    P -- yes --> L
+    P -- no --> B{On battery below 20 %?}
+    B -- yes --> L
+    B -- no --> F[Full]
+    L -. calm for 30 s, or charging .-> F
+```
+
+Settings → Appearance names the reason Auto chose Lite. Full and Lite, picked by hand, ignore all of this.
 
 ---
 

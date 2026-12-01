@@ -22,7 +22,7 @@ import { DRIFT_LABEL, readDrift } from "../shared/contract";
 import { openCount, readSet } from "../shared/contract-ask";
 import { SoftBadge } from "./contract-ask";
 import { readFailed, readSnooze, readWaiting } from "../shared/waiting";
-import { Enter, PixelLoader, Segmented, StatusSquare, edge, useArm, useEase, useFlip, useNow, useReducedMotion } from "./ui";
+import { Enter, PixelLoader, Segmented, StatusSquare, edge, morph, morphMark, useArm, useEase, useFlip, useLiteEffects, useNow, useReducedMotion } from "./ui";
 import { FleetDock } from "./fleet";
 import {
   TIME_SECTIONS,
@@ -54,7 +54,7 @@ import { fuzzy, splitByRanges, type Matcher, type Range } from "./fuzzy";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { SIDE_MARK, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, liteEffects, narrowSideOnce, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { SIDE_MARK, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, narrowSideOnce, stickyHead, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
 import { useStageHeld } from "./stage";
 import { FaroIntro } from "./intro";
 import { useQueryClient } from "@tanstack/react-query";
@@ -112,7 +112,7 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
   const dim = values?.dim ?? 0.08;
   const fineScreen = values?.fineScreen ?? true;
   const effects = values?.effects ?? "auto";
-  const lite = useMemo(() => liteEffects(effects), [effects]);
+  const lite = useLiteEffects(effects);
   // Dots and Painting both start from the painting; Colour fields and Plain need none.
   const pictured = backdrop === "dots" || backdrop === "painting";
   const cards = values?.chatCards ?? true;
@@ -323,7 +323,7 @@ const PAINTING_RETRY_MS = [1_500, 4_000, 10_000, 30_000];
 function useLite(): boolean {
   const settings = useSettings(faroSettings);
   const effects = settings.status === "ready" ? settings.values.effects : "auto";
-  return useMemo(() => liteEffects(effects), [effects]);
+  return useLiteEffects(effects);
 }
 
 /**
@@ -973,6 +973,15 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
   const roster = useContext(RosterContext);
   const stop = useStop(reference.key);
   const anchor = useRef<View>(null);
+  // The row is one thing across a regrouping, so it glides to its new place (morph).
+  const mark = useMemo(() => morphMark(`s-${reference.key}`), [reference.key]);
+  const place = useCallback(
+    (node: View | null) => {
+      (anchor as { current: View | null }).current = node;
+      mark(node);
+    },
+    [mark],
+  );
   const pulse = usePulse(lead.id);
   const nudge = useNudge(leadRef);
   const children = roster.children.get(reference.key) ?? [];
@@ -1020,7 +1029,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
   return (
     <View>
       {/* The peek sits by this line alone, not by the worktrees under it. */}
-      <View ref={anchor} collapsable={false}>
+      <View ref={place} collapsable={false}>
       <Pressable
         {...stop}
         accessibilityRole="button"
@@ -1207,6 +1216,15 @@ function Group({
   // A thread that moves up the group glides there instead of jumping.
   const flip = useFlip();
   const { touch, lite: liteEffectsOn, look, hold } = useContext(RosterContext);
+  // The header is one thing across a regrouping (morph), and it sticks to the top of the list while
+  // its rows pass under it, frosted once stuck; Lite keeps that glass solid.
+  const headRef = useCallback(
+    (node: View | null) => {
+      morphMark(`g-${id}`)(node);
+      stickyHead(node, alpha(c.surface0, liteEffectsOn ? 0.97 : 0.92), hairline(c), !liteEffectsOn);
+    },
+    [id, c, liteEffectsOn],
+  );
   // Light effects and Calm both hold the spinner still.
   const lite = liteEffectsOn || !look.loops;
   const stop = useStop(`s:${id}`);
@@ -1288,7 +1306,9 @@ function Group({
   );
   return (
     <View>
-      <BootIn id={`s:${id}`}>{header}</BootIn>
+      <View ref={headRef}>
+        <BootIn id={`s:${id}`}>{header}</BootIn>
+      </View>
       {above}
       <Collapse open={!collapsed} duration={260}>
         <View ref={flip}>{children}</View>
@@ -1743,7 +1763,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   const dense = look.status === "ready" ? look.values.dense : true;
   const stallClock = look.status === "ready" ? look.values.stallClock !== false : true;
   const effects = look.status === "ready" ? look.values.effects : "auto";
-  const lite = useMemo(() => liteEffects(effects), [effects]);
+  const lite = useLiteEffects(effects);
   const saveLook = (patch: { listBy?: "time" | "project"; dense?: boolean }) => {
     if (look.status !== "ready") return;
     void look.save({ ...look.values, ...patch }, look.revision).catch(() => undefined);
@@ -2010,9 +2030,9 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
                         listBy={listBy}
                         dense={dense}
                         show={show}
-                        onListBy={(v) => saveLook({ listBy: v })}
-                        onDense={() => saveLook({ dense: !dense })}
-                        onShow={setShow}
+                        onListBy={(v) => morph(() => saveLook({ listBy: v }))}
+                        onDense={() => morph(() => saveLook({ dense: !dense }))}
+                        onShow={(v) => morph(() => setShow(v))}
                       />
                     }
                   />
@@ -2032,9 +2052,9 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
                   listBy={listBy}
                   dense={dense}
                   show={show}
-                  onListBy={(v) => saveLook({ listBy: v })}
-                  onDense={() => saveLook({ dense: !dense })}
-                  onShow={setShow}
+                  onListBy={(v) => morph(() => saveLook({ listBy: v }))}
+                  onDense={() => morph(() => saveLook({ dense: !dense }))}
+                  onShow={(v) => morph(() => setShow(v))}
                 />
               }
             />

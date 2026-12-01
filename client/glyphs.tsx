@@ -31,8 +31,8 @@ import {
   type Samples,
 } from "./glyph-state";
 import { alpha, type Colors } from "./tokens";
-import { StatusSquare, dataAttr, useReducedMotion } from "./ui";
-import { ensureMotionCss, liteEffects } from "./web";
+import { StatusSquare, dataAttr, useLiteEffects, useReducedMotion } from "./ui";
+import { ensureMotionCss } from "./web";
 
 const WEB = Platform.OS === "web";
 const NATIVE_DRIVER = !WEB;
@@ -44,7 +44,7 @@ export function useMotionLook(): MotionLook {
   const reduce = useReducedMotion();
   const setting = attention.status === "ready" ? attention.values.motion : "full";
   const effects = host.status === "ready" ? host.values.effects : "auto";
-  const lite = useMemo(() => liteEffects(effects), [effects]);
+  const lite = useLiteEffects(effects);
   return useMemo(() => effectiveMotion(setting, { reduce, lite }), [setting, reduce, lite]);
 }
 

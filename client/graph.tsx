@@ -16,7 +16,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle
 import { COUNCIL_META, SWARM_META, archiveTree } from "../shared/contracts";
 import { readRecap } from "../shared/recap";
 import { EASE_FLUID, MONO, R, SANS, agentBucket, ago, alpha, byActivity, folderName, isLight, modelLabel, neutral, roleLabel, type Bucket, type Colors, type Hover } from "./tokens";
-import { Button, DiffStat, Dot, Elapsed, IconButton, Mark, dataAttr, edge, glass, useArm, useEase, useReducedMotion } from "./ui";
+import { Button, DiffStat, Dot, Elapsed, IconButton, Mark, dataAttr, edge, glass, morphMark, useArm, useEase, useReducedMotion } from "./ui";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { useT } from "./i18n";
 import { fuzzyHas } from "./fuzzy";
@@ -317,6 +317,7 @@ function TreeNode({
   return (
     <View>
       <Pressable
+        ref={morphMark(`m-${agent.id}`)}
         accessibilityRole="button"
         accessibilityLabel={t("Open {title}", { title: agent.title?.trim() || t("agent") })}
         onPress={() => onOpen(agent.id, agent.hostId)}

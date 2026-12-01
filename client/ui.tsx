@@ -1,5 +1,5 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInput, View, type TextStyle, type ViewStyle } from "react-native";
 import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
@@ -7,7 +7,7 @@ import { CREW, MONO, R, SANS, SPRING_CSS, T, alpha, channels, inkOn, isLight, is
 import { SPRING, useTooltip } from "./motion";
 import { holdsStill } from "./glyph-state";
 import { getMotionSetting, subscribeMotionSetting } from "./motion-mode";
-import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss, flipList } from "./web";
+import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss, flipList, liteEffects, strainVersion, subscribeStrain, viewMorph, type EffectsSetting } from "./web";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
 const WEB = Platform.OS === "web";
@@ -231,6 +231,26 @@ const motion = (() => {
 
 export function useReducedMotion(): boolean {
   return useSyncExternalStore(motion.subscribe, motion.get, motion.get);
+}
+
+/**
+ * A change to a layout (grouping, a filter, a view) where what stays glides to its new place: a
+ * View Transition on the web (web.ts), for the Views marked with `morphMark`. Reduced motion, and
+ * native, just make the change.
+ */
+export function morph(update: () => void): void {
+  viewMorph(update, motion.get());
+}
+
+/** Marks a View as one thing across a `morph`, by a key unique on the screen. */
+export function morphMark(key: string) {
+  return dataAttr("data-faro-vt", key);
+}
+
+/** Light effects for this setting, following Auto as the machine gets busy or its battery low. */
+export function useLiteEffects(setting: EffectsSetting): boolean {
+  const strain = useSyncExternalStore(subscribeStrain, strainVersion, strainVersion);
+  return useMemo(() => liteEffects(setting), [setting, strain]);
 }
 
 /**

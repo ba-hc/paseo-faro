@@ -67,6 +67,8 @@ const EFFECT_REASONS: Record<EffectsReason, string> = {
   memory: "little memory",
   transparency: "Reduce transparency is on",
   saver: "Data Saver is on",
+  busy: "the processor is busy",
+  battery: "the battery is low",
 };
 
 const DIGEST_OPTIONS = [
