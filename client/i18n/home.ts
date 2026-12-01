@@ -64,6 +64,7 @@ export const ES_HOME: Readonly<Record<string, string>> = {
   Stop: "Detener",
   Dictate: "Dictar",
   "Stop dictation": "Parar el dictado",
+  "Plan first: on": "Planificar primero: activado",
   "Dictate the task; Faro sorts it into goal, limits and done-when": "Dicta la tarea; Faro la ordena en objetivo, límites y cuándo está hecha",
   "Dictation: {error}": "Dictado: {error}",
   "Close the wand": "Cerrar la varita",
@@ -218,6 +219,9 @@ export const ES_HOME: Readonly<Record<string, string>> = {
   "This model has one effort": "Este modelo tiene un solo esfuerzo",
   ", workhorse": ", caballo de batalla",
   "All vendors": "Todos los proveedores",
+  "All providers": "Todos los proveedores",
+  Move: "Mover",
+  Choose: "Elegir",
   "Only {vendor}": "Solo {vendor}",
   // How a model is paid for (shared/billing.ts): the badge, then its hint.
   Go: "Go",

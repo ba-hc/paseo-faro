@@ -33,6 +33,7 @@ import {
   hairline,
   inkOn,
   isCaptain,
+  isLight,
   isListed,
   modelLabel,
   roleLabel,
@@ -262,7 +263,7 @@ function UndoBar({ c, label, due, onUndo }: { c: Colors; label: string; due: num
 
 function WorkspaceDiff({ c, wsRef }: { c: Colors; wsRef: WorkspaceRef }) {
   const diff = useWorkspace(wsRef, (ws) => ws.diffStat);
-  return diff ? <DiffStat c={c} add={diff.additions} del={diff.deletions} size={11.5} /> : null;
+  return diff ? <DiffStat c={c} add={diff.additions} del={diff.deletions} size={11.5} bar={false} /> : null;
 }
 
 /** "working 2:14": a live clock instead of another spinner. */
@@ -453,26 +454,26 @@ function DoneRow({
   const showActions = hover || !!touch || Object.values(busy).some(Boolean);
   return (
     <View>
-      {first ? null : <View style={{ height: 1, marginLeft: 44, backgroundColor: hairline(c) }} />}
+      {first ? null : <View style={{ height: 1, marginLeft: 16, backgroundColor: hairline(c) }} />}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${title}${unread ? `. ${t("Unread")}` : ""}`}
         onPress={() => actions.open(agent)}
         onHoverIn={() => setHover(true)}
         onHoverOut={() => setHover(false)}
-        style={[{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 48, paddingLeft: 12, paddingRight: 12, paddingVertical: 6, backgroundColor: hover ? alpha(c.foreground, 0.04) : "transparent" }, ease]}
+        style={[{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 48, paddingLeft: 16, paddingRight: 14, paddingVertical: 6, backgroundColor: hover ? alpha(c.foreground, 0.04) : "transparent" }, ease]}
       >
-        <Mark seed={agent.id} size={22} />
         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
-            {unread ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} /> : null}
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13.5, fontWeight: unread ? "600" : "500", letterSpacing: -0.15, fontFamily: SANS }}>
+            {/* In the gutter, so a title lines up with its project whether it's read or not. */}
+            {unread ? <View style={{ position: "absolute", left: -11, width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} /> : null}
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13.5, fontWeight: unread ? "600" : "400", letterSpacing: -0.15, fontFamily: SANS }}>
               {agent.parentAgentId ? "↳ " : ""}
               {title}
             </Text>
           </View>
           <Text numberOfLines={1} style={{ color: failed ? c.statusDanger : c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-            {[folderName(agent.cwd), modelLabel(agent.provider, agent.model), role ? t(role) : null, failed ? t("Failed") : gist].filter(Boolean).join("  ·  ")}
+            {[folderName(agent.cwd), role ? t(role) : null, failed ? t("Failed") : gist].filter(Boolean).join(" · ")}
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -516,7 +517,7 @@ function DoneRow({
   );
 }
 
-/** A header pill: the captain while idle ("Ask Captain ⌘J"), or "0 working · New task". */
+/** A header pill: the captain while idle ("Ask Captain ⌘J"). */
 function HeaderPill({ c, label, onPress, lead, hint, accessibilityLabel }: { c: Colors; label: string; onPress: () => void; lead: ReactNode; hint?: string; accessibilityLabel?: string }) {
   const ease = useEase("background-color, transform", 140);
   return (
@@ -525,16 +526,15 @@ function HeaderPill({ c, label, onPress, lead, hint, accessibilityLabel }: { c: 
       accessibilityLabel={accessibilityLabel ?? label}
       onPress={onPress}
       style={(s) => [
-        liquid(c, "soft", 16),
         {
           flexDirection: "row",
           alignItems: "center",
-          gap: 8,
-          height: 34,
-          paddingLeft: 7,
-          paddingRight: hint ? 7 : 12,
+          gap: 7,
+          height: 32,
+          paddingLeft: 8,
+          paddingRight: hint ? 7 : 11,
           borderRadius: R.control,
-          backgroundColor: (s as Hover).hovered ? glass(c).fill : glass(c).soft,
+          backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
           transform: [{ scale: (s as Hover).pressed ? 0.97 : 1 }],
         },
         ease,
@@ -575,31 +575,35 @@ function PrimaryButton({ c, label, icon, onPress }: { c: Colors; label: string; 
   );
 }
 
-/** "New task" in the header: Home's composer, so a new start doesn't need the sidebar. */
+/**
+ * "New task" in the header, the screen's one primary action: the accent, lit from above. It opens
+ * Home's composer, so a new start doesn't need the sidebar.
+ */
 function NewTaskButton({ c, label, onPress }: { c: Colors; label: string; onPress: () => void }) {
-  const ease = useEase("background-color, transform", 140);
+  const ease = useEase("opacity, transform", 140);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
       style={(s) => [
-        liquid(c, "soft", 16),
         {
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
-          height: 34,
-          paddingHorizontal: 12,
+          height: 32,
+          paddingLeft: 10,
+          paddingRight: 13,
           borderRadius: R.control,
-          backgroundColor: (s as Hover).hovered ? glass(c).fill : glass(c).soft,
+          backgroundColor: c.accent,
+          opacity: (s as Hover).hovered ? 0.92 : 1,
           transform: [{ scale: (s as Hover).pressed ? 0.96 : 1 }],
         },
         ease,
       ]}
     >
-      <Icon name="Plus" size={14} color={c.accent} />
-      <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>{label}</Text>
+      <Icon name="Plus" size={14} color={c.accentForeground} />
+      <Text style={{ color: c.accentForeground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{label}</Text>
     </Pressable>
   );
 }
@@ -1045,7 +1049,6 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           <Chip
             c={c}
             flat
-            icon="Folder"
             label={project ?? t("All projects")}
             count={project ? (doneProjects.find((g) => g.key === project)?.items.length ?? 0) : doneCount}
             active={!!project || projectsOpen}
@@ -1053,8 +1056,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
             accessibilityLabel={t("Project: {project}. Change", { project: project ?? t("All projects") })}
           />
         ) : null}
-        <Chip c={c} flat icon="Mail" label={t("Unread")} count={unreadCount || undefined} active={doneUnread} onPress={() => setDoneUnread((v) => !v)} accessibilityLabel={t("Unread only")} />
-        <Chip c={c} flat icon="FileDiff" label={t("Changes")} active={doneChanges} onPress={() => setDoneChanges((v) => !v)} accessibilityLabel={t("Has changes")} />
+        <Chip c={c} flat label={t("Unread")} count={unreadCount || undefined} active={doneUnread} onPress={() => setDoneUnread((v) => !v)} accessibilityLabel={t("Unread only")} />
+        <Chip c={c} flat label={t("Changes")} active={doneChanges} onPress={() => setDoneChanges((v) => !v)} accessibilityLabel={t("Has changes")} />
         <View style={{ flex: 1 }} />
         {marked ? (
           <View accessibilityRole="text" accessibilityLiveRegion="polite" style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 8 }}>
@@ -1100,7 +1103,6 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               key={String(g.key)}
               c={c}
               flat
-              icon="Folder"
               label={String(g.key)}
               count={g.items.length}
               active={project === g.key}
@@ -1138,7 +1140,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     const tone = bucketTone(key, c);
     return (
       <View key={key} style={[{ flex: board ? grow : undefined, minWidth: 0, gap: 8 }, board ? columnEase : null]}>
-        <Label c={c} count={key === "rest" ? rest.length : refs.length} trailing={<Dot color={tone.color} live={key === "running" && refs.length > 0} size={6} />}>
+        <Label c={c} count={key === "rest" ? rest.length : refs.length} lead={<Dot color={tone.color} live={key === "running" && refs.length > 0} size={6} />}>
           {t(meta.title)}
         </Label>
         {tools}
@@ -1243,10 +1245,10 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           {/* Header */}
           <Enter style={{ flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <View style={{ flex: 1, minWidth: 220, gap: 2 }}>
-              <Text style={{ color: c.foreground, fontSize: layout.compact ? 26 : 30, fontWeight: "700", letterSpacing: -0.9, fontFamily: SANS }}>
+              <Text style={{ color: c.foreground, fontSize: layout.compact ? 24 : 28, fontWeight: "700", letterSpacing: -0.8, fontFamily: SANS }}>
                 {t("Mission Control")}
               </Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: 14, fontFamily: SANS }}>
+              <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>
                 {total === 0
                   ? t("No active agents.")
                   : [
@@ -1259,8 +1261,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                       .join(" · ")}
               </Text>
             </View>
-            <View style={[liquid(c, "soft", 16), { flexDirection: "row", alignItems: "center", gap: 6, height: 34, paddingHorizontal: 11, borderRadius: R.control, minWidth: 200 }]}>
-              <Icon name="Search" size={14} color={c.foregroundMuted} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, height: 32, paddingHorizontal: 10, borderRadius: R.control, minWidth: 200, backgroundColor: alpha(c.foreground, isLight(c.surface0) ? 0.05 : 0.08) }}>
+              <Icon name="Search" size={13} color={c.foregroundMuted} />
               <TextInput
                 value={search}
                 onChangeText={setSearch}
@@ -1271,7 +1273,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               />
             </View>
             {!layout.compact || tree ? (
-              <View style={[liquid(c, "soft", 16), { flexDirection: "row", padding: 2, gap: 2, borderRadius: R.control }]}>
+              <View style={{ flexDirection: "row", padding: 2, gap: 1, borderRadius: R.control, backgroundColor: alpha(c.foreground, isLight(c.surface0) ? 0.05 : 0.08) }}>
                 {(["board", "list", "tree"] as const).map((key) => {
                   const on = key === "tree" ? tree : !tree && (key === "board") === board;
                   return (
@@ -1282,16 +1284,16 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                       accessibilityState={{ checked: on }}
                       onPress={() => setLayoutPref(key)}
                       style={(st) => ({
-                        width: 32,
-                        height: 30,
+                        width: 30,
+                        height: 28,
                         borderRadius: R.control - 2,
                         alignItems: "center",
                         justifyContent: "center",
-                        backgroundColor: on ? glass(c).fill : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-                        ...edge(on ? "0 1px 3px rgba(0, 0, 0, 0.1)" : "none"),
+                        backgroundColor: on ? (isLight(c.surface0) ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.14)") : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+                        ...edge(on ? "0 1px 2px rgba(0, 0, 0, 0.08)" : "none"),
                       })}
                     >
-                      <Icon name={key === "board" ? "Columns3" : key === "list" ? "Rows3" : "Network"} size={15} color={on ? c.foreground : c.foregroundMuted} />
+                      <Icon name={key === "board" ? "Columns3" : key === "list" ? "Rows3" : "Network"} size={14} color={on ? c.foreground : c.foregroundMuted} />
                     </Pressable>
                   );
                 })}
@@ -1301,27 +1303,12 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               <HeaderPill
                 c={c}
                 label={t("Ask Captain")}
-                hint={layout.compact ? undefined : captainKeys}
-                accessibilityLabel={t("Ask the captain…")}
+                accessibilityLabel={`${t("Ask the captain…")}${captainKeys ? ` (${captainKeys})` : ""}`}
                 onPress={openCaptain}
-                lead={<Mark seed="captain" size={22} bg={c.accent} fg={c.accentForeground} />}
+                lead={<Mark seed="captain" size={18} bg={c.accent} fg={c.accentForeground} />}
               />
             )}
-            {runningShown || tree ? (
-              <NewTaskButton c={c} label={t("New task")} onPress={() => openFaro("home")} />
-            ) : (
-              <HeaderPill
-                c={c}
-                label={`${t("{n} working", { n: 0 })}  ·  ${t("New task")}`}
-                accessibilityLabel={t("Nothing running. New task")}
-                onPress={() => openFaro("home")}
-                lead={
-                  <View style={{ width: 22, height: 22, alignItems: "center", justifyContent: "center" }}>
-                    <Icon name="Plus" size={14} color={c.accent} />
-                  </View>
-                }
-              />
-            )}
+            <NewTaskButton c={c} label={t("New task")} onPress={() => openFaro("home")} />
           </Enter>
 
           {/* The captain once called (the header's pill, Cmd/Ctrl+J, a mention), then what needs you. */}

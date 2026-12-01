@@ -20,12 +20,13 @@ import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
 import { ArenaPanel, ModelMark, ModelPanel, ModelTrigger, launchOf, matches, optionLaunch, profileLaunch, triggerFor, triggerSpoken, useModels, type Launch, type ModelChoice } from "./picker";
 import { Collapse, Fold } from "./motion";
+import { Popover } from "./popover";
 import { routedAgent } from "./launch";
 import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey, projectKey, recentProjects, samePreset, submitBlocker, type HomeProject, type PresetShape } from "./logic";
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
 import { MONO, R, SANS, T, agentBucket, alpha, ago, bucketTone, folderName, hairline, isLight, isListed, isUnread, modelLabel, type Colors, type Hover } from "./tokens";
-import { Card, Chip, Dot, Enter, IconButton, LinkButton, Mark, Segmented, Sheen, edge, glass, liquid, useEase, useReducedMotion } from "./ui";
+import { Card, Chip, Dot, Enter, IconButton, LinkButton, Segmented, Sheen, edge, glass, liquid, useEase, useReducedMotion } from "./ui";
 import { onHomeProject, openFaro, shareNavigation, takeHomeProject, type HomeAsk } from "./nav";
 import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
 import { ProjectSelector } from "./home/ProjectSelector";
@@ -48,14 +49,6 @@ const NO_PROJECTS: never[] = [];
 const HEADLINE_FADE_MS = 130;
 /** A draft this long, or on several lines (pasted, dictated), gets a Clear button. */
 const LONG_DRAFT = 80;
-
-function greeting(): string {
-  const hour = new Date().getHours();
-  if (hour < 6) return "Late night";
-  if (hour < 13) return "Good morning";
-  if (hour < 20) return "Good afternoon";
-  return "Good evening";
-}
 
 /** The one DOM call Home needs; the app's TS config has no DOM lib. */
 declare const window: { addEventListener(type: "keydown", fn: (e: { key: string }) => void): void; removeEventListener(type: "keydown", fn: (e: { key: string }) => void): void };
@@ -90,7 +83,7 @@ function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colo
   const tone = bucketTone(bucket, c, agent.status === "error");
   return (
     <View>
-      {first ? null : <View style={{ height: 1, marginLeft: 47, backgroundColor: hairline(c) }} />}
+      {first ? null : <View style={{ height: 1, marginLeft: 14, backgroundColor: hairline(c) }} />}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("Open {title}", { title: agent.title ?? t("thread") })}
@@ -99,20 +92,19 @@ function RecentRow({ agentRef, c, first, onOpen }: { agentRef: AgentRef; c: Colo
           flexDirection: "row",
           alignItems: "center",
           gap: 11,
-          minHeight: 52,
-          paddingVertical: 9,
+          minHeight: 48,
+          paddingVertical: 8,
           paddingHorizontal: 14,
           backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.04) : "transparent",
           transform: [{ scale: (s as Hover).pressed ? 0.985 : 1 }],
         } as ViewStyle, ease]}
       >
-        <Mark seed={agent.id} size={22} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: isUnread(agent) ? "600" : "500", fontFamily: SANS }}>
             {agent.title?.trim() || t("Untitled")}
           </Text>
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 1, fontFamily: SANS }}>
-            {`${folderName(agent.cwd)} · ${modelLabel(agent.provider, agent.model)}`}
+            {folderName(agent.cwd)}
           </Text>
         </View>
         {bucket !== "rest" ? <Dot color={tone.color} live={bucket === "running"} /> : isUnread(agent) ? <Dot color={c.accent} size={6} /> : null}
@@ -701,10 +693,6 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 }
               />
             ) : null}
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 2 }}>
-              <Mark seed="faro" size={20} bg={c.accent} fg={c.accentForeground} />
-              <Text style={{ color: c.foregroundMuted, fontSize: 14, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>{t(greeting())}</Text>
-            </View>
             <View style={[{ alignItems: "center", gap: 6, opacity: swapping ? 0 : 1 }, headlineEase]}>
               <Text
                 style={{
@@ -712,8 +700,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   fontFamily: display.family,
                   fontStyle: display.italic ? "italic" : "normal",
                   fontWeight: display.weight,
-                  fontSize: narrow ? 36 : 56,
-                  lineHeight: narrow ? 42 : 62,
+                  fontSize: narrow ? 30 : 42,
+                  lineHeight: narrow ? 36 : 50,
                   letterSpacing: display.tracking,
                   textAlign: "center",
                   textShadowColor: heroShadow,
@@ -723,7 +711,6 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               >
                 {t(headline.title)}
               </Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: narrow ? 13 : 14, lineHeight: 20, textAlign: "center", fontFamily: SANS, maxWidth: 460 }}>{t(headline.subtitle)}</Text>
             </View>
             {working + waiting > 0 ? (
               <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
@@ -776,7 +763,6 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     tabEase,
                   ]}
                 >
-                  {narrow ? null : <Icon name={m.icon} size={13} color={active ? c.foreground : c.foregroundMuted} />}
                   <Text style={{ color: active ? c.foreground : c.foregroundMuted, fontSize: 13, fontWeight: active ? "600" : "500", letterSpacing: -0.1, fontFamily: SANS }}>{t(m.label)}</Text>
                 </Pressable>
               );
@@ -964,7 +950,6 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   {mode === "project" && isGit ? (
                     <Chip c={c} flat icon="GitBranch" label={t("Worktree")} active={isolate} onPress={() => setIsolate((v) => !v)} accessibilityLabel={t("Use a worktree")} />
                   ) : null}
-                  {!council ? <Chip c={c} flat icon="ListChecks" label={t("Plan first")} active={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
                   {ISSUE_URL.test(prompt.trim()) ? (
                     <Chip
                       c={c}
@@ -989,48 +974,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   ) : intake && intake.prompt === prompt ? (
                     <Chip c={c} flat icon="CircleDot" label={`#${intake.number} · ${intake.kind}`} active accessibilityLabel={t("Routed as {kind} work, as the issue suggests", { kind: intake.kind })} />
                   ) : null}
-                  {recognizer ? (
-                    <Chip
-                      c={c}
-                      flat
-                      icon={listening ? "MicOff" : "Mic"}
-                      label={listening ? t("Stop") : t("Dictate")}
-                      active={listening}
-                      accessibilityLabel={listening ? t("Stop dictation") : t("Dictate the task; Faro sorts it into goal, limits and done-when")}
-                      onPress={() => {
-                        if (listening) {
-                          recognizer.stop();
-                          return;
-                        }
-                        let heard = "";
-                        recognizer.onresult = (e) => {
-                          let pending = "";
-                          for (let i = e.resultIndex; i < e.results.length; i++) {
-                            const r = e.results[i]!;
-                            if (r.isFinal) heard += ` ${r[0]?.transcript ?? ""}`;
-                            else pending += r[0]?.transcript ?? "";
-                          }
-                          setInterim(`${heard} ${pending}`.replace(/\s+/g, " ").trim());
-                        };
-                        recognizer.onerror = (e) => {
-                          if (e.error && e.error !== "no-speech" && e.error !== "aborted") toast.error(t("Dictation: {error}", { error: e.error }));
-                        };
-                        recognizer.onend = () => {
-                          setListening(false);
-                          setInterim("");
-                          const shaped = structureDictation(heard);
-                          if (shaped) setPromptRaw((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${shaped}` : shaped));
-                        };
-                        try {
-                          recognizer.start();
-                          setListening(true);
-                        } catch (e) {
-                          toast.error(e instanceof Error ? e.message : String(e));
-                        }
-                      }}
-                    />
-                  ) : null}
-                  {/* Where it runs, quietly after the controls; it wraps under them when the row is full. */}
+                  {/* Where it runs, quietly after the controls, when it says more than "a chat". */}
+                  {mode === "chat" && !(council && councilInProject) ? null : (
                   <View
                     accessible
                     accessibilityLabel={pathHint}
@@ -1041,11 +986,55 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       {pathHint}
                     </Text>
                   </View>
+                  )}
                 </View>
                 {blocker && (triedSubmit || prompt.trim()) && !busy ? (
                   <Text numberOfLines={1} accessibilityLiveRegion="polite" style={{ color: triedSubmit ? c.statusWarning : c.foregroundMuted, fontSize: 11.5, alignSelf: "center", fontFamily: SANS }}>
                     {t(blocker)}
                   </Text>
+                ) : null}
+                {!council ? (
+                  <IconButton c={c} icon="ListChecks" label={planFirst ? t("Plan first: on") : t("Plan first")} tone={planFirst ? c.accent : undefined} size={32} onPress={() => setPlanFirst((v) => !v)} />
+                ) : null}
+                {recognizer ? (
+                  <IconButton
+                    c={c}
+                    icon={listening ? "MicOff" : "Mic"}
+                    label={listening ? t("Stop dictation") : t("Dictate the task; Faro sorts it into goal, limits and done-when")}
+                    tone={listening ? c.statusDanger : undefined}
+                    size={32}
+                    onPress={() => {
+                      if (listening) {
+                        recognizer.stop();
+                        return;
+                      }
+                      let heard = "";
+                      recognizer.onresult = (e) => {
+                        let pending = "";
+                        for (let i = e.resultIndex; i < e.results.length; i++) {
+                          const r = e.results[i]!;
+                          if (r.isFinal) heard += ` ${r[0]?.transcript ?? ""}`;
+                          else pending += r[0]?.transcript ?? "";
+                        }
+                        setInterim(`${heard} ${pending}`.replace(/\s+/g, " ").trim());
+                      };
+                      recognizer.onerror = (e) => {
+                        if (e.error && e.error !== "no-speech" && e.error !== "aborted") toast.error(t("Dictation: {error}", { error: e.error }));
+                      };
+                      recognizer.onend = () => {
+                        setListening(false);
+                        setInterim("");
+                        const shaped = structureDictation(heard);
+                        if (shaped) setPromptRaw((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${shaped}` : shaped));
+                      };
+                      try {
+                        recognizer.start();
+                        setListening(true);
+                      } catch (e) {
+                        toast.error(e instanceof Error ? e.message : String(e));
+                      }
+                    }}
+                  />
                 ) : null}
                 <IconButton
                   c={c}
@@ -1088,12 +1077,14 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   onSnippet={applySnippet}
                 />
               </Fold>
-              <Fold open={picking && mode === "swarm"} gap={10}>
-                <ArenaPanel c={c} ids={arenaIds} onChange={setArenaIds} profiles={list} models={models} route={route} />
-              </Fold>
-              <Fold open={picking && !council && mode !== "swarm"} gap={10}>
+              {/* The model picker floats from its trigger, over everything, like a menu. */}
+              <Popover c={c} open={picking && !council} onClose={() => setPanel(null)} anchor={triggerRef} compact={narrow} label={t("Model")}>
+                {mode === "swarm" ? (
+                  <ArenaPanel c={c} ids={arenaIds} onChange={setArenaIds} profiles={list} models={models} route={route} compact={narrow} onDone={() => setPanel(null)} />
+                ) : (
                 <ModelPanel
                   c={c}
+                  compact={narrow}
                   choice={current}
                   onChoose={(next, done) => {
                     setChoice(next);
@@ -1110,24 +1101,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
                   }}
                 />
-              </Fold>
+                )}
+              </Popover>
             </View>
           </Enter>
-
-          {/* Starters */}
-          {!prompt.trim() ? (
-            <Enter delay={120} style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
-              {(council ? COUNCIL_STARTERS : STARTERS).map((st) => (
-                <Chip
-                  key={st.label}
-                  c={c}
-                  icon={st.icon}
-                  label={t(st.label)}
-                  onPress={() => applyStarter(st)}
-                />
-              ))}
-            </Enter>
-          ) : null}
 
           {/* Recent */}
           {recent.length > 0 ? (

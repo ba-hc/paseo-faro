@@ -9,7 +9,8 @@ import { vendorOf, windowPace } from "../shared/router";
 import { useT } from "./i18n";
 import { MONO, R, SANS, alpha, hairline, type Colors, type Hover } from "./tokens";
 import { Enter, PixelLoader, StatusSquare, glideFill, useGlide, useNow } from "./ui";
-import { Chevron, Collapse, useTooltip } from "./motion";
+import { hasVendorMark, VendorMark } from "./art";
+import { Chevron, Collapse } from "./motion";
 
 type Provider = z.output<typeof providerInfo>;
 type Quota = z.output<typeof quotaInfo>;
@@ -141,7 +142,7 @@ function FleetRow({ c, row, now, lowest }: { c: Colors; row: Row; now: number; l
   return (
     <View style={{ gap: 4, paddingVertical: 5, paddingHorizontal: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-        <StatusSquare color={row.problem ? c.statusWarning : color} size={7} />
+        {hasVendorMark(row.vendor) && !row.problem ? <VendorMark vendor={row.vendor} size={12} color={color} /> : <StatusSquare color={row.problem ? c.statusWarning : color} size={7} />}
         <Text numberOfLines={1} style={{ color: row.problem ? c.foregroundMuted : c.foreground, fontSize: 12, fontWeight: "500", flexShrink: 1, fontFamily: SANS }}>
           {row.label}
         </Text>
@@ -209,27 +210,7 @@ function lowestLeft(rows: readonly Row[]): number | null {
   return low;
 }
 
-/** One letter per vendor for the dock's bars: Claude, Codex, Gemini, DeepSeek, OpenCode. */
-const VENDOR_INITIAL: Readonly<Record<string, string>> = { anthropic: "C", openai: "X", google: "G", deepseek: "D", opencode: "O" };
-
-/**
- * One subscription in the dock's closed header: its vendor's letter over a 16×4 bar that is as
- * full as its tightest window, named by a tooltip on hover. A tap opens the dock.
- */
-function DockBar({ c, color, share, initial, tip, onPress }: { c: Colors; color: string; share: number | null; initial: string; tip: string; onPress: () => void }) {
-  const tipProps = useTooltip(c, tip);
-  const pct = share == null ? 0 : Math.max(0, Math.min(1, share));
-  return (
-    <Pressable {...tipProps} accessible={false} focusable={false} onPress={onPress} style={{ alignItems: "center", gap: 2, paddingVertical: 2, paddingHorizontal: 2 }}>
-      <Text style={{ color, fontSize: 8, lineHeight: 9, fontWeight: "700", fontFamily: MONO }}>{initial}</Text>
-      <View style={{ width: 16, height: 4, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.1), overflow: "hidden" }}>
-        <View style={{ width: share == null ? "100%" : `${Math.round(pct * 100)}%`, minWidth: pct > 0 ? 2 : 0, height: 4, borderRadius: 2, backgroundColor: share == null ? alpha(color, 0.45) : color }} />
-      </View>
-    </Pressable>
-  );
-}
-
-/** Sidebar footer: one square per subscription, opening to its windows. */
+/** Sidebar footer: one quiet line, opening to each subscription's windows. */
 export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
   const t = useT();
   const fleet = useFleet(hostId);
@@ -246,6 +227,8 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
   const low = lowestLeft(rows);
   const lowPct = low != null && low < 0.35 ? Math.round(low * 100) : null;
   const lowTone = lowPct != null && lowPct < 15 ? c.statusDanger : c.statusWarning;
+  // A window that will run out before it resets tints the gauge, so the closed line still warns.
+  const dry = rows.some((r) => !r.problem && r.windows.some((w) => runsDry(w, now)));
   if (fleet.isLoading) {
     return (
       <View style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
@@ -276,35 +259,12 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
           backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
         })}
       >
-        <Icon name="Gauge" size={13} color={lowPct != null ? lowTone : c.foregroundMuted} />
+        <Icon name="Gauge" size={13} color={lowPct != null ? lowTone : dry ? c.statusWarning : c.foregroundMuted} />
         <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>
           {t("Quotas")}
           {lowPct != null ? <Text style={{ color: lowTone, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{` · ${lowPct}%`}</Text> : null}
         </Text>
-        <View style={{ flexDirection: "row", flex: 1, gap: 3, justifyContent: "flex-end" }}>
-          {rows.slice(0, 6).map((r) => {
-            const known = r.windows.filter((w) => w.remainingPct != null);
-            const tight = known.reduce((m, w) => Math.min(m, (w.remainingPct ?? 100) / 100), 1);
-            const dry = r.windows.some((w) => runsDry(w));
-            // Hovering a square names it: provider, then each window and what is left of it.
-            const tip = r.problem
-              ? `${r.label} · ${OWN_PROBLEMS.has(r.problem) ? t(r.problem) : r.problem}`
-              : r.windows.length
-                ? [r.label, ...r.windows.map((w) => t("{label}: {pct}% left", { label: w.label, pct: Math.round(w.remainingPct ?? 0) }))].join(" · ")
-                : r.label;
-            return (
-              <DockBar
-                key={r.key}
-                c={c}
-                tip={tip}
-                initial={VENDOR_INITIAL[r.vendor] ?? (r.label.trim()[0] ?? "?").toUpperCase()}
-                share={r.problem ? 0 : known.length ? tight : null}
-                onPress={() => setOpen((v) => !v)}
-                color={r.problem ? alpha(c.foregroundMuted, 0.5) : tight < 0.15 ? c.statusDanger : tight < 0.35 || dry ? c.statusWarning : vendorColor(r.vendor)}
-              />
-            );
-          })}
-        </View>
+        <View style={{ flex: 1 }} />
         <Chevron open={open} from={180} to={0} size={13} color={c.foregroundMuted} />
       </Pressable>
       <Collapse open={open} style={{ flexShrink: 1, minHeight: 0 }}>

@@ -126,6 +126,7 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   Pinned: "Fijados",
   "No project": "Sin proyecto",
   "Filter threads": "Filtrar hilos",
+  Filter: "Filtrar",
   "Clear filter": "Borrar filtro",
   "No matching threads": "Ningún hilo coincide",
   "New chat": "Nuevo chat",
