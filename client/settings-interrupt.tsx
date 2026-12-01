@@ -39,7 +39,7 @@ export function InterruptSettings({ values, patch }: { values: FaroValues; patch
           />
           <SettingsSwitch
             label={t("Hold while I type or review")}
-            hint={t("Active notices wait for a pause of a few seconds. Urgent and critical don't wait.")}
+            hint={t("Notices wait for a pause of a few seconds. Critical ones don't wait.")}
             value={values.holdWhileBusy}
             onValueChange={(holdWhileBusy) => patch({ holdWhileBusy })}
           />

@@ -284,6 +284,7 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
   const patch = useHostPatch();
   const toast = useToast();
   const quiet = settings.status === "ready" ? settings.values.quiet : false;
+  const hold = settings.status === "ready" ? settings.values.holdWhileBusy : true;
   const { open, snoozed, refs } = useInbox();
   const review = useAgents({ where: (a) => isListed(a) && !isCaptain(a) && isUnread(a) && !isMarkedRead(a), orderBy: ["lastActivityAt", "desc"] });
   const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
@@ -429,7 +430,7 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
           {!processing ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", paddingHorizontal: 2 }}>
               <Text style={{ flex: 1, minWidth: 200, color: c.foregroundMuted, fontSize: T.small, lineHeight: 17, fontFamily: SANS }}>
-                {t("Passive and active notices wait for your next pause.")}
+                {hold ? t("Passive notices only show up here. The rest wait for your next pause, except critical ones.") : t("Passive notices only show up here.")}
               </Text>
               <Pressable accessibilityRole="link" onPress={openRules} hitSlop={8}>
                 <Text style={{ color: c.accent, fontSize: T.small, fontWeight: "500", fontFamily: SANS }}>{t("Rules")}</Text>

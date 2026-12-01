@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.1 — 2026-12-01
+
+- **The hold texts match what Faro does.** While you type or review, active and urgent notices wait for your next pause; only critical ones come through at once. Settings → Interruptions and the inbox footer said urgent ones didn't wait. The footer now also drops the pause when Hold is off.
+
 ## 1.11.0 — 2026-12-01
 
 Faro interrupts less, and better. Every notice has a level, you can turn the volume down, and answering is the same card everywhere.

@@ -1,8 +1,9 @@
 /**
  * How a new item reaches you inside the app, by its level. Passive only shows up in the inbox.
- * Active tells you now, or at your next pause while you type or work through the inbox. Urgent
- * and critical tell you now, Quiet or not. Away from the window, the phone and the chime speak;
- * coming back, one line says what arrived meanwhile. Renders nothing; mount once per client.
+ * Active and urgent tell you now, or at your next pause while you type or work through the inbox;
+ * urgent also breaks through Quiet. Critical tells you now, always. Away from the window, the
+ * phone and the chime speak; coming back, one line says what arrived meanwhile. Renders nothing;
+ * mount once per client.
  */
 import { useSettings } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
