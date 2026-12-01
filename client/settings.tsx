@@ -602,6 +602,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           onValueChange={(fineScreen) => patch({ fineScreen })}
         />
         <SettingsSwitch label={t("Film grain")} value={values.grain} disabled={values.backdrop === "plain"} onValueChange={(grain) => patch({ grain })} />
+        <SettingsSwitch label={t("Lighthouse at launch")} hint={t("The lighthouse plays once when the app opens.")} value={values.intro} onValueChange={(intro) => patch({ intro })} />
         <SettingsSelect
           label={t("Glass")}
           hint={t("How much of the painting shows through the sidebar.")}

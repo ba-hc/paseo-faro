@@ -40,6 +40,8 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   Medium: "Medio",
   Low: "Bajo",
   "Film grain": "Grano de película",
+  "Lighthouse at launch": "Faro al abrir",
+  "The lighthouse plays once when the app opens.": "El faro se enciende una vez al abrir la app.",
   "Faro chat style": "Estilo de chat Faro",
   "Floating composer, tinted bubbles, quiet tool rows.": "Editor flotante, burbujas teñidas, filas de herramientas discretas.",
   "Chat cards": "Tarjetas en el chat",

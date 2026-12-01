@@ -291,7 +291,8 @@ export class Contracts {
   async draft(paseo: PaseoApi, values: FaroValues | null, input: { prompt: string; cwd: string; captain?: boolean; lead?: string }) {
     const check = (await checkCommand(input.cwd).catch(() => null))?.command ?? null;
     const lead = input.lead ?? "";
-    const base = skeleton(input.prompt, check, lead, !!input.captain);
+    // Settings → Mission contract: a checker per milestone, and whether drift stops the run.
+    const base = { ...skeleton(input.prompt, check, lead, !!input.captain), ...(values ? { checkEach: values.checkMilestones, stopOnDrift: values.stopOnDrift } : {}) };
     // Owners: the model the router would pick for each kind of work.
     const owners: Record<string, string> = {};
     for (const kind of ["plan", "build", "debug", "review", "ui", "explore", "quick"] as TaskKind[]) {
