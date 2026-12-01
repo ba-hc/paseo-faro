@@ -6,13 +6,19 @@ import { HomeScreen } from "./client/home";
 import { MissionScreen } from "./client/mission";
 import { NextScreen, installUnreadShortcut } from "./client/next";
 import { InboxScreen } from "./client/inbox";
-import { setOpenScreen, setOpenSettings } from "./client/nav";
+import { getThisHost, setOpenScreen, setOpenSettings } from "./client/nav";
 import { OverviewPanel } from "./client/panel";
 import { SettingsScreen } from "./client/settings";
 import { FaroSidebarView, HomeItem, InboxItem, MissionItem } from "./client/sidebar";
 import { addFaroThemes } from "./client/themes";
 import { addTimeline } from "./client/timeline";
-import { applyFontOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
+import { applyFontOnce, installNextShortcut, installShortcuts, releaseLook, switchTheme, toggledTheme } from "./client/web";
+
+/** The middle of the window on web, where a theme switched from the keyboard grows from. */
+function centre(): { x: number; y: number } | null {
+  const win = globalThis as { innerWidth?: number; innerHeight?: number };
+  return win.innerWidth && win.innerHeight ? { x: win.innerWidth / 2, y: win.innerHeight / 2 } : null;
+}
 
 export default function contribute(client: PluginClientContext) {
   // Only moves fonts an older Faro set; the Faro layout itself is a button in Settings.
@@ -39,6 +45,14 @@ export default function contribute(client: PluginClientContext) {
     client.addScreen({ id: "next", title: "Next", Component: guarded("screen", NextScreen) }),
     installNextShortcut(openNext),
     installUnreadShortcut(openUnread),
+    installShortcuts(
+      {
+        mission: () => client.openScreen({ screenId: "mission" }),
+        toggleLook: () => switchTheme(toggledTheme(), null, centre()),
+        overview: (workspaceId) => client.openPanel("overview", { workspaceId }),
+      },
+      getThisHost,
+    ),
     client.addSidebarHeaderItem({ id: "home", title: "Home", Component: HomeItem }),
     client.addSidebarHeaderItem({ id: "inbox", title: "Inbox", Component: InboxItem }),
     client.addSidebarHeaderItem({ id: "mission", title: "Mission Control", Component: MissionItem }),
@@ -148,7 +162,7 @@ export default function contribute(client: PluginClientContext) {
       icon: "SunMoon",
       keywords: ["theme", "dark", "light", "tema", "oscuro"],
       context: "global",
-      onSelect: () => switchTheme(toggledTheme(), null),
+      onSelect: () => switchTheme(toggledTheme(), null, centre()),
     }),
     client.addCommandCenterItem({
       id: "settings",

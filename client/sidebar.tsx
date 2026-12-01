@@ -27,7 +27,8 @@ import { useT } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, liteEffects, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, liteEffects, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { useQueryClient } from "@tanstack/react-query";
 import { useInbox } from "./inbox";
 import { levelRank } from "../shared/interrupt";
 import { Chevron, Collapse, useTooltip } from "./motion";
@@ -47,6 +48,8 @@ const PROJECT_LIMIT = 5;
 export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSidebarItemProps) {
   const t = useT();
   useEffect(() => setThisHost(host.id), [host.id]);
+  const queryClient = useAppQueryClient();
+  useEffect(() => setAppQueryClient(queryClient), [queryClient]);
   const sweep = useRpc(autoSweep);
   const fetchScenery = useRpc(readScenery);
   const fetchCustom = useRpc(readWallpaper);
@@ -102,6 +105,15 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
       stopBusy();
     };
   }, [presence]);
+
+  // 1.12: the old default backdrop (the painting) becomes the new one (the painting as dots), once.
+  // A backdrop you picked yourself (fields, plain) stays.
+  useEffect(() => {
+    if (settings.status !== "ready" || settings.values.lookVersion >= 2) return;
+    const v = settings.values;
+    void settings.save({ ...v, backdrop: v.backdrop === "painting" ? "dots" : v.backdrop, lookVersion: 2 }, settings.revision).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.status, revision]);
 
   // The digest keeps quiet at night in the user's zone, so the first device that opens Faro tells it.
   useEffect(() => {
@@ -207,8 +219,10 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
       lite,
       dither: art?.dither ?? null,
       scanlines: !!art?.scanlines,
+      image: backdrop === "dots" ? image : null,
+      accent,
     });
-  }, [glassy, backdrop, faroTheme, light, dim, fineScreen, grain, lite, accent, surface]);
+  }, [glassy, backdrop, image, faroTheme, light, dim, fineScreen, grain, lite, accent, surface]);
 
   // Home's row is always mounted, so it also carries the chime and the in-app notices.
   return (
@@ -218,6 +232,15 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
       <SidebarRow icon="Sparkle" label={t("Home")} active={currentScreen?.screenId === "home"} onPress={() => openScreen({ screenId: "home" })} />
     </>
   );
+}
+
+/** The app's query client where there is one (the app provides it; a test renderer may not). */
+function useAppQueryClient() {
+  try {
+    return useQueryClient();
+  } catch {
+    return null;
+  }
 }
 
 /** Waits before asking for the painting again after a failed read. */

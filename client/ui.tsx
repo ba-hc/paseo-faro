@@ -15,8 +15,8 @@ const WEB = Platform.OS === "web";
  * compositor runs them, so forty working agents cost the JS thread nothing. Native keeps Animated
  * on the native driver. The rules live in web.ts (ensureMotionCss); elements opt in with a data attribute.
  */
-/** A ref that sets one data attribute on the DOM node a View renders on web. */
-function dataAttr(name: string, value: string) {
+/** A ref that sets one data attribute on the DOM node a View renders on web (a no-op on native). */
+export function dataAttr(name: string, value: string) {
   return (node: unknown) => {
     (node as { setAttribute?: (k: string, v: string) => void } | null)?.setAttribute?.(name, value);
   };

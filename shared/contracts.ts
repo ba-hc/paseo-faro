@@ -93,6 +93,14 @@ export const faroSettings = defineSettings({
     fineScreen: z.boolean().default(true),
     /** Light effects drop blur, grain and looping motion; Auto picks them on a modest machine. */
     effects: z.enum(["auto", "full", "light"]).default("auto"),
+    /** The sidebar's threads by time (Today, Yesterday, Earlier) or by project. */
+    listBy: z.enum(["time", "project"]).default("time"),
+    /** A dense sidebar: one line per thread, no preview. */
+    dense: z.boolean().default(true),
+    /** The wordmark intro when the app opens. */
+    intro: z.boolean().default(true),
+    /** Which look release last moved these settings on (1.12 brings Dots in place of the old default). */
+    lookVersion: z.number().int().default(0),
     /** Append Faro's working discipline (poteto-mode + Superpowers) to every agent. */
     discipline: z.boolean().default(true),
     /** When every model in a swarm finishes, start a read-only judge that compares them. */

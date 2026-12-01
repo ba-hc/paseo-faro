@@ -28,6 +28,9 @@ export function setThisHost(id: string): void {
   for (const fn of hostListeners) fn();
 }
 
+/** The host this copy of Faro serves, outside React (keyboard shortcuts). */
+export const getThisHost = (): string | null => thisHost;
+
 export function useThisHost(): string | null {
   return useSyncExternalStore(
     (fn) => {

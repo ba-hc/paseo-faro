@@ -2,6 +2,7 @@ import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
 import { EASE_FLUID, EASE_OUT, MONO, R, SANS, alpha, channels, isLight, isStepped, neutral, setDarkLook, setStepped } from "./tokens";
 import { FARO_THEMES, pairOf, themeByKey, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
+import { startHalftone, type Halftone } from "./halftone";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface FaroStyle {
@@ -148,6 +149,50 @@ export function installNextShortcut(open: () => void): () => void {
   return () => window.removeEventListener("keydown", listener, true);
 }
 
+/** The host and workspace on screen, from the URL (/h/<host>/workspace/<id>), web only. */
+export function routeOnScreen(): { host: string; workspace: string | null } | null {
+  const path = (globalThis as { location?: { pathname?: string } }).location?.pathname ?? "";
+  const m = /^\/h\/([^/]+)(?:\/workspace\/([^/?#]+))?/.exec(path);
+  if (!m) return null;
+  try {
+    return { host: decodeURIComponent(m[1]!), workspace: m[2] ? decodeURIComponent(m[2]) : null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Faro's other keys: Ctrl+M Mission Control (Ctrl on a Mac too: ⌘M minimises the window),
+ * ⌘/Ctrl+Shift+L the same painting light or dark, ⌘/Ctrl+Shift+O the Overview panel of the
+ * workspace on screen. Each host's copy listens; the copy serving the host on screen takes the
+ * key, and stops it there. Returns the cleanup.
+ */
+export function installShortcuts(actions: { mission(): void; toggleLook(): void; overview(workspaceId: string): void }, host: () => string | null): () => void {
+  if (!isWeb()) return () => undefined;
+  const mac = isMacKeys();
+  const listener = (e: KeyLike) => {
+    if (e.altKey || e.repeat || e.isComposing) return;
+    const route = routeOnScreen();
+    const mine = host();
+    if (route && mine && route.host !== mine) return;
+    const ctrlOnly = e.ctrlKey && !e.metaKey;
+    const mod = mac ? e.metaKey && !e.ctrlKey : ctrlOnly;
+    let run: (() => void) | null = null;
+    if (e.code === "KeyM" && !e.shiftKey && ctrlOnly) run = actions.mission;
+    else if (e.code === "KeyL" && e.shiftKey && mod) run = actions.toggleLook;
+    else if (e.code === "KeyO" && e.shiftKey && mod && route?.workspace) {
+      const id = route.workspace;
+      run = () => actions.overview(id);
+    }
+    if (!run) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    run();
+  };
+  window.addEventListener("keydown", listener, true);
+  return () => window.removeEventListener("keydown", listener, true);
+}
+
 // ── Window title ──────────────────────────────────────────────────────────────────────────────
 
 const BADGE = /^\(\d+\) /;
@@ -285,6 +330,7 @@ export function releaseLook(): void {
   sceneryState = null;
   mainPane = null;
   atmosState = null;
+  syncHalftone(null);
   syncLoop();
   for (const [id, owner] of [...owners].sort((a, b) => b[1].at - a[1].at)) {
     try {
@@ -301,6 +347,7 @@ function clearLook(): void {
   for (const id of [CHROME_ID, DYN_ID, SCENERY_ID, SCENERY_FADE_ID, ...BACKDROP_LAYERS, ATMOS_STYLE_ID, FONTS_ID]) document.getElementById(id)?.remove();
   for (const attr of [GLASS, PANE]) for (const el of Array.from(document.querySelectorAll(`[${attr}]`))) el.removeAttribute(attr);
   uninstallGlow();
+  syncHalftone(null);
   lastBubble = "";
 }
 
@@ -331,20 +378,90 @@ export function currentThemeKey(): FaroThemeKey | null {
 }
 
 /** Switches the app to a Faro theme, in place when the app's settings query is reachable. */
-export function switchTheme(key: FaroThemeKey, queryClient: AppQueryClient | null): void {
+/** The app's query client, set by the sidebar's Home row, so a shortcut can switch the theme live. */
+let appQueryClient: AppQueryClient | null = null;
+export function setAppQueryClient(client: AppQueryClient | null): void {
+  appQueryClient = client;
+}
+
+/**
+ * Switches Paseo to a Faro theme, live when the app's query client is at hand (else it reloads).
+ * With `origin` (where you clicked, CSS px) the new look grows from there in a circle, and the
+ * Dots backdrop ripples out from the same point.
+ */
+export function switchTheme(key: FaroThemeKey, queryClient: AppQueryClient | null, origin?: { x: number; y: number } | null): void {
   if (!isWeb() || typeof localStorage === "undefined") return;
   const patch = { theme: "plugin", pluginThemeId: themeId(key) };
-  try {
-    const stored = readJson<Record<string, unknown>>(APP_SETTINGS_KEY, {});
-    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...stored, ...patch }));
-    const live = queryClient?.getQueryData(APP_SETTINGS_QUERY);
-    if (queryClient && live && typeof live === "object") {
-      queryClient.setQueryData(APP_SETTINGS_QUERY, { ...(live as Record<string, unknown>), ...patch });
-      return;
+  const client = queryClient ?? appQueryClient;
+  const apply = (): boolean => {
+    try {
+      const stored = readJson<Record<string, unknown>>(APP_SETTINGS_KEY, {});
+      localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...stored, ...patch }));
+      const live = client?.getQueryData(APP_SETTINGS_QUERY);
+      if (client && live && typeof live === "object") {
+        client.setQueryData(APP_SETTINGS_QUERY, { ...(live as Record<string, unknown>), ...patch });
+        return true;
+      }
+      setTimeout(() => location.reload(), 120);
+    } catch {
+      // Storage unavailable.
     }
-    setTimeout(() => location.reload(), 120);
+    return false;
+  };
+  if (!origin || !client) {
+    apply();
+    return;
+  }
+  rippleBackdrop(origin.x, origin.y);
+  revealFrom(origin, apply);
+}
+
+type ViewTransitionDoc = {
+  startViewTransition?: (update: () => Promise<void>) => { ready: Promise<void>; finished: Promise<void> };
+};
+type Animatable = { animate?: (frames: Record<string, string[]>, options: { duration: number; easing: string; pseudoElement: string }) => unknown };
+const REVEAL_MS = 780;
+const REVEAL_STYLE_ID = "faro-reveal";
+
+/**
+ * A view transition whose new state grows as a circle from `origin` over 780 ms. Without view
+ * transitions, or with reduced motion, the change lands at once.
+ */
+function revealFrom(origin: { x: number; y: number }, apply: () => boolean): void {
+  const doc = document as unknown as ViewTransitionDoc;
+  if (typeof doc.startViewTransition !== "function" || motionOff()) {
+    apply();
+    return;
+  }
+  const win = globalThis as unknown as { innerWidth?: number; innerHeight?: number };
+  const w = win.innerWidth ?? 1440;
+  const h = win.innerHeight ?? 900;
+  const radius = Math.hypot(Math.max(origin.x, w - origin.x), Math.max(origin.y, h - origin.y));
+  const style = document.getElementById(REVEAL_STYLE_ID) ?? document.createElement("style");
+  style.id = REVEAL_STYLE_ID;
+  style.textContent = "::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }";
+  if (!style.parentElement) document.head.appendChild(style);
+  try {
+    // The new theme renders through React and Faro's effects: give it two frames and a breath.
+    const transition = doc.startViewTransition(
+      () =>
+        new Promise<void>((resolve) => {
+          if (!apply()) return resolve();
+          nextFrame(() => setTimeout(resolve, 40));
+        }),
+    );
+    transition.ready
+      .then(() => {
+        (document.documentElement as unknown as Animatable).animate?.(
+          { clipPath: [`circle(0px at ${origin.x}px ${origin.y}px)`, `circle(${Math.ceil(radius)}px at ${origin.x}px ${origin.y}px)`] },
+          { duration: REVEAL_MS, easing: EASE_FLUID, pseudoElement: "::view-transition-new(root)" },
+        );
+      })
+      .catch(() => undefined);
+    transition.finished.then(() => style.remove()).catch(() => style.remove());
   } catch {
-    // Storage unavailable.
+    style.remove();
+    apply();
   }
 }
 
@@ -1415,7 +1532,40 @@ export type AtmosphereConfig = {
   lite: boolean;
   dither?: string | null;
   scanlines?: boolean;
+  /** Dots: the painting as a data: URL, and the theme's accent for the fields it falls back to. */
+  image?: string | null;
+  accent?: string;
 };
+
+let halftone: Halftone | null = null;
+let halftoneOpts: { image: string; light: boolean; accent: string; still: boolean } | null = null;
+
+/** The Dots backdrop: started, updated or stopped to match the config. Lite keeps it still. */
+function syncHalftone(config: AtmosphereConfig | null): void {
+  const image = config?.kind === "dots" ? (config.image ?? null) : null;
+  if (!config || !image) {
+    halftone?.stop();
+    halftone = null;
+    halftoneOpts = null;
+    return;
+  }
+  const next = { image, light: config.light, accent: config.accent ?? "#888888", still: config.lite || motionOff() };
+  if (!halftone) {
+    halftone = startHalftone({ image: next.image, light: next.light, accent: next.accent, reducedMotion: next.still });
+    halftoneOpts = next;
+    if (document.getElementById(HALFTONE_ID)) layer(HALFTONE_ID);
+    return;
+  }
+  const was = halftoneOpts;
+  if (was && was.image === next.image && was.light === next.light && was.accent === next.accent && was.still === next.still) return;
+  halftone.update({ image: next.image, light: next.light, accent: next.accent, reducedMotion: next.still });
+  halftoneOpts = next;
+}
+
+/** The next backdrop change spreads from this point (CSS px), like a drop in water. */
+export function rippleBackdrop(x: number, y: number): void {
+  halftone?.ripple(x, y);
+}
 
 const GRAIN_SVG =
   "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
@@ -1524,6 +1674,7 @@ export function applyAtmosphere(config: AtmosphereConfig | null): void {
   claimLook();
   atmosState = config;
   document.getElementById(ATMOS_STYLE_ID)?.remove();
+  syncHalftone(config);
   if (!config) {
     for (const id of BACKDROP_LAYERS) if (id !== HALFTONE_ID) setLayer(id, null);
     return;
