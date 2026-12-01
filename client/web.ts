@@ -25,6 +25,7 @@ interface FaroElement {
   querySelectorAll(selector: string): ArrayLike<FaroElement>;
   getBoundingClientRect(): { left: number; right: number; width: number };
   remove(): void;
+  animate?(keyframes: Array<Record<string, string | number>>, options: { duration: number; easing: string }): { cancel(): void };
 }
 interface FaroRule {
   cssText: string;
@@ -483,7 +484,7 @@ const NAV_ORDER = ["plugin:faro:home", "plugin:faro:mission", "new-workspace", "
 
 /**
  * The Faro layout, applied only from Settings: Faro theme and fonts, collapsed tool turns, a calm
- * 680 px reading column, and Home and Mission Control first in the sidebar. It reorders the
+ * 700 px reading column, and Home and Mission Control first in the sidebar. It reorders the
  * sidebar but keeps what you hid hidden, and never touches another plugin's items.
  */
 function preset(current: Record<string, unknown>): Record<string, unknown> {
@@ -507,7 +508,7 @@ function preset(current: Record<string, unknown>): Record<string, unknown> {
     chatDisplay: "collapseTurns",
     toolCallDetailLevel: "overview",
     autoExpandReasoning: false,
-    contentMaxWidth: 680,
+    contentMaxWidth: 700,
     contentFontSize: 15,
     openInSidePane: { ...sidePane, chatFiles: true, diffFiles: true, diffs: true },
     sidebarNavItems: [...first, ...nav],
@@ -515,9 +516,10 @@ function preset(current: Record<string, unknown>): Record<string, unknown> {
 }
 
 const FONT_LEVEL_KEY = "faro:font-level";
-const FONT_VERSION = 2;
-/** Fonts earlier Faro presets set. A font you picked yourself is left alone. */
-const OLD_FONTS: Record<string, string[]> = {
+const FONT_VERSION = 3;
+/** Values earlier Faro presets set. A font or a width you picked yourself is left alone. */
+const OLD_LOOK: Record<string, unknown[]> = {
+  contentMaxWidth: [680],
   uiFontFamily: [
     "'Geist', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
     "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
@@ -528,15 +530,15 @@ const OLD_FONTS: Record<string, string[]> = {
   ],
 };
 
-/** Moves clients on an older Faro font to the current one, once. */
+/** Moves clients on an older Faro font or reading column to the current one, once. */
 export function applyFontOnce(): boolean {
   if (!isWeb() || typeof localStorage === "undefined") return false;
   try {
     if (Number(localStorage.getItem(FONT_LEVEL_KEY) ?? 0) >= FONT_VERSION) return false;
     localStorage.setItem(FONT_LEVEL_KEY, String(FONT_VERSION));
     const current = readJson<Record<string, unknown>>(APP_SETTINGS_KEY, {});
-    const next: Record<string, string> = { uiFontFamily: SANS, monoFontFamily: MONO };
-    const patch = Object.fromEntries(Object.entries(next).filter(([key]) => OLD_FONTS[key]!.includes(String(current[key] ?? ""))));
+    const next: Record<string, unknown> = { uiFontFamily: SANS, monoFontFamily: MONO, contentMaxWidth: 700 };
+    const patch = Object.fromEntries(Object.entries(next).filter(([key]) => (OLD_LOOK[key] ?? []).includes(current[key])));
     if (Object.keys(patch).length === 0) return false;
     localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...current, ...patch }));
     return reloadSoon();
@@ -874,6 +876,13 @@ html, body {
   backdrop-filter: blur(40px) saturate(1.8);
   box-shadow: ${k.shadowPop}, 0 50px 100px -40px rgba(0, 0, 0, 0.45) !important;
 }
+/* Paseo's scrim is the panel's only unmarked sibling: lighter, and warm in light themes. */
+div:has(> [data-testid="command-center-panel"]) > div:not([data-testid]) {
+  background-color: ${light ? "rgba(20, 14, 10, 0.12)" : "rgba(0, 0, 0, 0.38)"} !important;
+}
+[data-testid="command-center-panel"] { width: 600px !important; max-width: calc(100vw - 32px) !important; }
+/* Rows sit inset, with rounded highlights; the text keeps its line with the section titles. */
+[data-testid="command-center-results"] button { border-radius: 9px !important; margin: 0 8px !important; padding-left: 8px !important; padding-right: 8px !important; }
 [data-testid="command-center-input"] { font-size: 15px !important; letter-spacing: -0.01em; }
 [data-testid="scroll-to-bottom-button"] { border-radius: ${rChip} !important; box-shadow: ${k.shadowPop} !important; }
 [data-testid="context-window-meter"] { opacity: .8; }
@@ -1041,7 +1050,7 @@ function releaseSceneryBlob(): void {
 }
 
 const SCENERY_FADE_ID = "faro-scenery-fade";
-const SCENERY_FADE_MS = 420;
+const SCENERY_FADE_MS = 1000;
 /** The painting on screen now (its URL and canvas), so a change can fade from it. */
 let sceneryShown: { image: string; canvas: string; shade: string | null } | null = null;
 /** First in <body>, so the backdrop's veil, screen and grain stay over the painting while it fades. */
@@ -1295,6 +1304,88 @@ function markScreen(main: FaroElement): void {
   if (main.getAttribute(SCREEN) !== screen) main.setAttribute(SCREEN, screen);
 }
 
+/** A navigator on the main pane's path: the box that holds its screens, and the one showing. */
+type ScreenLevel = { box: FaroElement; shown: FaroElement };
+/** The main pane's path down to the screen on show, and every element on it. */
+type ScreenPath = { pane: FaroElement; levels: ScreenLevel[]; nodes: Set<FaroElement> };
+
+const showing = (el: FaroElement): boolean => el.offsetWidth > 0 && getComputedStyle(el).visibility !== "hidden";
+
+/** The one child of `box` on show: its only child, or the only one laid out and visible. */
+function shownIn(box: FaroElement): FaroElement | null {
+  const kids: FaroElement[] = Array.from(box.children);
+  if (kids.length === 1) return kids[0]!;
+  const shown = kids.filter(showing);
+  return shown.length === 1 ? shown[0]! : null;
+}
+
+/**
+ * Paseo keeps the screens you left mounted and hidden, so each navigator is a box with one child
+ * on show. The walk stops where two things show side by side (a header over a list): what is
+ * below that is the screen's own content, which changes all the time.
+ */
+function screenPath(main: FaroElement): ScreenPath {
+  const levels: ScreenLevel[] = [];
+  const nodes = new Set<FaroElement>();
+  let node: FaroElement | undefined = main;
+  for (let depth = 0; node && depth < 40; depth++) {
+    nodes.add(node);
+    const kids: FaroElement[] = Array.from(node.children);
+    if (kids.length === 1) {
+      node = kids[0];
+      continue;
+    }
+    const shown = kids.filter(showing);
+    if (shown.length !== 1) break;
+    levels.push({ box: node, shown: shown[0]! });
+    node = shown[0];
+  }
+  return { pane: main, levels, nodes };
+}
+
+/**
+ * The screen that just came in, if one did: a navigator now shows another child (going back drops
+ * the screen on top), or a box that held one screen now holds two and shows the new one (opening
+ * a screen over another). Something already on the path before is not new.
+ */
+function enteredScreen(before: ScreenPath, now: ScreenPath): FaroElement | null {
+  for (const level of before.levels) {
+    if (!document.body.contains(level.box)) return null;
+    const shown = shownIn(level.box);
+    if (shown !== level.shown) return shown && !before.nodes.has(shown) ? shown : null;
+  }
+  const added = now.levels[before.levels.length];
+  return added && !before.nodes.has(added.shown) ? added.shown : null;
+}
+
+const SCREEN_ENTER_MS = 420;
+/** The path last seen. A new pane starts a new path, quietly. */
+let screenSeen: ScreenPath | null = null;
+let screenEnter: { cancel(): void } | null = null;
+
+/**
+ * The screen you just opened comes in from a soft blur, on the frame it first paints: this runs
+ * from the mutation pass, which comes before paint. Light effects fade only, reduced motion cuts.
+ */
+function enterScreen(main: FaroElement): void {
+  const now = screenPath(main);
+  const before = screenSeen?.pane === main ? screenSeen : null;
+  screenSeen = now;
+  const entered = before ? enteredScreen(before, now) : null;
+  if (!entered?.animate) return;
+  try {
+    if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  } catch {
+    return;
+  }
+  screenEnter?.cancel();
+  const lite = chromeState?.lite ?? false;
+  screenEnter = entered.animate(
+    lite ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, filter: "blur(5px)" }, { opacity: 1, filter: "blur(0px)" }],
+    { duration: SCREEN_ENTER_MS, easing: EASE_FLUID },
+  );
+}
+
 let screenFrame = false;
 
 /**
@@ -1310,7 +1401,10 @@ function scheduleScreen(): void {
     screenFrame = false;
     const main = mainPane;
     // A pane React replaced is the full pass's to find again.
-    if (main && document.body.contains(main)) safely(() => markScreen(main));
+    if (main && document.body.contains(main)) {
+      safely(() => markScreen(main));
+      safely(() => enterScreen(main));
+    }
   });
 }
 
@@ -1424,6 +1518,7 @@ function runSync(): void {
   if (panes) {
     mainPane = panes.main;
     safely(() => markScreen(panes.main));
+    safely(() => enterScreen(panes.main));
   }
   safely(() => glassify(panes));
   safely(() => framePanes(panes));
