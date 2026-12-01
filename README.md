@@ -406,6 +406,7 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 - **Rewind turn**: tracked files go back to how they were before the main agent's last turn, from a silent `git stash create` checkpoint; what was there is kept as a stash first;
 - **Review in place**: tap any line of a file's diff to leave a note. Notes collect in a bar above the files and go to the agent as **one** message, each with `file:line`, the hunk around it and your note. Unsent notes are kept on this device;
 - **Keep** and **Undo** per change in a diff. A decision follows the change when the agent edits other parts of the file and lapses when the change itself is rewritten. An Undo goes to the agent as a note with your next review message; nothing is reverted on the host;
+- **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine: no WebAssembly and nothing fetched. They arrive just after the diff opens; on a phone the changed words are marked without colours.
 - latest commits; tap one to copy its hash.
 
 **Checks**
@@ -2281,6 +2282,7 @@ paseo-faro/
 │  ├─ changes.tsx, review.tsx, tour.tsx   Changes in reading order, hard checks, the guided review
 │  ├─ evidence.tsx, proofs.tsx, approve.tsx   evidence under an answer, claims and how sure, Approve for me
 │  ├─ workbench.tsx       panel sections: worktree, Auto-Run, claims, review diff, handover
+│  ├─ syntax.ts, diffwords.ts   syntax colours for diffs (Shiki) and the words that changed
 │  ├─ contract.tsx, contract-sheet.tsx, contract-plan.tsx, contract-ask.tsx, contract-wire.tsx
 │  │                      the contract, its sheet, the plan card, questions that don't block
 │  ├─ composer.tsx, composer-wire.tsx   Tools: Structure, Sharpen, steers and templates; steer, side chat and Run wiring

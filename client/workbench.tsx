@@ -14,7 +14,8 @@ import { allDecided, changeHunks, hunkStateOf, undoNote, type ChangeHunk, type H
 import { diffLines, editorUrl, excerptAround, reviewMessage, type DiffLine, type ReviewNote } from "./logic";
 import { Chevron, Collapse, Fold, useTooltip } from "./motion";
 import { openAgent } from "./nav";
-import { MONO, R, SANS, ago, alpha, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, ago, alpha, isLight, type Colors, type Hover } from "./tokens";
+import { diffSegments, hasSegments } from "./syntax";
 import { Button, Chip, IconButton, InlineInput, Label, Loading, PixelLoader, Progress, Sheen, Tag, listGlass, useEase } from "./ui";
 import { openExternal } from "./web";
 
@@ -389,6 +390,15 @@ export function ReviewDiff({
 }) {
   const t = useT();
   const lines = useMemo(() => diffLines(diff), [diff]);
+  const light = isLight(c.surface0);
+  // Changed words are marked at once; syntax colours arrive once the diff has folded open, so the
+  // fold never waits on a grammar (a diff seen before has them from the start).
+  const [colours, setColours] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setColours(true), 200);
+    return () => clearTimeout(id);
+  }, []);
+  const segs = useMemo(() => diffSegments(lines, path, light, colours || hasSegments(lines, path, light)), [lines, path, light, colours]);
   const changes = useMemo(() => (hunks && canReview ? changeHunks(path, lines) : []), [hunks !== undefined, canReview, path, lines]);
   const states: HunkState[] = changes.map((h) => hunkStateOf(h, path, notes, hunks?.decisions ?? {}));
   const decided = allDecided(states);
@@ -468,7 +478,29 @@ export function ReviewDiff({
                   />
                   {/* Plain selectable text: dragging across it to copy never opens a note. */}
                   <Text selectable style={{ color, fontSize: 11, lineHeight: 16, fontFamily: MONO, paddingRight: 10 }}>
-                    {l.text || " "}
+                    {segs[i] ? (
+                      <>
+                        {l.text.slice(0, 1) || " "}
+                        {segs[i]!.map((s, j) => (
+                          <Text
+                            key={j}
+                            // A nested Text on the web takes the system font unless told: each run says mono.
+                            style={{
+                              fontFamily: MONO,
+                              color: s.color,
+                              fontStyle: s.italic ? "italic" : undefined,
+                              fontWeight: s.bold ? "600" : undefined,
+                              // The words that changed against the line this one replaced.
+                              backgroundColor: s.changed ? alpha(l.kind === "add" ? c.statusSuccess : c.statusDanger, light ? 0.22 : 0.3) : undefined,
+                            }}
+                          >
+                            {s.text}
+                          </Text>
+                        ))}
+                      </>
+                    ) : (
+                      l.text || " "
+                    )}
                   </Text>
                 </View>
                 {here.map((n, k) =>
