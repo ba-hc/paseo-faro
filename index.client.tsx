@@ -5,10 +5,11 @@ import { guarded } from "./client/boundary";
 import { HomeScreen } from "./client/home";
 import { MissionScreen } from "./client/mission";
 import { NextScreen, installUnreadShortcut } from "./client/next";
-import { setOpenScreen } from "./client/nav";
+import { InboxScreen } from "./client/inbox";
+import { setOpenScreen, setOpenSettings } from "./client/nav";
 import { OverviewPanel } from "./client/panel";
 import { SettingsScreen } from "./client/settings";
-import { FaroSidebarView, HomeItem, MissionItem } from "./client/sidebar";
+import { FaroSidebarView, HomeItem, InboxItem, MissionItem } from "./client/sidebar";
 import { addFaroThemes } from "./client/themes";
 import { addTimeline } from "./client/timeline";
 import { applyFontOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
@@ -17,6 +18,8 @@ export default function contribute(client: PluginClientContext) {
   // Only moves fonts an older Faro set; the Faro layout itself is a button in Settings.
   applyFontOnce();
   setOpenScreen((input) => client.openScreen(input));
+  setOpenSettings(() => client.openSettings("faro"));
+  const openInbox = (process = false) => client.openScreen({ screenId: "inbox", params: process ? { process: "1", n: String(Date.now()) } : {} });
   const openNext = () => client.openScreen({ screenId: "next", params: { n: String(Date.now()) } });
   const openUnread = () => client.openScreen({ screenId: "next", params: { unread: "1", n: String(Date.now()) } });
 
@@ -31,11 +34,13 @@ export default function contribute(client: PluginClientContext) {
       title: (params) => (params.mode === "new" ? "New project" : params.mode === "swarm" ? "Arena" : params.mode === "council" ? "Council" : "Home"),
       Component: guarded("Home screen", HomeScreen),
     }),
+    client.addScreen({ id: "inbox", title: "Inbox", Component: guarded("Inbox", InboxScreen) }),
     client.addScreen({ id: "mission", title: "Mission Control", Component: guarded("Mission Control", MissionScreen) }),
     client.addScreen({ id: "next", title: "Next", Component: guarded("screen", NextScreen) }),
     installNextShortcut(openNext),
     installUnreadShortcut(openUnread),
     client.addSidebarHeaderItem({ id: "home", title: "Home", Component: HomeItem }),
+    client.addSidebarHeaderItem({ id: "inbox", title: "Inbox", Component: InboxItem }),
     client.addSidebarHeaderItem({ id: "mission", title: "Mission Control", Component: MissionItem }),
     client.addSidebarView({
       id: "faro",
@@ -78,6 +83,22 @@ export default function contribute(client: PluginClientContext) {
       keywords: ["project", "folder", "git init", "proyecto"],
       context: "global",
       onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "new" } }),
+    }),
+    client.addCommandCenterItem({
+      id: "inbox",
+      title: "Inbox",
+      icon: "Inbox",
+      keywords: ["inbox", "needs you", "approve", "permission", "question", "bandeja", "pendiente"],
+      context: "global",
+      onSelect: () => openInbox(),
+    }),
+    client.addCommandCenterItem({
+      id: "process-inbox",
+      title: "Process inbox",
+      icon: "ListChecks",
+      keywords: ["process", "triage", "one by one", "inbox", "procesar", "bandeja"],
+      context: "global",
+      onSelect: () => openInbox(true),
     }),
     client.addCommandCenterItem({
       id: "mission",
@@ -211,6 +232,13 @@ export default function contribute(client: PluginClientContext) {
       onSubmit: ({ openSettings }) => openSettings("faro"),
     }),
     client.addSlashCommand({
+      name: "inbox",
+      description: "Open the inbox (add \"process\" to take them one at a time)",
+      argumentHint: "[process]",
+      context: "workspace",
+      onSubmit: ({ args }) => openInbox(/^(process|procesar|p)$/i.test(args.trim())),
+    }),
+    client.addSlashCommand({
       name: "mission",
       description: "Open Mission Control",
       argumentHint: "",
@@ -222,6 +250,7 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     for (const remove of removers) remove();
     setOpenScreen(null);
+    setOpenSettings(null);
     releaseLook();
   };
 }

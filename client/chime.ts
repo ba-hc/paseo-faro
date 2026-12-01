@@ -1,12 +1,16 @@
 /**
  * A soft two-note tone when an agent newly needs you or newly finishes unread, while Paseo isn't
  * focused (Settings → Agents & Alerts → Chime). Synthesised with Web Audio: no files, web only.
+ * It follows the levels: a passive item never chimes, and Quiet lets only urgent and critical
+ * through.
  */
 import { useAgents, useSettings, type AgentRef } from "@getpaseo/plugin/client";
 import { useEffect, useRef } from "react";
 import { Platform } from "react-native";
 import { faroDevice, faroSettings } from "../shared/contracts";
-import { agentBucket, isListed, isUnread } from "./tokens";
+import { deliver, levelFor } from "../shared/interrupt";
+import { useInbox, useProjects } from "./inbox";
+import { isListed, isUnread } from "./tokens";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface FaroParam {
@@ -120,13 +124,11 @@ function isNight(timeZone: string): boolean {
   return hour >= 22 || hour < 8;
 }
 
-const key = (r: AgentRef) => r.key;
-
-/** Ids that just appeared in `now` but weren't in `seen`; `seen` becomes `now`. */
-function fresh(seen: { current: Set<string> }, now: readonly AgentRef[]): number {
-  const next = new Set(now.map(key));
+/** Keys that just appeared in `now` but weren't in `seen` (and pass `counts`); `seen` becomes `now`. */
+function fresh(seen: { current: Set<string> }, now: readonly string[], counts: (key: string) => boolean = () => true): number {
+  const next = new Set(now);
   let added = 0;
-  for (const k of next) if (!seen.current.has(k)) added++;
+  for (const k of next) if (!seen.current.has(k) && counts(k)) added++;
   seen.current = next;
   return added;
 }
@@ -136,8 +138,25 @@ export function ChimeWatcher(): null {
   const device = useSettings(faroDevice);
   const host = useSettings(faroSettings);
   const on = !!Ctor && device.status === "ready" && device.values.chime;
-  const needs = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "needs" });
-  const unread = useAgents({ where: (a) => isListed(a) && isUnread(a) });
+  const values = host.status === "ready" ? host.values : null;
+  const quiet = values?.quiet ?? false;
+  // Away from the window, so nothing is held for a pause: what isn't passive (or held by Quiet) chimes.
+  const { open } = useInbox();
+  const needs = open.filter((i) => deliver(i.level, { quiet, busy: false, away: true }, "never").ping !== "inbox").map((i) => `${i.id}:${i.since}`);
+  // A finish chimes at its project's level: "Finished threads in acme-web: Passive" keeps it silent.
+  const projects = useProjects();
+  const unreadGroups = useAgents({ where: (a) => isListed(a) && isUnread(a), groupBy: (a) => a.workspace.key });
+  const unread: string[] = [];
+  const doneLoud = new Set<string>();
+  for (const group of unreadGroups) {
+    const project = projects.get(group.key);
+    const level = levelFor("finished", project?.id, values?.levelRules ?? [], values?.levelDefaults ?? {}).level;
+    const loud = deliver(level, { quiet, busy: false, away: true }, "never").ping !== "inbox";
+    for (const ref of group.items as readonly AgentRef[]) {
+      unread.push(ref.key);
+      if (loud) doneLoud.add(ref.key);
+    }
+  }
   const seenNeeds = useRef(new Set<string>());
   const seenDone = useRef(new Set<string>());
   const settleUntil = useRef(0);
@@ -165,18 +184,18 @@ export function ChimeWatcher(): null {
 
   useEffect(() => {
     const asked = fresh(seenNeeds, needs);
-    const done = fresh(seenDone, unread);
+    const done = fresh(seenDone, unread, (k) => doneLoud.has(k));
     if (!on || (!asked && !done)) return;
     const now = Date.now();
     if (now < settleUntil.current) return;
     if (g.document?.hasFocus?.() ?? true) return;
-    const values = host.status === "ready" ? host.values : null;
     if (values?.digestQuiet && isNight(values.timeZone)) return;
     const s = shared();
     if (now - s.lastTone < ((values?.calmPush ?? true) ? CALM_MS : SAME_MOMENT_MS)) return;
     s.lastTone = now;
     play(asked ? "needs" : "done");
-  }, [needs, unread, on, host]);
+    // Both lists are rebuilt each render; their joined keys say when they really changed.
+  }, [needs.join("|"), unread.join("|"), [...doneLoud].join("|"), on, values]);
 
   return null;
 }

@@ -1,6 +1,9 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
+/** The kinds of notice a level can be set for (mirrors AlertType in shared/interrupt.ts). */
+const ALERT_TYPE_KEYS = ["destructive", "permission", "plan", "question", "failure", "limit", "finished"] as const;
+
 // ── Settings ──────────────────────────────────────────────────────────────────────────────────
 
 export const faroSettings = defineSettings({
@@ -33,6 +36,28 @@ export const faroSettings = defineSettings({
     notifyNeedsYou: z.boolean().default(true),
     /** Push a notification with the summary when a top-level agent finishes a turn. */
     notifyDone: z.boolean().default(true),
+    /** Quiet: only urgent and critical notices break through; the rest wait in the inbox. */
+    quiet: z.boolean().default(false),
+    /** Notices that can wait hold while you type or work through the inbox, and arrive at your next pause. */
+    holdWhileBusy: z.boolean().default(true),
+    /** When Faro's notices go to your phone: when no Faro window has you, always, or never. */
+    phoneMode: z.enum(["away", "always", "never"]).default("away"),
+    /** Treat every window as away, to try the phone notices from a desk. */
+    pretendAway: z.boolean().default(false),
+    /** Don't ask before an agent edits or removes files it created itself in this run. */
+    allowOwnFiles: z.boolean().default(true),
+    /** Settings → Levels: your level per kind of notice, for every project. Destructive stays critical. */
+    levelDefaults: z.record(z.string(), z.enum(["passive", "active", "urgent"])).default({}),
+    /** Corrections you made on a card: this kind of notice, in this project, at this level. */
+    levelRules: z
+      .array(z.object({ type: z.enum(ALERT_TYPE_KEYS), project: z.string().max(200), name: z.string().max(120).optional(), level: z.enum(["passive", "active", "urgent"]), at: z.string().max(40) }))
+      .max(60)
+      .default([]),
+    /** "Always…": commands Faro allows without asking, per project. Secrets never go in; destructive commands still ask. */
+    allowRules: z
+      .array(z.object({ project: z.string().max(200), name: z.string().max(120).optional(), pattern: z.string().min(1).max(400), at: z.string().max(40) }))
+      .max(100)
+      .default([]),
     /** Language of Faro's pushes. Set with the interface language (which is per device); agents' text is never translated. */
     pushLanguage: z.enum(["en", "es"]).default("en"),
     /** Finishes wait ~12 s and go out as one push, and none go out while Paseo has focus. */
@@ -689,10 +714,52 @@ export const guardAction = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string(), agentId: z.string().nullable().optional() }),
 });
 
-/** A client's window gained or lost focus; finishes don't push while one has it. */
+/**
+ * A client's window gained or lost focus; finishes don't push while one has it. `busy`: you are
+ * typing or working through the inbox, so notices that can wait hold for your next pause.
+ */
 export const reportPresence = defineRpc({
   name: "faro.presence",
-  input: z.object({ client: z.string().min(1).max(80), focused: z.boolean() }),
+  input: z.object({ client: z.string().min(1).max(80), focused: z.boolean(), busy: z.boolean().optional() }),
+  output: z.object({ ok: z.boolean() }),
+});
+
+/**
+ * Answers an open permission from a Faro card. `allow` on a destructive command needs `held`
+ * (the press-and-hold). `always` is the rule the card offered (exact or broad), checked again
+ * here: the server returns it to save only when it really is one of the two and not destructive.
+ * `instead` declines and asks the agent to move things aside instead of deleting them.
+ */
+export const answerWait = defineRpc({
+  name: "faro.answer",
+  input: z.object({
+    agentId: z.string(),
+    requestId: z.string().max(200),
+    action: z.enum(["allow", "deny", "instead"]),
+    held: z.boolean().optional(),
+    always: z.string().max(400).optional(),
+    message: z.string().max(2000).optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    message: z.string(),
+    /** The rule to add, when `always` was accepted. */
+    rule: z.object({ project: z.string(), name: z.string(), pattern: z.string() }).nullable().optional(),
+  }),
+});
+
+const wakeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("time"), at: z.string().max(40) }),
+  z.object({ kind: z.literal("turn") }),
+  z.object({ kind: z.literal("back") }),
+  z.object({ kind: z.literal("merge"), pr: z.number().int().positive() }),
+  z.object({ kind: z.literal("checks"), pr: z.number().int().positive().nullable() }),
+]);
+
+/** Snoozes an agent out of the inbox until `wake`, or wakes it now (`wake: null`). */
+export const snoozeAgent = defineRpc({
+  name: "faro.snooze",
+  input: z.object({ agentId: z.string(), wake: wakeSchema.nullable() }),
   output: z.object({ ok: z.boolean() }),
 });
 

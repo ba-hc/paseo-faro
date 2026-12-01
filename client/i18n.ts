@@ -8,6 +8,7 @@ import { useCallback } from "react";
 import { faroDevice } from "../shared/contracts";
 import { ES_COMMON } from "./i18n/common";
 import { ES_HOME } from "./i18n/home";
+import { ES_INBOX } from "./i18n/inbox";
 import { ES_MISSION } from "./i18n/mission";
 import { ES_PANEL } from "./i18n/panel";
 import { ES_SETTINGS } from "./i18n/settings";
@@ -17,7 +18,7 @@ export type Lang = "en" | "es";
 export type Vars = Readonly<Record<string, string | number>>;
 export type Translate = (en: string, vars?: Vars) => string;
 
-const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_SETTINGS };
+const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_SETTINGS };
 
 export function translate(lang: Lang, en: string, vars?: Vars): string {
   const s = lang === "es" ? (ES[en] ?? en) : en;

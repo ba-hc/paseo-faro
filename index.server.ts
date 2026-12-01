@@ -19,6 +19,8 @@ import {
   fileDiff,
   guardAction,
   reportPresence,
+  answerWait,
+  snoozeAgent,
   DELEGATION_KIND,
   LABEL_ROLE,
   ROLE_COUNCIL,
@@ -94,6 +96,9 @@ import { faroState } from "./server/state";
 import { capture, recentLogs } from "./server/log";
 import { Restarts } from "./server/restart";
 import { Waits } from "./server/waiting";
+import { Interrupts, alertTypeOf, shellOf } from "./server/interrupt";
+import { FAILED_META } from "./shared/waiting";
+import { redactSecrets } from "./shared/redact";
 import { PaceWatch } from "./server/pace";
 import { Bootstrap, portEnv } from "./server/bootstrap";
 import { PrWatch, mergePr, prStatus, reviewPrompt } from "./server/pr";
@@ -257,8 +262,20 @@ export default function contribute(host: PluginServerContext) {
     }
   }
 
+  // ── Interrupt less: levels, what a request runs, Always rules, the thread's own files, snoozes ──
+  const presenceNow = () => ({ focused: calm.focused(), busy: calm.busy() });
+  const interrupts = new Interrupts(async ({ paseo, agentId, title, type, workspaceId }) => {
+    // A snooze ran out: the item is back in the inbox, and you hear about it at its own level (a
+    // kind of notice you made passive stays off your phone).
+    const current = await valuesOrNull();
+    if (!current?.notifyNeedsYou) return;
+    const level = interrupts.levelOf(type, await interrupts.project(paseo, { workspaceId }), current);
+    if (!interrupts.pushes(level, current, presenceNow())) return;
+    await notify({ title: `${title ?? "An agent"} is back`, body: "Back from snooze. It still waits on you.", key: `wake:${agentId}:${Date.now()}`.slice(0, 128), open: { type: "agent", agentId } });
+  });
+
   // ── Waits: open permission requests mirrored into agent metadata, where clients can see them ──
-  const waits = new Waits();
+  const waits = new Waits((paseo, agentId, request, context) => interrupts.enrich(paseo, agentId, request, context));
   let lastReconcile = 0;
   let lastAnnounce = 0;
   /** `announce` when a client just loaded: it can't see marks set before it connected. */
@@ -268,6 +285,8 @@ export default function contribute(host: PluginServerContext) {
     lastReconcile = now;
     if (announce) lastAnnounce = now;
     void waits.reconcile(paseo, announce).catch((error) => console.error("Faro: waiting marks:", error));
+    // Snoozes live in timers too; they come back from agent metadata once after a restart.
+    void interrupts.recover(paseo).catch((error) => console.error("Faro: snoozes:", error));
     // Auto-resumes live in timers; after a daemon restart re-arm them from agent metadata (once).
     void limits.recover(paseo).catch((error) => console.error("Faro: auto-resume recover:", error));
   }
@@ -348,8 +367,17 @@ export default function contribute(host: PluginServerContext) {
   });
   const calm = new Calm((note) => notify(note));
   server.handle(guardAction, async (input, { paseo }) => guards.act(paseo, input));
-  server.handle(reportPresence, async ({ client, focused }) => {
-    calm.presence(client, focused);
+  server.handle(reportPresence, async ({ client, focused, busy }, { paseo }) => {
+    const wasAway = !calm.focused();
+    calm.presence(client, focused, busy ?? false);
+    // Back at a window: "when I'm back" snoozes end, and the inbox shows them.
+    if (focused && wasAway) interrupts.back(paseo);
+    return { ok: true };
+  });
+  // Answers from a Faro card: once, with a rule, denied, or "archive instead".
+  server.handle(answerWait, async (input, { paseo }) => interrupts.answer(paseo, input));
+  server.handle(snoozeAgent, async ({ agentId, wake }, { paseo }) => {
+    await interrupts.snooze(paseo, agentId, wake);
     return { ok: true };
   });
   server.handle(runDoctor, async ({ cwd }, { paseo }) => ({ items: await doctor(paseo, await valuesOrNull(), cwd) }));
@@ -635,6 +663,8 @@ export default function contribute(host: PluginServerContext) {
       .then((current) => schedules.tick(paseo, current))
       .catch((error) => console.error("Faro: schedules:", error));
     if (minute % 2 === 0) void prWatch.tick(paseo).catch((error) => console.error("Faro: PR watch:", error));
+    // Snoozes "after the checks" and "when #N merges".
+    void interrupts.tickPrs(paseo).catch((error) => console.error("Faro: snooze PR:", error));
   }, 60_000);
 
   const removers: Array<() => void> = [];
@@ -822,6 +852,10 @@ export default function contribute(host: PluginServerContext) {
     server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
       // A new turn (by hand or by the timer) makes a pending auto-resume moot and settles its card.
       limits.turnStarted(paseo, agent);
+      // Someone answered it: a snooze has nothing left to wait for.
+      interrupts.event(paseo, agent.id, "started");
+      // The error card from the last turn goes once a new one starts.
+      if (!agent.background && agent.metadata?.[FAILED_META]) void paseo.agents.ref(agent.id).setMetadata({ [FAILED_META]: null }).catch(() => undefined);
       // and answers the question the last turn ended on.
       void closeQuestion(paseo, agent).catch((error) => console.error("Faro: recap:", error));
       const parent = parentOf.get(agent.id);
@@ -844,6 +878,10 @@ export default function contribute(host: PluginServerContext) {
       // The turn may have changed package.json or .faro/check; the next read re-detects.
       if (agent.cwd) invalidateCheck(agent.cwd);
       stampCwd(paseo, agent);
+      // A snooze "until its next turn ends" wakes now, and that notice stands in for the finish's.
+      const snoozedBefore = interrupts.isSnoozed(agent.id);
+      if (outcome.kind === "completed") interrupts.event(paseo, agent.id, "ended");
+      else if (outcome.kind === "failed") interrupts.event(paseo, agent.id, "failed");
       if (outcome.kind === "completed") {
         void valuesOrNull()
           .then(async (current) => {
@@ -859,12 +897,14 @@ export default function contribute(host: PluginServerContext) {
               if (!quietFinish(agent)) fire({ event: "onTurnAfter", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} finished`, detail: recap?.gist ?? undefined, agentId: agent.id, ok: true });
             }
             if (agent.metadata?.[SCHEDULE_META]) void schedules.settle(paseo, agent).catch((error) => console.error("Faro: schedule:", error));
-            if (!current?.notifyDone || quietFinish(agent)) return;
+            if (!current?.notifyDone || quietFinish(agent) || snoozedBefore) return;
             // A question needs you now; a plain finish can wait for the morning digest.
             const asks = asksUser(recap);
             if (!asks && quietNow(current)) return;
-            // You are looking at Paseo: it already shows the finish.
-            if (current.calmPush && calm.focused()) return;
+            // Its level (yours, if you set one) and where you are decide: phone, or the inbox only.
+            // Looking at Paseo, it already shows the finish.
+            const level = interrupts.levelOf(asks ? "question" : "finished", await interrupts.project(paseo, agent), current);
+            if (!interrupts.pushes(level, current, presenceNow())) return;
             const note = doneNote(agent.title, agent.cwd, recap);
             // Paseo drops a repeated key for 60 s; one key per turn keeps quick follow-ups.
             const key = `done:${agent.id}:${turnId ?? recap?.at ?? Date.now()}`.slice(0, 128);
@@ -908,9 +948,16 @@ export default function contribute(host: PluginServerContext) {
           .catch((error) => console.error("Faro: limit:", error));
       } else if (outcome.kind === "failed" && !quietFinish(agent)) {
         // Threads, seats and candidates fail into their parent or card; a top-level failure needs you.
+        // What it failed on, for the inbox card (secrets masked).
+        void paseo.agents
+          .ref(agent.id)
+          .setMetadata({ [FAILED_META]: { message: redactSecrets(outcome.error.message).slice(0, 600), at: new Date().toISOString() } })
+          .catch(() => undefined);
         void valuesOrNull()
           .then(async (current) => {
             if (!current?.notifyNeedsYou) return;
+            const level = interrupts.levelOf("failure", await interrupts.project(paseo, agent), current);
+            if (!interrupts.pushes(level, current, presenceNow())) return;
             const note = failNote(agent.title, agent.cwd, outcome.error.message);
             await notify({ ...note, key: `failed:${agent.id}:${turnId ?? Date.now()}`.slice(0, 128), open: { type: "agent", agentId: agent.id } });
           })
@@ -948,14 +995,26 @@ export default function contribute(host: PluginServerContext) {
     server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
       if (agent.background) return;
       lastPaseo = paseo;
-      void waits.request(paseo, agent.id, request).catch((error) => console.error("Faro: waiting mark:", error));
-      if (!(await valuesOrNull())?.notifyNeedsYou) return;
+      const current = await valuesOrNull();
+      await interrupts.note(paseo, agent, request).catch((error) => console.error("Faro: request:", error));
+      // Covered by an Always rule of yours, or only the thread's own files: answered before you see it.
+      if (await interrupts.autoAllow(paseo, agent, request, current)) return;
+      // A snoozed agent asking again wakes early; this notice speaks for it.
+      interrupts.event(paseo, agent.id, "asked");
+      void waits.request(paseo, agent.id, request, { cwd: agent.cwd, workspaceId: agent.workspaceId }).catch((error) => console.error("Faro: waiting mark:", error));
+      if (!current?.notifyNeedsYou) return;
+      const type = alertTypeOf(request, agent.cwd);
+      const level = interrupts.levelOf(type, await interrupts.project(paseo, agent), current);
+      if (!interrupts.pushes(level, current, presenceNow())) return;
       const kind = (request as { kind?: string }).kind;
-      const what = kind === "question" ? "has a question" : kind === "plan" ? "wants plan approval" : "needs permission";
+      const what =
+        type === "destructive" ? "wants to run something that can't be undone" : kind === "question" ? "has a question" : kind === "plan" ? "wants plan approval" : "needs permission";
+      // A shell request says what it runs (secrets masked); anything else, its own title.
+      const shell = shellOf(request);
       try {
         await notify({
           title: `${agent.title ?? "An agent"} ${what}`,
-          body: (request as { title?: string; description?: string }).title ?? "Open it to answer.",
+          body: shell ? redactSecrets(shell.command) : ((request as { title?: string; description?: string }).title ?? "Open it to answer."),
           // One key per request: Paseo drops a repeated key for 60 s, and a second request is news.
           key: `needs:${agent.id}:${(request as { id?: string }).id ?? Date.now()}`.slice(0, 128),
           open: { type: "agent", agentId: agent.id },
@@ -967,8 +1026,10 @@ export default function contribute(host: PluginServerContext) {
   );
 
   removers.push(
-    server.addHook("agent.permission.after", async ({ agent, requestId }, { paseo }) => {
+    server.addHook("agent.permission.after", async ({ agent, requestId, resolution }, { paseo }) => {
       if (agent.background) return;
+      // An allowed write or mkdir makes those files the thread's own.
+      interrupts.settled(agent.id, requestId, resolution?.behavior === "allow");
       void waits.resolve(paseo, agent.id, requestId).catch((error) => console.error("Faro: waiting mark:", error));
     }),
   );
@@ -976,6 +1037,7 @@ export default function contribute(host: PluginServerContext) {
   removers.push(
     server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
       waits.forget(agent.id);
+      interrupts.forget(agent.id);
       parentOf.delete(agent.id);
       threads.delete(agent.id);
       // An archived candidate no longer holds its arena open; the judge may start now.
@@ -1000,6 +1062,7 @@ export default function contribute(host: PluginServerContext) {
     clearInterval(digestTimer);
     clearInterval(minuteTimer);
     calm.dispose();
+    interrupts.dispose();
     limits.dispose();
     for (const remove of removers) remove();
   };

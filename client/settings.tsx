@@ -26,6 +26,7 @@ import { FARO_THEMES } from "./themes";
 import { Segmented } from "./ui";
 import { applyFaroLayout, currentThemeKey, hasLayoutBackup, restoreLayout, switchTheme } from "./web";
 import { BackupSettings, DomBridgeSettings, ScheduleSettings, SpendRows, WorkbenchSettings } from "./settings-extra";
+import { InterruptSettings } from "./settings-interrupt";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
@@ -624,7 +625,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           />
           <SettingsSwitch
             label={t("Chime")}
-            hint={t("A soft tone when an agent asks or finishes while Paseo isn't focused. This device only.")}
+            hint={t("A soft tone when something that isn't passive arrives while Paseo isn't focused. Quiet keeps it to urgent and critical. This device only.")}
             value={device.status === "ready" ? device.values.chime : false}
             onValueChange={(chime) => saveDevice({ chime })}
             disabled={device.status !== "ready"}
@@ -652,6 +653,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
         </SettingsCard>
       </SettingsSection>
 
+      <InterruptSettings values={values} patch={patch} />
       <WorkbenchSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
