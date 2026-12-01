@@ -43,10 +43,10 @@ Most agent apps assume you sit in front of them and review every chat. In practi
 
 ## The big picture
 
-One task, from the moment you type it to the merged pull request. Each box links to a flow below.
+One task, from the moment you type it to the merged pull request. Every stage has its own flows under [Flows](#flows).
 
 ```mermaid
-flowchart LR
+flowchart TD
     classDef you fill:#fde68a,stroke:#b45309,color:#111
     classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
