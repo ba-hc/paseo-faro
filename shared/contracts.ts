@@ -166,7 +166,7 @@ export const faroSettings = defineSettings({
         z.object({
           id: z.string(),
           name: z.string().max(60),
-          mode: z.enum(["chat", "project", "new", "swarm", "council"]),
+          mode: z.enum(["chat", "project", "new", "swarm", "hive", "council"]),
           choice: z
             .object({ kind: z.enum(["auto", "profile", "lane"]), id: z.string().optional(), key: z.string().optional(), effort: z.string().nullable().optional() })
             .nullable()
@@ -178,6 +178,8 @@ export const faroSettings = defineSettings({
           planFirst: z.boolean().default(false),
           councilPack: z.enum(["general", "security", "architecture", "product"]).optional(),
           quickCouncil: z.boolean().optional(),
+          /** Swarm: how many cheap models build at once. */
+          hiveSize: z.number().int().min(2).max(8).optional(),
         }),
       )
       .max(12)
@@ -303,6 +305,8 @@ export const LABEL_ROLE = "faro/role";
 export const ROLE_CAPTAIN = "captain";
 export const ROLE_CRITIC = "critic";
 export const ROLE_SWARM = "swarm";
+/** A planner or a worker of a swarm of cheap models (Home → Swarm). */
+export const ROLE_HIVE = "hive";
 export const ROLE_JUDGE = "judge";
 export const ROLE_COUNCIL = "council";
 export const ROLE_COUNCIL_CHAIR = "council-chair";
@@ -681,6 +685,8 @@ export const routeTask = defineRpc({
     avoidVendors: z.array(z.string()).optional(),
     count: z.number().int().min(1).max(4).optional(),
     escalate: z.boolean().optional(),
+    /** A swarm's workers: cheaper and faster models first. */
+    cheap: z.boolean().optional(),
   }),
   output: z.object({ kind: taskKind, picks: z.array(routePick), ranked: z.array(routePick), blocked: z.array(z.string()) }),
 });

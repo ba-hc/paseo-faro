@@ -2,7 +2,7 @@
 
 ## 1.12.0 — 2026-12-01
 
-A new look, and a lot more to do with it: steer an agent while it works, agree a contract before long work, see what an answer really proved, undo a turn, and follow a mission from one screen. Everything that costs a model turn, spends money or changes a repo starts from your tap or from a setting you turned on.
+A new look, and a lot more to do with it: hand a bigger task to a swarm of cheap models, steer an agent while it works, agree a contract before long work, see what an answer really proved, undo a turn, and follow a mission from one screen. Everything that costs a model turn, spends money or changes a repo starts from your tap or from a setting you turned on.
 
 ### Look and feel
 - **Sixteen themes, each in light and dark.** Silk, Sunset, Lavender, Matcha, Dune, Sakura, Ink, Glacier, Aurora, Ember, Pixel, Tide, Nebula, Prism and Beacon carry a painting; Graphite is plain. Settings → Appearance picks the painting and **Dark** flips it. Home's theme dock has a dot per painting and a light/dark switch.
@@ -14,11 +14,18 @@ A new look, and a lot more to do with it: steer an agent while it works, agree a
 - **Motion** has three levels, Full, Calm (no loops) and Reduced (fades only), and every screen honours it. It is per device.
 
 ### Home
-- **Four modes, with icons: Chat, Project, Arena, Council.** Project is the default. A new project starts from the where-picker's "New project…" (or `/project`); it has no tab of its own.
+- **Five modes, with icons: Chat, Project, Swarm, Arena, Council.** Project is the default. On a phone only the chosen tab says its name. A new project starts from the where-picker's "New project…" (or `/project`); it has no tab of its own.
 - **A why line** under the composer says what Auto picked and why ("Auto picks Opus for planning"). The model picker is a frosted popover with each vendor's mark and what's left of its quota.
 - **Recent** is one glass panel, headed by "2 need you · 1 working" when there is something to say.
 - **The paperclip and the contract.** The composer's paperclip attaches images and text files (web and desktop) that go with the agent's first message, each a chip you can remove. The handshake opens the mission contract before the agent starts: the workspace is made with no agent, and the contract sheet drafts the plan and starts it from your **Confirm and start**. Settings → Long work → Mission contract decides whether the handshake starts on (Always, or a long brief for Over 30 min); a tap changes it for that task.
 - **A brake on new work.** When you owe 600 lines of review or more and write a task, a line asks whether to start it now or queue it until you've caught up (Settings → Review: Off, 300, 600, 1000 or 1500). Queued tasks wait under the composer with Start now and Drop. Nothing starts by itself: you get one toast when you're under the limit. New project doesn't brake.
+
+### Swarm
+- **A swarm of cheap models builds one task.** Home's **Swarm** tab (also the Command Center and `/swarm`) takes a bigger task in a git project and a size: 3, 4, 6 or 8 at once. **Start swarm** makes a worktree for it, branched off the project, and opens its workspace with the Overview.
+- **Plan, build, check, land.** A planner one tier down from a planning model splits the task into 2 to 16 steps in `.faro/swarm.md`, each with its files and the steps it waits for. The steps run in batches as wide as the swarm, each built by a cheaper model in its own worktree branched off the swarm's. Routing keeps a swarm off the max tier and spreads it across your subscriptions, so no single quota pays for it all. Each finished step runs the project's check; Faro commits it and merges it into the swarm's worktree. A step whose step it waits for failed is skipped, and the others carry on. The merged whole gets a last check and one notification.
+- **The swarm card** heads the Overview of the swarm's workspace: a honeycomb with one cell for the planner, then one per step, each cell coloured by its state and pinging while its model works; a progress bar and a clock; what each step built, with its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends it after the models at work finish.
+- **Why these models.** The why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages.
+- Your branch is never touched and nothing is pushed. A repo with no check Faro may run still merges, and the card says to review it. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
 
 ### Sidebar and attention
 - **The sidebar's top and foot.** Faro's row opens a menu with your hosts (a check on the one on screen), New workspace, History, Schedules, Add project, the rows other plugins add, What's new, Keyboard shortcuts, Language, Faro settings and Help. Beside it: Search, Mission (with a dot when a card waits) and Hide sidebar. **New thread** has the filter and view menu next to it. The foot has Settings and the quota pill, "Claude 62% · resets 3h" for the subscription that runs out first, which opens every subscription's windows and **Routing keeps a 10% reserve**. Paseo's own rows live in Faro's menu.
@@ -45,6 +52,7 @@ A new look, and a lot more to do with it: steer an agent while it works, agree a
 - **Notes ride along.** A side-chat answer, or a set of pins, can go with your next message as a chip above the composer. Paseo draws the chip with a remove button and keeps it until you send. The **+** menu can add another thread's result the same way. Review notes in the Overview panel still go as one message.
 - **The activity capsule** above the composer counts what runs beside the agent: helpers, terminals and shells it left running, with Stop on terminals and on what it left running.
 - **The next prompt.** The agent's `Next:` line waits above the composer as a pill; one tap puts it in the box.
+- **The queue above the composer.** Messages queued for when the turn ends show as a pill, "Queued 1 of 3 · Then bump the version…", with **Edit** (back into the box) and **Remove from the queue**; a paused queue reads "Queue paused" and offers **Resume the queue**.
 - **After you answer, open the next one** takes you to the next agent that waits on you, with a few seconds to stay (off by default).
 - **Choices** take more than one kind of answer: pick any, put in order, edit a draft, or "Your call". See Contracts and questions.
 
@@ -91,6 +99,8 @@ A new look, and a lot more to do with it: steer an agent while it works, agree a
 - **The Changes tab** lists files in reading order (start here, then, tests and generated folded), a risk dot per file, **Ask about this file**, **Mark as viewed** and "3 of 8 viewed". A scope picks Since I looked, Last turn or Branch. **Keep** and **Undo** per change; an Undo goes to the agent as a note with your next message, and nothing is reverted.
 - **A guided review.** **Start** has a reviewer from another vendor read the branch's diff: a tour of up to eight stops, findings sorted by severity and confidence, and the order to read the files in. A finding goes To address, Fixing, then Fixed or Not valid, and a Not valid stays out of the next review of that branch. It costs a turn on that vendor's subscription and only you start it.
 - **Approve for me**, per thread, answers routine permission requests for you: what the request itself settles is decided with no model (a command that only reads is allowed, one that can't be undone is blocked, an edit inside the project is allowed), and the rest goes to the decision model you set in Routing, which approves, blocks or leaves it to you. Every decision is logged in the thread, and three blocks in a row pause it. It needs both its setting and the thread's switch.
+- **A shorter Overview.** Its foot is one quiet link, **··· Review, rewind and more**, that opens a menu: Review (Critic, Cross-examine, Notes on lines, Verify), Ship (Commit, Open a pull request), the thread (Rewind files, Last turns, Open in editor, Hand back to agent, Approve for me, Restart fresh, Configure repo, Copy summary), Pin and Archive (two taps). The last turns and the handover row fold away until you open them.
+- **Context** in the Overview's facts: how full the lead's context is, as a bar and a percentage, with **Restart fresh** from 60% while the lead isn't working.
 
 ### Pins and accounts
 - **Mark up** on a before/after card: tap to drop a numbered pin, drag to frame an area, write what should change. Up to 24 pins; pins live on the agent, so a phone and a desktop show the same ones. **Send now** sends the frames with the numbers drawn on them; **With my next message** adds them as a chip. A card in the thread keeps the marked frames. **Live page** takes a fresh screenshot to pin on.
@@ -125,6 +135,8 @@ A new look, and a lot more to do with it: steer an agent while it works, agree a
 - **Plan assumptions aren't shown.** The discipline asks agents to list what a plan takes for granted as `Assumes:` lines, and the code to mark one **Not true** (which denies the plan) is written, but no card shows it yet.
 - Pins mark the screenshots Faro took before and after a turn, and a Live page you ask for. A live frame that follows the running page is not built.
 - `docs/REFERENCE.md` still describes 1.11.
+- **The prototype's turn rail** (dots beside the transcript, coloured by investigate, build and verify) isn't built: Paseo gives a plugin no place inside the transcript's column. Last turns in the Overview lists them.
+- **A swarm doesn't wait for you.** A step whose model stops for a permission, or whose merge conflicts with the steps already merged, counts as failed and says why; the rest carry on, and its worktree is still there.
 
 ## 1.11.3 — 2026-12-01
 

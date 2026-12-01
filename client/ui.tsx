@@ -1441,6 +1441,7 @@ export function Glyph({ seed, size = 20, dim = false }: { seed: string; size?: n
 const ROLE_ICONS: Readonly<Record<string, string>> = {
   captain: "Compass",
   swarm: "Swords",
+  hive: "Hexagon",
   council: "Scale",
   "council-chair": "Scale",
   judge: "Gavel",

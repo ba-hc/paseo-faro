@@ -100,6 +100,8 @@ export type RouteRequest = {
   load?: Record<string, number>;
   /** A word from the caller ("sonnet", "deepseek") that pins the lanes whose key contains it. */
   prefer?: string;
+  /** A swarm: one tier down from the kind's own, and the premium lanes only as a last resort. */
+  cheap?: boolean;
   now?: number;
 };
 
@@ -579,7 +581,7 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
   const horses = new Set(lanes.filter((l) => isWorkhorse(l, prefs.workhorses)).map((l) => l.key));
   const prefer = req.prefer?.trim().toLowerCase() || null;
   const avoid = new Set(req.avoidVendors ?? []);
-  const wantTier = shift(WANTED_TIER[req.kind], prefs.strategy, req.escalate);
+  const wantTier = shift(WANTED_TIER[req.kind], req.cheap ? "saver" : prefs.strategy, req.escalate);
   const order = VENDOR_ORDER[req.kind];
   const reserve = prefs.reservePct / 100;
   const pinned = prefs.overrides[req.kind];
@@ -624,6 +626,15 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     if (running > 0) {
       score -= Math.min(6, running * 1.2);
       reasons.push(running === 1 ? "1 agent already on this plan" : `${running} agents already on this plan`);
+    }
+    if (req.cheap && !pin) {
+      if (lane.tier === "max") {
+        score -= 3;
+        reasons.push("a swarm keeps to cheaper models");
+      } else if (lane.tier === "fast") {
+        score += 1;
+        reasons.push("cheap and fast");
+      }
     }
     const gap = Math.abs(TIERS.indexOf(lane.tier) - TIERS.indexOf(wantTier));
     score += gap === 0 ? 2.5 : gap === 1 ? 1 : -0.5;

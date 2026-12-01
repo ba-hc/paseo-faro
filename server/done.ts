@@ -66,6 +66,8 @@ export function quietFinish(agent: DoneAgent): boolean {
   if (agent.metadata[RESTART_META]) return true;
   // Auto-Run pushes once for the whole plan; scheduled jobs report through the digest.
   if (agent.metadata["faro.autorun"] || agent.metadata["faro.schedule"]) return true;
+  // A swarm pushes once, when the whole of it is merged.
+  if (agent.metadata["faro.hive"]) return true;
   const role = agent.metadata["faro.role"];
   return role === ROLE_COUNCIL || role === ROLE_COUNCIL_CHAIR || role === ROLE_SWARM;
 }

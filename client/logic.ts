@@ -6,7 +6,7 @@
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { workspaceBucket, type Bucket } from "./tokens";
 
-export type HomeMode = "chat" | "project" | "new" | "swarm" | "council";
+export type HomeMode = "chat" | "project" | "new" | "swarm" | "hive" | "council";
 
 export type SubmitState = {
   mode: HomeMode;
@@ -24,6 +24,8 @@ export type SubmitState = {
   routedCount: number;
   /** Models picked by hand for an arena (0 means Auto). */
   arenaPicked: number;
+  /** The picked project is a git repo; a swarm works in worktrees. */
+  hasGit?: boolean;
   routeLoading: boolean;
 };
 
@@ -36,9 +38,11 @@ export function submitBlocker(s: SubmitState): string | null {
   const council = s.mode === "council";
   const text = s.prompt.trim();
   if (s.mode === "new" && !s.slug) return "Name the project";
-  if ((s.mode === "project" || s.mode === "swarm") && !s.hasProject) return "Pick a project";
+  if ((s.mode === "project" || s.mode === "swarm" || s.mode === "hive") && !s.hasProject) return "Pick a project";
   if (!text) return council ? "Describe the decision" : "Write a task";
   if (council && text.length <= 2) return "Describe the decision";
+  // A swarm routes on the daemon at launch: a planner one tier down, then the cheap models.
+  if (s.mode === "hive") return s.hasGit === false ? "A swarm needs a git project" : null;
   if (council || (s.mode === "swarm" && s.arenaPicked === 0)) {
     if (s.routeLoading) return "Finding models…";
     if (s.routedCount < 2) return "Needs 2+ available models";
@@ -145,9 +149,11 @@ export type PresetShape = {
   councilPack?: "general" | "security" | "architecture" | "product";
   /** One-round council. */
   quickCouncil?: boolean;
+  /** Swarm: how many cheap models build at once. */
+  hiveSize?: number;
 };
 
-const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", council: "Council" };
+const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", hive: "Swarm", council: "Council" };
 
 /** English with its `{name}` placeholders filled: presetName's translation when none is passed. */
 const plain = (en: string, vars?: Readonly<Record<string, string | number>>): string =>
@@ -164,14 +170,15 @@ export function presetName(
 ): string {
   const parts = [tr(MODE_NAME[p.mode])];
   if (p.mode === "swarm") parts.push(p.arenaIds.length ? tr("{count} models", { count: p.arenaIds.length }) : tr("Auto"));
+  else if (p.mode === "hive") parts.push(tr("{count} at once", { count: p.hiveSize ?? 4 }));
   else if (p.mode === "council") {
     parts.push(String(p.councilSize));
     if (p.councilPack && p.councilPack !== "general") parts.push(tr(p.councilPack));
     if (p.quickCouncil) parts.push(tr("quick"));
     else if (p.debate) parts.push(tr("always rebut"));
   } else if (p.choice) parts.push((p.choice.kind === "auto" ? tr("Auto") : modelName(p.choice)) ?? tr("Auto"));
-  if (p.isolate && p.mode !== "swarm" && p.mode !== "council") parts.push(tr("worktree"));
-  if (p.planFirst) parts.push(tr("plan first"));
+  if (p.isolate && p.mode !== "swarm" && p.mode !== "hive" && p.mode !== "council") parts.push(tr("worktree"));
+  if (p.planFirst && p.mode !== "hive") parts.push(tr("plan first"));
   return parts.join(" · ").slice(0, 60);
 }
 
@@ -186,6 +193,7 @@ export function samePreset(a: PresetShape, b: PresetShape): boolean {
     a.planFirst === b.planFirst &&
     (a.councilPack ?? "general") === (b.councilPack ?? "general") &&
     !!a.quickCouncil === !!b.quickCouncil &&
+    (a.hiveSize ?? 4) === (b.hiveSize ?? 4) &&
     a.arenaIds.join(",") === b.arenaIds.join(",") &&
     ch(a.choice) === ch(b.choice)
   );

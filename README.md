@@ -224,12 +224,13 @@ On top sits the **Captain**: a long-lived orchestrator agent; idle, it folds to 
 
 ### Home
 
-One composer, four modes, as icons in a capsule under a headline that fits the mode ("What's on your mind?" for a chat, "What should we decide?" for a council). Faro's logo sits on the Home row in the sidebar, and a theme dock under the composer has a dot per painting and a light/dark switch.
+One composer, five modes, as icons in a capsule under a headline that fits the mode ("What's on your mind?" for a chat, "What should we decide?" for a council). Faro's logo sits on the Home row in the sidebar, and a theme dock under the composer has a dot per painting and a light/dark switch.
 
 | Mode | What it does |
 |---|---|
 | **Chat** | A quick agent in `~/Paseo/Chats`, no project needed. |
 | **Project** | The default. An agent in one of your projects, in its folder or (Worktree) a new worktree. **New project…** in the where-picker creates a folder with `git init` under `~/Work` and starts an agent in it; `/project` does the same. |
+| **Swarm** | A bigger task split by a planner and built by 3–8 cheap models at once, each step in its own worktree, checked and merged. See [Swarm](#swarm). |
 | **Arena** | Same task to 2–4 models in separate worktrees, then a judge. |
 | **Council** | 2–4 models debate a decision, a chair decides. |
 
@@ -331,6 +332,17 @@ The card in the chair's chat tracks the stages live. The decision lands below it
 
 The same task goes to 2–4 models, each in its own worktree. When the last one finishes and at least two succeeded, Faro runs the project check in each worktree and a judge (**Auto-judge**, on by default), steered away from the candidates' vendors and started in a mode that asks before edits, compares the diffs and scores them. **Keep** archives the other candidates' agents; their worktrees and branches stay.
 
+### Swarm
+
+For a task too big for one turn but made of parts: an endpoint, the screen that calls it, its tests, its docs. Home's **Swarm** tab (also the Command Center and `/swarm <task>`) takes the task in a git project and how many models build at once: 3, 4 (the default), 6 or 8.
+
+1. **Plan.** Faro makes a worktree for the swarm, branched off the project, and starts a planner one tier down from a planning model. It writes `.faro/swarm.md`: 2 to 16 steps, each with the files it touches and the steps it waits for.
+2. **Build.** The steps run in batches as wide as the swarm. Each is built by a cheaper model in its own worktree, branched off the swarm's. Routing keeps a swarm off the max tier and spreads it across your subscriptions, so no single quota pays for all of it.
+3. **Check.** Each finished step runs the project check in its worktree; Faro commits it and merges it into the swarm's worktree. A step that fails its check, stops for a permission, changes nothing or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on.
+4. **Land.** The merged whole gets a last check and one notification: done, with gaps, or failed. Your branch is untouched and nothing is pushed. Review the swarm's worktree like any other: its Overview has the changes, Verify and Open a pull request.
+
+The **swarm card** heads the Overview of the swarm's workspace: a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; each step with its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends the swarm after the models at work finish. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
+
 ### Contracts and questions
 
 For long work, agree the terms first. `/contract <goal>`, **Mission contract** in the Command Center, the handshake in Home's composer and the **Mission** button in Mission Control open a sheet. A mission is the lead that holds a contract and the threads it delegates to. Nothing runs until you press **Confirm and start**, and no model sits in the control loop afterwards: the lead says where it is, and Faro reads git, the timeline and the lead's metadata.
@@ -364,6 +376,8 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 **Overview**
 
 - three facts on top: **Branch** with ↑ ahead ↓ behind, **Worktree** or **Folder** ("~/Work/paseo-faro") and **Model** with its effort; the changed lines are the header's diff pill, and the thread's state its status pill;
+- **Context**: how full the lead's context is, as a bar and a percentage, with **Restart fresh** from 60% while the lead isn't working;
+- the **swarm card** in a swarm's workspace. See [Swarm](#swarm);
 - the agents in the workspace with their state;
 - a card that says whether the work is **Verified**: a check passed after the agent's last edit. Otherwise it says why not (the check failed, the agent changed files after it, only other commands ran, nothing ran) and what the agent said it didn't cover, with **Verify now**. See [Evidence under an answer](#evidence-under-an-answer);
 - a **Trust** card when the repo has a `.faro/check` or `.faro/config.json` you haven't trusted yet: Faro ignores them until you do, and asks again after any edit. **Inspect files** shows what you'd trust first;
@@ -373,9 +387,9 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 - **Worktree**: the ports, copied files and setup run Faro gave a new worktree, with the setup output and Run again;
 - **Pull request** (GitHub CLI on the host, no OAuth of Faro's own): checks passing, failing and running, unresolved review comments, each failing check and each comment with its own **Fix**, **Look after this PR** and **Merge**. See [Look after this PR](#look-after-this-pr);
 - **Plan** and **Auto-Run** for `.faro/plan.md`, and the plan card: steps in order or in parallel, the **Critic**, **Build in parallel** and **Split into PRs**. See [Contracts and questions](#contracts-and-questions) and [Auto-Run](#auto-run);
-- **Turns**: the last ten turns, each with **Restore files** and **Branch**. See [Turns, cost and undo](#turns-cost-and-undo);
+- **Last turns**, folded until you open them: the last ten, each with **Restore files** and **Branch**. See [Turns, cost and undo](#turns-cost-and-undo);
 - the file claims agents hold while they work;
-- actions in two blocks: **Review** (Critic, Cross-examine) and **Ship** (Verify, Commit, Open PR):
+- at the foot, one quiet link, **··· Review, rewind and more**, that opens a menu: **Review** (Critic, Cross-examine, Notes on lines, Verify), **Ship** (Commit, Open a pull request), the thread (Rewind files, Last turns, Open in editor, Hand back to agent, Approve for me, Restart fresh, Configure repo, Copy summary), then Pin and **Archive** (two taps):
   - **Critic**: a reviewer from another vendor reads the diff;
   - **Cross-examine**: two critics from different vendors review the same changes on their own, so their blind spots differ;
   - **Verify**: Faro runs the check itself; a pass costs no tokens and only a failure goes to the agent, trimmed to the lines that matter. **Check only** runs it without verifying the agent's claim;
@@ -445,7 +459,7 @@ In a chat on web and desktop, Faro's model control replaces Paseo's. It shows th
 
 Arrow keys move through the model, arena and Tools lists; Enter picks.
 
-**Queue**, next to Tools in a chat, parks up to three follow-ups while the agent works. When a turn ends without a question or a failure, the first one goes; queued while the agent sits idle, it goes at once. Rows move up and down and load back into the composer. A question, a failure or a stopped turn pauses the queue until you resume it or move the next message into the composer.
+**Queue**, next to Tools in a chat, parks up to three follow-ups while the agent works. When a turn ends without a question or a failure, the first one goes; queued while the agent sits idle, it goes at once. Rows move up and down and load back into the composer. A question, a failure or a stopped turn pauses the queue until you resume it or move the next message into the composer. While messages wait, a pill above the composer shows the first, "Queued 1 of 3 · Then bump the version…", with **Edit** (back into the box) and **Remove from the queue**; a paused queue reads "Queue paused" and offers **Resume the queue**.
 
 **Around the composer:**
 
@@ -542,7 +556,7 @@ Every path Faro takes, as the code runs it. Numbers are the defaults; the settin
 |---|---|
 | **Starting work** | [From Home to a running agent](#from-home-to-a-running-agent) · [What every agent gets](#what-every-agent-gets) · [Picking a model](#picking-a-model) |
 | **In the composer** | [Steer and the hold](#steer-and-the-hold) · [Side chat and Is this right?](#side-chat-and-is-this-right) · [Run](#run) |
-| **Many agents** | [Delegation](#delegation) · [Checked subagent results](#checked-subagent-results) · [File claims](#file-claims) · [Council rounds](#council-rounds) · [Arena, start to keep](#arena-start-to-keep) · [The Captain](#the-captain) · [Auto-Run](#auto-run) · [Linked tasks](#linked-tasks) · [CREW.md and trust](#crewmd-and-trust) |
+| **Many agents** | [Delegation](#delegation) · [Checked subagent results](#checked-subagent-results) · [File claims](#file-claims) · [Council rounds](#council-rounds) · [Arena, start to keep](#arena-start-to-keep) · [Swarm, plan to land](#swarm-plan-to-land) · [The Captain](#the-captain) · [Auto-Run](#auto-run) · [Linked tasks](#linked-tasks) · [CREW.md and trust](#crewmd-and-trust) |
 | **Long work** | [Contract and drift](#contract-and-drift) · [Critic before Auto-Run](#critic-before-auto-run) · [Question defaults](#question-defaults) |
 | **When a turn ends** | [Turn start](#turn-start) · [After every turn](#after-every-turn) · [The finish push](#the-finish-push) · [Calm pushes](#calm-pushes) · [Reading an answer](#reading-an-answer) · [Quota limit](#quota-limit) · [A vendor that is down](#a-vendor-that-is-down) · [Follow-up queue](#follow-up-queue) |
 | **Turns and cost** | [Mission budget](#mission-budget) · [Restore and Branch](#restore-and-branch) · [Handoff sheet](#handoff-sheet) |
@@ -881,6 +895,38 @@ flowchart TD
 ```
 
 Arena pushes are held at night. Arenas are rebuilt after a daemon restart, so a judge still starts.
+
+#### Swarm, plan to land
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef push fill:#fecaca,stroke:#b91c1c,color:#111
+
+    T["Swarm on Home: a task in a git project,<br/>3, 4, 6 or 8 at once"]:::you --> WT["A worktree for the swarm, branched off the project"]:::faro
+    WT --> PL["Planner, one tier down from a planning model"]:::agent
+    PL --> PF{"Steps in .faro/swarm.md?"}
+    PF -->|"none, or it waits for a permission"| F1["Failed: the card says why"]:::push
+    PF -->|"2 to 16 steps, files and needs"| B["Next batch, as wide as the swarm"]:::faro
+    B --> SK{"Every step it needs merged?"}
+    SK -->|"no"| SKIP["Skipped: step n didn't make it"]
+    SK -->|"yes"| R["Router with cheap on:<br/>off the max tier, across subscriptions"]:::faro
+    R --> W1["Cheap model in its own worktree"]:::agent
+    R --> W2["Cheap model in its own worktree"]:::agent
+    W1 & W2 --> CK["The project check in the step's worktree"]:::faro
+    CK -->|"passes, or no check Faro may run"| M["Commit, merge into the swarm's worktree"]:::faro
+    CK -->|"fails, a permission, no change"| SF["Step failed, with why"]
+    M -->|"conflict"| SF
+    M & SF & SKIP --> MORE{"Batches left and not stopped?"}
+    MORE -->|"yes"| B
+    MORE -->|"no"| FC["Last check on the merged whole"]:::faro
+    FC --> P["One push: done, with gaps, or failed"]:::push
+    P --> U["Review the swarm's worktree, open a PR"]:::you
+```
+
+Nothing touches your branch and nothing is pushed. **Stop** ends the swarm before the next batch; a daemon restart marks a running swarm Stopped.
 
 #### The Captain
 
@@ -2129,6 +2175,7 @@ A worktree shares its repo's trust while its `.faro` files are the same as the m
 |---|---|
 | `/captain <task>` | Open Mission Control with the task drafted for the Captain. |
 | `/arena <task>` | Same task, several models. |
+| `/swarm <task>` | A bigger task, split and built by cheap models at once. |
 | `/project <name>: <what to build>` | New folder with git and an agent. |
 | `/council <decision>` | Several models debate a decision. |
 | `/restart` | Save progress, continue in a fresh agent. |
@@ -2142,7 +2189,7 @@ A worktree shares its repo's trust while its `.faro` files are the same as the m
 | `/handoff` | Hand this thread to a fresh one, with a note you check first. |
 | `/branch [turn]` | A new thread on its own worktree, from before a turn: the last one, or the number the Overview panel shows. |
 
-Command Center: Home, Arena, Council, New project, Inbox, Process inbox, Mission Control, Next agent waiting, Next unread agent, Overview, Restart fresh, Toggle light / dark, Faro settings, and in a chat Ask on the side, Is this right?, Mission contract and Hand off to a fresh thread.
+Command Center: Home, Swarm, Arena, Council, New project, Inbox, Process inbox, Mission Control, Next agent waiting, Next unread agent, Overview, Restart fresh, Toggle light / dark, Faro settings, and in a chat Ask on the side, Is this right?, Mission contract and Hand off to a fresh thread.
 
 In the inbox and Process mode, the first card takes keys: ⏎ answers, D denies, S snoozes, R replies, O opens, J and K move, Esc leaves. ⌘Z / Ctrl+Z undoes the last answer.
 
@@ -2222,6 +2269,8 @@ paseo-faro/
 │  ├─ sound.ts, chime.ts  the four sounds and when they play
 │  ├─ hold-list.ts, roving.ts   hold the list while you read, one Tab stop
 │  ├─ panel.tsx           the Overview panel: git, check, critic, commit
+│  ├─ more.tsx            the Overview's foot: Review, rewind and more
+│  ├─ hive.tsx            the swarm card, its honeycomb, Home's size and How it works
 │  ├─ prpanel.tsx, prcards.tsx   the pull request: Fix, Look after this PR, Merge
 │  ├─ changes.tsx, review.tsx, tour.tsx   Changes in reading order, hard checks, the guided review
 │  ├─ evidence.tsx, proofs.tsx, approve.tsx   evidence under an answer, claims and how sure, Approve for me
@@ -2262,6 +2311,7 @@ paseo-faro/
 │  ├─ digest.ts           the digest
 │  ├─ council.ts          council rounds
 │  ├─ arena.ts            arena tracking and the judge
+│  ├─ hive.ts             the swarm: planner, batches of cheap models, check, merge, one push
 │  ├─ decider.ts          the decision model for unclear tasks
 │  ├─ limits.ts           quota-limit detection, auto-resume, hand-offs
 │  ├─ accounts.ts         other accounts and paid credits on the limit card
@@ -2314,6 +2364,7 @@ paseo-faro/
 │  ├─ redact.ts           masks secrets before text leaves the machine
 │  ├─ council.ts          council state shape
 │  ├─ plan.ts             .faro/plan.md as a checklist, steps, waves, the critic
+│  ├─ hive.ts             the swarm's record, prompts and counts
 │  ├─ worker.ts           subagent result blocks and their verification
 │  ├─ queue.ts            the follow-up queue's shape
 │  ├─ interrupt.ts        levels, delivery, what a command really runs, rules, snooze times
@@ -2389,6 +2440,8 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **Plan assumptions** (`Assumes:` lines the discipline asks for) aren't shown yet, not on the plan's approval card and not under the answer, so there is nothing to mark not true.
 - **Each host runs its own Faro.** A thread on a host that still runs an older Faro shows that version's header buttons, pills and cards.
 - **Pins** mark the screenshots Faro took before and after a turn, and a Live page you ask for. A live frame that follows the running page is not built.
+- **A swarm doesn't wait for you.** A step whose model stops for a permission counts as failed; answer it in that model's chat and start again. A swarm that a daemon restart stopped doesn't resume.
+- **No turn rail beside the transcript.** Paseo gives a plugin no place inside the transcript's column, so the prototype's rail of turns isn't built; Last turns in the Overview lists them.
 - Tested on Paseo 0.18.1 with Claude Code, Codex and OpenCode on Linux and Windows.
 
 ---

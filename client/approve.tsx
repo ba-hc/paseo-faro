@@ -52,7 +52,7 @@ function why(text: string, t: Translate): string {
 }
 
 /** The thread's approvals, live from its metadata, as a string so a re-render only happens when they change. */
-function useApprovals(agentId: string): { state: Approvals; on: boolean } {
+export function useApprovals(agentId: string): { state: Approvals; on: boolean } {
   const json = useAgent(agentId, (a) => JSON.stringify({ s: readApprovals(a.metadata as Record<string, unknown> | null | undefined), on: isApproving(a.metadata as Record<string, unknown> | null | undefined) }));
   const parsed = json ? (JSON.parse(json) as { s: Approvals; on: boolean }) : null;
   return { state: parsed?.s ?? { v: 1, log: [], blocks: 0, paused: false, judge: null }, on: parsed?.on ?? false };

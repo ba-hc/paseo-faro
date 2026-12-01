@@ -16,6 +16,7 @@ import {
   type FaroProfile,
 } from "../shared/contracts";
 import { seatsFor, type CouncilPack } from "../shared/council";
+import { HIVE_DEFAULT_SIZE, hiveStart } from "../shared/hive";
 import { classify } from "../shared/router";
 import { slugify } from "../shared/slug";
 import { ArenaPanel, ModelMark, ModelPanel, ModelTrigger, effortLabel, launchOf, matches, optionLaunch, profileLaunch, triggerFor, triggerSpoken, useModels, type Launch, type ModelChoice } from "./picker";
@@ -34,7 +35,9 @@ import { CouncilSetup } from "./home/CouncilSetup";
 import { MAX_PRESETS, PresetMenu } from "./home/PresetBar";
 import { ThemeGallery } from "./home/ThemeGallery";
 import { ComposerIcon } from "./home/Chips";
-import { Headline, ModeCapsule, WhyLine, homeGlass, useFirstHome, useRise, withBold, type Why } from "./home/Hero";
+import { Headline, ModeCapsule, WhyLine, homeGlass, useFirstHome, useRise, withBold, type Why, type WhyPart } from "./home/Hero";
+import { HiveHow, HiveSize } from "./hive";
+import { composerHost } from "./self";
 import { COUNCIL_STARTERS, HEADLINES, HOME_GLASS, KIND_PHRASE, MODES, PLACEHOLDERS, PLAN_FIRST, STARTERS, heroInk, type Mode } from "./home/constants";
 import { homeTop, insideRoot, riseOf } from "./home/fx";
 import { HOME_PROMPT_ID, WandPanel } from "./home/Wand";
@@ -183,7 +186,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const riseBar = useRise(5, first);
   const whyDelay = riseOf(first, 3).delay + (first ? 420 : 120);
 
-  const modeOf = (value: string | undefined): Mode | null => (["chat", "project", "new", "swarm", "council"] as const).find((m) => m === value) ?? null;
+  const modeOf = (value: string | undefined): Mode | null => (["chat", "project", "new", "swarm", "hive", "council"] as const).find((m) => m === value) ?? null;
   const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "project");
   const [name, setName] = useState(params.name ?? "");
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
@@ -272,6 +275,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   // A theme switched elsewhere (Settings, a command) changes the colours; follow it here.
   useEffect(() => setThemeKey(currentThemeKey()), [c.surface0, c.accent]);
   const [councilSize, setCouncilSize] = useState(3);
+  const [hiveSize, setHiveSize] = useState<number>(HIVE_DEFAULT_SIZE);
+  const [hiveHelp, setHiveHelp] = useState(false);
   const [councilPack, setCouncilPack] = useState<CouncilPack>("general");
   const [quickCouncil, setQuickCouncil] = useState(false);
   // Escape closes the open panel; closing the model or arena list puts focus back on its button.
@@ -294,6 +299,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [width, setWidth] = useState<number | null>(null);
   const narrow = layout.compact || (width !== null && width < 640);
   const convene = useRpc(startCouncil);
+  const startHive = useRpc(hiveStart);
   // The composer's moving ring of light (web.ts draws it on anything with this attribute).
   const beam = useMemo(() => dataAttr("data-faro-beam", "1"), []);
 
@@ -316,6 +322,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     isolate,
     planFirst,
     ...(mode === "council" ? { councilPack, quickCouncil } : {}),
+    ...(mode === "hive" ? { hiveSize } : {}),
   };
   // Something worth keeping: not the plain starting setup, and not already saved.
   const plain = mode === "project" && !choice && !isolate && !planFirst;
@@ -332,6 +339,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     setPlanFirst(p.planFirst);
     setCouncilPack(p.councilPack ?? "general");
     setQuickCouncil(!!p.quickCouncil);
+    setHiveSize(p.hiveSize ?? HIVE_DEFAULT_SIZE);
     setSeatOverrides({});
   };
   const savePresets = (next: typeof presets) => {
@@ -413,17 +421,19 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const arenaPicks = arenaIds.map((id) => launchOf(id, models.options, list)).filter((l): l is Launch => !!l);
   const arenaAuto = mode === "swarm" && arenaIds.length === 0;
   const council = mode === "council";
+  const hive = mode === "hive";
   // Classified once typing pauses: the why line doesn't flicker and no route RPC fires per keystroke.
   // Launching re-routes from the full text, so the pause never decides the model.
   const settled = useDebounced(prompt, 350);
   const typed = useMemo(() => classify(settled), [settled]);
   // An imported issue's suggested kind holds while its brief is unchanged, as it does at launch.
-  const kind = council ? "plan" : intake && intake.prompt === settled ? intake.kind : typed;
-  const routeCount = mode === "swarm" ? 3 : council ? councilSize : 1;
+  const kind = council ? "plan" : hive ? "build" : intake && intake.prompt === settled ? intake.kind : typed;
+  // A swarm shows the cheap models it would spread over, one per vendor.
+  const routeCount = mode === "swarm" || hive ? 3 : council ? councilSize : 1;
   const routing = useQuery({
-    queryKey: ["faro-route", host.id, kind, routeCount],
-    queryFn: () => fetchRoute({ kind, count: routeCount }),
-    enabled: (auto && mode !== "swarm") || arenaAuto || council || picking,
+    queryKey: ["faro-route", host.id, kind, routeCount, hive],
+    queryFn: () => fetchRoute({ kind, count: routeCount, ...(hive ? { cheap: true } : {}) }),
+    enabled: (auto && mode !== "swarm") || arenaAuto || council || hive || picking,
     staleTime: 30_000,
   });
   const routePick = routing.data?.picks[0] ?? null;
@@ -449,7 +459,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const projectRoot = project?.projectRootPath ?? "";
   const busyHere = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" && insideRoot(a.cwd, projectRoot) }).length;
 
-  const needsProject = mode === "project" || mode === "swarm";
+  const needsProject = mode === "project" || mode === "swarm" || hive;
   const blocker = submitBlocker({
     mode,
     busy,
@@ -462,6 +472,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     routedCount: routing.data?.picks.length ?? 0,
     arenaPicked: arenaAuto ? 0 : arenaPicks.length,
     routeLoading: routing.isLoading,
+    hasGit: isGit,
   });
   const canSubmit = blocker === null;
   const q = projectQuery.trim().toLowerCase();
@@ -596,6 +607,18 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         setPrompt("");
         setUndo(null);
         navigation?.openAgent({ agentId: chairId, serverId: host.id });
+        return;
+      }
+
+      if (hive && project) {
+        // The daemon makes the swarm's worktree, routes the planner and runs the rest (server/hive.ts).
+        const started = await startHive({ cwd: project.projectRootPath, projectId: project.projectId, task: prompt.trim(), size: hiveSize });
+        toast.show(t("Swarm started: the planner is splitting the task."));
+        setPrompt("");
+        setUndo(null);
+        navigation?.openWorkspace({ workspaceId: started.workspaceId });
+        // Its Overview holds the honeycomb: open it beside the planner's chat once the route is there.
+        setTimeout(() => composerHost()?.openPanel("overview", { workspaceId: started.workspaceId, location: "explorer" }), 300);
         return;
       }
 
@@ -756,6 +779,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         link: { label: t(quickCouncil ? "Let them debate" : "Answer once instead"), onPress: () => setQuickCouncil((v) => !v) },
       };
     }
+    if (hive) {
+      const names = route.picks.filter((p) => p.score > -5).map((p) => modelLabel(p.provider, p.model));
+      const parts: WhyPart[] = [t("A planner splits it; up to {count} cheap models build the parts at once, each in its own worktree.", { count: hiveSize })];
+      if (names.length) parts.push(" ", ...withBold(t("Today: {models}"), "models", names.join(", ")));
+      return { icon: "Hexagon", parts, link: { label: t("How it works"), onPress: () => setHiveHelp((v) => !v) } };
+    }
     if (mode === "swarm") {
       if (arenaAuto) {
         const n = route.picks.length || 3;
@@ -907,7 +936,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               {/* The chip row: where it runs, the model, the wand and presets; send stays bottom-right while the rest wraps. */}
               <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 4, marginLeft: -6 }}>
                 <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 2 }}>
-                  {canPickFiles() && !council ? (
+                  {canPickFiles() && !council && !hive ? (
                     <ComposerIcon c={c} icon="Paperclip" label={files.length ? t("Attach files ({n})", { n: files.length }) : t("Attach files")} on={files.length > 0} onPress={() => void attach()} />
                   ) : null}
                   {mode === "chat" ? null : (
@@ -921,7 +950,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       projects={projects}
                       matching={allProjects}
                       loading={projectsQuery.isLoading}
-                      isGit={isGit && mode !== "swarm"}
+                      isGit={isGit && mode !== "swarm" && !hive}
                       isolate={isolate}
                       projectsDir={projectsDir}
                       where={pathHint}
@@ -964,6 +993,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       />
                       <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{t("members")}</Text>
                     </View>
+                  ) : hive ? (
+                    <HiveSize c={c} size={hiveSize} onSize={setHiveSize} narrow={narrow} />
                   ) : mode === "swarm" ? (
                     <ModelTrigger
                       focusRef={triggerRef}
@@ -1043,7 +1074,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     {t(blocker)}
                   </Text>
                 ) : null}
-                {!council ? <ComposerIcon c={c} icon="ListChecks" label={planFirst ? t("Plan first: on") : t("Plan first")} on={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
+                {!council && !hive ? <ComposerIcon c={c} icon="ListChecks" label={planFirst ? t("Plan first: on") : t("Plan first")} on={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
                 {contractShows ? (
                   <ComposerIcon
                     c={c}
@@ -1097,7 +1128,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     c={c}
                     icon="ArrowUp"
                     busy={busy}
-                    label={blocker && !busy ? t("Can't start: {why}", { why: t(blocker) }) : t(mode === "swarm" ? "Start arena" : council ? "Start council" : "Start")}
+                    label={blocker && !busy ? t("Can't start: {why}", { why: t(blocker) }) : t(mode === "swarm" ? "Start arena" : hive ? "Start swarm" : council ? "Start council" : "Start")}
                     onPress={() => void submit()}
                     filled
                     size={30}
@@ -1128,7 +1159,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 />
               </Fold>
               {/* The model picker floats from its trigger, over everything, like a menu. */}
-              <Popover c={c} open={picking && !council} onClose={() => setPanel(null)} anchor={triggerRef} compact={narrow} label={t("Model")}>
+              <Popover c={c} open={picking && !council && !hive} onClose={() => setPanel(null)} anchor={triggerRef} compact={narrow} label={t("Model")}>
                 {mode === "swarm" ? (
                   <ArenaPanel c={c} ids={arenaIds} onChange={setArenaIds} profiles={list} models={models} route={route} compact={narrow} onDone={() => setPanel(null)} />
                 ) : (
@@ -1174,6 +1205,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
           {/* What will happen: who Auto picks and why, who you picked, how an arena or council runs. */}
           <WhyLine c={c} light={light} why={why} appearDelay={whyDelay} />
+          {hive ? <HiveHow c={c} light={light} open={hiveHelp} size={hiveSize} /> : null}
 
           {/* Recent */}
           {showRecent ? (

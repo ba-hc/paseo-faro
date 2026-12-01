@@ -27,6 +27,7 @@ import {
   guardAction,
   listProfiles,
   quickCommit,
+  restartAgent,
   routeTask,
   runCheck,
   trustPreview,
@@ -40,16 +41,20 @@ import { failureExcerpt } from "../shared/clean";
 import { readEvidence, trustView, verdictWords } from "../shared/evidence";
 import { vendorOf } from "../shared/router";
 import { useT } from "./i18n";
-import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, inkOn, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, folderName, inkOn, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
 import { Collapse, Fold, useFlash } from "./motion";
 import { shareNavigation, useCoarsePointer } from "./nav";
 import { Button, Chip, DiffStat, Dot, Enter, IconButton, Label, Loading, Mark, PixelLoader, Segmented, Tag, dataAttr, ring, soft, useArm, useEase } from "./ui";
 import { AutoRunSection, ClaimsSection, HandoverRow, ReviewBar, ReviewDiff, WorktreeCard, copyText, reviewMessage } from "./workbench";
 import { PrPanel, waitTitle } from "./prpanel";
 import { ModelMark, effortLabel } from "./picker";
-import { homeShort } from "./logic";
+import { SwarmCard } from "./hive";
+import { editorUrl, homeShort } from "./logic";
+import { MoreMenu } from "./more";
+import { openExternal } from "./web";
+import { readRecap } from "../shared/recap";
 import { readWait } from "../shared/prcare";
-import { ApproveRow } from "./approve";
+import { ApproveRow, useApprovals } from "./approve";
 import { HardChecksSection } from "./review";
 import { FileList } from "./changes";
 import { MissionSection } from "./contract";
@@ -372,7 +377,21 @@ function Fact({ c, label, children }: { c: Colors; label: string; children: Reac
 }
 
 
-export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWorkspacePanelProps) {
+/** "VS Code" for the menu's Open in editor. */
+const EDITOR_NAME: Readonly<Record<string, string>> = { vscode: "VS Code", cursor: "Cursor", windsurf: "Windsurf", zed: "Zed" };
+
+/** How full the lead's context window is: a thin bar, amber past 75%. */
+function ContextBar({ c, share }: { c: Colors; share: number }) {
+  const pct = Math.max(0, Math.min(1, share));
+  const hot = pct > 0.75;
+  return (
+    <View style={{ width: 88, height: 4, borderRadius: 2, overflow: "hidden", backgroundColor: alpha(c.foreground, 0.1) }}>
+      <View style={{ width: `${Math.round(pct * 100)}%`, height: 4, borderRadius: 2, backgroundColor: hot ? c.statusWarning : c.foreground, opacity: hot ? 1 : 0.7 }} />
+    </View>
+  );
+}
+
+export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: PluginWorkspacePanelProps) {
   const c = theme.colors;
   const t = useT();
   useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
@@ -471,6 +490,13 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     return typeof cp?.at === "string" ? cp.at : null;
   });
   const leadRunning = useAgent(lead ?? "", (a) => a.status === "running") ?? false;
+  /** The share of its context window the lead's last turn used (the recap Faro writes), 0..1. */
+  const leadContext = useAgent(lead ?? "", (a) => readRecap(a.metadata as Record<string, unknown> | null | undefined)?.context ?? null);
+  const approvals = useApprovals(lead?.id ?? "");
+  const restartLead = useRpc(restartAgent);
+  /** What the menu at the foot opened in place: the last turns, Approve for me, or Hand back. */
+  const [extra, setExtra] = useState<null | "turns" | "approve" | "handover">(null);
+  const archiveArm = useArm(4_000);
   /** "Waiting for checks on #13": what the thread waits on while its PR is looked after. */
   const waitJson = useAgent(lead ?? "", (a) => JSON.stringify(readWait(a.metadata as Record<string, unknown> | null | undefined)));
   const leadWait = waitJson && waitJson !== "null" ? (JSON.parse(waitJson) as NonNullable<ReturnType<typeof readWait>>) : null;
@@ -946,9 +972,92 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     />
   );
 
+  const restartFresh = async () => {
+    if (!lead) return;
+    const r = await restartLead({ agentId: lead.id });
+    toast.show(r.message);
+  };
+  const editorLink = cwd ? editorUrl(editor, cwd) : null;
+  const pinned = !!ws?.pinnedAt;
+  /** A plain summary to paste in a chat or an issue: where, what changed, what was checked. */
+  const summaryText = () =>
+    [
+      ws?.title || ws?.name || folderName(cwd),
+      data?.branch ? `${t("Branch")}: ${data.branch}${data.ahead ? ` (↑${data.ahead})` : ""}` : null,
+      data?.files.length ? `${t("Changes")}: ${data.files.length} · +${data.files.reduce((n, f) => n + (f.additions ?? 0), 0)} −${data.files.reduce((n, f) => n + (f.deletions ?? 0), 0)}` : null,
+      leadProvider ? `${t("Model")}: ${modelLabel(leadProvider, leadModel)}` : null,
+      trust ? `${t("Checked")}: ${trust.kind === "ok" ? t("Verified") : t("Not verified")}` : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  const turnAgo = checkpointAt ? when(checkpointAt) : null;
+  const moreGroups = [
+    {
+      key: "review",
+      title: t("Review"),
+      items: [
+        { key: "critic", icon: "ScanSearch", label: t("Critic"), disabled: !!busyAction, onPress: () => void guarded("critic", () => critic(1)) },
+        { key: "cross", icon: "MessagesSquare", label: t("Cross-examine"), disabled: !!busyAction, onPress: () => void guarded("cross", () => critic(2)) },
+        data?.isRepo ? { key: "notes", icon: "NotebookPen", label: t("Notes on lines"), note: notes.length ? String(notes.length) : null, onPress: () => setTab("changes") } : null,
+        { key: "verify", icon: "FlaskConical", label: t("Verify"), disabled: !canVerify, onPress: () => void guarded("verify", verify) },
+      ],
+    },
+    {
+      key: "ship",
+      title: t("Ship"),
+      items: [
+        data?.isRepo ? { key: "commit", icon: "GitCommitHorizontal", label: t("Commit"), disabled: !!busyAction || !data.files.length, onPress: () => void guarded("commit", commit) } : null,
+        data?.isRepo && lead ? { key: "pr", icon: "GitPullRequest", label: t("Open a pull request"), note: data.fullCheck ? t("full check first") : null, disabled: !!busyAction || nothingToShip, onPress: openPr } : null,
+      ],
+    },
+    {
+      key: "thread",
+      title: t("Thread"),
+      items: [
+        data?.isRepo && lead ? { key: "rewind", icon: "RotateCcw", label: t("Rewind files"), note: turnAgo, disabled: !checkpointAt, onPress: () => {
+          setView("turn");
+          setTab("changes");
+        } } : null,
+        data?.isRepo && lead ? { key: "turns", icon: "History", label: extra === "turns" ? t("Hide the last turns") : t("Last turns"), onPress: () => setExtra((x) => (x === "turns" ? null : "turns")) } : null,
+        editorLink ? { key: "editor", icon: "Code", label: t("Open in editor"), note: EDITOR_NAME[editor] ?? editor, onPress: () => void openExternal(editorLink).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e))) } : null,
+        lead && cwd ? { key: "handover", icon: "Hand", label: t("Hand back to agent"), disabled: leadRunning, onPress: () => setExtra((x) => (x === "handover" ? null : "handover")) } : null,
+        lead ? { key: "approve", icon: "ShieldCheck", label: t("Approve for me"), note: approvals.on ? t("On") : null, onPress: () => setExtra((x) => (x === "approve" ? null : "approve")) } : null,
+        lead ? { key: "restart", icon: "RefreshCw", label: t("Restart fresh"), disabled: leadRunning || !!busyAction, onPress: () => void guarded("restart", restartFresh) } : null,
+        data?.isRepo ? { key: "configure", icon: "FileCog", label: t("Configure repo"), disabled: !!busyAction, onPress: () => void guarded("configure", configure) } : null,
+        { key: "copy", icon: "Copy", label: t("Copy summary"), onPress: () => void copy(summaryText()).then((ok) => ok && toast.show(t("Copied"))) },
+      ],
+    },
+    {
+      key: "row",
+      items: [
+        { key: "pin", icon: pinned ? "PinOff" : "Pin", label: pinned ? t("Unpin") : t("Pin"), onPress: () => void paseo.workspaces.ref(workspaceId).setPinned(!pinned).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e))) },
+        {
+          key: "archive",
+          icon: "Archive",
+          label: archiveArm.armed ? t("Tap again to archive") : t("Archive"),
+          tone: archiveArm.armed ? c.statusDanger : undefined,
+          onPress: () => {
+            if (!archiveArm.armed) {
+              archiveArm.arm();
+              return true;
+            }
+            archiveArm.disarm();
+            void paseo.workspaces
+              .ref(workspaceId)
+              .archive()
+              .then(() => toast.show(t("Archived")))
+              .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
+          },
+        },
+      ],
+    },
+  ];
+
   // ── Overview: where it stands, what was checked, and the one next step. ──
   const overview = (
     <>
+      {/* A swarm's own worktree: its honeycomb first (nothing for any other workspace). */}
+      <SwarmCard c={c} workspaceId={workspaceId} hostId={host.id} navigation={navigation} onChanges={() => setTab("changes")} />
       {/* The prototype's facts: branch, worktree and model, one quiet row each. */}
       <View style={{ gap: 2 }}>
         {data?.branch ? (
@@ -979,6 +1088,24 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
               {modelLabel(leadProvider, leadModel).replace(/^./, (m) => m.toUpperCase())}
             </Text>
             {leadEffort ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{`· ${t(effortLabel(leadEffort))}`}</Text> : null}
+          </Fact>
+        ) : null}
+        {lead && typeof leadContext === "number" ? (
+          <Fact c={c} label={t("Context")}>
+            <ContextBar c={c} share={leadContext} />
+            <Text style={{ color: c.foreground, fontSize: 12, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{`${Math.round(leadContext * 100)}%`}</Text>
+            {leadContext >= 0.6 && !leadRunning ? (
+              <Button
+                c={c}
+                size="xs"
+                variant="ghost"
+                label={t("Restart fresh")}
+                busy={busyAction === "restart"}
+                disabled={!!busyAction}
+                accessibilityLabel={t("Restart fresh: write progress, then continue in a clean agent")}
+                onPress={() => void guarded("restart", restartFresh)}
+              />
+            ) : null}
           </Fact>
         ) : null}
       </View>
@@ -1258,8 +1385,6 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       {cwd && data?.isRepo ? <PrPanel c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} editor={editor} onOpenChanges={() => setTab("changes")} /> : null}
       {cwd && data?.isRepo ? <AutoRunSection c={c} cwd={cwd} hostId={host.id} workspaceId={workspaceId} /> : null}
       {cwd && data?.isRepo ? <PlanCritic c={c} cwd={cwd} workspaceId={workspaceId} /> : null}
-      {/* The lead's last turns, each with Restore and Branch from here (rewind.tsx). */}
-      {lead && data?.isRepo ? <TurnsList c={c} agentId={lead.id} /> : null}
 
       <View style={{ gap: 2 }}>
         <Label c={c} small count={agents.length}>
@@ -1287,34 +1412,18 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
 
       {cwd ? <ClaimsSection c={c} cwd={cwd} hostId={host.id} busy={busy} /> : null}
 
-      {/* Review: a second pair of eyes, routed away from the vendor that wrote the code. */}
-      <View style={{ gap: 6 }}>
-        <Label c={c} small>
-          {t("Review")}
-        </Label>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Button c={c} size="sm" variant="secondary" icon="ShieldCheck" label={t("Critic")} busy={busyAction === "critic"} disabled={!!busyAction} onPress={() => void guarded("critic", () => critic(1))} />
-          <Button
-            c={c}
-            size="sm"
-            variant="secondary"
-            icon="Crosshair"
-            label={t("Cross-examine")}
-            busy={busyAction === "cross"}
-            disabled={!!busyAction}
-            onPress={() => void guarded("cross", () => critic(2))}
-            accessibilityLabel={t("Two critics from different vendors")}
-          />
-          {/* The ship card offers Commit while files are dirty; a PR can still go straight away. */}
-          {ship?.kind === "commit" && lead && !nothingToShip ? (
-            <Button c={c} size="sm" variant="secondary" icon="GitPullRequest" label={t("Open PR")} busy={busyAction === "pr"} disabled={!!busyAction} onPress={openPr} />
-          ) : null}
-        </View>
-      </View>
+      {/* Approve for me stays in sight while it's on; the menu below opens it otherwise. */}
+      {lead && (approvals.on || extra === "approve") ? <ApproveRow c={c} agentId={lead.id} /> : null}
+      {/* The lead's last turns, each with Restore and Branch from here (rewind.tsx). */}
+      <Fold open={extra === "turns" && !!lead && !!data?.isRepo} gap={16}>
+        {lead ? <TurnsList c={c} agentId={lead.id} /> : null}
+      </Fold>
+      <Fold open={extra === "handover" && !!cwd} gap={16}>
+        {cwd ? <HandoverRow c={c} cwd={cwd} leadId={lead?.id ?? null} editor={editor} file={openFile?.path ?? null} leadRunning={leadRunning} /> : null}
+      </Fold>
 
-      {lead ? <ApproveRow c={c} agentId={lead.id} /> : null}
-
-      {cwd ? <HandoverRow c={c} cwd={cwd} leadId={lead?.id ?? null} editor={editor} file={openFile?.path ?? null} leadRunning={leadRunning} /> : null}
+      {/* The prototype's foot: what you reach for now and then, in one menu. */}
+      <MoreMenu c={c} compact={layout.compact || touch} label={t("Review, rewind and more")} groups={moreGroups} />
     </>
   );
 

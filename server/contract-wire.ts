@@ -17,6 +17,8 @@ import { vendorOf } from "../shared/router";
 import { LITE_KINDS } from "./roles";
 import type { AutoRun } from "./autorun";
 import { Builds } from "./contract-build";
+import { Hives } from "./hive";
+import { hiveRead, hiveStart, hiveStop } from "../shared/hive";
 import { ASK_NOTE, Asks, CAPTAIN_TASTE_NOTE, QUESTION_NOTE, askTools } from "./contract-ask";
 import { Contracts, missionTools, type MissionAlert } from "./contract";
 import { Critics } from "./critic";
@@ -41,7 +43,7 @@ export type ContractWire = {
   enforce: Contracts["enforce"];
 };
 
-const WORKER_ROLES = new Set(["swarm", "judge", "critic", "council", "council-chair"]);
+const WORKER_ROLES = new Set(["swarm", "hive", "judge", "critic", "council", "council-chair"]);
 
 export function registerContract(server: PluginServerContext, deps: ContractWireDeps): ContractWire {
   const removers: Array<() => void> = [];
@@ -54,6 +56,8 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
   const asks = new Asks(deps.values);
   const builds = new Builds(async (n) => deps.push(n.title, n.body, n.key, null));
   void faroState.loaded.then(() => builds.recover());
+  const hives = new Hives(async (n) => deps.push(n.title, n.body, n.key, n.agentId));
+  void faroState.loaded.then(() => hives.recover());
 
   /** Who wrote the plan: the vendors of the agents working in that folder, so the critic is someone else. */
   const authorsIn = async (paseo: PaseoApi, cwd: string): Promise<string[]> => {
@@ -131,6 +135,14 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
     return { ok: true, message: "Building. Each step has its own worktree." };
   });
   server.handle(splitPrs, async ({ cwd, mode, preview }, { paseo }) => builds.split(paseo, cwd, mode, !!preview));
+
+  // Swarms: only from your tap on Home.
+  server.handle(hiveStart, async (input, { paseo }) => hives.start(paseo, await deps.values(), input));
+  server.handle(hiveRead, async ({ workspaceId }) => ({ hive: hives.byWorkspace(workspaceId) }));
+  server.handle(hiveStop, async ({ id }) => {
+    const ok = hives.stop(id);
+    return { ok, message: ok ? "Stopping after the models at work finish." : "This swarm isn't running." };
+  });
 
   // ── Hooks ──
   // Instructions and tools. Registered after the main open hook, so its `faro_*` clean-up has already run.

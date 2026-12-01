@@ -1,12 +1,14 @@
 /** Home's fixed lists: the launch modes and the starter prompts. */
 
 /** "new" is a launch mode with no tab: it starts from the where-picker's "New project…". */
-export type Mode = "chat" | "project" | "new" | "swarm" | "council";
+/** "swarm" is the arena (its key predates the name); "hive" is the swarm of cheap models. */
+export type Mode = "chat" | "project" | "new" | "swarm" | "hive" | "council";
 
 /** The tabs in Home's mode capsule. A new project lives in the where-picker, under Project. */
 export const MODES: ReadonlyArray<{ key: Mode; label: string; icon: string; hint: string }> = [
   { key: "chat", label: "Chat", icon: "MessageCircle", hint: "No project" },
   { key: "project", label: "Project", icon: "Folder", hint: "An existing project" },
+  { key: "hive", label: "Swarm", icon: "Hexagon", hint: "Cheap models split the task and build it at once" },
   { key: "swarm", label: "Arena", icon: "Scale", hint: "Several models, one worktree each" },
   { key: "council", label: "Council", icon: "Users", hint: "Several models debate a decision" },
 ];
@@ -20,6 +22,7 @@ export const HEADLINES: Readonly<Record<Mode, { title: string; subtitle: string 
   project: { title: "What are we working on?", subtitle: "One agent, in a project you already have." },
   new: { title: "What are we building?", subtitle: "A fresh folder with git, and an agent to set it up." },
   swarm: { title: "Who does it best?", subtitle: "Several models take the same task, each in its own worktree." },
+  hive: { title: "What should the swarm build?", subtitle: "A planner splits it, cheap models build the parts at once, Faro checks and merges them." },
   council: { title: "What should we decide?", subtitle: "Several models weigh it, rebut each other, and a chair sums up." },
 };
 
@@ -29,6 +32,7 @@ export const PLACEHOLDERS: Readonly<Record<Mode, string>> = {
   project: "Describe a task in {project}",
   new: "Describe the app. Faro sets up the repo and starts.",
   swarm: "One task. Every contender gets its own worktree.",
+  hive: "A bigger task in {project}. The swarm splits it into parts.",
   council: "A question with real trade-offs.",
 };
 

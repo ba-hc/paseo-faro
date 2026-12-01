@@ -393,9 +393,9 @@ export default function contribute(host: PluginServerContext) {
     const fleet = await loadFleet(paseo, !!force);
     return { providers: fleet.providers, quotas: fleet.quotas, fetchedAt: fleet.fetchedAt };
   });
-  server.handle(routeTask, async ({ kind, text, avoidVendors, count, escalate }, { paseo }) => {
+  server.handle(routeTask, async ({ kind, text, avoidVendors, count, escalate, cheap }, { paseo }) => {
     const current = await valuesOrNull();
-    const result = await routeNow(paseo, current, { kind: kind ?? (await decideKind(text ?? "", current)).kind, avoidVendors, count, escalate });
+    const result = await routeNow(paseo, current, { kind: kind ?? (await decideKind(text ?? "", current)).kind, avoidVendors, count, escalate, cheap });
     return { kind: result.kind, picks: result.picks.map(pickOut), ranked: result.ranked.slice(0, 8).map(pickOut), blocked: result.blocked };
   });
   // The council is created further down; the tool only runs once an agent calls it.

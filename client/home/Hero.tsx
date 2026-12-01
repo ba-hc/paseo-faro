@@ -273,7 +273,8 @@ export function ModeCapsule({ c, light, mode, narrow, onPick, rise }: { c: Color
             ]}
           >
             <Icon name={m.icon} size={14} color={ink} />
-            <Text style={{ color: ink, fontSize: 13, fontWeight: on ? "500" : "400", letterSpacing: -0.08, fontFamily: SANS }}>{t(m.label)}</Text>
+            {/* Five tabs don't fit a phone: there the others keep their icon and the chosen one its name. */}
+            {narrow && !on ? null : <Text style={{ color: ink, fontSize: 13, fontWeight: on ? "500" : "400", letterSpacing: -0.08, fontFamily: SANS }}>{t(m.label)}</Text>}
           </Pressable>
         );
       })}

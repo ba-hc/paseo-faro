@@ -98,9 +98,17 @@ export default function contribute(client: PluginClientContext) {
       id: "swarm",
       title: "Arena",
       icon: "Layers",
-      keywords: ["arena", "swarm", "best of n", "parallel", "compare", "worktrees", "enjambre"],
+      keywords: ["arena", "best of n", "compare", "contenders", "worktrees", "comparar"],
       context: "global",
       onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm" } }),
+    }),
+    client.addCommandCenterItem({
+      id: "hive",
+      title: "Swarm",
+      icon: "Hexagon",
+      keywords: ["swarm", "hive", "cheap models", "split", "parallel", "agents", "enjambre", "baratos", "dividir"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "hive" } }),
     }),
     client.addCommandCenterItem({
       id: "council",
@@ -207,6 +215,13 @@ export default function contribute(client: PluginClientContext) {
       argumentHint: "<task>",
       context: "workspace",
       onSubmit: ({ args, openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm", prompt: args.trim() } }),
+    }),
+    client.addSlashCommand({
+      name: "swarm",
+      description: "Cheap models split a task and build it at once",
+      argumentHint: "<task>",
+      context: "workspace",
+      onSubmit: ({ args, openScreen }) => openScreen({ screenId: "home", params: { mode: "hive", prompt: args.trim() } }),
     }),
     client.addSlashCommand({
       name: "project",

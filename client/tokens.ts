@@ -321,6 +321,8 @@ export function roleLabel(role: string | null | undefined): string | null {
       return "judge";
     case "swarm":
       return "arena";
+    case "hive":
+      return "swarm";
     case "council":
       return "council";
     case "council-chair":
