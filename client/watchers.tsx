@@ -13,6 +13,7 @@ import { readFailed, readWaiting } from "../shared/waiting";
 import { translate, useLang, useT } from "./i18n";
 import { useHere } from "./here";
 import { IslandHost, islandEvent, islandTakes, setSince } from "./island";
+import { ThreadBarHost } from "./threadbar";
 import { sinceCue, type DiffStat } from "./load-state";
 import { useCaughtUpNotice } from "./load";
 import { lookedAt, markLooked } from "./look";
@@ -145,5 +146,5 @@ function CaughtUp(): null {
 
 /** Everything that stays mounted for the attention surfaces. */
 export function AttentionHost(): ReactElement {
-  return createElement(Fragment, null, createElement(MotionSync), createElement(PulseWatcher), createElement(IslandHost), createElement(LookWatcher), createElement(CaughtUp));
+  return createElement(Fragment, null, createElement(MotionSync), createElement(PulseWatcher), createElement(IslandHost), createElement(ThreadBarHost), createElement(LookWatcher), createElement(CaughtUp));
 }

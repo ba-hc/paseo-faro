@@ -34,6 +34,7 @@ export const ES_COMMON: Readonly<Record<string, string>> = {
   Help: "Ayuda",
   "resets {time}": "se renueva en {time}",
   "Routing keeps a {n}% reserve": "El enrutado guarda un {n}% de reserva",
+  "Review changes": "Revisar cambios",
 
   // Places
   Home: "Inicio",

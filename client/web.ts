@@ -1572,6 +1572,7 @@ function runSync(): void {
   safely(() => glassify(panes));
   safely(() => framePanes(panes));
   safely(tidyComposer);
+  safely(markTabs);
   const since = lastSync - lastBubbleScan;
   if (since >= BUBBLE_MIN_MS) {
     lastBubbleScan = lastSync;
@@ -2161,8 +2162,26 @@ ${FARO_SCREEN} [data-testid="composer-dock-header"] :is([data-testid="plugin-sur
 }
 ${FARO_SCREEN} [data-testid="composer-dock-header"] > div > div { border-bottom-color: transparent !important; }
 body:has([data-testid="${SIDE_MARK}"]) ${FARO_SCREEN} [data-testid="composer-dock-header"] [data-testid="menu-button"][aria-label="Close menu"] { visibility: hidden !important; }
+[data-testid="workspace-tabs-row"][${SOLO}] {
+  height: 0 !important; min-height: 0 !important; overflow: hidden !important; opacity: 0 !important;
+  border-width: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important;
+}
 `;
   document.head.appendChild(style);
+}
+
+const SOLO = "data-faro-solo";
+
+/**
+ * A pane whose tab row holds a single tab: the row folds away (the prototype's thread has none).
+ * It stays in the page, 0 high, so New tab (Ctrl T) and its menu still work from it.
+ */
+function markTabs(): void {
+  for (const row of Array.from(document.querySelectorAll('[data-testid="workspace-tabs-row"]'))) {
+    const solo = row.querySelectorAll('[data-testid^="workspace-tab-"]').length <= 1;
+    if (solo && row.getAttribute(SOLO) !== "1") row.setAttribute(SOLO, "1");
+    else if (!solo && row.getAttribute(SOLO)) row.removeAttribute(SOLO);
+  }
 }
 
 /** The first of these on screen (a control Paseo draws twice, one per pane, shows once). */

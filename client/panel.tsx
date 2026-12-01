@@ -10,6 +10,7 @@ import {
   type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { usePanelTabAsk } from "./panel-tab";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
@@ -389,6 +390,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean; at: string } | null>(null);
   /** Overview, Changes or Checks: the 50px top bar's segmented tabs. */
   const [tab, setTab] = useState<Tab>("overview");
+  // The header's diff pill opens the panel on Changes.
+  usePanelTabAsk(workspaceId, setTab);
   const [outputCopied, flashOutput] = useFlash();
   /** No hover to rely on: the file rows' own buttons stay visible. */
   const touch = useCoarsePointer();

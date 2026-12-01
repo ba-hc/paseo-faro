@@ -145,6 +145,7 @@ export function DensityContent({ theme, close }: PluginButtonContentProps) {
 }
 
 type Button = PluginButton<string>;
+const HEADER_NAMES_DENSITY = true;
 const pills = createPillRegistry<Button>();
 
 /**
@@ -161,7 +162,8 @@ export function TurnsDock(_props: PluginComposerItemProps) {
   const workspaceId = self?.workspaceId ?? "";
   useEffect(() => {
     const client = composerHost();
-    if (!client || !agentId || density === "full") return;
+    // The thread header's Transcript button names the density now; the pill above the composer stays away.
+    if (!client || !agentId || density === "full" || HEADER_NAMES_DENSITY) return;
     const target: Self = { agentId, workspaceId };
     const spec = { id: "faro-density", key, button: { title: t("Transcript"), label: title, icon: density === "zen" ? "Flower2" : "EyeOff", behavior: { kind: "popover" as const, Content: DensityContent } } };
     if (!pills.acquire(client as never, target, spec)) return;

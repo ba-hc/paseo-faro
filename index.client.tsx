@@ -9,6 +9,7 @@ import { InboxScreen } from "./client/inbox";
 import { getThisHost, setOpenScreen, setOpenSettings } from "./client/nav";
 import { setAudioPlayer } from "./client/chime";
 import { setIslandHost } from "./client/island";
+import { setThreadBarHost } from "./client/threadbar";
 import { OverviewPanel } from "./client/panel";
 import { SettingsScreen } from "./client/settings";
 import { FaroSidebarView, HomeItem, InboxItem, MissionItem } from "./client/sidebar";
@@ -51,6 +52,7 @@ export default function contribute(client: PluginClientContext) {
     // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses
     setAudioPlayer((source) => client.playAudio(source)),
     setIslandHost(client),
+    setThreadBarHost(client),
 
     // Screens and sidebar
     client.addScreen({
