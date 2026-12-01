@@ -8,18 +8,18 @@ import { useEffect, useState } from "react";
  */
 type Claim = { owner: symbol | null; line: Array<{ me: symbol; take: () => void }> };
 
-const claims = (): Map<string, Claim> => {
-  const g = globalThis as unknown as { __faroOwners?: Map<string, Claim> };
-  return (g.__faroOwners ??= new Map());
-};
+// Per copy of the plugin, on purpose: the app loads one Faro per connected host in the same window,
+// and each copy registers the buttons for its own host's workspaces.
+const all = new Map<string, Claim>();
+const claims = (): Map<string, Claim> => all;
 
 export function useSoleOwner(key: string): boolean {
   const [me] = useState(() => Symbol(key));
   const [owns, setOwns] = useState(false);
   useEffect(() => {
-    const all = claims();
-    const claim = all.get(key) ?? { owner: null, line: [] };
-    all.set(key, claim);
+    const map = claims();
+    const claim = map.get(key) ?? { owner: null, line: [] };
+    map.set(key, claim);
     const take = () => {
       claim.owner = me;
       setOwns(true);
