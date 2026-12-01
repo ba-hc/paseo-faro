@@ -1,4 +1,5 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { useStageHeld } from "../stage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import { useT } from "../i18n";
@@ -51,10 +52,13 @@ export function useFirstHome(): boolean {
  */
 export function useRise(index: number, first: boolean, blur = false): Animated.WithAnimatedObject<ViewStyle> | ViewStyle {
   const reduce = useReducedMotion();
+  // Under the intro the pieces wait out of sight, and rise as its veil lifts.
+  const held = useStageHeld();
   const spec = riseOf(first, index);
   const [phase, setPhase] = useState<"from" | "to" | "done">(reduce ? "done" : "from");
   const v = useRef(new Animated.Value(reduce ? 1 : 0)).current;
   useEffect(() => {
+    if (held && !reduce) return;
     if (reduce) {
       setPhase("done");
       v.setValue(1);
@@ -76,9 +80,9 @@ export function useRise(index: number, first: boolean, blur = false): Animated.W
       cancelAnimationFrame(second);
       clearTimeout(done);
     };
-    // Mount only: the rise plays once.
+    // Once: the rise plays when the stage is free, and never again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reduce]);
+  }, [reduce, held]);
   if (phase === "done") return {};
   if (!WEB) return { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [spec.distance, 0] }) }] };
   const to = phase === "to";

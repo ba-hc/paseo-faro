@@ -50,13 +50,15 @@ import { useT, type Translate } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, liteEffects, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, liteEffects, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { useStageHeld } from "./stage";
+import { FaroIntro } from "./intro";
 import { useQueryClient } from "@tanstack/react-query";
 import { useInbox } from "./inbox";
 import { levelRank } from "../shared/interrupt";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { usePendingArchives } from "./pending";
-import { EmptyState, VendorMark } from "./art";
+import { EmptyState, FaroLogo, VendorMark } from "./art";
 import { Braille } from "./braille";
 import { Popover } from "./popover";
 
@@ -251,14 +253,36 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     });
   }, [glassy, backdrop, image, faroTheme, light, dim, fineScreen, grain, lite, accent, surface]);
 
-  // Home's row is always mounted, so it also carries the chime and the in-app notices.
+  // The intro decides in its first frame, before the settings arrive: the value last seen.
+  const introSetting = values ? (values.intro ?? true) : null;
+  useEffect(() => {
+    if (introSetting !== null) rememberIntro(introSetting);
+  }, [introSetting]);
+  const introOn = introSetting ?? rememberedIntro() ?? false;
+
+  // The logo's lamp pulses while any agent works.
+  const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" });
+  const busy = working.length > 0;
+
+  // Home's row is always mounted, so it also carries the chime, the in-app notices and the intro.
   return (
     <>
       <ChimeWatcher />
       <AttentionWatcher />
-      <SidebarRow icon="Sparkle" label={t("Home")} active={currentScreen?.screenId === "home"} onPress={() => openScreen({ screenId: "home" })} />
+      <FaroIntro c={theme.colors} enabled={introOn} />
+      <BusyContext.Provider value={busy}>
+        <SidebarRow icon={HomeLogo} label={t("Home")} active={currentScreen?.screenId === "home"} onPress={() => openScreen({ screenId: "home" })} />
+      </BusyContext.Provider>
     </>
   );
+}
+
+const BusyContext = createContext(false);
+
+/** Home's icon: the Faro logo, its lamp pulsing while agents work. */
+function HomeLogo({ size }: { size: number; color: string }) {
+  const busy = useContext(BusyContext);
+  return <FaroLogo size={size + 2} busy={busy} />;
 }
 
 /** The app's query client where there is one (the app provides it; a test renderer may not). */
@@ -1538,8 +1562,10 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   );
   const nextRef = nextKey ? (needs.find((r) => r.key === nextKey) ?? null) : null;
 
-  // The first time the list fills, headers and rows slide in, top to bottom.
-  const booting = useBoot(total > 0);
+  // The first time the list fills, headers and rows slide in, top to bottom: as the intro's veil
+  // lifts when it plays, not underneath it.
+  const held = useStageHeld();
+  const booting = useBoot(total > 0 && !held);
   const order = useMemo(() => {
     if (!booting) return null;
     const m = new Map<string, number>();
@@ -1572,6 +1598,9 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
     setQuery("");
     setShow("all");
   };
+
+  // Under the intro the rows aren't mounted yet, so they slide in once it lifts.
+  if (held) return <View style={{ flex: 1 }} />;
 
   return (
     <RosterContext.Provider value={roster}>

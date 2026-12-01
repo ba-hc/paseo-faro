@@ -521,6 +521,31 @@ function preset(current: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+const INTRO_KEY = "faro:intro";
+
+/**
+ * Faro's settings arrive a moment after launch, and the intro must decide in the first frame: the
+ * last value seen is kept here. Null on a first launch, and off the web.
+ */
+export function rememberedIntro(): boolean | null {
+  if (!isWeb() || typeof localStorage === "undefined") return null;
+  try {
+    const v = localStorage.getItem(INTRO_KEY);
+    return v === null ? null : v === "1";
+  } catch {
+    return null;
+  }
+}
+
+export function rememberIntro(on: boolean): void {
+  if (!isWeb() || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(INTRO_KEY, on ? "1" : "0");
+  } catch {
+    // Private windows can refuse storage; the intro then waits for the settings.
+  }
+}
+
 const FONT_LEVEL_KEY = "faro:font-level";
 const FONT_VERSION = 3;
 /** Values earlier Faro presets set. A font or a width you picked yourself is left alone. */

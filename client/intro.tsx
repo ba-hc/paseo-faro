@@ -11,9 +11,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, Modal, Platform, Pressable, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from "react-native";
 import { useT } from "./i18n";
-import { INTRO, WORD, claimIntro, easedRange, introLedger, introLitMs, introRunMs, introSwallows, letterSpan, mayPlayIntro, sweepGradient, wordSpan, type Span } from "./lighthouse";
+import { INTRO, LAUNCH_WINDOW_MS, WORD, claimIntro, easedRange, introLedger, introLitMs, introRunMs, introSwallows, letterSpan, mayPlayIntro, sweepGradient, wordSpan, type Span } from "./lighthouse";
 import { SANS, type Colors } from "./tokens";
 import { useReducedMotion } from "./ui";
+import { holdStage } from "./stage";
 import { installKeys } from "./web";
 
 const WEB = Platform.OS === "web";
@@ -69,7 +70,8 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
     const now = Date.now();
     const ledger = introLedger(now);
     if (!enabled) return "wait";
-    return mayPlayIntro(ledger, token, now) ? "play" : "gone";
+    // Taken by another copy: wait, it may be one Paseo is about to unmount (claim below decides).
+    return mayPlayIntro(ledger, token, now) ? "play" : now - ledger.bornAt <= LAUNCH_WINDOW_MS ? "wait" : "gone";
   });
   const [lit, setLit] = useState(false);
   const clock = useRef(new Animated.Value(0)).current; // in beats (lighthouse.ts INTRO)
@@ -91,6 +93,33 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
     else if (phase === "wait") setPhase("play");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
+
+  // Paseo can mount the sidebar's Home row, and this with it, then replace it at once. A copy that
+  // goes before it played gives the session's intro back, so the copy that stays plays it.
+  useLayoutEffect(
+    () => () => {
+      const ledger = introLedger();
+      if (ledger.owner === token && !left.current) ledger.owner = null;
+    },
+    [token],
+  );
+
+  // While it plays, the app's first entrance waits (stage.ts); it starts as the veil lifts.
+  const release = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (phase === "play" && !release.current) release.current = holdStage();
+    if ((phase === "leave" || phase === "gone") && release.current) {
+      release.current();
+      release.current = null;
+    }
+  }, [phase]);
+  useEffect(
+    () => () => {
+      release.current?.();
+      release.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     live.current = true;
