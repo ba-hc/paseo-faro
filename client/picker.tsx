@@ -146,6 +146,12 @@ function profileVendor(p: FaroProfile): string {
   return vendorOf(provider ?? p.provider, model.join("/") || null);
 }
 
+/** The model part of a profile's "provider/model", which names the maker on a gateway. */
+function profileModel(p: FaroProfile): string | null {
+  const slash = p.provider.indexOf("/");
+  return slash >= 0 ? p.provider.slice(slash + 1) : null;
+}
+
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 
 /** Below this a mark's detail blurs into a blot; the letter reads better. */
@@ -162,7 +168,7 @@ function tileLight(radius: number): ViewStyle {
 }
 
 /** An app-icon-like tile: the vendor's mark (or initial, when small) on its colour, or a sparkle for Auto. */
-export function ModelTile({ c, vendor, size = 28, auto }: { c: Colors; vendor?: string; size?: number; auto?: boolean }) {
+export function ModelTile({ c, vendor, model, size = 28, auto }: { c: Colors; vendor?: string; model?: string | null; size?: number; auto?: boolean }) {
   const radius = Math.round(size * 0.3);
   if (auto || !vendor) {
     return (
@@ -173,12 +179,13 @@ export function ModelTile({ c, vendor, size = 28, auto }: { c: Colors; vendor?: 
   }
   const color = vendorColor(vendor);
   const ink = isLight(color) ? "rgba(20, 20, 24, 0.86)" : "#FFFFFF";
-  // The vendor's mark where it stays crisp; small tiles keep the letter.
-  const mark = size >= MARK_MIN && hasVendorMark(vendor);
+  // The vendor's mark where it stays crisp; small tiles keep the letter. On the vendor's colour the
+  // mark is knocked out in one ink, as app icons do: its own colours would sink into the tile.
+  const mark = size >= MARK_MIN && hasVendorMark(vendor, model);
   return (
     <View style={[{ width: size, height: size, backgroundColor: color, alignItems: "center", justifyContent: "center" }, tileLight(radius)]}>
       {mark ? (
-        <VendorMark vendor={vendor} size={Math.round(size * 0.62)} color={ink} />
+        <VendorMark vendor={vendor} model={model} size={Math.round(size * 0.62)} color={ink} solid />
       ) : (
         <Text style={{ color: ink, fontSize: Math.round(size * 0.5), fontWeight: "700", fontFamily: SANS, lineHeight: Math.round(size * 0.62) }}>
           {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
@@ -227,23 +234,36 @@ function markInk(color: string, lightSurface: boolean): string {
 }
 
 /**
- * A model's vendor as its mark in the vendor's colour, with no tile behind it, so the name leads.
- * Auto is a sparkle; `icon` draws any other glyph (an arena of several models).
+ * A model's vendor as its own mark, with no tile behind it, so the name leads: colour marks in
+ * their colours, one-colour marks in the text colour. `model` names the maker behind a gateway
+ * (Kimi on OpenCode). A vendor without a mark shows its initial in the vendor's colour. Auto is a
+ * sparkle; `icon` draws any other glyph (an arena of several models).
  */
-export function ModelMark({ c, vendor, size = 15, auto, icon }: { c: Colors; vendor?: string | null; size?: number; auto?: boolean; icon?: string }) {
+export function ModelMark({
+  c,
+  vendor,
+  model,
+  size = 15,
+  auto,
+  icon,
+}: {
+  c: Colors;
+  vendor?: string | null;
+  model?: string | null;
+  size?: number;
+  auto?: boolean;
+  icon?: string;
+}) {
   const box: ViewStyle = { width: size + 3, height: size + 3, alignItems: "center", justifyContent: "center" };
   if (icon) return <View style={box}><Icon name={icon} size={size} color={c.foregroundMuted} /></View>;
   if (auto || !vendor) return <View style={box}><Icon name="Sparkles" size={size} color={c.accent} /></View>;
+  if (hasVendorMark(vendor, model)) return <View style={box}><VendorMark vendor={vendor} model={model} size={size} color={c.foreground} /></View>;
   const color = markInk(vendorColor(vendor), isLight(c.surface0));
   return (
     <View style={box}>
-      {hasVendorMark(vendor) ? (
-        <VendorMark vendor={vendor} size={size} color={color} />
-      ) : (
-        <Text style={{ color, fontSize: Math.round(size * 0.92), lineHeight: size + 3, fontWeight: "800", fontFamily: SANS }}>
-          {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
-        </Text>
-      )}
+      <Text style={{ color, fontSize: Math.round(size * 0.92), lineHeight: size + 3, fontWeight: "800", fontFamily: SANS }}>
+        {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
+      </Text>
     </View>
   );
 }
@@ -305,15 +325,18 @@ function modelSpoken(t: ReturnType<typeof useT>, o: ModelOption): string {
 
 // ── Groups ────────────────────────────────────────────────────────────────────────────────────
 
-/** The models one provider serves, with that provider's quota and how it usually bills. */
-type Group = { key: string; maker: string; vendor: string; options: ModelOption[]; left: number | null; billing: Billing | null };
+/**
+ * The models one provider serves, with that provider's quota and how it usually bills. `provider`
+ * picks the heading's mark: Codex's own, where its rows wear OpenAI's.
+ */
+type Group = { key: string; maker: string; vendor: string; provider: string; options: ModelOption[]; left: number | null; billing: Billing | null };
 
 function groupsOf(options: ModelOption[]): Group[] {
   const by = new Map<string, Group>();
   for (const o of options) {
     let g = by.get(o.maker);
     if (!g) {
-      g = { key: o.maker, maker: o.maker, vendor: vendorOf(o.lane.provider, null), options: [], left: null, billing: null };
+      g = { key: o.maker, maker: o.maker, vendor: vendorOf(o.lane.provider, null), provider: subscriptionOf(o.lane.provider), options: [], left: null, billing: null };
       by.set(o.maker, g);
     }
     g.options.push(o);
@@ -352,20 +375,33 @@ function useFinder(options: ModelOption[]) {
   };
 }
 
-/** A provider's heading in the list: its name in small grey letters and what's left of its quota. */
+/**
+ * A provider's heading in the list: its mark and name in small grey letters, and what's left of
+ * its quota in words ("62% left").
+ */
 function GroupHeader({ c, g }: { c: Colors; g: Group }) {
   const t = useT();
+  // The provider's own mark (Codex, OpenCode), else its vendor's; none leaves the name alone.
+  const mark = hasVendorMark(g.provider) ? g.provider : hasVendorMark(g.vendor) ? g.vendor : null;
+  const left = g.left != null ? t("{pct}% left", { pct: Math.round(g.left * 100) }) : "";
   return (
     <View
       accessible
       accessibilityRole="header"
-      accessibilityLabel={`${g.maker}${g.left != null ? t(", {pct}% left", { pct: Math.round(g.left * 100) }) : ""}`}
+      accessibilityLabel={left ? `${g.maker}, ${left}` : g.maker}
       style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 10, marginTop: 10 }}
     >
+      {mark ? (
+        <View style={{ opacity: 0.9 }}>
+          <VendorMark vendor={mark} size={12} color={c.foreground} />
+        </View>
+      ) : null}
       <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", letterSpacing: 0.1, fontFamily: SANS }}>
         {g.maker}
       </Text>
-      {g.left != null ? <QuotaText c={c} left={g.left} /> : null}
+      {g.left != null ? (
+        <Text style={{ color: quotaTone(c, g.left, c.foregroundMuted), fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{left}</Text>
+      ) : null}
     </View>
   );
 }
@@ -468,7 +504,7 @@ function ModelLine({
         ...lineFill(c, st as Hover, selected, highlighted),
       } as ViewStyle, ease]}
     >
-      <ModelMark c={c} vendor={o.lane.vendor} size={15} />
+      <ModelMark c={c} vendor={o.lane.vendor} model={o.lane.model} size={15} />
       <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13.5, fontWeight: selected ? "600" : "400", letterSpacing: -0.15, fontFamily: SANS }}>
         {o.name}
       </Text>
@@ -578,7 +614,7 @@ function ProfileChip({
         ...lineFill(c, st as Hover, on, highlighted),
       } as ViewStyle, ease]}
     >
-      <ModelMark c={c} vendor={profileVendor(p)} size={15} />
+      <ModelMark c={c} vendor={profileVendor(p)} model={profileModel(p)} size={15} />
       <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13.5, fontWeight: on ? "600" : "400", letterSpacing: -0.15, fontFamily: SANS }}>
         {p.name}
       </Text>
@@ -882,6 +918,8 @@ export function ModelTrigger({
 
 export type TriggerInfo = {
   vendor: string | null;
+  /** The model id, for the mark of a maker behind a gateway (ModelMark's `model`). */
+  model?: string | null;
   title: string;
   detail: string | null;
   /** The effort that will run, and the options it's one of (for the trigger's bars). */
@@ -896,7 +934,7 @@ export function triggerFor(choice: ModelChoice, route: RouteState, options: Mode
   if (choice.kind === "profile") {
     const p = profiles.find((x) => x.id === choice.id);
     const o = lane(p?.provider);
-    return { vendor: p ? profileVendor(p) : null, title: p?.name ?? "Profile", detail: null, effort: p?.thinkingOptionId ?? null, efforts: o?.lane.thinkingOptions ?? [], billing: o?.billing ?? null };
+    return { vendor: p ? profileVendor(p) : null, model: p ? profileModel(p) : null, title: p?.name ?? "Profile", detail: null, effort: p?.thinkingOptionId ?? null, efforts: o?.lane.thinkingOptions ?? [], billing: o?.billing ?? null };
   }
   if (choice.kind === "lane") {
     const o = lane(choice.key);
@@ -904,6 +942,7 @@ export function triggerFor(choice: ModelChoice, route: RouteState, options: Mode
     const bars = !!o && o.lane.thinkingOptions.length >= 2;
     return {
       vendor: o?.lane.vendor ?? null,
+      model: o?.lane.model ?? null,
       title: o?.name ?? "Model",
       detail: !bars && choice.effort ? effortLabel(choice.effort) : null,
       effort: choice.effort,
@@ -1209,7 +1248,7 @@ export function ChatModel({ theme, host, layout }: PluginComposerItemProps) {
         open={open}
         focusRef={anchor}
         onPress={() => setOpen((v) => !v)}
-        tile={<ModelMark c={c} vendor={vendor} size={14} />}
+        tile={<ModelMark c={c} vendor={vendor} model={current?.lane.model ?? a.model} size={14} />}
         title={title}
         titleMax={116}
         // Bars where the model's efforts are known; its name in words where they aren't.

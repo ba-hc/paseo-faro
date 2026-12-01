@@ -60,6 +60,8 @@ type Row = {
   key: string;
   label: string;
   vendor: string;
+  /** The subscription's provider, whose own mark (Codex, OpenCode) heads the row. */
+  provider: string;
   plan: string | null;
   problem: string | null;
   windows: Quota["windows"];
@@ -77,6 +79,7 @@ function rowsOf(providers: Provider[], quotas: Quota[]): Row[] {
       key: q.sourceId,
       label: q.label,
       vendor: vendorOf(provider, null),
+      provider,
       plan: q.plan,
       // Faro's own problem labels are translated at render; the source's own text passes through.
       problem: missing ? "CLI not found" : q.problem,
@@ -89,6 +92,7 @@ function rowsOf(providers: Provider[], quotas: Quota[]): Row[] {
       key: p.provider,
       label: p.label,
       vendor: vendorOf(p.provider, null),
+      provider: p.provider,
       plan: null,
       problem: p.status === "unavailable" ? "CLI not found" : p.status === "error" ? "Error" : null,
       windows: [],
@@ -139,10 +143,13 @@ const OWN_PROBLEMS = new Set(["CLI not found", "Error"]);
 function FleetRow({ c, row, now, lowest }: { c: Colors; row: Row; now: number; lowest: number | null }) {
   const t = useT();
   const color = vendorColor(row.vendor);
+  // The provider's own mark, else its vendor's; one-colour marks take the text colour. A row with a
+  // problem, or without a mark, keeps the square.
+  const mark = row.problem ? null : hasVendorMark(row.provider) ? row.provider : hasVendorMark(row.vendor) ? row.vendor : null;
   return (
     <View style={{ gap: 4, paddingVertical: 5, paddingHorizontal: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-        {hasVendorMark(row.vendor) && !row.problem ? <VendorMark vendor={row.vendor} size={12} color={color} /> : <StatusSquare color={row.problem ? c.statusWarning : color} size={7} />}
+        {mark ? <VendorMark vendor={mark} size={12} color={c.foreground} /> : <StatusSquare color={row.problem ? c.statusWarning : color} size={7} />}
         <Text numberOfLines={1} style={{ color: row.problem ? c.foregroundMuted : c.foreground, fontSize: 12, fontWeight: "500", flexShrink: 1, fontFamily: SANS }}>
           {row.label}
         </Text>

@@ -1,6 +1,6 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { MONO, R, SANS, alpha, channels, isLight, setDarkLook, setStepped } from "./tokens";
+import { EASE_FLUID, EASE_OUT, MONO, R, SANS, alpha, channels, isLight, isStepped, neutral, setDarkLook, setStepped } from "./tokens";
 import { FARO_THEMES, pairOf, themeByKey, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
@@ -81,7 +81,9 @@ declare const window: {
   addEventListener(type: "keydown", listener: (event: KeyLike) => void, capture: boolean): void;
   removeEventListener(type: "keydown", listener: (event: KeyLike) => void, capture: boolean): void;
 };
-declare const navigator: { platform?: string; userAgent?: string } | undefined;
+declare const navigator:
+  | { platform?: string; userAgent?: string; hardwareConcurrency?: number; deviceMemory?: number; connection?: { saveData?: boolean } }
+  | undefined;
 
 const isWeb = () => Platform.OS === "web" && typeof document !== "undefined";
 
@@ -220,20 +222,54 @@ function releaseMotion(): void {
   if (users.size === 0) document.getElementById(MOTION_ID)?.remove();
 }
 
-type LookOwner = { at: number; restore: () => void };
+/**
+ * `version`: the look this copy draws. Copies from before 1.12 have none. Two hosts can run two
+ * Faro releases in one window; the newer look stays on screen when an older copy draws over it.
+ */
+type LookOwner = { at: number; restore: () => void; version?: number };
+const LOOK_VERSION = 2;
+/** Opens every stylesheet this copy writes, so an older copy's text over it can be told apart. */
+const LOOK_MARK = `/* faro-look ${LOOK_VERSION} */`;
 const lookOwners = () => shared("__faroLookOwners", () => new Map<string, LookOwner>());
 const OWNER = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-let lastAtmosphere: Parameters<typeof applyAtmosphere> | null = null;
 
 /** The copy that drew last owns the look; on release the look passes to the next-latest copy. */
 function claimLook(): void {
-  lookOwners().set(OWNER, { at: Date.now(), restore: restoreLook });
+  lookOwners().set(OWNER, { at: Date.now(), restore: restoreLook, version: LOOK_VERSION });
+}
+
+/** The copy that drew last is an older Faro (another host), and this copy has a look to show. */
+function olderDrewLast(): boolean {
+  if (!chromeState && !sceneryState && !atmosState) return false;
+  let lastId = "";
+  let last: LookOwner | null = null;
+  for (const [id, owner] of lookOwners()) {
+    if (!last || owner.at > last.at) {
+      last = owner;
+      lastId = id;
+    }
+  }
+  return !!last && lastId !== OWNER && (last.version ?? 0) < LOOK_VERSION;
+}
+
+let reclaimTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * <head> changed: when an older copy just drew its look over this one, draw this one again once
+ * its batch is done. A copy of the same release that drew last keeps the look.
+ */
+function onHeadMutations(): void {
+  if (reclaimTimer || !olderDrewLast()) return;
+  reclaimTimer = setTimeout(() => {
+    reclaimTimer = null;
+    if (olderDrewLast()) safely(restoreLook);
+  }, 60);
 }
 
 function restoreLook(): void {
-  applyChrome(chromeState?.c ?? null, chromeState?.glassy ?? false);
+  applyChrome(chromeState?.c ?? null, chromeState?.glassy ?? false, chromeState?.lite ?? false);
   applyScenery(sceneryState);
-  applyAtmosphere(...(lastAtmosphere ?? ([null, "off", false] as const)));
+  applyAtmosphere(atmosState);
 }
 
 /**
@@ -248,7 +284,7 @@ export function releaseLook(): void {
   chromeState = null;
   sceneryState = null;
   mainPane = null;
-  lastAtmosphere = null;
+  atmosState = null;
   syncLoop();
   for (const [id, owner] of [...owners].sort((a, b) => b[1].at - a[1].at)) {
     try {
@@ -262,8 +298,9 @@ export function releaseLook(): void {
 }
 
 function clearLook(): void {
-  for (const id of [CHROME_ID, DYN_ID, SCENERY_ID, ATMOS_ID, GRAIN_ID, DITHER_ID, ATMOS_STYLE_ID, FONTS_ID]) document.getElementById(id)?.remove();
-  for (const el of Array.from(document.querySelectorAll(`[${GLASS}]`))) el.removeAttribute(GLASS);
+  for (const id of [CHROME_ID, DYN_ID, SCENERY_ID, SCENERY_FADE_ID, ...BACKDROP_LAYERS, ATMOS_STYLE_ID, FONTS_ID]) document.getElementById(id)?.remove();
+  for (const attr of [GLASS, PANE]) for (const el of Array.from(document.querySelectorAll(`[${attr}]`))) el.removeAttribute(attr);
+  uninstallGlow();
   lastBubble = "";
 }
 
@@ -361,11 +398,17 @@ function preset(current: Record<string, unknown>): Record<string, unknown> {
 }
 
 const FONT_LEVEL_KEY = "faro:font-level";
-const FONT_VERSION = 1;
+const FONT_VERSION = 2;
 /** Fonts earlier Faro presets set. A font you picked yourself is left alone. */
 const OLD_FONTS: Record<string, string[]> = {
-  uiFontFamily: ["'Geist', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif"],
-  monoFontFamily: ["'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace"],
+  uiFontFamily: [
+    "'Geist', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
+    "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
+  ],
+  monoFontFamily: [
+    "'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace",
+    "ui-monospace, 'SF Mono', 'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, Consolas, monospace",
+  ],
 };
 
 /** Moves clients on an older Faro font to the current one, once. */
@@ -484,7 +527,7 @@ const CHROME_ID = "faro-chrome";
 const DYN_ID = "faro-chrome-dynamic";
 const FONTS_ID = "faro-fonts";
 const FONTS_URL =
-  "https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Pixelify+Sans:wght@500;600&display=swap";
+  "https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..600&family=Instrument+Serif:ital@0;1&family=Pixelify+Sans:wght@500;600&display=swap";
 
 /**
  * Faro's fonts as one <link>, added once. An @import inside the chrome stylesheet was parsed again
@@ -499,91 +542,128 @@ function ensureFonts(): void {
   document.head.appendChild(link);
 }
 
-type ChromeState = { c: Colors; glassy: boolean } | null;
+type ChromeState = { c: Colors; glassy: boolean; lite: boolean } | null;
 let chromeState: ChromeState = null;
 
-export function applyChrome(c: Colors | null, glassy = false): void {
+/** Marks the row that holds the sidebar and the main pane, and the two panes, so they float apart. */
+const PANE = "data-faro-pane";
+
+/** `a` mixed toward `b` by `t`, as rgb(). */
+function mixRgb(a: string, b: string, t: number): string {
+  const x = channels(a) ?? [128, 128, 128];
+  const y = channels(b) ?? [128, 128, 128];
+  return `rgb(${x.map((v, i) => Math.round(v + (y[i]! - v) * t)).join(", ")})`;
+}
+
+/**
+ * Faro's chat and chrome over Paseo's: a raised composer with a beam that runs round it while you
+ * type, a neutral bubble, prose on a reading rhythm, cards as raised sheets, and on wide windows the
+ * sidebar and the main pane floating apart. `glassy`: a backdrop shows between the panes. `lite`:
+ * light effects, no blur and no looping motion.
+ */
+export function applyChrome(c: Colors | null, glassy = false, lite = false): void {
   if (!isWeb()) return;
   claimLook();
   const existing = document.getElementById(CHROME_ID);
-  chromeState = c ? { c, glassy } : null;
+  chromeState = c ? { c, glassy, lite } : null;
   if (!c) {
     existing?.remove();
     document.getElementById(DYN_ID)?.remove();
+    for (const el of Array.from(document.querySelectorAll(`[${PANE}]`))) el.removeAttribute(PANE);
     lastBubble = "";
     chromeBubble = null;
     syncLoop();
     return;
   }
   const light = isLight(c.surface0);
-  const line = light ? "rgba(0, 0, 0, 0.08)" : "rgba(255, 255, 255, 0.09)";
+  const k = neutral(light);
   const lineStrong = light ? "rgba(0, 0, 0, 0.12)" : "rgba(255, 255, 255, 0.13)";
-  // The same lit edge as ui.tsx glass: a specular line along the top, a faint bounce at the foot,
-  // a rim all around, a half-pixel hairline and a soft drop.
-  const edge = light
-    ? "inset 0 1px 0 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.34), 0 0 0 0.5px rgba(20, 24, 36, 0.1), 0 1px 2px rgba(20, 24, 36, 0.05), 0 10px 28px -14px rgba(20, 24, 36, 0.26)"
-    : "inset 0 1px 0 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 0 rgba(255, 255, 255, 0.04), inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 14px 36px -16px rgba(0, 0, 0, 0.75)";
-  const float = light ? "0 28px 70px -30px rgba(20, 24, 34, 0.35)" : "0 32px 80px -24px rgba(0, 0, 0, 0.85)";
-  // The glass takes a little of the accent, like Faro's own cards (ui.tsx glass).
-  const composerBg = glassy ? (light ? tint(c.accent, "#FFFFFF", 0.05, 0.84) : tint(c.accent, "#1E1E22", 0.12, 0.66)) : c.surface1;
-  const cardBg = glassy ? (light ? tint(c.accent, "#FFFFFF", 0.05, 0.72) : tint(c.accent, "#1E1E22", 0.12, 0.58)) : c.surface1;
   // Radii from the token scale: round, or stepped on Pixel.
-  const rFloat = `${R.float}px`;
+  const rComposer = `${R.composer}px`;
   const rCard = `${R.card}px`;
   const rControl = `${R.control}px`;
   const rChip = `${R.chip}px`;
-  const ring = alpha(c.accent, light ? 0.16 : 0.24);
-  // iOS-style tinted bubble: a little of the accent in a near-opaque fill.
-  const bubble = light ? tint(c.accent, "#FFFFFF", 0.1, 0.94) : tint(c.accent, "#232328", 0.3, 0.92);
-  // Over a painting the bubble is glass, still with the theme's accent in it.
-  const bubbleGlass = light ? tint(c.accent, "#FFFFFF", 0.08, 0.88) : tint(c.accent, "#FFFFFF", 0.35, 0.12);
-  chromeBubble = bubble;
-  // Liquid glass: the highlight where light hits the curve (top-left), over a wash from the top edge.
-  const sheen = light
-    ? "radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 46%), linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 30%)"
-    : "radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0) 38%)";
-  const vibrancy = light ? "saturate(1.9) brightness(1.03)" : "saturate(1.6)";
+  const rPane = isStepped() ? "6px" : "16px";
+  const rPalette = isStepped() ? "10px" : "22px";
+  // The prototype's neutral bubble: the theme speaks through its accent, not through grey fills.
+  chromeBubble = rgbOf(k.bubble);
+  // Between the floating panes: the backdrop when one shows, else a shade under the theme's own surface.
+  const gap = glassy ? "transparent" : mixRgb(c.surface0, "#000000", light ? 0.05 : 0.42);
+  const beam = light
+    ? `conic-gradient(from var(--faro-beam), transparent 0deg 200deg, color-mix(in srgb, ${c.accent} 40%, transparent) 280deg, ${c.accent} 345deg, transparent 360deg)`
+    : `conic-gradient(from var(--faro-beam), transparent 0deg 200deg, color-mix(in srgb, ${c.accent} 45%, transparent) 280deg, color-mix(in srgb, ${c.accent} 70%, #fff) 335deg, #fff 350deg, transparent 360deg)`;
+  const glowFill = light ? `color-mix(in srgb, ${c.accent} 9%, transparent)` : `color-mix(in srgb, ${c.accent} 12%, rgba(255, 255, 255, 0.05))`;
 
   ensureFonts();
+  installGlow();
   const style = existing ?? document.createElement("style");
   style.id = CHROME_ID;
-  style.textContent = `
-:root { --faro-bubble-glass: ${bubbleGlass}; }
+  style.textContent = `${LOOK_MARK}
+:root { --faro-bubble-glass: ${k.bubble}; }
 html, body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   font-optical-sizing: auto;
+  font-feature-settings: "ss01", "cv11";
+  letter-spacing: -0.006em;
 }
-::selection { background: ${alpha(c.accent, 0.22)}; }
+::selection { background: color-mix(in srgb, ${c.accent} 26%, transparent); }
+[data-faro-glass="clear"] { background-color: transparent !important; }
 
-/* Radii follow tokens.ts R: 24 floating (composer, command center), 18 cards and bubbles, 12 controls, 6 badges. */
-/* ── Composer: a glass pill with a hairline edge ── */
+/* ── Floating panes: on a wide window the sidebar and the main pane float apart on the backdrop ── */
+@media (min-width: 900px) {
+  [${PANE}="row"] { padding: 8px !important; gap: 8px !important; box-sizing: border-box !important; background-color: ${gap} !important; }
+  [${PANE}="side"] { border-radius: ${rPane} !important; box-shadow: ${k.shadowSide} !important; }
+  [${PANE}="main"] { border-radius: ${rPane} !important; overflow: hidden !important; box-shadow: ${k.shadowWin} !important; }
+  ${glassy ? `[${PANE}="main"][data-faro-screen="home"] { box-shadow: none !important; }` : ""}
+}
+
+/* Radii follow tokens.ts R: 20 floating, 18 the composers and bubbles, 14 cards, 12 controls, 6 badges. */
+/* ── Composer: a raised sheet with a hairline and a soft drop; a beam runs round it while you type ── */
+@property --faro-beam { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes faro-beam { to { --faro-beam: 360deg; } }
+[data-testid="message-input-root"], [data-faro-beam] { position: relative; }
 [data-testid="message-input-root"] {
-  border-radius: ${rFloat} !important;
+  border-radius: ${rComposer} !important;
   border-color: transparent !important;
-  background-color: ${composerBg} !important;
-  background-image: ${sheen};
-  -webkit-backdrop-filter: blur(28px) ${vibrancy};
-  backdrop-filter: blur(28px) ${vibrancy};
-  box-shadow: ${edge}, ${float} !important;
-  transition: box-shadow 160ms ease-out !important;
+  background-color: ${k.raised} !important;
+  background-image: none !important;
+  box-shadow: ${k.shadowComp} !important;
+  transition: box-shadow 180ms ${EASE_OUT} !important;
 }
-[data-testid="message-input-root"]:focus-within { box-shadow: ${edge}, 0 0 0 4px ${ring}, ${float} !important; }
-[data-testid="message-input-root"] textarea { font-size: 15px !important; line-height: 1.55 !important; letter-spacing: -0.006em; }
-[data-testid="message-input-root"] textarea::placeholder { color: ${c.foregroundMuted}; opacity: .8; }
+[data-testid="message-input-root"]:focus-within { box-shadow: ${k.shadowCompFocus} !important; }
+[data-testid="message-input-root"]::after, [data-faro-beam]::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  background: ${beam};
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 600ms ${EASE_FLUID};
+  animation: faro-beam 6s linear infinite;
+}
+[data-faro-beam]::after { opacity: .9; }
+[data-testid="message-input-root"]:focus-within::after, [data-faro-beam]:focus-within::after { opacity: 1; animation-duration: 3.6s; }
+[data-testid="message-input-root"] textarea { font-size: 14px !important; line-height: 20px !important; letter-spacing: -0.006em; }
+[data-testid="message-input-root"] textarea::placeholder { color: ${c.foregroundMuted}; opacity: .85; }
 
-/* ── Messages: a bubble tinted with the accent for you, plain prose for the agent ── */
-[data-testid="user-message"] { --colors-surface3: ${bubble}; }
-[data-testid="user-message"] [dir="auto"] { letter-spacing: -0.011em; }
-[data-testid="user-message-timestamp"], [data-testid="user-message-trailing-row"] { opacity: 0; transition: opacity 140ms ease-out; }
+/* ── Messages: a neutral bubble for you, plain prose for the agent ── */
+[data-testid="user-message"] { --colors-surface3: ${k.bubble}; }
+[data-testid="user-message"] [dir="auto"] { font-size: 14.5px !important; line-height: 1.55 !important; letter-spacing: -0.006em; }
+[data-testid="user-message-timestamp"], [data-testid="user-message-trailing-row"] { opacity: 0; transition: opacity 180ms ${EASE_OUT}; }
 [data-testid="user-message"]:hover [data-testid="user-message-timestamp"],
 [data-testid="user-message"]:hover [data-testid="user-message-trailing-row"] { opacity: 1; }
-[data-testid="assistant-message"] { letter-spacing: -0.011em; }
-[data-testid="assistant-message"] pre { border-radius: ${rControl} !important; box-shadow: 0 0 0 1px ${line}; }
+[data-testid="assistant-message"] { letter-spacing: -0.006em; }
+[data-testid="assistant-message"] pre { border-radius: ${rControl} !important; background-color: ${k.code} !important; box-shadow: 0 0 0 1px ${k.line2}; }
 [data-testid="assistant-message"] h1, [data-testid="assistant-message"] h2, [data-testid="assistant-message"] h3 { letter-spacing: -0.022em; font-weight: 600 !important; }
 
-/* ── Prose: a reading rhythm, semibold instead of bold, code in the text colour ── */
-[data-testid="assistant-message"] p, [data-testid="assistant-message"] li { line-height: 1.6 !important; }
+/* ── Prose: 14.5 on 1.7, semibold instead of bold, code in the text colour on a well ── */
+[data-testid="assistant-message"] p, [data-testid="assistant-message"] li { font-size: 14.5px !important; line-height: 1.7 !important; }
 [data-testid="assistant-message"] p { margin-bottom: 12px !important; }
 [data-testid="assistant-message"] li + li { margin-top: 3px; }
 [data-testid="assistant-message"] ul, [data-testid="assistant-message"] ol { padding-left: 18px !important; }
@@ -592,21 +672,23 @@ html, body {
 [data-testid="assistant-message"] a { text-decoration: underline !important; text-decoration-color: ${alpha(c.accent, 0.35)} !important; text-underline-offset: 3px; }
 [data-testid="assistant-message"] a:hover { text-decoration-color: ${c.accent} !important; }
 [data-testid="assistant-message"] :not(pre) > code {
-  color: ${alpha(c.foreground, 0.9)} !important;
-  background-color: ${alpha(c.foreground, light ? 0.055 : 0.1)} !important;
-  font-size: 0.86em !important;
+  color: ${alpha(c.foreground, 0.92)} !important;
+  background-color: ${k.well} !important;
+  box-shadow: 0 0 0 1px ${k.line2};
+  font-family: ${MONO} !important;
+  font-size: 12.5px !important;
   padding: 1px 5px !important;
-  border-radius: 6px;
+  border-radius: 5px;
 }
 [data-testid="assistant-message"] a > code { color: inherit !important; }
 [data-testid="assistant-message"] blockquote { border-left: 3px solid ${alpha(c.accent, 0.35)} !important; padding-left: 12px !important; color: ${c.foregroundMuted} !important; }
 [data-faro-hide] { display: none !important; }
 
 /* ── Work folds into one quiet line, like "› Worked for 8m" ── */
-[data-testid="tool-call-group"], [data-testid="tool-call-badge"], [data-testid="turn-summary"] { opacity: .62; transition: opacity 140ms ease-out; }
+[data-testid="tool-call-group"], [data-testid="tool-call-badge"], [data-testid="turn-summary"] { opacity: .62; transition: opacity 180ms ${EASE_OUT}; }
 [data-testid="tool-call-group"]:hover, [data-testid="tool-call-badge"]:hover, [data-testid="turn-summary"]:hover { opacity: 1; }
 /* Copy, fork and timing show where a pointer can find them; a phone keeps them faint. */
-[data-testid="turn-footer"] { opacity: .45; transition: opacity 160ms ease-out; }
+[data-testid="turn-footer"] { opacity: .45; transition: opacity 180ms ${EASE_OUT}; }
 @media (hover: hover) {
   [data-testid="turn-footer"] { opacity: 0; }
   [data-testid="turn-footer"]:hover, [data-testid="turn-footer"]:focus-within { opacity: .9; }
@@ -619,46 +701,73 @@ html, body {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent !important;
-  animation: faro-shimmer 2.4s linear infinite;
+  animation: faro-shimmer 2.2s linear infinite;
 }
 
-/* ── Cards in the stream: glass with a hairline edge ── */
+/* ── Cards in the stream: a raised sheet with a hairline ── */
 /* No backdrop-filter inside the chat scroller: the main pane is already frosted, and a blurred card */
 /* there makes the GPU re-sample what is behind it on every scrolled frame. */
 [data-testid="timeline-plan-card"], [data-testid="permission-plan-card"], [data-testid="permission-request-question"], [data-testid="turn-changes-card"] {
   border-radius: ${rCard} !important;
   border-color: transparent !important;
-  background-color: ${cardBg} !important;
-  background-image: ${sheen};
-  box-shadow: ${edge} !important;
+  background-color: ${k.raised} !important;
+  background-image: none !important;
+  box-shadow: ${k.shadowCard} !important;
 }
+
+/* ── Light that follows the cursor over Faro's cards ── */
+[data-faro-glow] { position: relative; }
+[data-faro-glow]::after, [data-faro-glow]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 350ms ${EASE_FLUID};
+}
+[data-faro-glow]::after { background: radial-gradient(240px circle at var(--faro-mx, 50%) var(--faro-my, 50%), ${glowFill}, transparent 62%); }
+[data-faro-glow]::before {
+  padding: 1px;
+  background: radial-gradient(160px circle at var(--faro-mx, 50%) var(--faro-my, 50%), color-mix(in srgb, ${c.accent} 75%, #fff), transparent 70%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+@media (hover: hover) { [data-faro-glow]:hover::after, [data-faro-glow]:hover::before { opacity: 1; } }
 
 /* ── Chrome ── */
 [data-testid="floating-header"] { -webkit-backdrop-filter: saturate(1.4) blur(16px); backdrop-filter: saturate(1.4) blur(16px); }
-[data-testid="workspace-tabs-row"] [role="tab"], [data-testid="workspace-tabs-row"] [role="button"] { border-radius: ${rControl} !important; }
+[data-testid="workspace-tabs-row"] [role="tab"], [data-testid="workspace-tabs-row"] [role="button"] { border-radius: 8px !important; }
 [data-testid="sidebar-nav-scroll"] [role="button"], [data-testid="sidebar-pinned-list"] [role="button"],
-[data-testid="sidebar-project-list"] [role="button"], [data-testid="sidebar-status-list-scroll"] [role="button"] { border-radius: ${rControl} !important; }
+[data-testid="sidebar-project-list"] [role="button"], [data-testid="sidebar-status-list-scroll"] [role="button"] { border-radius: 10px !important; }
+/* The sidebar list fades into the footer instead of stopping at a hard edge. */
+[data-testid="sidebar-nav-scroll"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+}
 
+/* ── Command palette: a popover sheet, wide and calm ── */
 [data-testid="command-center-panel"] {
-  border-radius: ${rFloat} !important;
+  border-radius: ${rPalette} !important;
   border-color: transparent !important;
-  background-color: ${composerBg} !important;
-  background-image: ${sheen};
-  -webkit-backdrop-filter: blur(36px) ${vibrancy};
-  backdrop-filter: blur(36px) ${vibrancy};
-  box-shadow: ${edge}, ${float} !important;
+  background-color: ${k.pop} !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: blur(40px) saturate(1.8);
+  backdrop-filter: blur(40px) saturate(1.8);
+  box-shadow: ${k.shadowPop}, 0 50px 100px -40px rgba(0, 0, 0, 0.45) !important;
 }
 [data-testid="command-center-input"] { font-size: 15px !important; letter-spacing: -0.01em; }
-[data-testid="scroll-to-bottom-button"] { border-radius: ${rChip} !important; box-shadow: ${edge} !important; }
+[data-testid="scroll-to-bottom-button"] { border-radius: ${rChip} !important; box-shadow: ${k.shadowPop} !important; }
 [data-testid="context-window-meter"] { opacity: .8; }
 [role="button"] {
-  transition: background-color 120ms ease-out, border-color 140ms ease-out, box-shadow 160ms ease-out, opacity 120ms ease-out,
-    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+  transition: background-color 180ms ${EASE_OUT}, border-color 180ms ${EASE_OUT}, box-shadow 180ms ${EASE_OUT}, opacity 150ms ${EASE_OUT},
+    transform 200ms ${EASE_FLUID} !important;
 }
 
 /* Keyboard focus is visible: a ring in the accent, never on a mouse click (focus-visible). */
 :focus-visible:not(input):not(textarea):not([contenteditable="true"]) {
-  outline: 2px solid ${alpha(c.accent, 0.75)} !important;
+  outline: 2px solid ${c.accent} !important;
   outline-offset: 2px !important;
 }
 
@@ -672,6 +781,17 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   [data-testid="turn-working-indicator"] div[dir="auto"] { animation: none; color: ${c.foregroundMuted} !important; background: none; }
   [role="button"], [data-testid="message-input-root"] { transition: none !important; }
+  [data-testid="message-input-root"]::after, [data-faro-beam]::after { animation: none; }
+  [data-faro-glow]::after, [data-faro-glow]::before { display: none; }
+}
+${
+  lite
+    ? `/* Light effects: no blur anywhere and no looping motion. */
+*, *::before, *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+[data-testid="message-input-root"]::after, [data-faro-beam]::after { animation: none !important; }
+[data-testid="turn-working-indicator"] div[dir="auto"] { animation: none !important; color: ${c.foregroundMuted} !important; background: none !important; }
+[data-testid="command-center-panel"] { background-color: ${light ? "#FCFCFC" : "#232328"} !important; }`
+    : ""
 }
 `;
   if (!existing) document.head.appendChild(style);
@@ -733,9 +853,11 @@ function refreshBubble(): void {
     document.head.appendChild(el);
   }
   el.textContent = `${scoped} {
-  border-radius: ${R.card}px !important;
-  border-top-right-radius: ${R.card}px !important;
-  padding: 9px 15px !important;
+  border-top-left-radius: ${R.composer}px !important;
+  border-top-right-radius: ${R.composer}px !important;
+  border-bottom-right-radius: ${R.badge}px !important;
+  border-bottom-left-radius: ${R.composer}px !important;
+  padding: 9px 14px !important;
   box-shadow: none !important;
 }`;
 }
@@ -743,24 +865,27 @@ function refreshBubble(): void {
 // ── Scenery: the theme's painting behind glass panels ─────────────────────────────────────────
 
 export type GlassLevel = "high" | "medium" | "low";
-/** `shade`: a veil over a painting made for the other appearance (Sunset at night, Aurora by day). */
-export type SceneryConfig = { image: string; canvas: string; side: string; light: boolean; level: GlassLevel; shade?: string | null };
+/**
+ * `image`: the painting, or null for colour fields (the canvas alone, the fields layer over it).
+ * `shade`: a veil over a painting made for the other appearance (Sunset at night, Aurora by day).
+ * `lite`: light effects, near-solid sheets and no blur.
+ */
+export type SceneryConfig = { image: string | null; canvas: string; light: boolean; level: GlassLevel; shade?: string | null; lite?: boolean };
 
 const SCENERY_ID = "faro-scenery";
 const GLASS = "data-faro-glass";
 let sceneryState: SceneryConfig | null = null;
 
-/**
- * How much of the theme's canvas covers the painting, per pane. `paper` is the chat (and every
- * screen that isn't Faro's): code and prose read on a near-solid sheet of the theme's paper or
- * ink. Mission Control is frosted (`main`), Home is the painting itself (`home`), the sidebar is
- * glass (`side`).
- */
-const ALPHA: Record<GlassLevel, { paper: number; main: number; side: number; home: number }> = {
-  high: { paper: 0.86, main: 0.5, side: 0.24, home: 0.08 },
-  medium: { paper: 0.93, main: 0.66, side: 0.36, home: 0.16 },
-  low: { paper: 0.97, main: 0.86, side: 0.6, home: 0.36 },
+/** The sidebar's glass per level, Clear, Frosted and Solid: a neutral fill and a blur. */
+export const SIDE_GLASS: Record<GlassLevel, { dark: string; light: string; blur: number }> = {
+  high: { dark: "rgba(22, 21, 28, 0.38)", light: "rgba(251, 248, 245, 0.42)", blur: 28 },
+  medium: { dark: "rgba(14, 14, 19, 0.7)", light: "rgba(251, 249, 246, 0.74)", blur: 44 },
+  low: { dark: "rgba(24, 23, 30, 0.92)", light: "rgba(251, 248, 245, 0.95)", blur: 70 },
 };
+/** The chat and Mission Control sit on one frosted sheet; Home has none, it is the backdrop itself. */
+export const MAIN_GLASS = { dark: "rgba(13, 13, 17, 0.76)", light: "rgba(255, 255, 255, 0.8)", blur: 90 };
+/** Light effects: near-solid sheets, no blur. */
+const LITE_GLASS = { side: { dark: "rgba(24, 23, 29, 0.96)", light: "rgba(249, 246, 243, 0.96)" }, main: { dark: "rgba(21, 21, 24, 0.985)", light: "rgba(255, 255, 255, 0.985)" } };
 
 /** Which screen the main pane shows, set by the DOM pass: "home", "mission" or "chat". */
 const SCREEN = "data-faro-screen";
@@ -802,6 +927,8 @@ const SCENERY_FADE_ID = "faro-scenery-fade";
 const SCENERY_FADE_MS = 420;
 /** The painting on screen now (its URL and canvas), so a change can fade from it. */
 let sceneryShown: { image: string; canvas: string; shade: string | null } | null = null;
+/** First in <body>, so the backdrop's veil, screen and grain stay over the painting while it fades. */
+const firstInBody = (): FaroElement | null => document.body.firstElementChild ?? null;
 
 declare function matchMedia(query: string): { matches: boolean };
 declare function requestAnimationFrame(fn: () => void): number;
@@ -830,9 +957,10 @@ function fadeOutScenery(from: { image: string; canvas: string; shade: string | n
     pointerEvents: "none",
     background: `${from.shade ? `linear-gradient(${from.shade}, ${from.shade}), ` : ""}${from.canvas} url("${from.image}") center / cover no-repeat`,
     opacity: "1",
-    transition: `opacity ${SCENERY_FADE_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`,
+    transition: `opacity ${SCENERY_FADE_MS}ms ${EASE_FLUID}`,
   });
-  document.body.appendChild(el);
+  if (typeof document.body.insertBefore === "function") document.body.insertBefore(el, firstInBody());
+  else document.body.appendChild(el);
   const start = () => {
     el.style.opacity = "0";
   };
@@ -855,47 +983,51 @@ export function applyScenery(config: SceneryConfig | null): void {
     syncLoop();
     return;
   }
-  const a = ALPHA[config.level];
-  const bump = config.light ? 0 : 0.06;
+  const tone = config.light ? "light" : "dark";
+  const lite = !!config.lite;
+  const sideFill = lite ? LITE_GLASS.side[tone] : SIDE_GLASS[config.level][tone];
+  const mainFill = lite ? LITE_GLASS.main[tone] : MAIN_GLASS[tone];
+  const sideBlur = lite ? "none" : `blur(${SIDE_GLASS[config.level].blur}px) saturate(1.2)`;
+  const mainBlur = lite ? "none" : `blur(${MAIN_GLASS.blur}px) saturate(1.6)`;
+  const k = neutral(config.light);
   const style = existing ?? document.createElement("style");
   style.id = SCENERY_ID;
-  const image = blobUrlFor(config.image);
-  // A new painting, or the same one switching light and dark (its veil changes), fades over.
-  const shade = config.shade ?? null;
+  const image = config.image ? blobUrlFor(config.image) : null;
+  // A new painting, the same one switching light and dark (its veil changes), or none at all, fades over.
+  const shade = image ? (config.shade ?? null) : null;
   if (sceneryShown && (sceneryShown.image !== image || sceneryShown.shade !== shade)) fadeOutScenery(sceneryShown);
-  sceneryShown = { image, canvas: config.canvas, shade };
-  style.textContent = `
-html { background: ${config.shade ? `linear-gradient(${config.shade}, ${config.shade}) fixed, ` : ""}${config.canvas} url("${image}") center / cover no-repeat fixed !important; }
+  sceneryShown = image ? { image, canvas: config.canvas, shade } : null;
+  if (!image) releaseSceneryBlob();
+  const html = image ? `${shade ? `linear-gradient(${shade}, ${shade}) fixed, ` : ""}${config.canvas} url("${image}") center / cover no-repeat fixed` : config.canvas;
+  style.textContent = `${LOOK_MARK}
+html { background: ${html} !important; }
 body { background: transparent !important; }
-:root:root { --colors-surface-sidebar: ${alpha(config.side, a.side + bump)} !important; }
-[${GLASS}="side"] { -webkit-backdrop-filter: blur(26px) saturate(1.5); backdrop-filter: blur(26px) saturate(1.5); }
+:root:root { --colors-surface-sidebar: ${sideFill} !important; }
+[${GLASS}="side"] { -webkit-backdrop-filter: ${sideBlur}; backdrop-filter: ${sideBlur}; }
 [${GLASS}="main"] {
-  background-color: ${alpha(config.canvas, Math.min(0.985, a.paper + bump / 2))} !important;
-  -webkit-backdrop-filter: blur(24px) saturate(1.2);
-  backdrop-filter: blur(24px) saturate(1.2);
-  transition: background-color 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-[${GLASS}="main"][${SCREEN}="mission"] {
-  background-color: ${alpha(config.canvas, a.main + bump)} !important;
-  -webkit-backdrop-filter: blur(28px) saturate(1.3);
-  backdrop-filter: blur(28px) saturate(1.3);
+  background-color: ${mainFill} !important;
+  -webkit-backdrop-filter: ${mainBlur};
+  backdrop-filter: ${mainBlur};
+  transition: background-color 260ms ${EASE_FLUID};
 }
 [${GLASS}="main"][${SCREEN}="home"] {
-  background-color: ${alpha(config.canvas, a.home + bump)} !important;
+  background-color: transparent !important;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 [${GLASS}="clear"] { background-color: transparent !important; }
 [${GLASS}="bubble"] {
-  /* The chrome's accent-tinted glass when it is on, so the theme's colour survives the painting. */
-  background-color: var(--faro-bubble-glass, ${config.light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.075)"}) !important;
-  border-radius: ${R.card}px !important;
-  box-shadow: ${config.light ? "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px rgba(22, 26, 34, 0.07), 0 6px 18px -10px rgba(0, 0, 0, 0.28)" : "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.09)"} !important;
+  background-color: var(--faro-bubble-glass, ${k.bubble}) !important;
+  border-top-left-radius: ${R.composer}px !important;
+  border-top-right-radius: ${R.composer}px !important;
+  border-bottom-right-radius: ${R.badge}px !important;
+  border-bottom-left-radius: ${R.composer}px !important;
+  box-shadow: none !important;
 }
 [data-testid="workspace-explorer-sidebar"] {
-  background-color: ${alpha(config.canvas, Math.min(0.95, a.main + 0.08 + bump))} !important;
-  -webkit-backdrop-filter: blur(26px) saturate(1.4);
-  backdrop-filter: blur(26px) saturate(1.4);
+  background-color: ${sideFill} !important;
+  -webkit-backdrop-filter: ${sideBlur};
+  backdrop-filter: ${sideBlur};
 }
 `;
   if (!existing) document.head.appendChild(style);
@@ -931,12 +1063,62 @@ let layersKey = "";
 let bubblesSeen = new WeakSet<FaroElement>();
 let bubblesKey = "";
 
+type Panes = { side: FaroElement | null; main: FaroElement; row: FaroElement | null };
+
 /**
- * Paseo stacks several opaque layers of its base colour. Mark them clear so the painting shows,
- * then give the sidebar and the main pane one glass tint each.
+ * The sidebar panel (the first box under the sidebar's list that paints), the main pane to its
+ * right, and the row that holds both. Null when neither is there.
  */
-function glassify(): void {
-  if (!sceneryState) return;
+function findPanes(): Panes | null {
+  const nav = document.querySelector('[data-testid="sidebar-nav-scroll"]');
+  let side: FaroElement | null = null;
+  let main: FaroElement | null = null;
+  let row: FaroElement | null = null;
+  if (nav) {
+    const navRight = nav.getBoundingClientRect().right;
+    let node: FaroElement | null = nav;
+    for (let i = 0; node && node !== document.body && i < 30; i++) {
+      if (!side && (node.getAttribute(GLASS) === "side" || node.getAttribute(PANE) === "side" || getComputedStyle(node).backgroundColor !== TRANSPARENT)) side = node;
+      const parent: FaroElement | null = node.parentElement;
+      if (parent) {
+        const current: FaroElement = node;
+        // The main column sits to the right of the sidebar, never inside it.
+        const sibling = Array.from(parent.children)
+          .filter((child) => child !== current && !child.contains(nav))
+          .map(solid)
+          .find((child) => child.offsetWidth > 280 && child.getBoundingClientRect().left >= navRight - 4);
+        if (sibling) {
+          row = parent;
+          main = sibling;
+          break;
+        }
+      }
+      node = parent;
+    }
+  }
+  if (!main) main = document.querySelector('[data-testid="wide-shell"]');
+  return main ? { side, main, row } : null;
+}
+
+/** Marks the row, the sidebar and the main pane for the chrome's floating frame (wide windows). */
+function framePanes(panes: Panes | null): void {
+  if (!chromeState) return;
+  const want = new Map<FaroElement, string>();
+  if (panes?.row && panes.side) {
+    want.set(panes.row, "row");
+    want.set(panes.side, "side");
+    want.set(panes.main, "main");
+  }
+  for (const el of Array.from(document.querySelectorAll(`[${PANE}]`))) if (!want.has(el)) el.removeAttribute(PANE);
+  for (const [el, role] of want) if (el.getAttribute(PANE) !== role) el.setAttribute(PANE, role);
+}
+
+/**
+ * Paseo stacks several opaque layers of its base colour. Mark them clear so the backdrop shows,
+ * then give the sidebar and the main pane one glass sheet each.
+ */
+function glassify(panes: Panes | null): void {
+  if (!sceneryState || !panes) return;
   const root = getComputedStyle(document.documentElement);
   const base = new Set(
     ["--colors-surface0", "--colors-surface-workspace", "--colors-background"]
@@ -953,41 +1135,9 @@ function glassify(): void {
   const mark = (el: FaroElement, role: string) => {
     if (el.getAttribute(GLASS) !== role) el.setAttribute(GLASS, role);
   };
-
-  const side = document.querySelector('[data-testid="sidebar-nav-scroll"]');
-  let main: FaroElement | null = null;
-  let row: FaroElement | null = null;
-  if (side) {
-    const sideRight = side.getBoundingClientRect().right;
-    let node: FaroElement | null = side;
-    let panelMarked = false;
-    for (let i = 0; node && node !== document.body && i < 30; i++) {
-      if (!panelMarked && (node.getAttribute(GLASS) === "side" || bg(node) !== TRANSPARENT)) {
-        mark(node, "side");
-        panelMarked = true;
-      }
-      const parent: FaroElement | null = node.parentElement;
-      if (parent) {
-        const current: FaroElement = node;
-        // The main column sits to the right of the sidebar, never inside it.
-        const sibling = Array.from(parent.children)
-          .filter((child) => child !== current && !child.contains(side))
-          .map(solid)
-          .find((child) => child.offsetWidth > 280 && child.getBoundingClientRect().left >= sideRight - 4);
-        if (sibling) {
-          row = parent;
-          main = sibling;
-          break;
-        }
-      }
-      node = parent;
-    }
-  }
-  if (!main) main = document.querySelector('[data-testid="wide-shell"]');
-  if (!main) return;
+  const { side, main, row } = panes;
+  if (side) mark(side, "side");
   mark(main, "main");
-  mainPane = main;
-  markScreen(main);
 
   // Everything that holds the sidebar and the main pane together goes clear.
   for (let node = row ?? main.parentElement; node && node !== document.body; node = node.parentElement) {
@@ -1014,15 +1164,6 @@ function glassify(): void {
     if (depth < 40) for (const child of Array.from(el.children)) queue.push({ el: child, depth: depth + 1 });
   }
   markBubbles(root);
-
-  // The composer paints a solid inner layer over its own glass.
-  for (const composer of Array.from(document.querySelectorAll('[data-testid="message-input-root"]'))) {
-    const w = composer.offsetWidth;
-    for (const el of Array.from(composer.querySelectorAll("div"))) {
-      if (el.offsetWidth < w * 0.95 || el.getAttribute(GLASS) === "clear") continue;
-      if (getComputedStyle(el).backgroundColor !== TRANSPARENT) mark(el, "clear");
-    }
-  }
 }
 
 /** The main pane the last full pass found: the screen mark follows navigation on it between passes. */
@@ -1046,7 +1187,7 @@ let screenFrame = false;
  */
 function scheduleScreen(): void {
   const raf = (globalThis as { requestAnimationFrame?: (fn: () => void) => number }).requestAnimationFrame;
-  if (screenFrame || !raf || !sceneryState) return;
+  if (screenFrame || !raf || (!sceneryState && !chromeState)) return;
   screenFrame = true;
   raf(() => {
     screenFrame = false;
@@ -1108,12 +1249,20 @@ function markBubbles(root: { getPropertyValue(name: string): string }): void {
   }
 }
 
-/** Paseo's "Ctrl+L to focus" hint has no test id; it is the composer's only line ending that way. */
+/**
+ * Paseo's "Ctrl+L to focus" hint has no test id; it is the composer's only line ending that way.
+ * The composer also paints a solid inner layer over its own sheet: that layer goes clear.
+ */
 function tidyComposer(): void {
   if (!chromeState) return;
   for (const root of Array.from(document.querySelectorAll('[data-testid="message-input-root"]'))) {
     for (const el of Array.from(root.querySelectorAll('div[dir="auto"]'))) {
       if (el.children.length === 0 && el.getAttribute("data-faro-hide") === null && / to focus$/i.test(el.textContent ?? "")) el.setAttribute("data-faro-hide", "");
+    }
+    const w = root.offsetWidth;
+    for (const el of Array.from(root.querySelectorAll("div"))) {
+      if (el.offsetWidth < w * 0.95 || el.getAttribute(GLASS) === "clear") continue;
+      if (getComputedStyle(el).backgroundColor !== TRANSPARENT) el.setAttribute(GLASS, "clear");
     }
   }
 }
@@ -1127,10 +1276,20 @@ function tidyComposer(): void {
 const SYNC_MIN_MS = 350;
 const BUBBLE_MIN_MS = 2_500;
 let observer: MutationObserver | null = null;
+let headObserver: MutationObserver | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSync = 0;
 let lastBubbleScan = 0;
+
+/** A DOM read that may fail while React moves the page: null then, and the next change tries again. */
+function attempt<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
 
 const safely = (step: () => void) => {
   try {
@@ -1144,7 +1303,13 @@ function runSync(): void {
   syncTimer = null;
   if (!chromeState && !sceneryState) return;
   lastSync = Date.now();
-  safely(glassify);
+  const panes = attempt(findPanes);
+  if (panes) {
+    mainPane = panes.main;
+    safely(() => markScreen(panes.main));
+  }
+  safely(() => glassify(panes));
+  safely(() => framePanes(panes));
   safely(tidyComposer);
   const since = lastSync - lastBubbleScan;
   if (since >= BUBBLE_MIN_MS) {
@@ -1200,6 +1365,8 @@ function syncLoop(): void {
     if (!observer && typeof MutationObserver !== "undefined") {
       observer = new MutationObserver(onMutations);
       observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+      headObserver = new MutationObserver(onHeadMutations);
+      headObserver.observe(document.head, { childList: true, characterData: true, subtree: true });
       resizeTarget().addEventListener?.("resize", onResize);
     }
     // A new look: measure again soon, with the bubble's stylesheet scan.
@@ -1207,30 +1374,56 @@ function syncLoop(): void {
     scheduleSync();
   } else {
     observer?.disconnect();
+    headObserver?.disconnect();
     if (observer) resizeTarget().removeEventListener?.("resize", onResize);
     observer = null;
-    for (const t of [syncTimer, bubbleTimer]) if (t) clearTimeout(t);
+    headObserver = null;
+    for (const t of [syncTimer, bubbleTimer, reclaimTimer]) if (t) clearTimeout(t);
     syncTimer = null;
     bubbleTimer = null;
+    reclaimTimer = null;
   }
 }
 
-// ── Atmosphere: colour fields, grain, dither and scanlines over the whole window ─────────────
+// ── Backdrop: colour fields, veil, fine screen and grain, under the panes ─────────────────────
 
 const ATMOS_ID = "faro-atmosphere";
-const GRAIN_ID = "faro-grain";
+const HALFTONE_ID = "faro-halftone";
+const VEIL_ID = "faro-veil";
 const DITHER_ID = "faro-dither";
+const SCREEN_ID = "faro-fine-screen";
+const GRAIN_ID = "faro-grain";
 const ATMOS_STYLE_ID = "faro-atmosphere-style";
+/** Back to front. All sit at z-index -1: under the app, over the page's own background. */
+const BACKDROP_LAYERS = [ATMOS_ID, HALFTONE_ID, VEIL_ID, DITHER_ID, SCREEN_ID, GRAIN_ID] as const;
+const LAYER_FADE_MS = 600;
+const LEAVING = "data-faro-leaving";
 
-export type AtmosphereLevel = "off" | "soft" | "vivid";
+export type BackdropKind = "dots" | "painting" | "fields";
+/**
+ * The layers over the painting (or the canvas): colour fields drawn from the theme's swatches,
+ * a veil that dims it (`dim`, a third of it in light themes), Pixel's dither and scanlines over
+ * the fields, a fine screen of dots, and film grain. `lite` drops the grain and the fields' blur.
+ */
+export type AtmosphereConfig = {
+  kind: BackdropKind;
+  light: boolean;
+  swatch: readonly [string, string, string];
+  dim: number;
+  fineScreen: boolean;
+  grain: boolean;
+  lite: boolean;
+  dither?: string | null;
+  scanlines?: boolean;
+};
 
 const GRAIN_SVG =
-  "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1.4 -0.2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
+  "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
 
 /**
- * The atmosphere sits over the app but under everything that floats over it: it goes right after
- * the app's root at z-index 0, so modals, menus, tooltips and lightboxes (portals added later, or
- * anything with a z-index of its own) paint over it instead of being tinted and grained.
+ * A backdrop layer, created once and kept in its place among the others: right after the app's
+ * root, back to front. At z-index -1 every one paints under the app and over the page's own
+ * background, so the panes' glass blurs them and nothing that floats is tinted.
  */
 function layer(id: string): FaroElement {
   const el = document.getElementById(id) ?? document.createElement("div");
@@ -1245,8 +1438,7 @@ function layer(id: string): FaroElement {
   const root = document.getElementById("root");
   const anchor = root && root.parentElement === document.body ? root : document.body.firstElementChild;
   let after: FaroElement | null = anchor;
-  // Keep the three layers in order behind the root: fields, grain, dither.
-  for (const prior of [ATMOS_ID, GRAIN_ID, DITHER_ID]) {
+  for (const prior of BACKDROP_LAYERS) {
     if (prior === id) break;
     const p = document.getElementById(prior);
     if (p && p.parentElement === document.body) after = p;
@@ -1263,7 +1455,55 @@ function nextOf(el: FaroElement): FaroElement | null {
   return i >= 0 ? (kids[i + 1] ?? null) : null;
 }
 
+function motionOff(): boolean {
+  try {
+    return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return true;
+  }
+}
+
+function nextFrame(fn: () => void): void {
+  const raf = (globalThis as { requestAnimationFrame?: (f: () => void) => number }).requestAnimationFrame;
+  if (raf) raf(() => raf(fn));
+  else setTimeout(fn, 16);
+}
+
 /**
+ * Shows a layer with `style` at `opacity`, fading in when it is new; `null` fades it out and
+ * removes it. A layer shown again while it fades out stays.
+ */
+function setLayer(id: string, style: Record<string, string> | null, opacity = 1): void {
+  const existing = document.getElementById(id);
+  if (!style) {
+    if (!existing || existing.getAttribute(LEAVING)) return;
+    if (motionOff()) {
+      existing.remove();
+      return;
+    }
+    existing.setAttribute(LEAVING, "1");
+    existing.style.opacity = "0";
+    setTimeout(() => {
+      if (existing.getAttribute(LEAVING)) existing.remove();
+    }, LAYER_FADE_MS + 60);
+    return;
+  }
+  const el = layer(id);
+  el.removeAttribute(LEAVING);
+  Object.assign(el.style, { position: "fixed", inset: "0", pointerEvents: "none", zIndex: "-1", display: "block", animation: "none", transition: `opacity ${LAYER_FADE_MS}ms ${EASE_FLUID}` }, style);
+  const target = String(opacity);
+  if (!existing && !motionOff()) {
+    el.style.opacity = "0";
+    nextFrame(() => {
+      if (!el.getAttribute(LEAVING)) el.style.opacity = target;
+    });
+  } else el.style.opacity = target;
+}
+
+let atmosState: AtmosphereConfig | null = null;
+
+/**
+ * Points the token scale and the avatars at the theme on screen/**
  * Points the token scale and the avatars at the theme on screen: stepped corners on Pixel, deep
  * marks on dark themes. Called while rendering by the surfaces that know the theme, before they
  * draw, so the first frame after a theme switch already has the new shapes.
@@ -1278,87 +1518,138 @@ export function activeFaroTheme(surface0: string): FaroTheme | null {
   return themeForSurface(surface0) ?? FARO_THEMES.find((t) => t.key === currentThemeKey()) ?? null;
 }
 
-/**
- * Colour fields (when `fields` is on), film grain, and Pixel's dither and scanlines.
- * Over a painting only the grain stays.
- */
-export function applyAtmosphere(theme: FaroTheme | null, level: AtmosphereLevel, grain: boolean, fields = true): void {
+/** The backdrop's layers over the painting or the canvas; null removes them all. */
+export function applyAtmosphere(config: AtmosphereConfig | null): void {
   if (!isWeb()) return;
   claimLook();
-  lastAtmosphere = [theme, level, grain, fields];
-  const art = theme?.atmosphere ?? null;
-  if (!theme || level === "off" || (!(fields && art) && !grain)) {
-    for (const id of [ATMOS_ID, GRAIN_ID, DITHER_ID, ATMOS_STYLE_ID]) document.getElementById(id)?.remove();
+  atmosState = config;
+  document.getElementById(ATMOS_STYLE_ID)?.remove();
+  if (!config) {
+    for (const id of BACKDROP_LAYERS) if (id !== HALFTONE_ID) setLayer(id, null);
     return;
   }
-  const light = theme.appearance === "light";
-  const strength = level === "vivid" ? 1 : 0.6;
+  const { light, lite } = config;
+  const [s0, s1, s2] = config.swatch;
+  const fields = config.kind === "fields";
 
-  if (!document.getElementById(ATMOS_STYLE_ID)) {
-    const style = document.createElement("style");
-    style.id = ATMOS_STYLE_ID;
-    style.textContent = `
-@keyframes faro-drift {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  50% { transform: translate3d(-2.5%, 1.5%, 0) scale(1.06); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
+  setLayer(
+    ATMOS_ID,
+    fields
+      ? {
+          background: `radial-gradient(60% 70% at 18% 22%, ${s1} 0, transparent 70%), radial-gradient(55% 60% at 82% 30%, ${s2} 0, transparent 70%), radial-gradient(70% 70% at 60% 90%, ${s0} 0, transparent 70%), ${light ? "#F3EFE9" : "#0D0D12"}`,
+          filter: lite ? "none" : "blur(40px) saturate(1.2)",
+          transform: "scale(1.1)",
+        }
+      : null,
+  );
+
+  const dim = Math.max(0, Math.min(0.8, config.dim)) * (light ? 0.35 : 1);
+  setLayer(
+    VEIL_ID,
+    dim > 0.001 ? { background: `radial-gradient(130% 100% at 55% 40%, rgba(5, 7, 16, ${(dim * 0.55).toFixed(3)}) 0%, rgba(5, 7, 16, ${(dim * 1.25).toFixed(3)}) 100%)` } : null,
+  );
+
+  // Pixel's dither band and scanlines, over its colour fields.
+  const images: string[] = [];
+  if (fields && config.scanlines) images.push("repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0px, rgba(0,0,0,0.22) 1px, transparent 1px, transparent 3px)");
+  if (fields && config.dither) images.push(`repeating-conic-gradient(${config.dither} 0% 25%, transparent 0% 50%)`);
+  const mask = "linear-gradient(to top, black 0%, rgba(0,0,0,0.35) 9%, transparent 22%, transparent 88%, rgba(0,0,0,0.25) 100%)";
+  setLayer(
+    DITHER_ID,
+    images.length
+      ? {
+          backgroundImage: images.join(", "),
+          backgroundSize: config.dither ? (config.scanlines ? "auto, 4px 4px" : "4px 4px") : "auto",
+          maskImage: mask,
+          webkitMaskImage: mask,
+          mixBlendMode: "screen",
+        }
+      : null,
+    0.45,
+  );
+
+  // The halftone is its own dots: the fine screen is for the painting and the fields.
+  setLayer(
+    SCREEN_ID,
+    config.fineScreen && config.kind !== "dots"
+      ? { backgroundImage: `radial-gradient(${light ? "rgba(60, 40, 30, 0.12)" : "rgba(4, 6, 14, 0.62)"} 0.85px, transparent 1.25px)`, backgroundSize: "5px 5px" }
+      : null,
+    light ? 0.26 : 0.22,
+  );
+
+  setLayer(GRAIN_ID, config.grain && !lite ? { backgroundImage: GRAIN_SVG, backgroundSize: "160px 160px", mixBlendMode: "overlay" } : null, light ? 0.06 : 0.08);
 }
-#${ATMOS_ID} { animation: faro-drift 46s ease-in-out infinite; will-change: transform; }
-@media (prefers-reduced-motion: reduce) { #${ATMOS_ID} { animation: none; } }`;
-    document.head.appendChild(style);
+
+// ── Light that follows the cursor (one listener for the window) ──────────────────────────────
+
+type GlowEl = { getBoundingClientRect(): { left: number; top: number }; style: { setProperty?(name: string, value: string): void } };
+type GlowEvent = { clientX: number; clientY: number; target: { closest?(selector: string): GlowEl | null } | null };
+type GlowWin = {
+  addEventListener?(type: "pointermove", fn: (e: GlowEvent) => void, options?: { passive: boolean }): void;
+  removeEventListener?(type: "pointermove", fn: (e: GlowEvent) => void): void;
+};
+const glowState = () => shared("__faroGlow", () => ({ listener: null as ((e: GlowEvent) => void) | null }));
+
+/** Cards marked `data-faro-glow` get the pointer's position as --faro-mx / --faro-my, once a frame. */
+function installGlow(): void {
+  const g = glowState();
+  const win = globalThis as unknown as GlowWin;
+  if (g.listener || typeof win.addEventListener !== "function") return;
+  const raf = (globalThis as { requestAnimationFrame?: (fn: () => void) => number }).requestAnimationFrame;
+  let pending: { el: GlowEl; x: number; y: number } | null = null;
+  const flush = () => {
+    const p = pending;
+    pending = null;
+    if (!p) return;
+    const r = p.el.getBoundingClientRect();
+    p.el.style.setProperty?.("--faro-mx", `${Math.round(p.x - r.left)}px`);
+    p.el.style.setProperty?.("--faro-my", `${Math.round(p.y - r.top)}px`);
+  };
+  g.listener = (e) => {
+    const el = e.target?.closest?.("[data-faro-glow]") ?? null;
+    if (!el) return;
+    const queued = !!pending;
+    pending = { el, x: e.clientX, y: e.clientY };
+    if (queued) return;
+    if (raf) raf(flush);
+    else flush();
+  };
+  win.addEventListener("pointermove", g.listener, { passive: true });
+}
+
+function uninstallGlow(): void {
+  const g = glowState();
+  if (!g.listener) return;
+  (globalThis as unknown as GlowWin).removeEventListener?.("pointermove", g.listener);
+  g.listener = null;
+}
+
+// ── Effects for this machine ──────────────────────────────────────────────────────────────────
+
+export type EffectsSetting = "auto" | "full" | "light";
+export type EffectsReason = "cores" | "memory" | "transparency" | "saver";
+
+/** What Auto sees here: 4 cores or fewer, 4 GB or less, Reduce transparency, or Data Saver mean light effects. */
+export function probeEffects(): { lite: boolean; cores: number; memory: number; why: EffectsReason[] } {
+  const cores = navigator?.hardwareConcurrency ?? 8;
+  const memory = navigator?.deviceMemory ?? 0;
+  const why: EffectsReason[] = [];
+  if (cores <= 4) why.push("cores");
+  if (memory && memory <= 4) why.push("memory");
+  try {
+    if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-transparency: reduce)").matches) why.push("transparency");
+  } catch {
+    // No media queries here: nothing to read.
   }
+  if (navigator?.connection?.saveData) why.push("saver");
+  return { lite: why.length > 0, cores, memory, why };
+}
 
-  const fieldsEl = layer(ATMOS_ID);
-  if (fields && art) {
-    Object.assign(fieldsEl.style, {
-      position: "fixed",
-      inset: "-6%",
-      pointerEvents: "none",
-      zIndex: "0",
-      backgroundImage: art.fields
-        .map(([color, x, y, size]) => `radial-gradient(${size}vmax ${size * 0.8}vmax at ${x}% ${y}%, ${color} 0%, transparent 70%)`)
-        .join(", "),
-      mixBlendMode: light ? "multiply" : "screen",
-      opacity: String((light ? 0.85 : 0.75) * strength),
-      display: "block",
-    });
-  } else fieldsEl.style.display = "none";
-
-  const grainEl = layer(GRAIN_ID);
-  if (grain) {
-    Object.assign(grainEl.style, {
-      position: "fixed",
-      inset: "0",
-      pointerEvents: "none",
-      zIndex: "0",
-      backgroundImage: GRAIN_SVG,
-      backgroundSize: "220px 220px",
-      mixBlendMode: light ? "multiply" : "overlay",
-      opacity: String(fields ? (light ? 0.07 : 0.1) : light ? 0.04 : 0.06),
-      display: "block",
-    });
-  } else grainEl.style.display = "none";
-
-  const ditherEl = layer(DITHER_ID);
-  if (fields && art && (art.dither || art.scanlines)) {
-    const images: string[] = [];
-    if (art.scanlines) images.push("repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0px, rgba(0,0,0,0.22) 1px, transparent 1px, transparent 3px)");
-    if (art.dither) images.push(`repeating-conic-gradient(${art.dither} 0% 25%, transparent 0% 50%)`);
-    const mask = "linear-gradient(to top, black 0%, rgba(0,0,0,0.35) 9%, transparent 22%, transparent 88%, rgba(0,0,0,0.25) 100%)";
-    Object.assign(ditherEl.style, {
-      position: "fixed",
-      inset: "0",
-      pointerEvents: "none",
-      zIndex: "0",
-      backgroundImage: images.join(", "),
-      backgroundSize: art.dither ? (art.scanlines ? "auto, 4px 4px" : "4px 4px") : "auto",
-      maskImage: mask,
-      webkitMaskImage: mask,
-      mixBlendMode: "screen",
-      opacity: String(0.45 * strength),
-      display: "block",
-    });
-  } else ditherEl.style.display = "none";
+/** Light effects on: chosen, or Auto on a modest machine. Native is never light (it draws no blur). */
+export function liteEffects(setting: EffectsSetting): boolean {
+  if (setting !== "auto") return setting === "light";
+  if (!isWeb()) return false;
+  return probeEffects().lite;
 }
 
 type FocusDoc = {

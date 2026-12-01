@@ -24,13 +24,43 @@ import { useT, type Translate } from "./i18n";
 import { openAgentRef } from "./nav";
 import { FARO_FAMILIES, themeByKey } from "./themes";
 import { Segmented } from "./ui";
-import { applyFaroLayout, currentThemeKey, hasLayoutBackup, restoreLayout, switchTheme } from "./web";
+import { applyFaroLayout, currentThemeKey, hasLayoutBackup, probeEffects, restoreLayout, switchTheme, type EffectsReason, type EffectsSetting } from "./web";
 import { BackupSettings, DomBridgeSettings, ScheduleSettings, SpendRows, WorkbenchSettings } from "./settings-extra";
 import { InterruptSettings } from "./settings-interrupt";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
 const tr = (t: Translate, options: readonly Option[]): Option[] => options.map((o) => ({ ...o, label: t(o.label) }));
+
+/** Dim in five steps; the stored value is a number, so a value set elsewhere snaps to the nearest. */
+const DIM_STEPS: readonly Option[] = [
+  { label: "Off", value: "0" },
+  { label: "Soft", value: "0.08" },
+  { label: "Medium", value: "0.2" },
+  { label: "Deep", value: "0.4" },
+  { label: "Night", value: "0.6" },
+];
+function dimStep(dim: number): string {
+  let best = DIM_STEPS[1]!.value;
+  for (const step of DIM_STEPS) if (Math.abs(Number(step.value) - dim) < Math.abs(Number(best) - dim)) best = step.value;
+  return best;
+}
+
+/** What Light effects drop, and on Auto what this machine got and why. */
+function effectsHint(t: Translate, setting: EffectsSetting): string {
+  const what = t("Lite: solid glass, no film grain and no looping motion.");
+  if (setting !== "auto") return what;
+  const probe = probeEffects();
+  if (!probe.lite) return `${what} ${t("Auto chose Full here.")}`;
+  const why = probe.why.map((reason) => t(EFFECT_REASONS[reason])).join(", ");
+  return `${what} ${t("Auto chose Lite here: {why}.").replace("{why}", why)}`;
+}
+const EFFECT_REASONS: Record<EffectsReason, string> = {
+  cores: "few processor cores",
+  memory: "little memory",
+  transparency: "Reduce transparency is on",
+  saver: "Data Saver is on",
+};
 
 const DIGEST_OPTIONS = [
   { label: "Off", value: "0" },
@@ -539,8 +569,10 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
         />
         <SettingsSelect
           label={t("Background")}
+          hint={t("The painting as dots, the painting itself, soft colour fields from it, or nothing.")}
           value={values.backdrop}
           options={tr(t, [
+            { label: "Dots", value: "dots" },
             { label: "Painting", value: "painting" },
             { label: "Color fields", value: "fields" },
             { label: "Plain", value: "plain" },
@@ -548,16 +580,44 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           onValueChange={(v) => patch({ backdrop: v as typeof values.backdrop })}
         />
         <SettingsSelect
-          label={t("Transparency")}
+          label={t("Dim")}
+          hint={t("Darkens the painting so text stays calm.")}
+          value={dimStep(values.dim)}
+          options={tr(t, DIM_STEPS)}
+          disabled={values.backdrop === "plain"}
+          onValueChange={(v) => patch({ dim: Number(v) })}
+        />
+        <SettingsSwitch
+          label={t("Fine screen")}
+          hint={t("A fine screen of dots over the painting.")}
+          value={values.fineScreen}
+          disabled={values.backdrop === "plain" || values.backdrop === "dots"}
+          onValueChange={(fineScreen) => patch({ fineScreen })}
+        />
+        <SettingsSwitch label={t("Film grain")} value={values.grain} disabled={values.backdrop === "plain"} onValueChange={(grain) => patch({ grain })} />
+        <SettingsSelect
+          label={t("Glass")}
+          hint={t("How much of the painting shows through the sidebar.")}
           value={values.glass}
           options={tr(t, [
-            { label: "High", value: "high" },
-            { label: "Medium", value: "medium" },
-            { label: "Low", value: "low" },
+            { label: "Clear glass", value: "high" },
+            { label: "Frosted glass", value: "medium" },
+            { label: "Solid glass", value: "low" },
           ])}
+          disabled={values.backdrop === "plain"}
           onValueChange={(v) => patch({ glass: v as typeof values.glass })}
         />
-        <SettingsSwitch label={t("Film grain")} value={values.grain} onValueChange={(grain) => patch({ grain })} />
+        <SettingsSelect
+          label={t("Effects")}
+          hint={effectsHint(t, values.effects)}
+          value={values.effects}
+          options={tr(t, [
+            { label: "Auto", value: "auto" },
+            { label: "Full", value: "full" },
+            { label: "Lite", value: "light" },
+          ])}
+          onValueChange={(v) => patch({ effects: v as typeof values.effects })}
+        />
         <SettingsSwitch
           label={t("Faro chat style")}
           hint={t("Floating composer, tinted bubbles, quiet tool rows.")}

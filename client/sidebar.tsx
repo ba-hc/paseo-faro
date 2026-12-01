@@ -27,7 +27,7 @@ import { useT } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, liteEffects, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
 import { useInbox } from "./inbox";
 import { levelRank } from "../shared/interrupt";
 import { Chevron, Collapse, useTooltip } from "./motion";
@@ -55,9 +55,15 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
   const values = settings.status === "ready" ? settings.values : null;
   const revision = settings.status === "ready" ? settings.revision : null;
   const polish = values?.chromePolish ?? true;
-  const backdrop = values?.backdrop ?? "painting";
+  const backdrop = values?.backdrop ?? "dots";
   const glass = values?.glass ?? "medium";
   const grain = values?.grain ?? true;
+  const dim = values?.dim ?? 0.08;
+  const fineScreen = values?.fineScreen ?? true;
+  const effects = values?.effects ?? "auto";
+  const lite = useMemo(() => liteEffects(effects), [effects]);
+  // Dots and Painting both start from the painting; Colour fields and Plain need none.
+  const pictured = backdrop === "dots" || backdrop === "painting";
   const cards = values?.chatCards ?? true;
   // Timeline transformers read this synchronously; set it after render, not during it.
   useEffect(() => setCardsEnabled(cards), [cards]);
@@ -111,8 +117,8 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
   }, [settings.status, revision]);
 
   // A custom image from settings replaces the theme's painting. Only polled while one can show:
-  // the painting backdrop is on and a custom path is set.
-  const wantsCustom = backdrop === "painting" && !!values?.wallpaperPath?.trim();
+  // a painting backdrop (dots or the painting) is on and a custom path is set.
+  const wantsCustom = pictured && !!values?.wallpaperPath?.trim();
   useEffect(() => {
     if (revision === null) return;
     if (!wantsCustom) {
@@ -133,42 +139,76 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
   }, [revision, fingerprint, wantsCustom]);
 
   useEffect(() => {
-    if (backdrop !== "painting") {
+    if (!pictured) {
       setImage(null);
       return;
     }
     let cancelled = false;
-    const load = customKey
-      ? fetchCustom({}).then((r) => r.dataUrl)
-      : faroTheme?.scenery
-        ? fetchScenery({ key: faroTheme.scenery }).then((r) => r.dataUrl)
-        : Promise.resolve(null);
-    load.then((url) => !cancelled && setImage(url)).catch(() => !cancelled && setImage(null));
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let tries = 0;
+    const load = (): Promise<string | null> =>
+      customKey
+        ? fetchCustom({}).then((r) => r.dataUrl)
+        : faroTheme?.scenery
+          ? fetchScenery({ key: faroTheme.scenery }).then((r) => r.dataUrl)
+          : Promise.resolve(null);
+    // The daemon may be restarting the plugin (a reload, an update): try again a few times before
+    // settling on no painting, so the backdrop doesn't stay off until the next theme change.
+    const run = () =>
+      load()
+        .then((url) => !cancelled && setImage(url))
+        .catch(() => {
+          if (cancelled) return;
+          const wait = PAINTING_RETRY_MS[tries++];
+          if (wait === undefined) setImage(null);
+          else timer = setTimeout(run, wait);
+        });
+    run();
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
     };
-  }, [backdrop, customKey, faroTheme?.scenery, fetchCustom, fetchScenery]);
+  }, [pictured, customKey, faroTheme?.scenery, fetchCustom, fetchScenery]);
 
-  const glassy = backdrop === "painting" && !!image;
+  // Glass over a backdrop: the painting (as dots or as it is) once it loaded, or the colour fields.
+  // Plain keeps the theme's own solid surfaces, the panes floating on a shade of them.
+  const glassy = backdrop === "fields" || (pictured && !!image);
+  const light = faroTheme ? faroTheme.appearance === "light" : isLight(theme.colors.surface0);
 
   useEffect(() => {
-    applyChrome(polish ? theme.colors : null, glassy);
-  }, [polish, theme.colors, glassy]);
+    applyChrome(polish ? theme.colors : null, glassy, lite);
+  }, [polish, theme.colors, glassy, lite]);
 
   useEffect(() => {
-    if (!glassy || !image) {
+    if (!glassy) {
       applyScenery(null);
       return;
     }
-    const canvas = faroTheme?.colors.background ?? theme.colors.surface0;
-    const side = faroTheme?.colors.sidebar ?? canvas;
+    const canvas = backdrop === "fields" ? (light ? "#F3EFE9" : "#0D0D12") : (faroTheme?.colors.background ?? theme.colors.surface0);
     // Your own image is shown as it is; a theme painting made for the other appearance gets its veil.
-    applyScenery({ image, canvas, side, light: isLight(canvas), level: glass, shade: customKey ? null : (faroTheme?.shade ?? null) });
-  }, [glassy, image, faroTheme, glass, theme.colors.surface0, customKey]);
+    applyScenery({ image: backdrop === "fields" ? null : image, canvas, light, level: glass, shade: customKey ? null : (faroTheme?.shade ?? null), lite });
+  }, [glassy, backdrop, image, faroTheme, glass, light, theme.colors.surface0, customKey, lite]);
 
+  const accent = theme.colors.accent;
+  const surface = theme.colors.surface0;
   useEffect(() => {
-    applyAtmosphere(faroTheme, backdrop === "plain" ? "off" : "vivid", grain, backdrop === "fields");
-  }, [faroTheme, backdrop, grain]);
+    if (!glassy) {
+      applyAtmosphere(null);
+      return;
+    }
+    const art = faroTheme?.atmosphere ?? null;
+    applyAtmosphere({
+      kind: backdrop === "fields" ? "fields" : backdrop === "dots" ? "dots" : "painting",
+      light,
+      swatch: faroTheme?.swatch ?? [surface, accent, accent],
+      dim,
+      fineScreen,
+      grain,
+      lite,
+      dither: art?.dither ?? null,
+      scanlines: !!art?.scanlines,
+    });
+  }, [glassy, backdrop, faroTheme, light, dim, fineScreen, grain, lite, accent, surface]);
 
   // Home's row is always mounted, so it also carries the chime and the in-app notices.
   return (
@@ -179,6 +219,9 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     </>
   );
 }
+
+/** Waits before asking for the painting again after a failed read. */
+const PAINTING_RETRY_MS = [1_500, 4_000, 10_000, 30_000];
 
 /**
  * What needs you, by workspace: Paseo's own "needs" state, plus workspaces whose agent ended its

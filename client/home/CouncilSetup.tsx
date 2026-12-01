@@ -96,7 +96,7 @@ function SeatPanel({
           <Row
             key={p.key}
             c={c}
-            tile={<ModelTile c={c} vendor={p.vendor} />}
+            tile={<ModelTile c={c} vendor={p.vendor} model={p.model} />}
             title={name}
             detail={[p.providerLabel, p.thinking ? t(effortLabel(p.thinking)) : null, p.tier === "ultra" ? t("Extra credits") : null].filter(Boolean).join(" · ")}
             trailing={<Quota c={c} left={p.quota?.remaining ?? null} />}
@@ -178,7 +178,7 @@ export function CouncilSetup({
           const name = p.modelLabel ?? p.label;
           return (
             <Pill key={`${p.key}-${i}`} c={c} open={seatOpen === i} onPress={() => toggle(i)} label={t("Seat {n}: {model}. Choose a model", { n: i + 1, model: name })}>
-              <ModelTile c={c} vendor={p.vendor} size={18} />
+              <ModelTile c={c} vendor={p.vendor} model={p.model} size={18} />
               <Text numberOfLines={1} style={{ color: overridden(i) ? c.foreground : c.foregroundMuted, fontSize: 12.5, fontWeight: overridden(i) ? "600" : "500", fontFamily: SANS, flexShrink: 1 }}>
                 {name}
               </Text>

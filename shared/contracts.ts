@@ -80,10 +80,19 @@ export const faroSettings = defineSettings({
     chromePolish: z.boolean().default(true),
     /** Colour fields painted over the window by atmospheric themes (used when backdrop is "fields"). */
     atmosphere: z.enum(["off", "soft", "vivid"]).default("vivid"),
-    /** What sits behind the app: the theme's painting under glass, soft colour fields, or nothing. */
-    backdrop: z.enum(["painting", "fields", "plain"]).default("painting"),
-    /** How much of the painting shows through the sidebar and the main pane. */
+    /**
+     * What sits behind the app: the theme's painting as a halftone of dots, the painting itself under
+     * glass, soft colour fields drawn from it, or nothing.
+     */
+    backdrop: z.enum(["dots", "painting", "fields", "plain"]).default("dots"),
+    /** How much of the painting shows through the sidebar: Clear (high), Frosted (medium), Solid (low). */
     glass: z.enum(["high", "medium", "low"]).default("medium"),
+    /** Darkens the backdrop so text stays calm, 0 to 0.8 (a third of it in light themes). */
+    dim: z.number().min(0).max(0.8).default(0.08),
+    /** A fine screen of dots over the painting and the colour fields. */
+    fineScreen: z.boolean().default(true),
+    /** Light effects drop blur, grain and looping motion; Auto picks them on a modest machine. */
+    effects: z.enum(["auto", "full", "light"]).default("auto"),
     /** Append Faro's working discipline (poteto-mode + Superpowers) to every agent. */
     discipline: z.boolean().default(true),
     /** When every model in a swarm finishes, start a read-only judge that compares them. */
@@ -117,7 +126,7 @@ export const faroSettings = defineSettings({
     restartDistill: z.enum(["agent", "fast"]).default("agent"),
     /** Push once when a subscription window is on course to run dry before it resets. */
     notifyPace: z.boolean().default(true),
-    /** Riso-style film grain over atmospheric themes. */
+    /** Film grain over the backdrop, under the panes. */
     grain: z.boolean().default(true),
     /** Optional image that replaces the theme's painting. Absolute path to PNG, JPEG, WebP. */
     wallpaperPath: z.string().default(""),

@@ -137,7 +137,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const heroShadow = light ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.45)";
   // Over a painting or a custom image the headline can land on a busy patch: give it a soft
   // glass capsule so it always reads. Plain and colour-field backdrops don't need one.
-  const busyBackdrop = settings.status === "ready" && (settings.values.backdrop === "painting" || !!settings.values.wallpaperPath.trim());
+  const busyBackdrop =
+    settings.status === "ready" && (settings.values.backdrop === "painting" || settings.values.backdrop === "dots" || !!settings.values.wallpaperPath.trim());
   const tabEase = useEase("background-color, box-shadow, transform", 200);
   const slide = useEase("left, width", 220);
   const headlineEase = useEase("opacity", HEADLINE_FADE_MS);
@@ -938,7 +939,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                       c={c}
                       open={picking}
                       onPress={() => togglePanel("model")}
-                      tile={<ModelMark c={c} auto={!trigger.vendor} vendor={trigger.vendor} size={14} />}
+                      tile={<ModelMark c={c} auto={!trigger.vendor} vendor={trigger.vendor} model={trigger.model} size={14} />}
                       title={t(trigger.title)}
                       detail={trigger.detail ? t(trigger.detail) : null}
                       effort={trigger.effort}

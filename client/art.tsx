@@ -1,15 +1,17 @@
 /**
- * Faro's small drawings: a mark per model vendor for the model tiles, and the line art of the
- * empty states. Vectors on web (one <svg> each); native, which has no SVG here, falls back to a
- * letter or an icon.
+ * Faro's small drawings: each vendor's own mark, Faro's logo, and the line art of the empty
+ * states. The marks and the logo are inline SVG drawn by Paseo's Icon, so phones get them too
+ * (the strings live in logos.ts). The empty states are vectors on web; native shows an icon.
  */
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, type ReactNode } from "react";
-import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { createElement, useEffect, useId, useMemo, useRef, type ReactNode } from "react";
+import { Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { faroLogoSvg, markOf, markSvg } from "./logos";
 import { R, SANS, T, alpha, isLight, type Colors, type Hover } from "./tokens";
-import { useEase } from "./ui";
+import { edge, useEase, useReducedMotion } from "./ui";
 
 const WEB = Platform.OS === "web";
+const NATIVE_DRIVER = !WEB;
 
 type Shape = { tag: "path" | "circle" | "line" | "rect" | "polygon"; attrs: Record<string, string | number> };
 
@@ -21,60 +23,97 @@ function svg(size: number, view: number, shapes: readonly Shape[], paint: Record
   );
 }
 
+/** A React id safe inside an SVG id: React 19's carry characters an SVG `url(#…)` can trip on. */
+function useSvgId(): string {
+  return useId().replace(/[^A-Za-z0-9]/g, "");
+}
+
 // ── Vendor marks ──────────────────────────────────────────────────────────────────────────────
 
-/** Rays of uneven length around a centre: a spark. */
-function spark(): Shape[] {
-  const rays: Shape[] = [];
-  for (let i = 0; i < 12; i++) {
-    const a = (i * Math.PI) / 6 + Math.PI / 12;
-    const r = i % 2 ? 7.2 : 10.4;
-    rays.push({
-      tag: "line",
-      attrs: { x1: 12 + Math.cos(a) * 2.6, y1: 12 + Math.sin(a) * 2.6, x2: (12 + Math.cos(a) * r).toFixed(2), y2: (12 + Math.sin(a) * r).toFixed(2), strokeWidth: 2.1 },
-    });
-  }
-  return rays;
-}
+/**
+ * Whether there is a mark for this vendor (a router vendor, a provider id or a maker's name). A
+ * gateway's model id can name its maker: "opencode" with "kimi-k3" has Kimi's mark.
+ */
+export const hasVendorMark = (vendor: string | null | undefined, model?: string | null): boolean => markOf(vendor, model) !== null;
 
-/** Three rounded links turned 60° apart: a knot. */
-function knot(): Shape[] {
-  return [0, 60, 120].map((deg) => ({ tag: "rect", attrs: { x: 5.5, y: 8.8, width: 13, height: 6.4, rx: 3.2, transform: `rotate(${deg} 12 12)`, strokeWidth: 1.7 } }));
-}
-
-/** A four-pointed star with curved sides. */
-const STAR: Shape[] = [{ tag: "path", attrs: { d: "M12 2.5C12.6 7.6 16.4 11.4 21.5 12C16.4 12.6 12.6 16.4 12 21.5C11.4 16.4 7.6 12.6 2.5 12C7.6 11.4 11.4 7.6 12 2.5Z", stroke: "none" } }];
-
-/** A whale's back and tail over a wave. */
-const WHALE: Shape[] = [
-  { tag: "path", attrs: { d: "M3.5 13.5C5 9 9.5 7 14 8.2C17 9 18.6 11.4 18.8 13.6C19.6 12.6 20.6 11.2 21 9.6C21.6 11.8 21 14.2 19.4 15.8C17.4 17.8 13.6 18.6 9.6 17.6C6.6 16.8 4.4 15.4 3.5 13.5Z", stroke: "none" } },
-];
-
-/** Angle brackets: code. */
-const BRACKETS: Shape[] = [
-  { tag: "path", attrs: { d: "M8.5 7L3.5 12L8.5 17", strokeWidth: 2 } },
-  { tag: "path", attrs: { d: "M15.5 7L20.5 12L15.5 17", strokeWidth: 2 } },
-  { tag: "line", attrs: { x1: 13.4, y1: 5.5, x2: 10.6, y2: 18.5, strokeWidth: 1.8 } },
-];
-
-const MARKS: Record<string, { shapes: Shape[]; filled: boolean }> = {
-  anthropic: { shapes: spark(), filled: false },
-  openai: { shapes: knot(), filled: false },
-  google: { shapes: STAR, filled: true },
-  deepseek: { shapes: WHALE, filled: true },
-  opencode: { shapes: BRACKETS, filled: false },
-};
-
-/** Whether a vector mark exists for this vendor on this platform. */
-export const hasVendorMark = (vendor: string | undefined): boolean => WEB && !!vendor && vendor in MARKS;
-
-/** The vendor's mark in one colour, or null when there is none (the tile shows its letter). */
-export function VendorMark({ vendor, size, color }: { vendor: string; size: number; color: string }) {
-  const mark = WEB ? MARKS[vendor] : undefined;
-  if (!mark) return null;
+/**
+ * The vendor's own mark, or null when there is none (the caller shows its letter). Marks in one
+ * colour take `color`; the others keep their own colours, unless `solid` asks for them in `color`
+ * too, as on a tile of the vendor's colour.
+ */
+export function VendorMark({ vendor, model, size, color, solid = false }: { vendor: string; model?: string | null; size: number; color: string; solid?: boolean }) {
+  const uid = useSvgId();
+  const id = markOf(vendor, model);
+  const icon = useMemo(() => (id ? { svg: markSvg(id, { color, size, uid, solid }) } : null), [id, color, size, uid, solid]);
+  if (!icon) return null;
   return (
     <View pointerEvents="none" style={{ width: size, height: size }}>
-      {svg(size, 24, mark.shapes, mark.filled ? { fill: color, stroke: color } : { stroke: color, strokeLinecap: "round", strokeLinejoin: "round" })}
+      <Icon icon={icon} size={size} color={color} />
+    </View>
+  );
+}
+
+// ── Faro's logo ───────────────────────────────────────────────────────────────────────────────
+
+/** The prototype's breath: down to .45 and .78 wide and back, 3.2s a cycle, on its ease. */
+const BEAM_EASE = Easing.bezier(0.32, 0.72, 0, 1);
+const BEAM_HALF_MS = 1600;
+
+/**
+ * Faro's logo: a dark rounded square, a beam of light both ways and the lamp. While `busy` the
+ * beam breathes, dimming and narrowing; it holds still when the system asks for less motion. The
+ * drawing changes at 20 and 30px so the lamp and beam stay legible small (logos.ts). It is drawn
+ * as three stacked Icons so only the beam moves, the same on web and phones.
+ */
+export function FaroLogo({ size = 22, busy = false }: { size?: number; busy?: boolean }) {
+  const reduce = useReducedMotion();
+  const uid = useSvgId();
+  const layers = useMemo(
+    () => ({ tile: { svg: faroLogoSvg(size, "tile", uid) }, beam: { svg: faroLogoSvg(size, "beam", uid) }, lamp: { svg: faroLogoSvg(size, "lamp", uid) } }),
+    [size, uid],
+  );
+  const v = useRef(new Animated.Value(0)).current;
+  const beamStyle = useMemo(
+    () => ({
+      opacity: v.interpolate({ inputRange: [0, 1], outputRange: [1, 0.45] }),
+      transform: [{ scaleX: v.interpolate({ inputRange: [0, 1], outputRange: [1, 0.78] }) }],
+    }),
+    [v],
+  );
+  const pulse = busy && !reduce;
+  useEffect(() => {
+    if (!pulse) {
+      if (reduce) {
+        v.setValue(0);
+        return;
+      }
+      // Work done: the beam eases back to full rather than snapping.
+      const settle = Animated.timing(v, { toValue: 0, duration: 400, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER });
+      settle.start();
+      return () => settle.stop();
+    }
+    const half = (toValue: number) => Animated.timing(v, { toValue, duration: BEAM_HALF_MS, easing: BEAM_EASE, useNativeDriver: NATIVE_DRIVER });
+    const loop = Animated.loop(Animated.sequence([half(1), half(0)]));
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, reduce, v]);
+  const layer: ViewStyle = { position: "absolute", top: 0, left: 0, width: size, height: size };
+  return (
+    <View
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel="Faro"
+      style={[{ width: size, height: size, borderRadius: size * 0.235 }, edge("0 1px 2px rgba(0, 0, 0, 0.22)")]}
+    >
+      <View pointerEvents="none" style={layer}>
+        <Icon icon={layers.tile} size={size} />
+      </View>
+      <Animated.View pointerEvents="none" style={[layer, beamStyle]}>
+        <Icon icon={layers.beam} size={size} />
+      </Animated.View>
+      <View pointerEvents="none" style={layer}>
+        <Icon icon={layers.lamp} size={size} />
+      </View>
     </View>
   );
 }

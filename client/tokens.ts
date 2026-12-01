@@ -6,21 +6,22 @@ export type Colors = PluginTheme["colors"];
 export type Hover = { hovered?: boolean; pressed?: boolean };
 
 /**
- * Apple's system faces where they exist (SF Pro on macOS and iOS), Inter elsewhere: the closest
- * open face, loaded with optical sizes so headings tighten like SF Pro Display.
+ * Geist on desktop and web (loaded with the Faro look), Apple's system faces where Geist isn't
+ * there (phones), then Segoe. Display titles use Geist too, tracked tight.
  */
-export const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif";
-export const DISPLAY = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI Variable Display', system-ui, sans-serif";
-export const MONO = "ui-monospace, 'SF Mono', 'Geist Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, Consolas, monospace";
+export const SANS = "'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif";
+export const DISPLAY = "'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI Variable Display', system-ui, sans-serif";
+export const MONO = "'Geist Mono', ui-monospace, 'SF Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, Consolas, monospace";
 
 /**
- * One concentric radius scale: 24 for what floats (composer, sheets, hero), 18 for cards in the
- * stream, 12 for controls inside them, 6 for badges and kbd keys. Use these, not literals.
+ * One concentric radius scale: 20 for what floats (Home composer, toasts, sheets), 18 for the chat
+ * composer, 14 for cards in the stream, 12 for controls inside them, 6 for badges and kbd keys.
+ * Use these, not literals.
  * Pixel steps the corners down (6 cards, 4 controls and chips) to sit with its pixel type and
  * scanlines; `setStepped` switches the scale and every surface reads it on its next render.
  */
 type Radii = { float: number; composer: number; card: number; control: number; badge: number; chip: number; mark: number };
-const ROUND: Radii = { float: 24, composer: 24, card: 18, control: 12, badge: 6, chip: 999, mark: 7 };
+const ROUND: Radii = { float: 20, composer: 18, card: 14, control: 12, badge: 6, chip: 999, mark: 5 };
 const STEPPED: Radii = { float: 10, composer: 10, card: 6, control: 4, badge: 2, chip: 4, mark: 3 };
 let radii: Radii = ROUND;
 export const R: Readonly<Radii> = {
@@ -57,13 +58,90 @@ export function setStepped(on: boolean): boolean {
 
 export const isStepped = (): boolean => radii === STEPPED;
 
-/** Type scale: 13 base, 11 uppercase labels with tracking. */
+/** Quick out, soft landing: boot, intro and sweeps. */
+export const EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+/** The fluid curve almost everything moves on: panels, thumbs, crossfades, reveals. */
+export const EASE_FLUID = "cubic-bezier(0.32, 0.72, 0, 1)";
+/** Hovers and small fills. */
+export const EASE_OUT = "cubic-bezier(0.215, 0.61, 0.355, 1)";
+
+/** The popover shadow, also on tooltips: a hairline, a close soft drop and a long one. */
+export const POP_SHADOW_LIGHT = "0 0 0 0.5px rgba(0, 0, 0, 0.07), 0 2px 8px 0 rgba(0, 0, 0, 0.06), 0 -6px 12px 0 rgba(0, 0, 0, 0.03), 0 14px 28px 0 rgba(0, 0, 0, 0.08)";
+export const POP_SHADOW_DARK = "inset 0 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.45), 0 22px 44px -14px rgba(0, 0, 0, 0.62)";
+
+/**
+ * Neutral surfaces by appearance. The theme speaks through its accent and its painting; sheets,
+ * bubbles and wells stay neutral so every theme reads the same way.
+ */
+export type Neutral = {
+  raised: string;
+  pop: string;
+  bubble: string;
+  code: string;
+  well: string;
+  line: string;
+  line2: string;
+  hover: string;
+  sel: string;
+  shadowSide: string;
+  shadowWin: string;
+  shadowComp: string;
+  shadowCompFocus: string;
+  shadowHome: string;
+  shadowCard: string;
+  shadowCardHover: string;
+  shadowPop: string;
+};
+export const NEUTRAL: { light: Neutral; dark: Neutral } = {
+  light: {
+    raised: "#FFFFFF",
+    pop: "rgba(252, 252, 252, 0.86)",
+    bubble: "#F1F0EE",
+    code: "#F7F6F4",
+    well: "rgba(0, 0, 0, 0.028)",
+    line: "rgba(0, 0, 0, 0.085)",
+    line2: "rgba(0, 0, 0, 0.055)",
+    hover: "rgba(0, 0, 0, 0.04)",
+    sel: "rgba(0, 0, 0, 0.06)",
+    shadowSide: "inset 0 0 0 0.5px rgba(255, 255, 255, 0.6), 0 0 0 0.5px rgba(70, 35, 10, 0.1), 0 16px 40px -22px rgba(70, 35, 10, 0.4)",
+    shadowWin: "0 0 0 0.5px rgba(70, 35, 10, 0.14), 0 24px 60px -28px rgba(70, 35, 10, 0.5)",
+    shadowComp: "0 0 0 1px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04), 0 14px 40px -18px rgba(0, 0, 0, 0.22)",
+    shadowCompFocus: "0 0 0 1px rgba(0, 0, 0, 0.14), 0 1px 2px rgba(0, 0, 0, 0.04), 0 18px 48px -18px rgba(0, 0, 0, 0.28)",
+    shadowHome: "0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 2px 4px rgba(70, 35, 10, 0.05), 0 30px 70px -24px rgba(40, 20, 10, 0.5)",
+    shadowCard: "0 0 0 1px rgba(0, 0, 0, 0.055), 0 1px 2px rgba(0, 0, 0, 0.035)",
+    shadowCardHover: "0 0 0 1px rgba(0, 0, 0, 0.085), 0 10px 24px -12px rgba(0, 0, 0, 0.2)",
+    shadowPop: POP_SHADOW_LIGHT,
+  },
+  dark: {
+    raised: "#1F1F23",
+    pop: "rgba(34, 34, 39, 0.88)",
+    bubble: "#28282D",
+    code: "#18181B",
+    well: "rgba(255, 255, 255, 0.03)",
+    line: "rgba(255, 255, 255, 0.09)",
+    line2: "rgba(255, 255, 255, 0.06)",
+    hover: "rgba(255, 255, 255, 0.05)",
+    sel: "rgba(255, 255, 255, 0.085)",
+    shadowSide: "inset 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 16px 40px -22px rgba(0, 0, 0, 0.7)",
+    shadowWin: "0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 24px 60px -28px rgba(0, 0, 0, 0.8)",
+    shadowComp: "0 0 0 1px rgba(255, 255, 255, 0.08), 0 14px 40px -18px rgba(0, 0, 0, 0.6)",
+    shadowCompFocus: "0 0 0 1px rgba(255, 255, 255, 0.14), 0 18px 48px -18px rgba(0, 0, 0, 0.7)",
+    shadowHome: "0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 30px 80px -24px rgba(0, 0, 0, 0.75)",
+    shadowCard: "0 0 0 1px rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.035)",
+    shadowCardHover: "0 0 0 1px rgba(255, 255, 255, 0.09), 0 10px 24px -12px rgba(0, 0, 0, 0.2)",
+    shadowPop: POP_SHADOW_DARK,
+  },
+};
+export const neutral = (light: boolean): Neutral => (light ? NEUTRAL.light : NEUTRAL.dark);
+
+/** Type scale: 13 body, 14.5 for what you read and write, 12.5 controls, 11.5 meta. */
 export const T = {
   hero: 28,
   title: 20,
-  body: 13.5,
+  prose: 14.5,
+  body: 13,
   small: 12.5,
-  micro: 11,
+  micro: 11.5,
 } as const;
 
 /** Crew colours shared by both avatars: a `Glyph` and a `Mark` with the same seed have the same hue. */

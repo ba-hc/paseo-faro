@@ -227,6 +227,7 @@ export const ES_HOME: Readonly<Record<string, string>> = {
   "No match.": "Sin resultados.",
   "No models on this host.": "No hay modelos en este host.",
   ", {pct}% left": ", queda un {pct}%",
+  "{pct}% left": "queda {pct}%",
   Workhorse: "Caballo de batalla",
   "Extra credits": "Créditos extra",
   "Use {model} on {maker}": "Usar {model} en {maker}",

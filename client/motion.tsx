@@ -6,12 +6,17 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, View, type ViewStyle } from "react-native";
-import { MONO, SANS, alpha, isLight, type Colors } from "./tokens";
+import { EASE, EASE_FLUID, EASE_OUT, MONO, POP_SHADOW_DARK, POP_SHADOW_LIGHT, SANS, alpha, isLight, type Colors } from "./tokens";
 import { useReducedMotion } from "./ui";
 
 const WEB = Platform.OS === "web";
-/** The app's one easing: quick out, soft landing. */
-export const EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+export { EASE, EASE_FLUID, EASE_OUT, POP_SHADOW_DARK, POP_SHADOW_LIGHT };
+/** Spring presets for Animated.spring: the default, popovers, and pill thumbs. */
+export const SPRING = {
+  base: { stiffness: 480, damping: 36, mass: 1 },
+  popover: { stiffness: 620, damping: 40, mass: 1 },
+  pill: { stiffness: 520, damping: 40, mass: 1 },
+} as const;
 
 // ── Collapse ──────────────────────────────────────────────────────────────────────────────────
 
@@ -119,9 +124,10 @@ declare const document: {
 declare const window: { innerWidth: number; innerHeight: number };
 
 const TIP_ID = "faro-tip";
-const TIP_DELAY_MS = 350;
-/** Moving from one button to the next within this shows the next tip at once, like macOS. */
+const TIP_DELAY_MS = 480;
+/** Moving from one button to the next within this shows the next tip almost at once, like macOS. */
 const TIP_WARM_MS = 600;
+const TIP_WARM_DELAY_MS = 40;
 
 type TipState = { timer: ReturnType<typeof setTimeout> | null; owner: object | null; hiddenAt: number };
 const tipState = (): TipState => {
@@ -145,18 +151,19 @@ function tipLayer(): TipElement {
     alignItems: "center",
     gap: "6px",
     maxWidth: "280px",
-    padding: "5px 9px",
+    padding: "6px 9px",
     borderRadius: "10px",
     fontFamily: SANS,
     fontSize: "12px",
+    fontWeight: "500",
     lineHeight: "16px",
-    letterSpacing: "-0.1px",
+    letterSpacing: "-0.07px",
     opacity: "0",
-    transform: "translateY(2px)",
-    transition: "opacity 120ms ease-out, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+    transform: "translateY(2px) scale(0.98)",
+    transition: `opacity 150ms ${EASE_OUT}, transform 150ms ${EASE_FLUID}`,
     whiteSpace: "normal",
-    WebkitBackdropFilter: "blur(18px) saturate(1.6)",
-    backdropFilter: "blur(18px) saturate(1.6)",
+    WebkitBackdropFilter: "blur(30px) saturate(1.8)",
+    backdropFilter: "blur(30px) saturate(1.8)",
   });
   document.body.appendChild(el);
   return el;
@@ -166,11 +173,9 @@ function paintTip(c: Colors, text: string, shortcut: string | undefined, target:
   const el = tipLayer();
   const light = isLight(c.surface0);
   Object.assign(el.style, {
-    color: light ? "#16181D" : "#F4F4F6",
-    backgroundColor: light ? "rgba(255, 255, 255, 0.92)" : "rgba(36, 36, 42, 0.92)",
-    boxShadow: light
-      ? "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 0 0 1px rgba(22, 26, 34, 0.08), 0 8px 22px -10px rgba(0, 0, 0, 0.3)"
-      : "inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(255, 255, 255, 0.09), 0 10px 26px -10px rgba(0, 0, 0, 0.7)",
+    color: light ? "#1B1B1D" : "#F4F4F6",
+    backgroundColor: light ? "rgba(252, 252, 252, 0.86)" : "rgba(34, 34, 39, 0.88)",
+    boxShadow: light ? POP_SHADOW_LIGHT : POP_SHADOW_DARK,
   });
   const label = document.createElement("span");
   label.textContent = text;
@@ -183,8 +188,9 @@ function paintTip(c: Colors, text: string, shortcut: string | undefined, target:
       fontSize: "10.5px",
       padding: "0 5px",
       borderRadius: "5px",
-      color: light ? "rgba(22, 24, 29, 0.6)" : "rgba(244, 244, 246, 0.62)",
-      boxShadow: `0 0 0 1px ${alpha(light ? "#16181D" : "#F4F4F6", 0.16)}`,
+      // The shortcut part reads quieter than the label, like the prototype's ink3.
+      color: light ? "#7C7C83" : "#787881",
+      boxShadow: `0 0 0 1px ${alpha(light ? "#1B1B1D" : "#F4F4F6", 0.14)}`,
     });
     nodes.push(kbd);
   }
@@ -204,7 +210,7 @@ function paintTip(c: Colors, text: string, shortcut: string | undefined, target:
   el.style.left = `${Math.round(left)}px`;
   el.style.top = `${Math.round(top)}px`;
   el.style.opacity = "1";
-  el.style.transform = "translateY(0)";
+  el.style.transform = "translateY(0) scale(1)";
 }
 
 function hideTip(owner?: object): void {
@@ -217,7 +223,7 @@ function hideTip(owner?: object): void {
   const el = document.getElementById(TIP_ID);
   if (el) {
     el.style.opacity = "0";
-    el.style.transform = "translateY(2px)";
+    el.style.transform = "translateY(2px) scale(0.98)";
   }
 }
 
@@ -253,8 +259,7 @@ export function useTooltip(c: Colors, text: string | null | undefined, shortcut?
       paintTip(colors, label, keys, node.current);
     };
     const warm = Date.now() - s.hiddenAt < TIP_WARM_MS;
-    if (warm) show();
-    else s.timer = setTimeout(show, TIP_DELAY_MS);
+    s.timer = setTimeout(show, warm ? TIP_WARM_DELAY_MS : TIP_DELAY_MS);
   }, [owner]);
   const onHoverOut = useCallback(() => {
     const s = tipState();
