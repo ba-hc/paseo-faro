@@ -102,7 +102,7 @@ One composer, five modes.
 
 With **Auto** on, Faro picks provider, model and effort for the task. The model control shows its pick (the effort on hover); open it for a menu: a search, Auto, your profiles, then each provider's models under its name and what's left of its quota. A model with a choice of efforts shows them under the list (Alt+←/→ from the search), so choosing one never moves the list. Arena takes Auto or 2–4 models of your choice.
 
-- **How it's paid for.** **Plan**: included in a subscription you sign in with (Claude, Codex). **Go**: included in OpenCode Go. **Per use**: billed per token (OpenCode Zen). **Extra**: bills extra credits (Fable). **Free**: a free preview, whose terms may let the provider keep prompts. Per use and Extra are amber, here and on the pill. Paseo sends no prices, so Faro shows none: a table of rates would go stale. Only Extra, Per use and Free show a badge in the list; hover says how the rest are paid for. **Plan first** (the checklist icon) starts the agent in plan mode. Below, the recent agents.
+- **How it's paid for.** **Plan**: included in a subscription you sign in with (Claude, Codex). **Go**: included in OpenCode Go. **Per use**: billed per token (OpenCode Zen). **Extra**: bills extra credits (Fable). **Free**: a free preview, whose terms may let the provider keep prompts. Per use and Extra are amber, in the menu and on the model control; Free is green. Paseo sends no prices, so Faro shows none: a table of rates would go stale. Only Extra, Per use and Free show a badge in the list; hover says how the rest are paid for. **Plan first** (the checklist icon) starts the agent in plan mode. Below, the recent agents.
 
 - **Issue intake.** Paste a GitHub issue URL and press **Import issue**: Faro reads it with the GitHub CLI on the host (title, body without template comments, the latest comments, labels) and writes a clean brief. The labels suggest the mode (a bug routes as debug work) while the brief is unchanged.
 - **Dictate** (the microphone, web and desktop): speech becomes text, sorted into Goal, Limits ("don't…") and Done when ("make sure…"). A short dictation stays as you said it.
@@ -539,6 +539,7 @@ paseo-faro/
 │  ├─ composer.tsx        Tools: Structure, Sharpen, steers and templates
 │  ├─ fleet.tsx           quota dock and vendor colours
 │  ├─ picker.tsx          model pickers for Home and chats: Auto, profiles, models, effort
+│  ├─ popover.tsx         the glass menu that floats from its control (a sheet on phones)
 │  ├─ settings.tsx        the settings screen
 │  ├─ next.tsx            "next agent waiting"
 │  ├─ themes.ts           seven themes and their palettes
