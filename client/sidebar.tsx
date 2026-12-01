@@ -52,7 +52,6 @@ import { quickStart, type ProjectTarget, type QuickWhere } from "./launch";
 import { useT, type Translate } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
-import { AttentionHost } from "./watchers";
 import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
 import { SIDE_MARK, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, liteEffects, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
 import { useStageHeld } from "./stage";
@@ -291,7 +290,6 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     <>
       <ChimeWatcher />
       <AttentionWatcher />
-      <AttentionHost />
       <FaroIntro c={theme.colors} enabled={introOn} />
       <BusyContext.Provider value={busy}>
         <SidebarRow icon={HomeLogo} label={t("Home")} active={currentScreen?.screenId === "home"} onPress={() => openScreen({ screenId: "home" })} />

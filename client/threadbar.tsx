@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { openSide } from "./btw";
 import { DensityContent, useDensityFeed } from "./density";
 import { useT } from "./i18n";
+import { useSoleOwner } from "./owner";
 import { askPanelTab } from "./panel-tab";
 import { isListed } from "./tokens";
 
@@ -54,7 +55,10 @@ type Set3 = { tx: PluginButtonRegistration; side: PluginButtonRegistration; diff
 /** Mounted once per client. Draws nothing; keeps the thread header's buttons current. */
 export function ThreadBarHost(): null {
   const t = useT();
-  const client = useHost();
+  // Only the first copy registers: Paseo refuses a second button with the same id.
+  const owns = useSoleOwner("threadbar");
+  const hostNow = useHost();
+  const client = owns ? hostNow : null;
   const density = useDensityFeed();
   const workspaces = useWorkspaces({ where: (ws) => !ws.background });
   const ids = useMemo(() => workspaces.slice(0, MAX).map((w) => w.id), [workspaces]);

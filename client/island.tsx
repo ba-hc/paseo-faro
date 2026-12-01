@@ -23,6 +23,7 @@ import { useHere, getHere } from "./here";
 import { DoneReviewing, useDigits, useReviewLoad, useReviewTime } from "./load";
 import { awayText, type Since } from "./load-state";
 import { openAgentRef, openFaro, useCoarsePointer } from "./nav";
+import { useSoleOwner } from "./owner";
 import { usePulse } from "./pulse";
 import { SANS, T, agentBucket, alpha, byActivity, hairline, isListed, type Colors, type Hover } from "./tokens";
 
@@ -152,7 +153,10 @@ const MAX_BUTTONS = 60;
 export function IslandHost(): null {
   const t = useT();
   const lang = useLang();
-  const client = useHost();
+  // Only the first copy registers: Paseo refuses a second button with the same id.
+  const owns = useSoleOwner("island");
+  const hostNow = useHost();
+  const client = owns ? hostNow : null;
   const settings = useSettings(faroAttention);
   const mode: IslandMode = settings.status === "ready" ? settings.values.island : "needed";
   const here = useHere();
@@ -225,11 +229,11 @@ export function IslandHost(): null {
   // An event stays its time, then the next one comes on. The panel being open holds it.
   const evId = event?.id ?? null;
   useEffect(() => {
-    if (!event || queue.held) return;
+    if (!owns || !event || queue.held) return;
     const id = setTimeout(islandAdvance, dwell(event));
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [evId, queue.held]);
+  }, [owns, evId, queue.held]);
   return null;
 }
 
