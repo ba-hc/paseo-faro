@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.11.0 — 2026-12-01
+
+Faro interrupts less, and better. Every notice has a level, you can turn the volume down, and answering is the same card everywhere.
+
+### Levels
+- **Four levels.** Passive shows up but never pings. Active pings at your next pause. Urgent breaks through Quiet. Critical always breaks through.
+- **Each kind of notice starts somewhere sensible.** A blocked permission or an error is urgent; a plan, a question, a usage limit or a finished thread is active; a command that deletes data is always critical. Change any of them in Settings → Faro → Levels.
+- **Corrections become rules.** Tap the level under a card to move that kind of notice in that project up or down. The card says why it sits where it does ("Your rule for design-notes"), and every rule is listed in Settings with Remove.
+
+### Quiet, pauses and your phone
+- **Quiet**, a moon in the inbox and the sidebar: only urgent and critical break through, the rest wait in the inbox.
+- **Hold while I'm busy**: while you type or review, notices wait for your next pause, then arrive together ("While you were busy: 2 need you"). Critical ones don't wait.
+- **Send to my phone** when you're away (or always, or never). Away means no Faro window has you; with Calm pushes off, Faro pushes even while you look, as before.
+
+### Inbox
+- **A new screen**, in the sidebar with a count and in the Command Center: what needs you grouped into Approvals, Questions and Failures, most urgent first, then To review and Coming up.
+- **Process mode** shows one card at a time with "1 of 3" and a progress bar. Back and Skip, J and K, or swipe on a phone. Esc leaves.
+- **All caught up** when nothing needs you, with how many threads are still working.
+- `/inbox` opens it, `/inbox process` starts Process mode.
+
+### Snooze
+- **Snooze** a card for 30 minutes, 1 or 3 hours, until tomorrow at 9:00, until its next turn ends or until you're back; on a thread with a PR, until its checks pass or it merges.
+- **When…** takes plain words: "in 45 min", "tomorrow 9:00", "after CI", "when #212 merges", in English or Spanish. Snoozed cards wait under Coming up, with **Now** to bring one back.
+
+### Permissions that know the risk
+- **What it runs**: the real command, judged by its worst part (`cd x && rm -rf y`), in plain words: only reads, deletes files, can't be undone, takes the whole folder, reaches outside the project, downloads a script and runs it, installs packages, carries a secret.
+- **Hold to run** for a command that can't be undone, with **Archive** and **Deny** as the easy ways out. The server refuses a destructive allow that wasn't held.
+- **Files the thread made itself** are allowed without asking when it changes or removes them (Settings → Interruptions, on by default). A recursive delete still asks, even inside its own folder.
+- **Always…** shows the rule before it saves it, exact or broad (`npm install *`), with how many recent commands it would have covered. A rule never holds a secret, and a destructive command never gets one.
+
+### One answer card
+- The same card answers in the inbox, Mission Control and Process mode: the verbs that fit the request on top, then how loud it is and why.
+- **Undo names what it undoes**: Undo allow, Undo deny, Undo snooze, Undo rule. The answer waits five seconds before it goes out, and ⌘Z / Ctrl+Z takes it back. The clock stops while you hover, touch or focus the toast.
+- Reply, Snooze and Open sit on the level line at the foot of every card (icons on a phone), so the verbs never wrap. On a phone a destructive card gives Hold to run the full width.
+
+### Also
+- Everything new is in Spanish.
+
 ## 1.10.0 — 2026-11-29
 
 A quieter Faro. Fewer things on every screen, one style of glass, and a model picker that works like a menu.

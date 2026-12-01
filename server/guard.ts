@@ -304,9 +304,26 @@ export class Calm {
   }
 
   /** A client says whether its window has focus; it repeats while it does. */
-  presence(client: string, focused: boolean): void {
+  presence(client: string, focused: boolean, busy = false): void {
     if (focused) this.focus.set(client, this.now());
     else this.focus.delete(client);
+    if (focused && busy) this.busyAt.set(client, this.now());
+    else this.busyAt.delete(client);
+  }
+
+  private busyAt = new Map<string, number>();
+
+  /**
+   * A focused client is typing or working through the inbox. It says so when that starts and again
+   * with each 30 s presence beat, so the mark outlives one beat and lapses only if the beats stop.
+   */
+  busy(): boolean {
+    const t = this.now();
+    for (const [client, at] of this.busyAt) {
+      if (t - at <= 45_000 && this.focus.has(client)) return true;
+      this.busyAt.delete(client);
+    }
+    return false;
   }
 
   focused(): boolean {

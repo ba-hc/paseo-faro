@@ -1,9 +1,23 @@
 import type { PaseoApi } from "./paseo";
 import { RECAP_META, readRecap, waitsOnAnswer } from "../shared/recap";
 import { inBatches } from "./batch";
-import { WAITING_META, pickWaiting, readWaiting, sameWaiting, type Waiting } from "../shared/waiting";
+import { WAITING_META, pickRequest, pickWaiting, readWaiting, sameWaiting, type Waiting, type WaitingDetail } from "../shared/waiting";
 
-type Request = { id: string; kind?: string | null; title?: string | null };
+/** Paseo's permission request; only id, kind and title are needed, the rest feeds `enrich`. */
+export type Request = {
+  id: string;
+  kind?: string | null;
+  title?: string | null;
+  name?: string | null;
+  detail?: unknown;
+  actions?: unknown;
+};
+
+/** Where the agent works, for `enrich`. */
+export type WaitContext = { cwd?: string | null; workspaceId?: string | null };
+
+/** Adds what the card needs to answer in place: the command, its risk, the rule it would make. */
+export type Enrich = (paseo: PaseoApi, agentId: string, request: Request, context: WaitContext) => Promise<WaitingDetail | null>;
 
 type Listed = {
   id: string;
@@ -12,6 +26,8 @@ type Listed = {
   parentAgentId?: string | null;
   labels?: Record<string, string>;
   archivedAt?: string | null;
+  cwd?: string | null;
+  workspaceId?: string | null;
   metadata?: Record<string, unknown> | null;
   pendingPermissions?: Request[] | null;
 };
@@ -26,8 +42,14 @@ export class Waits {
   private open = new Map<string, Map<string, Request>>();
   private shown = new Map<string, Waiting | null>();
   private since = new Map<string, string>();
+  private context = new Map<string, WaitContext>();
   /** One write at a time per agent: each reads the latest state, so the last to land is right. */
   private chains = new Map<string, Promise<void>>();
+  private readonly enrich: Enrich | null;
+
+  constructor(enrich: Enrich | null = null) {
+    this.enrich = enrich;
+  }
 
   /**
    * Queues a metadata write behind the agent's earlier ones. A permission opened and resolved in
@@ -44,7 +66,8 @@ export class Waits {
     return next;
   }
 
-  async request(paseo: PaseoApi, agentId: string, request: Request): Promise<void> {
+  async request(paseo: PaseoApi, agentId: string, request: Request, context?: WaitContext): Promise<void> {
+    if (context) this.context.set(agentId, context);
     let requests = this.open.get(agentId);
     if (!requests) this.open.set(agentId, (requests = new Map()));
     requests.set(request.id, request);
@@ -67,6 +90,18 @@ export class Waits {
     this.open.delete(agentId);
     this.shown.delete(agentId);
     this.since.delete(agentId);
+    this.context.delete(agentId);
+  }
+
+  /** Writes the agent's mark again, so a level or rule you changed shows on its card. */
+  async refresh(paseo: PaseoApi, agentId: string): Promise<void> {
+    if (!this.open.get(agentId)?.size) return;
+    await this.write(paseo, agentId);
+  }
+
+  /** Agents with an open request, for a refresh after a setting changed. */
+  waiting(): string[] {
+    return [...this.open.entries()].filter(([, r]) => r.size > 0).map(([id]) => id);
   }
 
   /**
@@ -87,6 +122,7 @@ export class Waits {
     const jobs: Array<() => Promise<string | null>> = [];
     for (const a of agents) {
       if (a.archivedAt) continue;
+      if (a.cwd || a.workspaceId) this.context.set(a.id, { cwd: a.cwd ?? null, workspaceId: a.workspaceId ?? null });
       const pending = a.pendingPermissions ?? [];
       if (pending.length) this.open.set(a.id, new Map(pending.map((r) => [r.id, r])));
       else this.open.delete(a.id);
@@ -123,7 +159,8 @@ export class Waits {
 
   private async writeNow(paseo: PaseoApi, agentId: string): Promise<void> {
     const requests = this.open.get(agentId);
-    const want = pickWaiting([...(requests?.values() ?? [])]);
+    const list = [...(requests?.values() ?? [])];
+    const want = pickWaiting(list);
     if (want) {
       want.at = this.since.get(agentId) ?? new Date().toISOString();
       this.since.set(agentId, want.at);
@@ -131,7 +168,11 @@ export class Waits {
       this.open.delete(agentId);
       this.since.delete(agentId);
     }
-    await paseo.agents.ref(agentId).setMetadata({ [WAITING_META]: want ? { ...want, v: 1 } : null });
+    const best = want ? pickRequest(list) : null;
+    // A failed lookup only costs the card its detail: it then sends you to the chat, as before.
+    const detail = best && this.enrich ? await this.enrich(paseo, agentId, best, this.context.get(agentId) ?? {}).catch(() => null) : null;
+    const mark = want ? { ...want, ...(detail ?? {}), v: 1 as const } : null;
+    await paseo.agents.ref(agentId).setMetadata({ [WAITING_META]: mark });
     this.shown.set(agentId, want);
   }
 }

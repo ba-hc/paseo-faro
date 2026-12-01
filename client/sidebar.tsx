@@ -18,15 +18,18 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { LABEL_ROLE, autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, reportPresence, routeTask, wallpaperKey, type RoutePickOut } from "../shared/contracts";
 import { MONO, R, SANS, agentBucket, alpha, byActivity, isLight, isListed, isStepped, markFor, modelLabel, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap, waitsOnAnswer } from "../shared/recap";
-import { readWaiting } from "../shared/waiting";
+import { readSnooze, readWaiting } from "../shared/waiting";
 import { Enter, PixelLoader, StatusSquare, edge, useArm, useEase } from "./ui";
 import { FleetDock } from "./fleet";
 import { bubbledPress, monogram, rowBucket, rowTitle } from "./logic";
 import { quickStart, type ProjectTarget, type QuickWhere } from "./launch";
 import { useT } from "./i18n";
 import { ChimeWatcher } from "./chime";
+import { AttentionWatcher } from "./notice";
 import { openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, syncLook, watchPresence } from "./web";
+import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { useInbox } from "./inbox";
+import { levelRank } from "../shared/interrupt";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { usePendingArchives } from "./pending";
 import { EmptyState } from "./art";
@@ -68,14 +71,31 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     void sweep({}).catch(() => undefined);
   }, [sweep]);
 
-  // Calm pushes: the daemon holds finishes while this window has focus.
+  // Where you are decides how a notice reaches you: focused here, busy typing or reviewing, or
+  // away (the phone). The daemon hears it from every open window; a phone never reports, so a
+  // daemon nobody's watching counts you as away.
   const presence = useRpc(reportPresence);
-  const calm = values?.calmPush ?? true;
   useEffect(() => {
-    if (!calm) return;
     const client = `w-${Math.random().toString(36).slice(2, 10)}`;
-    return watchPresence((focused) => void presence({ client, focused }).catch(() => undefined));
-  }, [calm, presence]);
+    let focused = false;
+    let busy = false;
+    let started = false;
+    const send = () => void presence({ client, focused, busy }).catch(() => undefined);
+    const stopFocus = watchPresence((f) => {
+      focused = f;
+      started = true;
+      send();
+    });
+    const stopBusy = watchBusy((b) => {
+      if (b === busy) return;
+      busy = b;
+      if (started) send();
+    });
+    return () => {
+      stopFocus();
+      stopBusy();
+    };
+  }, [presence]);
 
   // The digest keeps quiet at night in the user's zone, so the first device that opens Faro tells it.
   useEffect(() => {
@@ -149,10 +169,11 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     applyAtmosphere(faroTheme, backdrop === "plain" ? "off" : "vivid", grain, backdrop === "fields");
   }, [faroTheme, backdrop, grain]);
 
-  // Home's row is always mounted, so it also carries the optional chime.
+  // Home's row is always mounted, so it also carries the chime and the in-app notices.
   return (
     <>
       <ChimeWatcher />
+      <AttentionWatcher />
       <SidebarRow icon="Sparkle" label={t("Home")} active={currentScreen?.screenId === "home"} onPress={() => openScreen({ screenId: "home" })} />
     </>
   );
@@ -173,18 +194,71 @@ export function useNeedsYou(): { refs: readonly WorkspaceRef[]; waiting: (ws: Pl
     () => (pendingIds.size ? new Set(leadGroups.filter((g) => g.items.length > 0 && g.items.every((ref) => pendingIds.has(ref.id))).map((g) => g.key)) : null),
     [pendingIds, leadGroups],
   );
-  const waiting = (ws: PluginWorkspaceSnapshot) => !archiving?.has(ws.ref.key) && (workspaceBucket(ws) === "needs" || asking.has(ws.ref.key));
+  // Snoozed threads wait under "Coming up"; one just answered waits out its Undo. A workspace whose
+  // waiting threads are all one or the other doesn't need you now.
+  const needGroups = useAgents({
+    where: (a) => isListed(a) && !a.parentAgent && (agentBucket(a) === "needs" || waitsOnAnswer(a)),
+    groupBy: (a) => `${a.workspace.key}\u0000${readSnooze(a.metadata) ? "z" : "o"}`,
+  });
+  const resting = useMemo(() => {
+    const open = new Set<string>();
+    const rest = new Set<string>();
+    for (const g of needGroups) {
+      const cut = g.key.lastIndexOf("\u0000");
+      const ws = g.key.slice(0, cut);
+      const snoozed = g.key.slice(cut + 1) === "z";
+      const live = !snoozed && g.items.some((ref) => !pendingIds.has(ref.id));
+      if (live) open.add(ws);
+      else rest.add(ws);
+    }
+    for (const ws of open) rest.delete(ws);
+    return rest;
+  }, [needGroups, pendingIds]);
+  const hiddenNow = (key: string) => !!archiving?.has(key) || resting.has(key);
+  const waiting = (ws: PluginWorkspaceSnapshot) => !hiddenNow(ws.ref.key) && (workspaceBucket(ws) === "needs" || asking.has(ws.ref.key));
   const all = useWorkspaces({ where: (ws) => !ws.background && (workspaceBucket(ws) === "needs" || asking.has(ws.ref.key)), orderBy: byRecency });
-  const refs = useMemo(() => (archiving ? all.filter((ref) => !archiving.has(ref.key)) : all), [all, archiving]);
+  const refs = useMemo(() => (archiving || resting.size ? all.filter((ref) => !hiddenNow(ref.key)) : all), [all, archiving, resting]);
   return { refs, waiting };
+}
+
+/** "Inbox" in the sidebar: how many need you (red when one is urgent), and a moon while Quiet is on. */
+export function InboxItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+  const t = useT();
+  const { open } = useInbox();
+  const settings = useSettings(faroSettings);
+  const quiet = settings.status === "ready" && settings.values.quiet;
+  const count = open.length;
+  const loud = open.some((i) => levelRank(i.level) >= 2);
+  useEffect(() => setTitleBadge(count), [count]);
+  const c = theme.colors;
+  return (
+    <SidebarRow
+      icon="Inbox"
+      label={t("Inbox")}
+      active={currentScreen?.screenId === "inbox"}
+      onPress={() => openScreen({ screenId: "inbox" })}
+      trailing={
+        count > 0 || quiet ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 10 }}>
+            {quiet ? <Icon name="Moon" size={12} color={c.foregroundMuted} /> : null}
+            {count > 0 ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <StatusSquare color={loud ? c.statusDanger : c.statusWarning} size={6} />
+                <Text style={{ color: c.foreground, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"], fontFamily: MONO }}>{count}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : undefined
+      }
+    />
+  );
 }
 
 export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
   const t = useT();
-  const pending = useNeedsYou().refs.length;
   const running = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
-  useEffect(() => setTitleBadge(pending), [pending]);
   const c = theme.colors;
+  // What needs you is counted on Inbox, just above; Mission shows only that work is moving.
   return (
     <SidebarRow
       icon="LayoutGrid"
@@ -192,15 +266,9 @@ export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarI
       active={currentScreen?.screenId === "mission"}
       onPress={() => openScreen({ screenId: "mission" })}
       trailing={
-        pending + running > 0 ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 10 }}>
-            {running > 0 ? <PixelLoader color={c.accent} size={2.5} /> : null}
-            {pending > 0 ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <StatusSquare color={c.statusWarning} size={6} />
-                <Text style={{ color: c.foreground, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"], fontFamily: MONO }}>{pending}</Text>
-              </View>
-            ) : null}
+        running > 0 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", paddingRight: 10 }}>
+            <PixelLoader color={c.accent} size={2.5} />
           </View>
         ) : undefined
       }

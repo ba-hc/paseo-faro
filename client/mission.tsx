@@ -31,7 +31,6 @@ import {
   byActivity,
   folderName,
   hairline,
-  inkOn,
   isCaptain,
   isLight,
   isListed,
@@ -44,15 +43,17 @@ import {
 import { isMarkedRead, markAgentsRead, openFaro, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { enterSends } from "./logic";
 import { useT, type Translate } from "./i18n";
-import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Kbd, Label, Loading, Mark, Sheen, edge, glass, haloGlass, listGlass, liquid, useArm, useEase } from "./ui";
-import { ChoiceChips, ContextMeter, RecapLine, useAnswer } from "./choices";
-import { asksUser, readRecap } from "../shared/recap";
-import { WAITING_LABEL, readWaiting } from "../shared/waiting";
+import { Card, Chip, DiffStat, Dot, Elapsed, Enter, IconButton, Kbd, Label, Loading, Mark, Sheen, edge, glass, listGlass, liquid, useArm, useEase } from "./ui";
+import { ContextMeter, RecapLine } from "./choices";
+import { readRecap } from "../shared/recap";
 import { AgentTree, FoldButton, agentMatches } from "./graph";
 import { useDraft } from "./draft";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { installCaptainShortcut, isMacKeys } from "./web";
-import { setPendingArchives } from "./pending";
+import { setPendingArchives, usePendingArchives } from "./pending";
+import { AnswerCard } from "./answer";
+import { UndoToast } from "./undo";
+import { readSnooze } from "../shared/waiting";
 import { EmptyState } from "./art";
 
 const WEB = Platform.OS === "web";
@@ -549,32 +550,6 @@ function HeaderPill({ c, label, onPress, lead, hint, accessibilityLabel }: { c: 
   );
 }
 
-/** A plain filled button: the one thing to do on a card. */
-function PrimaryButton({ c, label, icon, onPress }: { c: Colors; label: string; icon?: string; onPress: () => void }) {
-  const ink = inkOn(c.accent);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={(s) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 6,
-        height: 34,
-        paddingHorizontal: 14,
-        borderRadius: R.control,
-        backgroundColor: c.accent,
-        opacity: (s as Hover).pressed ? 0.8 : (s as Hover).hovered ? 0.92 : 1,
-      })}
-    >
-      {icon ? <Icon name={icon} size={14} color={ink} /> : null}
-      <Text style={{ color: ink, fontSize: T.body, fontWeight: "600", fontFamily: SANS }}>{label}</Text>
-    </Pressable>
-  );
-}
-
 /**
  * "New task" in the header, the screen's one primary action: the accent, lit from above. It opens
  * Home's composer, so a new start doesn't need the sidebar.
@@ -605,115 +580,6 @@ function NewTaskButton({ c, label, onPress }: { c: Colors; label: string; onPres
       <Icon name="Plus" size={14} color={c.accentForeground} />
       <Text style={{ color: c.accentForeground, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{label}</Text>
     </Pressable>
-  );
-}
-
-/** A blocked agent with an inline reply, so most unblocks never leave this screen. */
-function InboxCard({ agentRef, c, actions }: { agentRef: AgentRef; c: Colors; actions: Actions }) {
-  const t = useT();
-  const agent = useAgent(agentRef);
-  // A half-written reply survives a reload, per agent.
-  const [text, setText] = useDraft(`inbox:${agentRef.id}`);
-  const [sending, setSending] = useState(false);
-  // The question's time ties this card to the chat's buttons: one answer, wherever it is given.
-  const answer = useAnswer(agentRef.id, readRecap(agent?.metadata)?.at);
-  // The option tapped here: it shows a loader while it sends and a check once it has gone.
-  const [picked, setPicked] = useState<string | null>(null);
-  if (!agent) return null;
-  const recap = readRecap(agent.metadata);
-  // Mid-turn waits come with their own text; the recap is from the turn before.
-  const waiting = readWaiting(agent.metadata);
-  const asking = !!waiting || agent.attentionReason === "permission";
-  // A permission or a plan is approved in the chat; typing here steers the agent and approves
-  // nothing, so the card says so instead of letting a reply look like an answer.
-  const question = waiting?.kind === "question";
-  const choices = !asking && agent.status !== "running" ? recap?.choices : null;
-  const failed = agent.status === "error" || agent.attentionReason === "error";
-  const reason = failed ? t("Failed") : waiting ? t(WAITING_LABEL[waiting.kind]) : asking ? t("Permission") : asksUser(recap) ? t("Question") : t("Needs you");
-  const said = waiting ? (waiting.title ?? null) : (recap?.question ?? (recap?.next ? `${t("Next:")} ${recap.next}` : (recap?.gist ?? null)));
-  const tone = failed ? c.statusDanger : c.statusWarning;
-  const send = async () => {
-    if (!text.trim() || sending) return;
-    setSending(true);
-    try {
-      await actions.reply(agent, text.trim());
-      setText("");
-    } finally {
-      setSending(false);
-    }
-  };
-  return (
-    <View style={[haloGlass(c, tone), { borderRadius: R.card, padding: 14, gap: 10 }]}>
-      <Sheen c={c} inset={R.card} />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Mark seed={agent.id} size={24} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: T.body, fontWeight: "600", letterSpacing: -0.15, fontFamily: SANS }}>
-            {agent.title?.trim() || t("Untitled")}
-          </Text>
-          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
-            {/* Faro re-sends marks when the app opens, which moves lastActivityAt; the marks keep the real start. */}
-            {`${folderName(agent.cwd)} · ${t("waiting {time}", { time: t(ago(waiting?.at ?? (recap && asksUser(recap) ? recap.at : agent.lastActivityAt))) })}`}
-          </Text>
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 9, height: 22, borderRadius: R.chip, backgroundColor: alpha(tone, 0.14) }}>
-          <Text style={{ color: tone, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{reason}</Text>
-        </View>
-      </View>
-      {said ? (
-        <Text numberOfLines={3} style={{ color: c.foreground, fontSize: 13.5, lineHeight: 19, fontFamily: SANS }}>
-          {said}
-        </Text>
-      ) : null}
-      {choices?.length ? (
-        <ChoiceChips
-          c={c}
-          choices={choices}
-          compact
-          onPick={(x) => {
-            setPicked(x.letter);
-            void answer.pick(x);
-          }}
-          onNote={answer.note}
-          disabled={answer.sending || answer.done}
-          pending={answer.sending ? picked : null}
-          answered={answer.done ? picked : null}
-        />
-      ) : null}
-      {asking ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <PrimaryButton c={c} icon="ArrowUpRight" label={question ? t("Open to answer") : t("Open to approve")} onPress={() => actions.open(agent)} />
-          <Text style={{ flex: 1, minWidth: 140, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
-            {question ? t("Answer in the chat.") : t("Approval happens in the chat.")}
-          </Text>
-        </View>
-      ) : null}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <TextInput
-          value={text}
-          onChangeText={setText}
-          placeholder={asking ? (question ? t("Or reply without answering…") : t("Or reply without approving…")) : t("Reply…")}
-          placeholderTextColor={c.foregroundMuted}
-          accessibilityLabel={asking ? t("Reply to the agent without approving") : t("Reply")}
-          onSubmitEditing={() => void send()}
-          style={{
-            flex: 1,
-            height: asking ? 32 : 36,
-            paddingHorizontal: 12,
-            borderRadius: R.control,
-            backgroundColor: alpha(c.foreground, asking ? 0.035 : 0.05),
-            color: c.foreground,
-            fontSize: asking ? 13 : 13.5,
-            fontFamily: SANS,
-            outlineWidth: 0,
-            borderWidth: 0,
-          }}
-        />
-        {/* While asking, sending is the secondary action: no accent fill competing with the CTA. */}
-        <IconButton c={c} icon="ArrowUp" busy={sending} label={asking ? t("Send without approving") : t("Send")} filled={!asking} size={30} disabled={!text.trim()} onPress={() => void send()} />
-        {asking ? null : <IconButton c={c} icon="ArrowUpRight" label={t("Open")} onPress={() => actions.open(agent)} />}
-      </View>
-    </View>
   );
 }
 
@@ -833,6 +699,9 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const listed = (a: PluginAgentSnapshot) => isListed(a) && !isCaptain(a) && !hidden.has(a.id);
   // The header counts the whole fleet; the inbox and columns show what the search matches.
   const all = useAgents({ where: listed, orderBy: byActivity, groupBy: agentBucket });
+  const answered = usePendingArchives();
+  const snoozedRefs = useAgents({ where: (a) => listed(a) && agentBucket(a) === "needs" && !!readSnooze(a.metadata) });
+  const snoozedIds = useMemo(() => new Set(snoozedRefs.map((r) => r.id)), [snoozedRefs]);
   const groups = useAgents({ where: (a) => listed(a) && agentMatches(a, q), orderBy: byActivity, groupBy: agentBucket });
   // Workspaces with uncommitted changes, for "Has changes".
   const changedRefs = useWorkspaces({ where: (ws) => !!ws.diffStat && ws.diffStat.additions + ws.diffStat.deletions > 0 });
@@ -1033,7 +902,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   }
 
   const pad = layout.compact ? 16 : 28;
-  const needs = items("needs");
+  // Snoozed threads wait in the inbox's "Coming up"; one just answered waits out its Undo.
+  const needs = items("needs").filter((ref) => !snoozedIds.has(ref.id) && !answered.has(ref.id));
   const filtering = !!project || doneUnread || doneChanges;
   const restShown = showAllRest || search || filtering ? rest : rest.slice(0, REST_LIMIT);
 
@@ -1231,7 +1101,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           {needs.map((ref, i) => (
             // Two per row when they fit; a narrow pane or a lone card gets the full width.
             <Enter key={ref.key} delay={Math.min(i, 4) * 35} style={board ? { flexGrow: 1, flexBasis: 300, minWidth: 0 } : undefined}>
-              <InboxCard agentRef={ref} c={c} actions={actions} />
+              <AnswerCard agentRef={ref} c={c} touch={touch} compact={layout.compact} onOpen={actions.open} keys={i === 0 && !touch} />
             </Enter>
           ))}
         </View>
@@ -1355,6 +1225,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         </View>
       </ScrollView>
       {undoable.label ? <UndoBar c={c} label={undoable.label} due={undoable.due} onUndo={undoable.undo} /> : null}
+      <UndoToast c={c} bottom={undoable.label ? 76 : 20} />
     </View>
   );
 }

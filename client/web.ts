@@ -1411,3 +1411,110 @@ export function watchPresence(report: (focused: boolean) => void, now: () => num
     if (last) report(false);
   };
 }
+
+// ── Inbox keys, visibility, typing (Ola 9) ────────────────────────────────────────────────────
+
+type InboxKeyEvent = {
+  key: string;
+  code: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  repeat: boolean;
+  isComposing: boolean;
+  preventDefault(): void;
+  stopImmediatePropagation(): void;
+};
+type InboxDoc = {
+  activeElement?: { tagName?: string; isContentEditable?: boolean } | null;
+  visibilityState?: string;
+  querySelectorAll?: (selector: string) => ArrayLike<{ getClientRects?: () => ArrayLike<unknown> }>;
+  addEventListener?: (type: string, fn: () => void) => void;
+  removeEventListener?: (type: string, fn: () => void) => void;
+};
+type InboxWin = {
+  addEventListener?: (type: string, fn: (e: InboxKeyEvent) => void, capture?: boolean) => void;
+  removeEventListener?: (type: string, fn: (e: InboxKeyEvent) => void, capture?: boolean) => void;
+};
+
+/** A key the inbox reads. `mod` is ⌘ on a Mac and Ctrl elsewhere; `typing` when focus is in a field. */
+export type InboxKey = { key: string; code: string; mod: boolean; shift: boolean; alt: boolean; typing: boolean; repeat: boolean; dialog: boolean };
+
+const inboxDoc = () => (globalThis as { document?: InboxDoc }).document;
+
+function typingNow(): boolean {
+  const el = inboxDoc()?.activeElement;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || !!el.isContentEditable);
+}
+
+/** A dialog, sheet or the command palette is on screen. */
+export function dialogOnScreen(): boolean {
+  const open = inboxDoc()?.querySelectorAll?.('[role="dialog"], [aria-modal="true"], [data-testid="command-center-panel"]');
+  return !!open && Array.from(open).some((el) => (el.getClientRects?.().length ?? 0) > 0);
+}
+
+/**
+ * A capturing keydown listener for the inbox and the undo toast (web only; plugins have no
+ * keybinding API). The handler returns true when it used the key. Returns the cleanup.
+ */
+export function installKeys(handler: (k: InboxKey) => boolean): () => void {
+  const win = globalThis as unknown as InboxWin;
+  if (Platform.OS !== "web" || typeof win.addEventListener !== "function") return () => undefined;
+  const mac = isMacKeys();
+  const listener = (e: InboxKeyEvent) => {
+    if (e.isComposing) return;
+    const used = handler({ key: e.key, code: e.code, mod: mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey, shift: e.shiftKey, alt: e.altKey, typing: typingNow(), repeat: e.repeat, dialog: dialogOnScreen() });
+    if (!used) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  win.addEventListener("keydown", listener, true);
+  return () => win.removeEventListener?.("keydown", listener, true);
+}
+
+/**
+ * You are busy: you typed into a field in the last 2.6 s, or you are working through the inbox.
+ * Calls back when that changes (web only; a phone reports nothing and is never "busy").
+ */
+const busyState = () => shared("__faroBusy", () => ({ reviewing: 0, lastKey: 0, listeners: new Set<() => void>() }));
+
+export function setReviewing(on: boolean): void {
+  const s = busyState();
+  s.reviewing = Math.max(0, s.reviewing + (on ? 1 : -1));
+  for (const l of s.listeners) l();
+}
+
+export function isBusy(now = Date.now()): boolean {
+  const s = busyState();
+  return s.reviewing > 0 || now - s.lastKey < 2_600;
+}
+
+export function watchBusy(report: (busy: boolean) => void): () => void {
+  const win = globalThis as unknown as InboxWin;
+  if (Platform.OS !== "web" || typeof win.addEventListener !== "function") return () => undefined;
+  const s = busyState();
+  let last = isBusy();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const check = () => {
+    const now = isBusy();
+    if (now !== last) {
+      last = now;
+      report(now);
+    }
+  };
+  const onKey = () => {
+    if (!typingNow()) return;
+    s.lastKey = Date.now();
+    check();
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(check, 2_700);
+  };
+  win.addEventListener("keydown", onKey, true);
+  s.listeners.add(check);
+  return () => {
+    win.removeEventListener?.("keydown", onKey, true);
+    s.listeners.delete(check);
+    if (timer) clearTimeout(timer);
+  };
+}

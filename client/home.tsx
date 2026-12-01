@@ -714,7 +714,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
             </View>
             {working + waiting > 0 ? (
               <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
-                {waiting > 0 ? <Chip c={c} dot={c.statusWarning} label={t("{count} need you", { count: waiting })} onPress={() => openFaro("mission")} /> : null}
+                {waiting > 0 ? <Chip c={c} dot={c.statusWarning} label={t("{count} need you", { count: waiting })} onPress={() => openFaro("inbox")} /> : null}
                 {working > 0 ? <Chip c={c} dot={c.accent} label={t("{count} working", { count: working })} onPress={() => openFaro("mission")} /> : null}
               </View>
             ) : null}
