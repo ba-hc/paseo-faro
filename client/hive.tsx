@@ -19,7 +19,7 @@ import { Fold, useTooltip } from "./motion";
 import { ModelStack, PopIcon, RollNumber, Shake, SwapIn } from "./flair";
 import { ModelMark } from "./picker";
 import { MONO, SANS, T, alpha, channels, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
-import { Button, Card, CardFoot, Segmented, Tag, useReducedMotion, useStillLoops } from "./ui";
+import { Button, Card, CardFoot, Segmented, Tag, cssMotion, useNow, useReducedMotion, useStillLoops } from "./ui";
 
 const WEB = Platform.OS === "web";
 const NATIVE = !WEB;
@@ -49,12 +49,15 @@ function HexShape({ w, color, opacity = 1 }: { w: number; color: string; opacity
   );
 }
 
-/** One value that runs 0 → 1 again and again while `on`; still under reduced motion or Calm. */
+/**
+ * One value that runs 0 → 1 again and again while `on`; still under reduced motion or Calm. Native
+ * only: on the web the same loops are CSS animations (cssMotion), with no work per frame.
+ */
 function useLoop(on: boolean, ms: number, linear = false): Animated.Value {
   const still = useStillLoops();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    if (!on || still) {
+    if (!on || still || WEB) {
       v.setValue(0);
       return;
     }
@@ -65,9 +68,15 @@ function useLoop(on: boolean, ms: number, linear = false): Animated.Value {
   return v;
 }
 
+/** Where in the loop cell `i` of `n` starts to brighten. */
+const waveAt = (i: number, n: number): number => 0.02 + (i / Math.max(1, n)) * 0.66;
+
+/** The same wave in CSS: the delay puts the cell's brightening at its place in the loop. */
+const waveVars = (p: number, ms: number) => ({ "--faro-delay": `${Math.round((p - 1) * ms)}ms`, "--faro-dur": `${ms}ms` });
+
 /** A soft wave across ghost cells: cell `i` of `n` brightens as the wave passes. */
 function waveOpacity(loop: Animated.Value, i: number, n: number): Animated.AnimatedInterpolation<number> {
-  const p = 0.02 + (i / Math.max(1, n)) * 0.66;
+  const p = waveAt(i, n);
   return loop.interpolate({ inputRange: [0, p, p + 0.14, p + 0.3, 1], outputRange: [0.35, 0.35, 1, 0.35, 0.35] });
 }
 
@@ -91,9 +100,10 @@ type CellLook = {
   onPress?: () => void;
 };
 
-const HexCell = memo(function HexCell({ c, look, w, x, y, pulse, wave }: { c: Colors; look: CellLook; w: number; x: number; y: number; pulse: Animated.Value; wave: Animated.AnimatedInterpolation<number> | null }) {
+const HexCell = memo(function HexCell({ c, look, w, x, y, pulse, wave, waveP }: { c: Colors; look: CellLook; w: number; x: number; y: number; pulse: Animated.Value; wave: Animated.AnimatedInterpolation<number> | null; waveP: number | null }) {
   const h = (w * ROOT3) / 2;
   const reduce = useReducedMotion();
+  const still = useStillLoops();
   const tip = useTooltip(c, look.tip);
   const pop = useRef(new Animated.Value(1)).current;
   const shake = useRef(new Animated.Value(0)).current;
@@ -113,8 +123,15 @@ const HexCell = memo(function HexCell({ c, look, w, x, y, pulse, wave }: { c: Co
   }, [look.pop, reduce, pop, shake]);
   const ease: ViewStyle | null = WEB && !reduce ? ({ transitionProperty: "transform", transitionDuration: "160ms" } as unknown as ViewStyle) : null;
   return (
-    <Animated.View style={{ position: "absolute", left: x, top: y, width: w, height: h, opacity: wave ?? (look.dim ? 0.5 : 1), transform: [{ translateX: shake }, { scale: pop }] }}>
-      {look.ping ? (
+    <Animated.View
+      ref={WEB && waveP !== null ? cssMotion("data-faro-wave", !still, waveVars(waveP, 1900)) : undefined}
+      style={{ position: "absolute", left: x, top: y, width: w, height: h, opacity: WEB ? (waveP !== null ? 0.35 : look.dim ? 0.5 : 1) : wave ?? (look.dim ? 0.5 : 1), transform: [{ translateX: shake }, { scale: pop }] }}
+    >
+      {look.ping && WEB ? (
+        <View pointerEvents="none" ref={cssMotion("data-faro-ping", !still)} style={{ position: "absolute", left: 0, top: 0, width: w, height: h, opacity: still ? 0.5 : 0 }}>
+          <HexShape w={w} color={look.ping} />
+        </View>
+      ) : look.ping ? (
         <Animated.View
           pointerEvents="none"
           style={{
@@ -174,8 +191,11 @@ function Honeycomb({ c, cells, live }: { c: Colors; cells: CellLook[]; live: boo
           {cells.map((look, i) => {
             const col = i % cols;
             const row = Math.floor(i / cols);
-            const wave = look.ghost ? waveOpacity(shimmer, g++, ghosts) : null;
-            return <HexCell key={look.key} c={c} look={look} w={w} x={col * dx} y={row * (h + gap) + (col % 2) * (h / 2 + gap / 2)} pulse={pulse} wave={wave} />;
+            const gi = look.ghost ? g++ : -1;
+            const wave = gi >= 0 && !WEB ? waveOpacity(shimmer, gi, ghosts) : null;
+            return (
+              <HexCell key={look.key} c={c} look={look} w={w} x={col * dx} y={row * (h + gap) + (col % 2) * (h / 2 + gap / 2)} pulse={pulse} wave={wave} waveP={gi >= 0 ? waveAt(gi, ghosts) : null} />
+            );
           })}
         </View>
       ) : (
@@ -315,18 +335,18 @@ function spanOf(startMs: number, endMs: number, at: string | null, secs: number 
  * with the step's bar where it ran. A bar still running grows with the clock and breathes.
  */
 function Lane({ c, span, tone, breathe }: { c: Colors; span: Span; tone: string; breathe: Animated.Value }) {
+  const still = useStillLoops();
   if (!span) return null;
   const width = `${Math.max(1.5, (span.to - span.from) * 100)}%`;
   const grow: ViewStyle | null = WEB ? ({ transitionProperty: "left, width", transitionDuration: "950ms", transitionTimingFunction: "linear" } as unknown as ViewStyle) : null;
+  const bar = { position: "absolute", top: 0, bottom: 0, left: `${span.from * 100}%`, width, borderRadius: 2, backgroundColor: tone } as ViewStyle;
   return (
     <View style={{ height: 4, marginTop: 3, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.06) }}>
-      <Animated.View
-        style={[
-          { position: "absolute", top: 0, bottom: 0, left: `${span.from * 100}%`, width, borderRadius: 2, backgroundColor: tone } as ViewStyle,
-          span.live ? { opacity: breathe.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.55, 1, 0.55] }) } : null,
-          grow,
-        ]}
-      />
+      {WEB ? (
+        <View ref={cssMotion("data-faro-lane", span.live && !still)} style={[bar, grow]} />
+      ) : (
+        <Animated.View style={[bar, span.live && !still ? { opacity: breathe.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.55, 1, 0.55] }) } : null]} />
+      )}
     </View>
   );
 }
@@ -420,12 +440,8 @@ export function useHive(workspaceId: string, hostId: string): HiveView | null {
 
 /** A ticking clock from `from` while `live`; the time it took once it ended. */
 function useElapsed(from: string, to: string | null, live: boolean): { text: string; startMs: number; endMs: number } {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!live) return;
-    const id = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(id);
-  }, [live]);
+  // The shared second (ui.tsx): one timer for every clock on screen.
+  const now = useNow(1_000, live);
   const start = Date.parse(from);
   const end = to ? Date.parse(to) : now;
   return { text: Number.isFinite(start) ? clockOf(Math.max(0, end - start)) : "", startMs: start, endMs: end };
@@ -653,12 +669,16 @@ export function HiveHow({ c, light, open, size }: { c: Colors; light: boolean; o
   const t = useT();
   const g = light ? HOME_GLASS.light : HOME_GLASS.dark;
   const wave = useLoop(open, 4200, true);
+  const still = useStillLoops();
   return (
     <Fold open={open} gap={10}>
       <View style={{ alignSelf: "center", width: "100%", maxWidth: 560, flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 8, borderRadius: 16, ...homeGlass(light, 1, 24, 1.6) } as ViewStyle}>
         {HOW.map((h, i) => (
           <View key={h.title} style={{ flexGrow: 1, flexBasis: 220, flexDirection: "row", gap: 10, padding: 8 }}>
-            <Animated.View style={{ width: 26, height: (26 * ROOT3) / 2, alignItems: "center", justifyContent: "center", opacity: waveOpacity(wave, i, HOW.length) }}>
+            <Animated.View
+              ref={WEB ? cssMotion("data-faro-wave", open && !still, waveVars(waveAt(i, HOW.length), 4200)) : undefined}
+              style={{ width: 26, height: (26 * ROOT3) / 2, alignItems: "center", justifyContent: "center", opacity: still ? 1 : WEB ? 0.35 : waveOpacity(wave, i, HOW.length) }}
+            >
               <HexShape w={26} color={c.accent} />
               <View style={{ zIndex: 1 }}>
                 <Icon name={h.icon} size={12} color="#FFFFFF" />

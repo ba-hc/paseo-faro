@@ -445,7 +445,8 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
             <CaughtUp c={c} working={working} />
           ) : (
             groups.map(({ group, items }) => (
-              <Enter key={group} style={{ gap: 8 }}>
+              // Answer one and the cards under it glide up into its place.
+              <Enter key={group} flip style={{ gap: 8 }}>
                 <Label c={c} count={items.length}>
                   {t(INBOX_GROUP_LABEL[group])}
                 </Label>

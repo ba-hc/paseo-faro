@@ -45,7 +45,7 @@ import {
 import { isMarkedRead, markAgentsRead, openFaro, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { enterSends, monogram } from "./logic";
 import { useT, type Translate } from "./i18n";
-import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, liquid, raised, useArm, useEase, useNow, useReducedMotion, DiffStat, Elapsed } from "./ui";
+import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, edgeFade, liquid, raised, useArm, useEase, useFlip, useNow, useReducedMotion, DiffStat, Elapsed } from "./ui";
 import { AgentGlyph, AgentTree, FoldButton, MessageGraph, SectionLabel, StateDot, agentMatches, dotState, useFluid } from "./graph";
 import { useDraft } from "./draft";
 import { Chevron, Collapse, useFlash } from "./motion";
@@ -649,8 +649,11 @@ const BoardCard = memo(function BoardCard({ agentRef, c, actions, threads, touch
 /** A lane of the board: a soft well, its state and count on top, the cards inside. */
 function Lane({ c, state, title, count, tools, below, wide, children }: { c: Colors; state: "work" | "done"; title: string; count: number; tools?: ReactNode; below?: ReactNode; wide: boolean; children: ReactNode }) {
   const k = neutral(isLight(c.surface0));
+  // Cards that change places in the lane glide there; one that arrives fades in (Enter).
+  const flip = useFlip();
   return (
     <View
+      ref={flip}
       style={{
         flexGrow: wide ? 1 : 0,
         flexBasis: wide ? 0 : "auto",
@@ -1649,6 +1652,27 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const [inputW, setInputW] = useState(0);
   const briefOn = layoutPref === "board" || layoutPref === "list";
 
+  /** The Captain's quick orders, a row that wraps on a desk and scrolls sideways on a phone. */
+  const quickOrders = (
+    <>
+            {QUICK_ORDERS.map((o) => (
+              <Button
+                key={o.label}
+                c={c}
+                size="xs"
+                variant="secondary"
+                icon={o.icon}
+                label={t(o.label)}
+                onPress={() => {
+                  setDraft(o.label === "Unblock" ? unblockText(tasteGroups.map((g) => String(g.key))) : o.text);
+                  openCaptain();
+                }}
+              />
+            ))}
+            <Button c={c} size="xs" variant="secondary" icon="Flag" label={t("Mission")} tip={t("Plan a long task with milestones, limits and a checker")} onPress={() => void openContract()} />
+    </>
+  );
+
   const captainCard = (
     <Enter key="captain" delay={40} style={{ marginBottom: 14, zIndex: 5 }}>
       <View style={[raised(c), { borderRadius: CARD_R }]}>
@@ -1668,23 +1692,20 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               </View>
             </View>
           </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginLeft: layout.compact ? 0 : 6 }}>
-            {QUICK_ORDERS.map((o) => (
-              <Button
-                key={o.label}
-                c={c}
-                size="xs"
-                variant="secondary"
-                icon={o.icon}
-                label={t(o.label)}
-                onPress={() => {
-                  setDraft(o.label === "Unblock" ? unblockText(tasteGroups.map((g) => String(g.key))) : o.text);
-                  openCaptain();
-                }}
-              />
-            ))}
-            <Button c={c} size="xs" variant="secondary" icon="Flag" label={t("Mission")} tip={t("Plan a long task with milestones, limits and a checker")} onPress={() => void openContract()} />
-          </View>
+          {layout.compact ? (
+            // On a phone the orders scroll sideways, their edges fading where there is more.
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              ref={edgeFade()}
+              style={{ flexBasis: "100%", flexGrow: 1, marginLeft: -12, marginRight: -10 }}
+              contentContainerStyle={{ gap: 4, paddingLeft: 12, paddingRight: 10 }}
+            >
+              {quickOrders}
+            </ScrollView>
+          ) : (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginLeft: 6 }}>{quickOrders}</View>
+          )}
           <View onLayout={(e) => setInputW(e.nativeEvent.layout.width)} style={{ flexDirection: "row", alignItems: "center", gap: 6, flexGrow: 1, flexBasis: 220, minWidth: 0, position: "relative" }}>
             <View
               style={{

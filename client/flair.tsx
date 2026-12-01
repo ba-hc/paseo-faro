@@ -12,8 +12,8 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, Platform, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import { useTooltip } from "./motion";
 import { ModelMark } from "./picker";
-import { SANS, alpha, modelLabel, type Colors } from "./tokens";
-import { useReducedMotion, useStillLoops } from "./ui";
+import { SANS, alpha, modelLabel, springCss, type Colors } from "./tokens";
+import { cssMotion, useReducedMotion, useStillLoops } from "./ui";
 
 const WEB = Platform.OS === "web";
 const NATIVE = !WEB;
@@ -23,11 +23,18 @@ const webStyle = (s: Record<string, unknown>): ViewStyle => (WEB ? (s as ViewSty
 
 // ── Rolling digits ────────────────────────────────────────────────────────────────────────────
 
+/**
+ * The drum's spring (stiffness 240, damping 19), as a CSS transition on the web: the browser rolls
+ * the digit with no JavaScript per frame, and a second change mid-roll carries on from where it is.
+ */
+const ROLL = springCss(240, 19, 0.9);
+const ROLL_WEB = webStyle({ transitionProperty: "transform", transitionDuration: `${ROLL.ms}ms`, transitionTimingFunction: ROLL.easing });
+
 const Digit = memo(function Digit({ d, lh, style }: { d: number; lh: number; style: TextStyle }) {
   const y = useRef(new Animated.Value(-d * lh)).current;
   const reduce = useReducedMotion();
   useEffect(() => {
-    if (reduce) {
+    if (reduce || WEB) {
       y.setValue(-d * lh);
       return;
     }
@@ -37,7 +44,7 @@ const Digit = memo(function Digit({ d, lh, style }: { d: number; lh: number; sty
   }, [d, lh, reduce, y]);
   return (
     <View style={{ height: lh, overflow: "hidden" }}>
-      <Animated.View style={{ transform: [{ translateY: y }] }}>
+      <Animated.View style={[{ transform: [{ translateY: y }] }, reduce ? null : ROLL_WEB]}>
         {DIGITS.map((n) => (
           <Text key={n} selectable={false} style={[style, { height: lh, lineHeight: lh }]}>
             {n}
@@ -292,51 +299,75 @@ function wave(v: Animated.Value, phase: number) {
   return v.interpolate({ inputRange: [0, phase, phase + 0.5, 1], outputRange: [at0, 1, low, at0] });
 }
 
+/** The skeleton's light: one pass down the rows, in ms. */
+const SK_MS = 1500;
+
 /**
  * Rows shaped like what is coming while it loads: a file list (a status, a path, a diff count, a
- * box to tick) or lines of code. A light runs down them; with Motion on Calm or reduced motion they
- * hold still. Wrap what replaces them in Enter so it fades in where they were.
+ * box to tick) or lines of code. A light runs down them, in CSS on the web (no work per frame); with
+ * Motion on Calm or reduced motion they hold still. Wrap what replaces them in Enter so it fades in
+ * where they were.
  */
 export function Skeleton({ c, rows = 4, kind = "files", label }: { c: Colors; rows?: number; kind?: "files" | "lines"; label?: string }) {
   const still = useStillLoops();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    if (still) {
+    if (still || WEB) {
       v.setValue(0);
       return;
     }
-    const loop = Animated.loop(Animated.timing(v, { toValue: 1, duration: 1500, easing: Easing.linear, useNativeDriver: NATIVE }));
+    const loop = Animated.loop(Animated.timing(v, { toValue: 1, duration: SK_MS, easing: Easing.linear, useNativeDriver: NATIVE }));
     loop.start();
     return () => loop.stop();
   }, [still, v]);
   const bar = alpha(c.foreground, 0.09);
   const faint = alpha(c.foreground, 0.06);
   const pill = (w: number | `${number}%`, h: number, color = bar) => <View style={{ width: w, height: h, borderRadius: h / 2, backgroundColor: color }} />;
+  const row = (i: number, style: ViewStyle, children: ReactNode) => {
+    const phase = (i * 0.11) % 0.5;
+    if (WEB) {
+      return (
+        <View key={i} ref={cssMotion("data-faro-sk", !still, { "--faro-delay": `${Math.round((phase - 1) * SK_MS)}ms` })} style={[style, { opacity: still ? 0.8 : 1 }]}>
+          {children}
+        </View>
+      );
+    }
+    return (
+      <Animated.View key={i} style={[style, { opacity: still ? 0.8 : wave(v, phase) }]}>
+        {children}
+      </Animated.View>
+    );
+  };
   return (
     <View accessibilityRole="progressbar" accessibilityLabel={label ?? "Loading"} style={{ gap: kind === "files" ? 2 : 1 }}>
       {Array.from({ length: rows }, (_, i) => {
         const w = WIDTHS[i % WIDTHS.length]!;
-        const opacity = still ? 0.8 : wave(v, (i * 0.11) % 0.5);
-        return kind === "files" ? (
-          <Animated.View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 30, paddingLeft: 8, paddingRight: 8, opacity }}>
-            <View style={{ width: 9, height: 9, borderRadius: 3, backgroundColor: bar }} />
-            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 0 }}>
-              {pill(`${Math.round(w * 0.42)}%`, 8, faint)}
-              {pill(`${Math.round(w * 0.38)}%`, 8)}
-            </View>
-            <View style={{ flexDirection: "row", gap: 4 }}>
-              {pill(16 + (i % 3) * 4, 7)}
-              {pill(12 + ((i + 1) % 3) * 3, 7, faint)}
-            </View>
-            <View style={{ width: 13, height: 13, borderRadius: 4, borderWidth: 1.5, borderColor: bar, marginLeft: 4 }} />
-          </Animated.View>
-        ) : (
-          <Animated.View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 17, paddingHorizontal: 4, opacity }}>
-            {pill(14, 6, faint)}
-            <View style={{ width: (i % 4 === 1 ? 14 : 0) }} />
-            {pill(`${w}%`, 7)}
-          </Animated.View>
-        );
+        return kind === "files"
+          ? row(
+              i,
+              { flexDirection: "row", alignItems: "center", gap: 8, height: 30, paddingLeft: 8, paddingRight: 8 },
+              <>
+                <View style={{ width: 9, height: 9, borderRadius: 3, backgroundColor: bar }} />
+                <View style={{ flex: 1, flexDirection: "row", alignItems: "center" }}>
+                  {pill(`${Math.round(w * 0.42)}%`, 8, faint)}
+                  {pill(`${Math.round(w * 0.38)}%`, 8)}
+                </View>
+                <View style={{ flexDirection: "row", gap: 4 }}>
+                  {pill(16 + (i % 3) * 4, 7)}
+                  {pill(12 + ((i + 1) % 3) * 3, 7, faint)}
+                </View>
+                <View style={{ width: 13, height: 13, borderRadius: 4, borderWidth: 1.5, borderColor: bar, marginLeft: 4 }} />
+              </>,
+            )
+          : row(
+              i,
+              { flexDirection: "row", alignItems: "center", gap: 10, height: 17, paddingHorizontal: 4 },
+              <>
+                {pill(14, 6, faint)}
+                <View style={{ width: i % 4 === 1 ? 14 : 0 }} />
+                {pill(`${w}%`, 7)}
+              </>,
+            );
       })}
     </View>
   );

@@ -534,6 +534,10 @@ Sixteen themes, each in light and dark. Fifteen carry a painting behind frosted 
 - **An intro** plays once a session when the app opens: "faro" rises out of a blur while a lamp turns behind it, in under two seconds. Any key, click or tap skips it, and with reduced motion it is one still frame. Settings → Appearance → **Lighthouse at launch** turns it off.
 - Screens enter from a soft blur and paintings crossfade over a second. The reading column is 700 px and the Command Center 600 px.
 - **Skeletons, not spinners.** While the Overview's changes, a file's diff, the project check or the files Trust would read are loading, rows shaped like them stand in, with a light running down them (still on Calm), and what replaces them fades in where they were.
+- **Lighter motion.** Faro's spring is now a CSS curve (`linear()`), so presses, hovers and entrances land on it with no JavaScript per frame. On the web, entrances, the swarm's pings, waves and lanes, the skeleton's light and the clock's rolling digits run in CSS on the compositor. A working swarm's card went from about 50 frames of JavaScript a second to about 8.
+- **Lists that glide.** When threads in a sidebar group, cards in a Mission lane or answers in the inbox change places, the others glide to their new spots instead of jumping (FLIP). A second move during the first carries on from where it is.
+- **Icons that answer the pointer.** On buttons, chips and icon buttons: refresh turns, an arrow steps where it points, a bell tips, close turns a quarter, a spark pops. Leaving midway turns them back from where they are; reduced motion keeps them still.
+- **Edges that say there is more.** On a phone the Captain's quick orders scroll sideways, and the row's edges fade only where there is more to see, following the scroll (scroll-driven animations, in Chromium 115 and Safari 26; elsewhere the right edge fades).
 
 ### Settings screen
 

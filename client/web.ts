@@ -1,6 +1,6 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { EASE_FLUID, EASE_OUT, MONO, R, SANS, alpha, channels, isLight, isStepped, markFor, neutral, setDarkLook, setStepped } from "./tokens";
+import { EASE_FLUID, EASE_OUT, MONO, R, SANS, SPRING_CSS, SPRING_MOVE_CSS, alpha, channels, isLight, isStepped, markFor, neutral, setDarkLook, setStepped } from "./tokens";
 import { monogram } from "./logic";
 import { FARO_THEMES, pairOf, themeByKey, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 import { startHalftone, type Halftone } from "./halftone";
@@ -256,11 +256,36 @@ ${steps}
 [data-faro-glyph="cmp-b"] { animation: faro-cmp-b 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
 [data-faro-glyph="wait"] { animation: faro-breath 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
 [data-faro-glyph="settle"] { animation: faro-settle 1.4s cubic-bezier(0.215, 0.61, 0.355, 1) 2; }
+/* What used to run frame by frame in JavaScript: an entrance, the swarm's pings, waves and lanes,
+   the skeleton's light. Each element sets its own delay (and length) as custom properties. */
+@keyframes faro-enter { from { opacity: 0; transform: translateY(6px); } }
+[data-faro-enter] { animation: faro-enter ${SPRING_CSS.ms}ms ${SPRING_CSS.easing} backwards; animation-delay: var(--faro-delay, 0ms); }
+@keyframes faro-ping { from { opacity: 0.5; transform: scale(1); } to { opacity: 0; transform: scale(1.55); } }
+[data-faro-ping] { animation: faro-ping 1.5s cubic-bezier(0.5, 1, 0.89, 1) infinite; will-change: transform, opacity; }
+@keyframes faro-wave { 0% { opacity: 0.35; } 14% { opacity: 1; } 30%, 100% { opacity: 0.35; } }
+[data-faro-wave] { animation: faro-wave var(--faro-dur, 1.9s) linear infinite; animation-delay: var(--faro-delay, 0ms); }
+@keyframes faro-lane { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+[data-faro-lane] { animation: faro-lane 1.6s linear infinite; }
+@keyframes faro-sk { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+[data-faro-sk] { animation: faro-sk 1.5s linear infinite; animation-delay: var(--faro-delay, 0ms); }
+/* A horizontal scroller's edges fade only where there is more to see, driven by its own scroll
+   (scroll-driven animations: Chromium 115, Safari 26). Elsewhere the right edge fades. */
+@property --faro-edge-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --faro-edge-r { syntax: "<length>"; inherits: false; initial-value: 28px; }
+@keyframes faro-edges { 0% { --faro-edge-l: 0px; --faro-edge-r: 28px; } 12% { --faro-edge-l: 28px; } 88% { --faro-edge-r: 28px; } 100% { --faro-edge-l: 28px; --faro-edge-r: 0px; } }
+[data-faro-edges="x"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--faro-edge-l), #000 calc(100% - var(--faro-edge-r)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--faro-edge-l), #000 calc(100% - var(--faro-edge-r)), transparent);
+}
+@supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
+  [data-faro-edges="x"] { animation: faro-edges linear both; animation-timeline: scroll(self inline); }
+}
 @media (prefers-reduced-motion: reduce) {
   [data-faro-pulse] { animation: none; }
   [data-faro-px] { animation: none; opacity: 0.6; }
   [data-faro-flow] { animation: none; }
   [data-faro-glyph] { animation: none; }
+  [data-faro-enter], [data-faro-ping], [data-faro-wave], [data-faro-lane], [data-faro-sk] { animation: none; }
 }`;
 }
 
@@ -279,6 +304,56 @@ export function ensureMotionCss(): void {
   style.id = MOTION_ID;
   style.textContent = motionCss();
   if (!el) document.head.appendChild(style);
+}
+
+/**
+ * FLIP for a list (First, Last, Invert, Play, as auto-animate does it): the place of each direct
+ * child is remembered, and when children are added, removed or moved, the ones that moved start
+ * where they were and glide to where they are, a transform on the compositor. New children are
+ * left to their own entrance; a resize only refreshes the places. `composite: add` lets a second
+ * move take over from one still running without a jump.
+ */
+/** What FLIP reads and writes on a list and its children (this file typechecks without the DOM library). */
+interface FlipNode {
+  children: ArrayLike<FlipNode>;
+  offsetLeft: number;
+  offsetTop: number;
+  animate?(keyframes: Array<Record<string, string>>, options: { duration: number; easing: string; composite?: string }): unknown;
+}
+declare const ResizeObserver: (new (callback: () => void) => { observe(target: unknown): void; disconnect(): void }) | undefined;
+
+export function flipList(node: unknown): () => void {
+  const list = node as FlipNode | null;
+  if (!isWeb() || !list || typeof list.offsetTop !== "number" || !list.children || typeof MutationObserver === "undefined") return () => {};
+  const places = new WeakMap<FlipNode, { x: number; y: number }>();
+  const read = () => {
+    for (const el of Array.from(list.children)) places.set(el, { x: el.offsetLeft, y: el.offsetTop });
+  };
+  read();
+  const moves = new MutationObserver(() => {
+    for (const el of Array.from(list.children)) {
+      const was = places.get(el);
+      const x = el.offsetLeft;
+      const y = el.offsetTop;
+      places.set(el, { x, y });
+      if (!was) continue;
+      const dx = was.x - x;
+      const dy = was.y - y;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+      el.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0px, 0px)" }], {
+        duration: SPRING_MOVE_CSS.ms,
+        easing: SPRING_MOVE_CSS.easing,
+        composite: "add",
+      });
+    }
+  });
+  moves.observe(node as FaroElement, { childList: true });
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
+  sizes?.observe(node);
+  return () => {
+    moves.disconnect();
+    sizes?.disconnect();
+  };
 }
 
 function releaseMotion(): void {

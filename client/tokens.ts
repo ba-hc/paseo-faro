@@ -65,6 +65,34 @@ export const EASE_FLUID = "cubic-bezier(0.32, 0.72, 0, 1)";
 /** Hovers and small fills. */
 export const EASE_OUT = "cubic-bezier(0.215, 0.61, 0.355, 1)";
 
+/**
+ * A damped spring as a CSS easing: the curve it traces from 0 to 1, sampled into linear() so the
+ * browser plays it with no JavaScript (Chromium 113, Safari 17.2, Firefox 112; older browsers fall
+ * back to their default ease). `ms` is how long the spring takes to settle, for animations that
+ * keep its own timing.
+ */
+export function springCss(stiffness: number, damping: number, mass = 1): { easing: string; ms: number } {
+  const w0 = Math.sqrt(stiffness / mass);
+  const zeta = damping / (2 * Math.sqrt(stiffness * mass));
+  const at = (t: number): number => {
+    if (zeta < 1) {
+      const wd = w0 * Math.sqrt(1 - zeta * zeta);
+      return 1 - Math.exp(-zeta * w0 * t) * (Math.cos(wd * t) + ((zeta * w0) / wd) * Math.sin(wd * t));
+    }
+    return 1 - Math.exp(-w0 * t) * (1 + w0 * t);
+  };
+  let end = 0.05;
+  for (let t = 0; t < 3; t += 0.004) if (Math.abs(1 - at(t)) > 0.002) end = t;
+  const n = 32;
+  const points = Array.from({ length: n + 1 }, (_, i) => (i === n ? 1 : Math.round(at((end * i) / n) * 1000) / 1000));
+  return { easing: `linear(${points.join(", ")})`, ms: Math.round(end * 1000) };
+}
+
+/** Faro's base spring (motion.tsx SPRING.base) for CSS: hovers, presses, entrances. A 1% overshoot. */
+export const SPRING_CSS = springCss(480, 36);
+/** A looser one for things that change places: a 3% overshoot, settled in about 0.4 s. */
+export const SPRING_MOVE_CSS = springCss(380, 30);
+
 /** The popover shadow, also on tooltips: a hairline, a close soft drop and a long one. */
 export const POP_SHADOW_LIGHT = "0 0 0 0.5px rgba(0, 0, 0, 0.07), 0 2px 8px 0 rgba(0, 0, 0, 0.06), 0 -6px 12px 0 rgba(0, 0, 0, 0.03), 0 14px 28px 0 rgba(0, 0, 0, 0.08)";
 export const POP_SHADOW_DARK = "inset 0 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.45), 0 22px 44px -14px rgba(0, 0, 0, 0.62)";

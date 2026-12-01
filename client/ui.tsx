@@ -1,13 +1,13 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createElement, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInput, View, type TextStyle, type ViewStyle } from "react-native";
 import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
-import { CREW, MONO, R, SANS, T, alpha, channels, inkOn, isLight, isStepped, markFor, neutral, seedHash, type Colors, type Hover } from "./tokens";
+import { CREW, MONO, R, SANS, SPRING_CSS, T, alpha, channels, inkOn, isLight, isStepped, markFor, neutral, seedHash, springCss, type Colors, type Hover } from "./tokens";
 import { SPRING, useTooltip } from "./motion";
 import { holdsStill } from "./glyph-state";
 import { getMotionSetting, subscribeMotionSetting } from "./motion-mode";
-import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
+import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss, flipList } from "./web";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
 const WEB = Platform.OS === "web";
@@ -136,6 +136,42 @@ export function dataAttr(name: string, value: string) {
 }
 
 /**
+ * One of web.ts's CSS animations, on or off, with its custom properties (a delay, a length). The
+ * rules are written before the mark is set, so the first frame already animates. Web only: on
+ * native the ref gets a view that has no attributes, and nothing happens.
+ */
+export function cssMotion(name: string, on: boolean, vars?: Readonly<Record<string, string>>) {
+  return (node: unknown) => {
+    const el = node as { setAttribute?: (k: string, v: string) => void; removeAttribute?: (k: string) => void; style?: { setProperty?: (k: string, v: string) => void } } | null;
+    if (!WEB || !el?.setAttribute) return;
+    if (!on) {
+      el.removeAttribute?.(name);
+      return;
+    }
+    ensureMotionCss();
+    if (vars) for (const [k, v] of Object.entries(vars)) el.style?.setProperty?.(k, v);
+    el.setAttribute(name, "");
+  };
+}
+
+/**
+ * A ref for a list whose children glide to their new places when they move (web.ts flipList).
+ * Stable while `on` holds, so a re-render doesn't lose the places it remembers.
+ */
+export function useFlip(on = true): (node: unknown) => void {
+  const reduce = useReducedMotion();
+  const stop = useRef<(() => void) | null>(null);
+  const live = on && WEB && !reduce;
+  return useCallback(
+    (node: unknown) => {
+      stop.current?.();
+      stop.current = node && live ? flipList(node) : null;
+    },
+    [live],
+  );
+}
+
+/**
  * A data attribute that comes and goes with `on`: a new ref each render, so React hands it the node
  * again and the mark is set or taken off (dataAttr only ever sets it).
  */
@@ -207,17 +243,37 @@ export function useStillLoops(): boolean {
   return reduce || setting !== "full";
 }
 
-/** Fades and lifts children in once on mount. */
-export function Enter({ children, delay = 0, style }: { children: ReactNode; delay?: number; style?: ViewStyle }) {
+/**
+ * Fades and lifts children in once on mount, on Faro's spring. On the web it is a CSS animation
+ * (web.ts), so a board of forty cards costs no JavaScript per frame. `flip`: children that change
+ * places glide there (useFlip).
+ */
+export function Enter({ children, delay = 0, style, flip = false }: { children: ReactNode; delay?: number; style?: ViewStyle; flip?: boolean }) {
   const reduce = useReducedMotion();
-  const v = useRef(new Animated.Value(0)).current;
+  const v = useRef(new Animated.Value(WEB ? 1 : 0)).current;
+  const flipRef = useFlip(flip);
+  const webRef = useCallback(
+    (node: unknown) => {
+      cssMotion("data-faro-enter", !reduce, delay ? { "--faro-delay": `${delay}ms` } : undefined)(node);
+      flipRef(node);
+    },
+    [reduce, delay, flipRef],
+  );
   useEffect(() => {
+    if (WEB) return;
     if (reduce) {
       v.setValue(1);
       return;
     }
     Animated.timing(v, { toValue: 1, duration: 220, delay, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER }).start();
   }, [reduce, v, delay]);
+  if (WEB) {
+    return (
+      <View ref={webRef} style={style}>
+        {children}
+      </View>
+    );
+  }
   return (
     <Animated.View style={[style, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }) }] }]}>
       {children}
@@ -380,7 +436,7 @@ export function Button({
               transform: [{ scale: !off && (st as Hover).pressed ? s.press : 1 }],
             } as ViewStyle, ease]}
           >
-            {busy ? <PixelLoader color={look.ink} size={2} /> : icon ? <Icon name={icon} size={s.icon} color={look.ink} /> : null}
+            {busy ? <PixelLoader color={look.ink} size={2} /> : icon ? <MotionIcon name={icon} size={s.icon} color={look.ink} active={!off && !!(st as Hover).hovered} /> : null}
             {label ? (
               <Text numberOfLines={1} style={{ color: look.ink, fontSize: s.font, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
                 {label}
@@ -604,7 +660,7 @@ export function Chip({
         } as ViewStyle, ease]}
       >
         {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
-        {busy ? <PixelLoader color={quiet} size={2} /> : icon ? <Icon name={icon} size={14} color={quiet} /> : null}
+        {busy ? <PixelLoader color={quiet} size={2} /> : icon ? <MotionIcon name={icon} size={14} color={quiet} active={hovered && !off} /> : null}
         <Text
           numberOfLines={1}
           style={{
@@ -816,13 +872,85 @@ export function IconButton({
         transform: [{ scale: (state as { pressed?: boolean }).pressed && !disabled ? 0.92 : 1 }],
       }, ease]}
     >
-      {busy ? (
-        <PixelLoader color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
-      ) : (
-        <Icon name={icon} size={Math.round(size * 0.5)} color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} />
-      )}
+      {(state) =>
+        busy ? (
+          <PixelLoader color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
+        ) : (
+          <MotionIcon
+            name={icon}
+            size={Math.round(size * 0.5)}
+            color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)}
+            active={!off && !!(state as Hover).hovered}
+          />
+        )
+      }
     </Pressable>
   );
+}
+
+// ── Icons that answer the pointer ─────────────────────────────────────────────────────────────
+
+/**
+ * What a Lucide icon does while the pointer is on its control (lucide-animated's idea, without its
+ * library): refresh turns, an arrow steps where it points, a bell tips, a close turns a quarter, a
+ * spark pops. A CSS transition on a spring, so leaving mid-way turns it back from where it is.
+ */
+const ICON_MOTION: Readonly<Record<string, ViewStyle["transform"]>> = (() => {
+  const out: Record<string, ViewStyle["transform"]> = {};
+  const put = (names: string, t: ViewStyle["transform"]) => {
+    for (const n of names.split(" ")) out[n] = t;
+  };
+  put("RefreshCw RefreshCcw RotateCw Repeat Repeat2", [{ rotate: "180deg" }]);
+  put("RotateCcw History Undo2 Undo", [{ rotate: "-40deg" }]);
+  put("Settings Settings2 Cog Sun", [{ rotate: "60deg" }]);
+  put("X Plus CirclePlus", [{ rotate: "90deg" }]);
+  put("ArrowRight ChevronRight ChevronsRight MoveRight Forward CornerDownRight LogIn SendHorizontal", [{ translateX: 2 }]);
+  put("ArrowLeft ChevronLeft ChevronsLeft Reply", [{ translateX: -2 }]);
+  put("ArrowDown ChevronDown Download ArrowDownToLine", [{ translateY: 2 }]);
+  put("ArrowUp ChevronUp Upload ArrowUpToLine", [{ translateY: -2 }]);
+  put("Send ArrowUpRight ExternalLink SquareArrowOutUpRight Rocket", [{ translateX: 2 }, { translateY: -2 }]);
+  put("Sparkles Star Heart Check CircleCheck Pin Zap WandSparkles Wand2 GitPullRequest GitBranch GitMerge CalendarCheck Activity Eye", [{ scale: 1.16 }]);
+  put("Search Pencil PenLine SquarePen MessageSquare MessageCircle MessageCircleQuestion Unlock Trash2 Flag", [{ rotate: "-12deg" }]);
+  put("Bell BellRing", [{ rotate: "16deg" }]);
+  put("Moon", [{ rotate: "-24deg" }]);
+  put("Hexagon", [{ rotate: "30deg" }]);
+  put("Play", [{ translateX: 1.5 }, { scale: 1.08 }]);
+  put("Copy Archive ListFilter Filter", [{ translateY: -1.5 }]);
+  return out;
+})();
+/** The icons' spring: a 6% overshoot, playful but brief. */
+const ICON_SPRING = springCss(420, 27);
+const ICON_EASE = WEB ? ({ transitionProperty: "transform", transitionDuration: `${ICON_SPRING.ms}ms`, transitionTimingFunction: ICON_SPRING.easing } as unknown as ViewStyle) : null;
+
+/** A Lucide icon that moves a little while `active` (its control is under the pointer), on the web. */
+export function MotionIcon({ name, size, color, active }: { name: string; size: number; color: string; active: boolean }) {
+  const reduce = useReducedMotion();
+  const move = WEB && !reduce ? ICON_MOTION[name] : undefined;
+  if (!move) return <Icon name={name} size={size} color={color} />;
+  const origin = name === "Bell" || name === "BellRing" ? ({ transformOrigin: "50% 15%" } as ViewStyle) : null;
+  return (
+    <View style={[{ transform: active ? move : [] }, origin, ICON_EASE]}>
+      <Icon name={name} size={size} color={color} />
+    </View>
+  );
+}
+
+/**
+ * A horizontal scroller whose edges fade only where there is more to see: a scroll-driven
+ * animation (web.ts), so the fade follows the scroll on the compositor with no listener. Web only.
+ */
+export function edgeFade(on = true) {
+  return (node: unknown) => {
+    const host = node as { getScrollableNode?: () => unknown } | null;
+    const el = (host?.getScrollableNode?.() ?? node) as { setAttribute?: (k: string, v: string) => void; removeAttribute?: (k: string) => void } | null;
+    if (!WEB || !el?.setAttribute) return;
+    if (!on) {
+      el.removeAttribute?.("data-faro-edges");
+      return;
+    }
+    ensureMotionCss();
+    el.setAttribute("data-faro-edges", "x");
+  };
 }
 
 /** `a` mixed into `base` at share `t`, as "r, g, b". */
@@ -1232,7 +1360,8 @@ export function useGlide(target: number, duration = 420): Animated.Value {
 export function useEase(props: string, ms = 160): ViewStyle {
   const reduce = useReducedMotion();
   if (Platform.OS !== "web" || reduce) return {};
-  return { transitionProperty: props, transitionDuration: `${ms}ms`, transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)" } as unknown as ViewStyle;
+  // Faro's base spring as a CSS curve: presses and hovers land with a 1% give, not a stop.
+  return { transitionProperty: props, transitionDuration: `${ms}ms`, transitionTimingFunction: SPRING_CSS.easing } as unknown as ViewStyle;
 }
 
 function clock(ms: number): string {

@@ -22,7 +22,7 @@ import { DRIFT_LABEL, readDrift } from "../shared/contract";
 import { openCount, readSet } from "../shared/contract-ask";
 import { SoftBadge } from "./contract-ask";
 import { readFailed, readSnooze, readWaiting } from "../shared/waiting";
-import { Enter, PixelLoader, Segmented, StatusSquare, edge, useArm, useEase, useNow, useReducedMotion } from "./ui";
+import { Enter, PixelLoader, Segmented, StatusSquare, edge, useArm, useEase, useFlip, useNow, useReducedMotion } from "./ui";
 import { FleetDock } from "./fleet";
 import {
   TIME_SECTIONS,
@@ -1178,6 +1178,8 @@ function Group({
   const t = useT();
   const fade = useEase("opacity", 120);
   const ease = useEase("background-color", 140);
+  // A thread that moves up the group glides there instead of jumping.
+  const flip = useFlip();
   const { touch, lite: liteEffectsOn, look, hold } = useContext(RosterContext);
   // Light effects and Calm both hold the spinner still.
   const lite = liteEffectsOn || !look.loops;
@@ -1263,7 +1265,7 @@ function Group({
       <BootIn id={`s:${id}`}>{header}</BootIn>
       {above}
       <Collapse open={!collapsed} duration={260}>
-        <View>{children}</View>
+        <View ref={flip}>{children}</View>
       </Collapse>
     </View>
   );
