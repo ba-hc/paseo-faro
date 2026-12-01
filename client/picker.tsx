@@ -19,6 +19,7 @@ import {
 } from "../shared/router";
 import { hasVendorMark, VendorMark } from "./art";
 import { effortBars, modelStem, tidyName } from "./logic";
+import { fuzzyHas } from "./fuzzy";
 import { useFleet, vendorColor } from "./fleet";
 import { useLang, useT } from "./i18n";
 import { Chevron, useTooltip } from "./motion";
@@ -759,7 +760,8 @@ export function Search({
   );
 }
 
-export const matches = (q: string, ...parts: Array<string | null | undefined>) => !q || parts.join(" ").toLowerCase().includes(q);
+/** A search over a few fields, fuzzy (words in any order, a slip in a longer word, accents ignored). */
+export const matches = (q: string, ...parts: Array<string | null | undefined>) => !q || fuzzyHas(q, parts.filter(Boolean).join(" "));
 
 // ── Trigger ───────────────────────────────────────────────────────────────────────────────────
 

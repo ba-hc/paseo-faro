@@ -47,6 +47,7 @@ import { enterSends, monogram } from "./logic";
 import { useT, type Translate } from "./i18n";
 import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, edgeFade, liquid, raised, useArm, useEase, useFlip, useNow, useReducedMotion, DiffStat, Elapsed } from "./ui";
 import { AgentGlyph, AgentTree, FoldButton, MessageGraph, SectionLabel, StateDot, agentMatches, dotState, useFluid } from "./graph";
+import { fuzzyHas } from "./fuzzy";
 import { useDraft } from "./draft";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { anchorRect, installCaptainShortcut, installKeys, isMacKeys } from "./web";
@@ -1142,7 +1143,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   );
   const nameOf = useCallback((id: string) => nameMap.get(id) || t("Untitled"), [nameMap, t]);
   const undoHidden = useAnswered();
-  const visibleLinks = links.filter((l) => !undoHidden.has(l.id) && (!q || l.prompt.toLowerCase().includes(q)));
+  const visibleLinks = links.filter((l) => !undoHidden.has(l.id) && (!q || fuzzyHas(q, l.prompt)));
   const livePairs = useMemo(() => pairs.filter((p) => nameMap.has(p.a) && nameMap.has(p.b)), [pairs, nameMap]);
 
   const [draft, setDraft] = useDraft("captain", params.prompt ?? "");

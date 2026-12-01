@@ -170,6 +170,7 @@ Select it in **Settings → Sidebar → View → Faro**.
 
 - **Faro's row** on top: the logo (its beam breathes while agents work) opens a menu with your hosts, New workspace, History, Schedules, Add project, the rows other plugins add, What's new, Keyboard shortcuts, Language, Faro settings and Help. Beside it, Search (Ctrl K), Mission (Ctrl M, with a dot when a card waits) and Hide sidebar (Ctrl B). Paseo's own rows live in that menu.
 - **New thread** opens Home; the filter next to it holds the view menu, and lights while a filter, a Show other than All, Group by Project or Dense is on.
+- **A filter that forgives.** The sidebar's filter, Mission's search, the model picker and Home's project search are fuzzy, as Linear and Raycast search: words in any order, a slip in a longer word (a letter swapped, missing, extra or wrong) and accents ignored, so "revison pasoe" finds "Revisión de ba-hc-paseo-faro". In the sidebar the letters that matched are marked in each title. It is uFuzzy, about 8 KB minified, with no model and nothing sent anywhere.
 - **268 px wide**, as the prototype. The first launch of 1.12 moves a sidebar still at Paseo's 320 px there and reloads the window once; a width you dragged stays.
 - **Needs you** on top of the list: every agent waiting on a permission, a plan approval, a question or a failure, or a mission that went off its plan, with its project and what it waits on. A small tag counts the questions an agent asked without stopping.
 - **Snoozed**, **Pinned**, then the rest **by time** (Today, Yesterday, This week and Earlier; the last two show eight, then "n older") or **by project** (five recent workspaces each, "n older" behind a tap). The view menu at the end of the filter switches Group (Time or Project), Show (All, Unread or Working) and Previews (a line per thread, or its preview too). The active workspace always shows.
@@ -2283,6 +2284,7 @@ paseo-faro/
 │  ├─ evidence.tsx, proofs.tsx, approve.tsx   evidence under an answer, claims and how sure, Approve for me
 │  ├─ workbench.tsx       panel sections: worktree, Auto-Run, claims, review diff, handover
 │  ├─ syntax.ts, diffwords.ts   syntax colours for diffs (Shiki) and the words that changed
+│  ├─ fuzzy.ts            fuzzy search for filters (uFuzzy) and the letters that matched
 │  ├─ contract.tsx, contract-sheet.tsx, contract-plan.tsx, contract-ask.tsx, contract-wire.tsx
 │  │                      the contract, its sheet, the plan card, questions that don't block
 │  ├─ composer.tsx, composer-wire.tsx   Tools: Structure, Sharpen, steers and templates; steer, side chat and Run wiring

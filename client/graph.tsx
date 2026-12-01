@@ -19,6 +19,7 @@ import { EASE_FLUID, MONO, R, SANS, agentBucket, ago, alpha, byActivity, folderN
 import { Button, DiffStat, Dot, Elapsed, IconButton, Mark, dataAttr, edge, glass, useArm, useEase, useReducedMotion } from "./ui";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { useT } from "./i18n";
+import { fuzzyHas } from "./fuzzy";
 import { EmptyState, VendorMark, hasVendorMark } from "./art";
 import { installKeys, ensureMotionCss } from "./web";
 import { FARO, YOU, clampStep, clockOf, graphOf, liveAt, mermaidOf, neighbours, nodeName } from "../shared/mission";
@@ -31,10 +32,10 @@ const WEB = Platform.OS === "web";
 type Meta = Readonly<Record<string, unknown>> | null | undefined;
 const str = (m: Meta, k: string): string | null => (typeof m?.[k] === "string" ? (m[k] as string) : null);
 
-/** Mission's search, shared by the board and the tree: title, project folder or provider; `q` is already lowercase. */
+/** Mission's search, shared by the board and the tree: title, project folder or provider, fuzzy. */
 export function agentMatches(a: Pick<PluginAgentSnapshot, "title" | "cwd" | "provider">, q: string): boolean {
   if (!q) return true;
-  return `${a.title?.trim() || "Untitled"} ${folderName(a.cwd)} ${a.provider}`.toLowerCase().includes(q);
+  return fuzzyHas(q, `${a.title?.trim() || "Untitled"} ${folderName(a.cwd)} ${a.provider}`);
 }
 
 // ── Shared pieces ─────────────────────────────────────────────────────────────────────────────

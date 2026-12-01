@@ -50,6 +50,7 @@ import {
 } from "./logic";
 import { quickStart, type ProjectTarget, type QuickWhere } from "./launch";
 import { useT, type Translate } from "./i18n";
+import { fuzzy, splitByRanges, type Matcher, type Range } from "./fuzzy";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
@@ -703,6 +704,8 @@ type Roster = {
   leads: ReadonlyMap<string, AgentRef>;
   children: ReadonlyMap<string, readonly WorkspaceRef[]>;
   filter: string;
+  /** The filter as a fuzzy matcher, for the letters each row's title matched. */
+  match: Matcher | null;
   /** While filtering: the workspaces that match themselves (not through a child). */
   hits: ReadonlySet<string> | null;
   /** Groups with a thread working, by group id, for the spinner a folded group shows. */
@@ -732,6 +735,7 @@ const RosterContext = createContext<Roster>({
   leads: new Map(),
   children: new Map(),
   filter: "",
+  match: null,
   hits: null,
   busy: new Set(),
   snoozed: new Set(),
@@ -1070,7 +1074,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
                     fontFamily: SANS,
                   }}
                 >
-                  {title}
+                  <Marked text={title} ranges={roster.match?.ranges(title)} c={c} weight={unread ? "600" : "500"} />
                 </Text>
                 {actions ? (
                   <RowActions ws={ws} c={c} nudge={stuck ? nudge : undefined} />
@@ -1102,6 +1106,28 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
       </View>
       {inbox ? null : kids.map((child) => <WorkspaceRow key={child.key} reference={child} c={c} fills={fills} active={active} open={open} depth={depth + 1} />)}
     </View>
+  );
+}
+
+/**
+ * A title with the letters the filter matched marked, as Linear and Raycast mark them, so a row
+ * says why it is there. A nested Text names its font: on the web it would take the system's.
+ */
+function Marked({ text, ranges, c, weight }: { text: string; ranges: readonly Range[] | null | undefined; c: Colors; weight: "500" | "600" }) {
+  if (!ranges?.length) return <>{text}</>;
+  const mark = { fontFamily: SANS, fontWeight: weight, color: c.foreground, backgroundColor: alpha(c.accent, isLight(c.surface0) ? 0.2 : 0.32), borderRadius: 3 } as const;
+  return (
+    <>
+      {splitByRanges(text, ranges).map((p, i) =>
+        p.hit ? (
+          <Text key={i} style={mark}>
+            {p.text}
+          </Text>
+        ) : (
+          p.text
+        ),
+      )}
+    </>
   );
 }
 
@@ -1725,6 +1751,8 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   const [query, setQuery] = useState("");
   const [show, setShow] = useState<ShowFilter>("all");
   const filter = query.trim().toLowerCase();
+  // Fuzzy, as Linear and Raycast filter: words in any order, a slip in a longer word, accents ignored.
+  const match = useMemo(() => fuzzy(filter), [filter]);
   // Time sections count from local midnight; a slow tick carries a thread into Yesterday overnight.
   const now = useNow(5 * 60_000);
   const collapsedList = device.status === "ready" ? device.values.collapsed : [];
@@ -1743,10 +1771,10 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
 
   // The filter matches a workspace's title, name or project, or its lead agent's title. It runs
   // here, before grouping, so groups with no match disappear and their counts are what is shown.
-  const agentHits = useAgents({ where: (a) => !!filter && !a.background && !a.parentAgent && (a.title ?? "").toLowerCase().includes(filter), groupBy: (a) => a.workspace.key });
+  const agentHits = useAgents({ where: (a) => !!match && !a.background && !a.parentAgent && match.test(a.title ?? ""), groupBy: (a) => a.workspace.key });
   const agentHitKeys = useMemo(() => new Set(agentHits.map((g) => String(g.key))), [agentHits]);
   const selfMatch = (ws: PluginWorkspaceSnapshot) =>
-    agentHitKeys.has(ws.ref.key) || `${ws.title ?? ""} ${ws.name} ${ws.projectDisplayName}`.toLowerCase().includes(filter);
+    agentHitKeys.has(ws.ref.key) || !!match?.test(`${ws.title ?? ""} ${ws.name} ${ws.projectDisplayName}`);
   const hitRefs = useWorkspaces({ where: (ws) => !!filter && !ws.background && selfMatch(ws) });
   const hits = useMemo(() => (filter ? new Set(hitRefs.map((r) => r.key)) : null), [filter, hitRefs]);
   // Parents of matching children stay, so the child has a row to hang from.
@@ -1841,6 +1869,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
       leads: new Map(leadGroups.filter((g) => g.items[0]).map((g) => [g.key, g.items[0]!])),
       children: new Map(childGroups.map((g) => [g.key, g.items])),
       filter,
+      match,
       hits,
       busy,
       snoozed,
@@ -1854,7 +1883,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
       hold: listHold,
       peeks: peek.api,
     }),
-    [leadGroups, childGroups, filter, hits, busy, snoozed, dense, lite, touch, openWhenReady, route, motionLook, stallClock, listHold, peek.api],
+    [leadGroups, childGroups, filter, match, hits, busy, snoozed, dense, lite, touch, openWhenReady, route, motionLook, stallClock, listHold, peek.api],
   );
   const total = needs.length + dozing.length + pinned.length + groups.reduce((n, g) => n + g.items.length, 0);
   // While filtering, folded groups open so their matches show; the fold itself isn't changed.
