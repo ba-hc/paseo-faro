@@ -137,10 +137,11 @@ export function Mark({ seed, size = 22, bg, fg }: { seed: string; size?: number;
   );
 }
 
-/** Section label in sentence case, plus an optional count and trailing slot. */
-export function Label({ c, children, count, trailing }: { c: Colors; children: string; count?: number; trailing?: ReactNode }) {
+/** Section label in sentence case, plus an optional mark before it, a count and a trailing slot. */
+export function Label({ c, children, count, lead, trailing }: { c: Colors; children: string; count?: number; lead?: ReactNode; trailing?: ReactNode }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 2 }}>
+      {lead}
       <Text style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{children}</Text>
       {count !== undefined ? (
         <Text style={{ color: c.foregroundMuted, fontSize: 13, fontVariant: ["tabular-nums"], opacity: 0.6 }}>{count}</Text>
@@ -186,10 +187,11 @@ export function Chip({
   onLongPress?: () => void;
 }) {
   const off = !!busy || !!disabled;
-  const ease = useEase("background-color, box-shadow, color");
+  const ease = useEase("background-color, box-shadow, color, transform", 150);
   const light = isLight(c.surface0);
   const ink = active ? c.accent : c.foreground;
-  const body = (hovered: boolean) => (
+  const g = glass(c);
+  const body = (hovered: boolean, pressed = false) => (
     <View
       style={[{
         flexDirection: "row",
@@ -199,14 +201,15 @@ export function Chip({
         paddingHorizontal: 12,
         borderRadius: R.chip,
         backgroundColor: active
-          ? alpha(c.accent, light ? 0.12 : 0.22)
+          ? alpha(c.accent, light ? (hovered ? 0.16 : 0.12) : hovered ? 0.28 : 0.22)
           : flat
             ? alpha(c.foreground, hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07)
             : hovered
-              ? glass(c).fill
-              : glass(c).soft,
-        ...edge(active || flat ? "none" : light ? "0 0 0 0.5px rgba(22, 26, 34, 0.07), 0 1px 2px rgba(22, 26, 34, 0.04)" : "0 0 0 0.5px rgba(255, 255, 255, 0.08)"),
+              ? g.fill
+              : g.soft,
+        ...edge(active ? `inset 0 0 0 1px ${alpha(c.accent, light ? 0.22 : 0.3)}` : flat ? "none" : g.chip),
         opacity: disabled && !busy ? 0.45 : 1,
+        transform: [{ scale: pressed ? 0.97 : 1 }],
       } as ViewStyle, ease]}
     >
       {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
@@ -242,7 +245,7 @@ export function Chip({
       onPress={onPress}
       onLongPress={onLongPress}
     >
-      {(state) => body(!off && !!(state as Hover).hovered)}
+      {(state) => body(!off && !!(state as Hover).hovered, !off && !!(state as Hover).pressed)}
     </Pressable>
   );
 }
@@ -270,14 +273,24 @@ export function Segmented<K extends string>({
   // been measured; until then (and on native) the chosen segment raises itself.
   const [boxes, setBoxes] = useState<Record<string, { x: number; w: number }>>({});
   const box = WEB && value !== null ? boxes[value] : undefined;
-  const raised = light ? "rgba(255, 255, 255, 0.98)" : "rgba(255, 255, 255, 0.15)";
-  const raisedEdge = light ? "0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04)" : "0 1px 3px rgba(0, 0, 0, 0.4)";
-  const slide = reduce ? null : ({ transitionProperty: "left, width", transitionDuration: "220ms", transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)" } as unknown as ViewStyle);
+  const raised = light ? "rgba(255, 255, 255, 0.96)" : "rgba(255, 255, 255, 0.14)";
+  const raisedEdge = light
+    ? "inset 0 1px 0 rgba(255, 255, 255, 1), 0 0 0 0.5px rgba(20, 24, 36, 0.08), 0 1px 2px rgba(20, 24, 36, 0.08), 0 3px 8px -2px rgba(20, 24, 36, 0.12)"
+    : "inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.4), 0 2px 6px rgba(0, 0, 0, 0.35)";
+  const slide = reduce ? null : ({ transitionProperty: "left, width", transitionDuration: "260ms", transitionTimingFunction: "cubic-bezier(0.32, 0.72, 0, 1)" } as unknown as ViewStyle);
   return (
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={label}
-      style={{ flexDirection: "row", alignSelf: stretch ? "stretch" : "flex-start", padding: 2, gap: 2, borderRadius: R.control, backgroundColor: alpha(c.foreground, light ? 0.06 : 0.1) }}
+      style={{
+        flexDirection: "row",
+        alignSelf: stretch ? "stretch" : "flex-start",
+        padding: 2,
+        gap: 2,
+        borderRadius: R.control,
+        backgroundColor: alpha(c.foreground, light ? 0.055 : 0.1),
+        ...edge(light ? "inset 0 1px 2px rgba(20, 24, 36, 0.06), inset 0 0 0 0.5px rgba(20, 24, 36, 0.05)" : "inset 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px rgba(255, 255, 255, 0.05)"),
+      }}
     >
       {box ? (
         <View
@@ -373,7 +386,7 @@ export function IconButton({
   /** A keyboard shortcut shown in the tooltip, like "⌘⇧.". */
   shortcut?: string;
 }) {
-  const ease = useEase("background-color, transform, opacity", 140);
+  const ease = useEase("background-color, transform, opacity, box-shadow", 150);
   const off = disabled || dimmed;
   const tipProps = useTooltip(c, tip === undefined ? label : tip, shortcut);
   return (
@@ -389,7 +402,7 @@ export function IconButton({
         borderRadius: filled ? size / 2 : R.control,
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: filled ? (off ? alpha(c.foreground, 0.08) : c.accent) : (state as Hover).hovered ? alpha(c.foreground, 0.06) : "transparent",
+        ...(filled ? accentFill(c, off) : { backgroundColor: (state as Hover).hovered ? alpha(c.foreground, isLight(c.surface0) ? 0.06 : 0.09) : "transparent" }),
         opacity: off && !filled ? 0.4 : 1,
         transform: [{ scale: (state as { pressed?: boolean }).pressed && !disabled ? 0.92 : 1 }],
       }, ease]}
@@ -410,53 +423,112 @@ function mixRgb(a: string, base: string, t: number): string {
   return y.map((v, i) => Math.round(v + (x[i]! - v) * t)).join(", ");
 }
 
-const glassCache = new Map<string, { fill: string; soft: string; edge: string }>();
+export type GlassMaterial = {
+  /** The panel's body: translucent, a breath of the accent in it. */
+  fill: string;
+  /** A thinner sheet for controls that sit on glass already. */
+  soft: string;
+  /** A denser sheet for what floats over everything (a menu, a popover), so its text stays crisp. */
+  thick: string;
+  /** Rim light, specular top line, bounce light at the foot, hairline and the drop that lifts it. */
+  edge: string;
+  /** The highlight light paints across the top-left of a curved sheet (web, as a background image). */
+  specular: string;
+  /** A small control's edge: the same rim and specular line, a lighter drop. */
+  chip: string;
+};
+
+const glassCache = new Map<string, GlassMaterial>();
 
 /**
- * Clonk-style glass: a translucent fill with a light top edge and a hairline ring. The fill takes
- * a little of the theme's accent (indigo on Aurora, ember on Brasa, green on Pixel), so the glass
- * reads as the same material as the scene behind it instead of one grey for every theme.
+ * Liquid glass, after Apple's: a translucent sheet that takes a little of the theme's accent, lit
+ * from above. Its edge is three lights (a bright specular line along the top, a faint bounce along
+ * the foot, a rim all around) over a hairline and a long soft drop; across the top-left a radial
+ * highlight shows where the light hits the curve. The tint keeps every theme's glass its own
+ * material (indigo on Aurora, ember on Brasa, green on Pixel) instead of one grey.
  */
-export function glass(c: Colors): { fill: string; soft: string; edge: string } {
+export function glass(c: Colors): GlassMaterial {
   const key = `${c.surface0}|${c.accent}`;
   const hit = glassCache.get(key);
   if (hit) return hit;
   const light = isLight(c.surface0);
-  const tinted = light ? mixRgb(c.accent, "#FFFFFF", 0.05) : mixRgb(c.accent, "#1E1E22", 0.12);
-  const g = light
+  const tinted = light ? mixRgb(c.accent, "#FFFFFF", 0.04) : mixRgb(c.accent, "#1C1C22", 0.1);
+  const g: GlassMaterial = light
     ? {
-        fill: `rgba(${tinted}, 0.7)`,
-        soft: `rgba(${tinted}, 0.48)`,
-        edge: "inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(255, 255, 255, 0.4), 0 0 0 1px rgba(22, 26, 34, 0.06), 0 8px 24px -12px rgba(0, 0, 0, 0.2)",
+        fill: `rgba(${tinted}, 0.64)`,
+        soft: `rgba(${tinted}, 0.44)`,
+        thick: `rgba(${tinted}, 0.8)`,
+        edge: [
+          "inset 0 1px 0 0 rgba(255, 255, 255, 0.92)",
+          "inset 0 -1px 0 0 rgba(255, 255, 255, 0.3)",
+          "inset 0 0 0 1px rgba(255, 255, 255, 0.34)",
+          "0 0 0 0.5px rgba(20, 24, 36, 0.1)",
+          "0 1px 2px rgba(20, 24, 36, 0.05)",
+          "0 16px 40px -16px rgba(20, 24, 36, 0.26)",
+        ].join(", "),
+        specular:
+          "radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 46%), linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 30%)",
+        chip: [
+          "inset 0 1px 0 0 rgba(255, 255, 255, 0.85)",
+          "inset 0 0 0 1px rgba(255, 255, 255, 0.3)",
+          "0 0 0 0.5px rgba(20, 24, 36, 0.1)",
+          "0 1px 3px rgba(20, 24, 36, 0.07)",
+        ].join(", "),
       }
     : {
-        fill: `rgba(${tinted}, 0.56)`,
-        soft: `rgba(${tinted}, 0.38)`,
-        edge: "inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -1px 0 rgba(255, 255, 255, 0.02), 0 0 0 1px rgba(255, 255, 255, 0.07), 0 12px 32px -14px rgba(0, 0, 0, 0.62)",
+        fill: `rgba(${tinted}, 0.54)`,
+        soft: `rgba(${tinted}, 0.36)`,
+        thick: `rgba(${tinted}, 0.74)`,
+        edge: [
+          "inset 0 1px 0 0 rgba(255, 255, 255, 0.13)",
+          "inset 0 -1px 0 0 rgba(255, 255, 255, 0.04)",
+          "inset 0 0 0 1px rgba(255, 255, 255, 0.07)",
+          "0 0 0 0.5px rgba(0, 0, 0, 0.5)",
+          "0 20px 48px -20px rgba(0, 0, 0, 0.78)",
+        ].join(", "),
+        specular:
+          "radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0) 34%)",
+        chip: [
+          "inset 0 1px 0 0 rgba(255, 255, 255, 0.1)",
+          "inset 0 0 0 1px rgba(255, 255, 255, 0.07)",
+          "0 0 0 0.5px rgba(0, 0, 0, 0.45)",
+          "0 2px 6px rgba(0, 0, 0, 0.25)",
+        ].join(", "),
       };
   if (glassCache.size > 32) glassCache.clear();
   glassCache.set(key, g);
   return g;
 }
 
-/**
- * Liquid glass for the surfaces that float: the glass fill, a blur and saturation of whatever is
- * behind it on web, and a specular top edge. Native gets the same fill without the blur.
- */
-export function liquid(c: Colors, tone: "fill" | "soft" = "fill", blur = 22): ViewStyle {
-  const g = glass(c);
-  const web = Platform.OS === "web" ? ({ backdropFilter: `blur(${blur}px) saturate(1.7)`, WebkitBackdropFilter: `blur(${blur}px) saturate(1.7)` } as unknown as ViewStyle) : {};
-  return { backgroundColor: tone === "fill" ? g.fill : g.soft, ...edge(g.edge), ...web } as ViewStyle;
+/** The specular highlight as a background image (web only: native draws no gradients). */
+export function specular(c: Colors): ViewStyle {
+  return WEB ? ({ backgroundImage: glass(c).specular } as unknown as ViewStyle) : {};
+}
+
+/** Backdrop blur and vibrancy on web. Light glass saturates more, as Apple's does. */
+export function backdrop(c: Colors, blur: number): ViewStyle {
+  if (!WEB) return {};
+  const f = `blur(${blur}px) ${isLight(c.surface0) ? "saturate(1.9) brightness(1.03)" : "saturate(1.6)"}`;
+  return { backdropFilter: f, WebkitBackdropFilter: f } as unknown as ViewStyle;
 }
 
 /**
- * Glass for cards inside a scrolling list (chat cards, council rows): the same fill and edge with
- * no backdrop-filter. A blurred card in a scroller makes the GPU re-sample what is behind it on
- * every scrolled frame; behind the window's own glass, the opaque-enough fill reads the same.
+ * Liquid glass for the surfaces that float: the glass fill with its specular highlight, the blur
+ * and vibrancy of whatever is behind it on web, and the lit edge. Native gets the fill and edge.
+ */
+export function liquid(c: Colors, tone: "fill" | "soft" | "thick" = "fill", blur = 22): ViewStyle {
+  const g = glass(c);
+  return { backgroundColor: g[tone], ...edge(g.edge), ...specular(c), ...backdrop(c, blur) } as ViewStyle;
+}
+
+/**
+ * Glass for cards inside a scrolling list (chat cards, council rows): the same fill, highlight and
+ * edge with no backdrop-filter. A blurred card in a scroller makes the GPU re-sample what is behind
+ * it on every scrolled frame; behind the window's own glass, the opaque-enough fill reads the same.
  */
 export function listGlass(c: Colors): ViewStyle {
   const g = glass(c);
-  return { backgroundColor: g.fill, ...edge(g.edge) } as ViewStyle;
+  return { backgroundColor: g.fill, ...edge(g.edge), ...specular(c) } as ViewStyle;
 }
 
 /**
@@ -469,7 +541,31 @@ export function haloGlass(c: Colors, tone: string): ViewStyle {
   const light = isLight(c.surface0);
   const ring = `0 0 0 1px ${alpha(tone, light ? 0.3 : 0.36)}`;
   const glow = `0 12px 34px -14px ${alpha(tone, light ? 0.5 : 0.62)}`;
-  return { backgroundColor: g.fill, ...edge(`${g.edge}, ${ring}, ${glow}`) } as ViewStyle;
+  return { backgroundColor: g.fill, ...edge(`${g.edge}, ${ring}, ${glow}`), ...specular(c) } as ViewStyle;
+}
+
+/**
+ * A small glass control resting on glass (a chip, a key, a selected row): the soft fill, a lit
+ * rim and a light drop. `raised` lifts it a little more, for the thumb of a segmented control.
+ */
+export function pill(c: Colors, raised = false): ViewStyle {
+  const g = glass(c);
+  const light = isLight(c.surface0);
+  const fill = raised ? (light ? "rgba(255, 255, 255, 0.86)" : "rgba(255, 255, 255, 0.12)") : g.soft;
+  return { backgroundColor: fill, ...edge(g.chip) } as ViewStyle;
+}
+
+/**
+ * A filled accent control (Send, the primary action): the flat accent with a hairline of light
+ * along its top. Off, it is a quiet wash of ink. Native gets the flat accent.
+ */
+export function accentFill(c: Colors, off = false): ViewStyle {
+  if (off) return { backgroundColor: alpha(c.foreground, isLight(c.surface0) ? 0.08 : 0.12) };
+  if (!WEB) return { backgroundColor: c.accent };
+  return {
+    backgroundColor: c.accent,
+    boxShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px ${alpha(c.accent, 0.24)}`,
+  } as unknown as ViewStyle;
 }
 
 /**
@@ -482,21 +578,14 @@ export function edge(css: string | null | undefined): ViewStyle {
 }
 
 /**
- * The thin light line along the top of a glass surface. On web it is a gradient from edge to
- * edge that fades out before the corners, like light along a bevel; native keeps a solid line
- * inset from the rounded corners.
+ * The thin light line along the top of a glass surface, for native, where inset shadows aren't
+ * drawn: a solid line inset from the rounded corners. On web the glass edge carries it.
  */
 export function Sheen({ c, inset = 18 }: { c: Colors; inset?: number }) {
   const light = isLight(c.surface0);
   const tone = light ? "rgba(255, 255, 255, 0.9)" : "rgba(255, 255, 255, 0.16)";
-  if (WEB) {
-    return (
-      <View
-        pointerEvents="none"
-        style={{ position: "absolute", top: 0, left: 0, right: 0, height: 1, backgroundImage: `linear-gradient(90deg, transparent, ${tone} 25%, ${tone} 75%, transparent)` } as unknown as ViewStyle}
-      />
-    );
-  }
+  // On web the glass edge already draws this line, bent around the corners; a second one doubles it.
+  if (WEB) return null;
   return <View pointerEvents="none" style={{ position: "absolute", top: 0, left: inset, right: inset, height: 1, backgroundColor: tone }} />;
 }
 
@@ -645,10 +734,69 @@ export function Elapsed({ since, style }: { since: string | null | undefined; st
 
 /** A keyboard hint like ⏎ or ⌘K. */
 export function Kbd({ c, children }: { c: Colors; children: string }) {
+  const light = isLight(c.surface0);
   return (
-    <View style={{ paddingHorizontal: 5, height: 18, minWidth: 18, borderRadius: R.badge, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center" }}>
-      <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{children}</Text>
+    <View
+      style={{
+        paddingHorizontal: 5,
+        height: 18,
+        minWidth: 18,
+        borderRadius: R.badge,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: light ? "rgba(255, 255, 255, 0.7)" : "rgba(255, 255, 255, 0.08)",
+        ...edge(light ? "inset 0 -1px 0 rgba(20, 24, 36, 0.08), 0 0 0 0.5px rgba(20, 24, 36, 0.12)" : "inset 0 -1px 0 rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(255, 255, 255, 0.1)"),
+      }}
+    >
+      <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "500", fontFamily: SANS }}>{children}</Text>
     </View>
+  );
+}
+
+/** The tone for a share left of a quota: the theme's red under 15%, amber under 35%, else `ok`. */
+export function quotaTone(c: Colors, left: number, ok: string): string {
+  return left < 0.15 ? c.statusDanger : left < 0.35 ? c.statusWarning : ok;
+}
+
+/**
+ * A ring gauge, like the battery widget's: `value` (0 to 1) of the ring lit in `color` over a faint
+ * track. Web draws it with a conic gradient masked to a ring; native lights it in quarter turns.
+ */
+export function Ring({ c, value, color, size = 16, stroke = 2.5 }: { c: Colors; value: number; color: string; size?: number; stroke?: number }) {
+  const v = Math.max(0, Math.min(1, value));
+  const track = alpha(c.foreground, isLight(c.surface0) ? 0.1 : 0.16);
+  if (WEB) {
+    const deg = Math.round(v * 360);
+    const mask = `radial-gradient(farthest-side, transparent calc(100% - ${stroke}px), #000 calc(100% - ${stroke - 0.5}px))`;
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundImage: `conic-gradient(${color} ${deg}deg, ${track} ${deg}deg)`,
+          WebkitMaskImage: mask,
+          maskImage: mask,
+        } as unknown as ViewStyle}
+      />
+    );
+  }
+  const q = Math.round(v * 4);
+  const side = (i: number) => (i < q ? color : track);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        borderWidth: stroke,
+        borderTopColor: side(0),
+        borderRightColor: side(1),
+        borderBottomColor: side(2),
+        borderLeftColor: side(3),
+        transform: [{ rotate: "45deg" }],
+      }}
+    />
   );
 }
 

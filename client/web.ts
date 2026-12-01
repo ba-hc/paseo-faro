@@ -93,6 +93,17 @@ export async function openExternal(url: string): Promise<void> {
   await Linking.openURL(url);
 }
 
+/**
+ * Where an element sits in the window, in CSS pixels, on web (a popover anchors to it). Null on
+ * native and for anything that isn't an element; callers fall back to measureInWindow there.
+ */
+export function anchorRect(node: unknown): { x: number; y: number; w: number; h: number } | null {
+  if (!isWeb()) return null;
+  const el = node as { getBoundingClientRect?: () => { left: number; top: number; width: number; height: number } } | null;
+  const r = el?.getBoundingClientRect?.();
+  return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+}
+
 /** True on a Mac keyboard: shortcuts read ⌘ there and Ctrl elsewhere. */
 export const isMacKeys = (): boolean => /Mac|iPhone|iPad/.test(navigator?.platform ?? navigator?.userAgent ?? "");
 
@@ -506,9 +517,11 @@ export function applyChrome(c: Colors | null, glassy = false): void {
   const light = isLight(c.surface0);
   const line = light ? "rgba(0, 0, 0, 0.08)" : "rgba(255, 255, 255, 0.09)";
   const lineStrong = light ? "rgba(0, 0, 0, 0.12)" : "rgba(255, 255, 255, 0.13)";
+  // The same lit edge as ui.tsx glass: a specular line along the top, a faint bounce at the foot,
+  // a rim all around, a half-pixel hairline and a soft drop.
   const edge = light
-    ? "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px rgba(22, 26, 34, 0.07), 0 6px 18px -10px rgba(0, 0, 0, 0.28)"
-    : "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 28px -12px rgba(0, 0, 0, 0.7)";
+    ? "inset 0 1px 0 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.34), 0 0 0 0.5px rgba(20, 24, 36, 0.1), 0 1px 2px rgba(20, 24, 36, 0.05), 0 10px 28px -14px rgba(20, 24, 36, 0.26)"
+    : "inset 0 1px 0 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 0 rgba(255, 255, 255, 0.04), inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 14px 36px -16px rgba(0, 0, 0, 0.75)";
   const float = light ? "0 28px 70px -30px rgba(20, 24, 34, 0.35)" : "0 32px 80px -24px rgba(0, 0, 0, 0.85)";
   // The glass takes a little of the accent, like Faro's own cards (ui.tsx glass).
   const composerBg = glassy ? (light ? tint(c.accent, "#FFFFFF", 0.05, 0.84) : tint(c.accent, "#1E1E22", 0.12, 0.66)) : c.surface1;
@@ -524,8 +537,11 @@ export function applyChrome(c: Colors | null, glassy = false): void {
   // Over a painting the bubble is glass, still with the theme's accent in it.
   const bubbleGlass = light ? tint(c.accent, "#FFFFFF", 0.08, 0.88) : tint(c.accent, "#FFFFFF", 0.35, 0.12);
   chromeBubble = bubble;
-  // Liquid glass: a soft specular wash from the top edge down.
-  const sheen = `linear-gradient(180deg, ${light ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.05)"} 0%, rgba(255, 255, 255, 0) 42%)`;
+  // Liquid glass: the highlight where light hits the curve (top-left), over a wash from the top edge.
+  const sheen = light
+    ? "radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 46%), linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 30%)"
+    : "radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0) 38%)";
+  const vibrancy = light ? "saturate(1.9) brightness(1.03)" : "saturate(1.6)";
 
   ensureFonts();
   const style = existing ?? document.createElement("style");
@@ -546,8 +562,8 @@ html, body {
   border-color: transparent !important;
   background-color: ${composerBg} !important;
   background-image: ${sheen};
-  -webkit-backdrop-filter: blur(28px) saturate(1.8);
-  backdrop-filter: blur(28px) saturate(1.8);
+  -webkit-backdrop-filter: blur(28px) ${vibrancy};
+  backdrop-filter: blur(28px) ${vibrancy};
   box-shadow: ${edge}, ${float} !important;
   transition: box-shadow 160ms ease-out !important;
 }
@@ -627,8 +643,8 @@ html, body {
   border-color: transparent !important;
   background-color: ${composerBg} !important;
   background-image: ${sheen};
-  -webkit-backdrop-filter: blur(32px) saturate(1.8);
-  backdrop-filter: blur(32px) saturate(1.8);
+  -webkit-backdrop-filter: blur(36px) ${vibrancy};
+  backdrop-filter: blur(36px) ${vibrancy};
   box-shadow: ${edge}, ${float} !important;
 }
 [data-testid="command-center-input"] { font-size: 15px !important; letter-spacing: -0.01em; }
@@ -645,10 +661,12 @@ html, body {
   outline-offset: 2px !important;
 }
 
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: ${lineStrong}; border-radius: 999px; }
-::-webkit-scrollbar-thumb:hover { background: ${alpha(c.foregroundMuted, 0.5)}; }
+/* Scrollbars stay out of sight until the pointer is over what scrolls, like macOS overlay bars. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+*:hover::-webkit-scrollbar-thumb { background-color: ${lineStrong}; }
+::-webkit-scrollbar-thumb:hover { background-color: ${alpha(c.foregroundMuted, 0.55)} !important; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-testid="turn-working-indicator"] div[dir="auto"] { animation: none; color: ${c.foregroundMuted} !important; background: none; }

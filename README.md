@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need. You answer
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.9.2** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.10.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -69,10 +69,10 @@ Select it in **Settings → Sidebar → View → Faro**.
 - **Needs you** on top: every agent waiting on a permission, a plan approval, a question or a failure, with its project and what it waits on.
 - **Pinned**, then **projects**, five recent workspaces each with "N older" behind a tap. The active one always shows.
 - Checkouts named after a branch (`main`, `master`, `dev`…) show the lead agent's title instead.
-- Unread finishes are bold with a dot. Working rows have a spinner.
+- Each project is a line with its initial; its threads sit under its name as plain text. Unread finishes are bold with a dot. Working rows have a spinner.
 - The window title counts what waits on you: `(2) Paseo`.
-- **+** on a project opens Home on it. Nested worktrees hang from guide lines. While you filter, folded groups open and empty ones hide.
-- The quota dock, closed, names each square on hover and shows the lowest window once one drops under 35 %.
+- **+** on a project (on hover) starts a thread there. Nested worktrees sit indented under their workspace. While you filter, folded groups open and empty ones hide.
+- The quota dock is one line, closed: it shows the lowest window once one drops under 35 %, and turns amber when a window will run out before it resets.
 
 <br clear="right">
 
@@ -100,17 +100,17 @@ One composer, five modes.
 | **Arena** | Same task to 2–4 models in separate worktrees, then a judge. |
 | **Council** | 2–4 models from different vendors debate a decision. |
 
-With **Auto** on, Faro picks provider, model and effort for the task. The model pill shows its pick and the effort as rising bars; open it to see why, or to choose a profile or any current model. Each model is one line: the vendor's mark, the name, how it's paid for and what's left of its quota. Buttons beside the search keep one vendor; profiles are chips above the models. The effort is a slider under the list (Low to Max, Alt+←/→ from the search), so choosing it never moves the list. Arena takes Auto or 2–4 models of your choice.
+With **Auto** on, Faro picks provider, model and effort for the task. The model control shows its pick (the effort on hover); open it for a menu: a search, Auto, your profiles, then each provider's models under its name and what's left of its quota. A model with a choice of efforts shows them under the list (Alt+←/→ from the search), so choosing one never moves the list. Arena takes Auto or 2–4 models of your choice.
 
-- **How it's paid for.** **Plan**: included in a subscription you sign in with (Claude, Codex). **Go**: included in OpenCode Go. **Per use**: billed per token (OpenCode Zen). **Extra**: bills extra credits (Fable). **Free**: a free preview, whose terms may let the provider keep prompts. Per use and Extra are amber, here and on the pill. Paseo sends no prices, so Faro shows none: a table of rates would go stale. A model on your own key or an unknown provider has no badge. **Plan first** starts the agent in plan mode. Starters: Fix a bug, Feature, Review repo, Write tests, Polish UI. Below, the recent agents.
+- **How it's paid for.** **Plan**: included in a subscription you sign in with (Claude, Codex). **Go**: included in OpenCode Go. **Per use**: billed per token (OpenCode Zen). **Extra**: bills extra credits (Fable). **Free**: a free preview, whose terms may let the provider keep prompts. Per use and Extra are amber, in the menu and on the model control; Free is green. Paseo sends no prices, so Faro shows none: a table of rates would go stale. Only Extra, Per use and Free show a badge in the list; hover says how the rest are paid for. **Plan first** (the checklist icon) starts the agent in plan mode. Below, the recent agents.
 
 - **Issue intake.** Paste a GitHub issue URL and press **Import issue**: Faro reads it with the GitHub CLI on the host (title, body without template comments, the latest comments, labels) and writes a clean brief. The labels suggest the mode (a bug routes as debug work) while the brief is unchanged.
-- **Dictate** (web and desktop): speech becomes text, sorted into Goal, Limits ("don't…") and Done when ("make sure…"). A short dictation stays as you said it.
+- **Dictate** (the microphone, web and desktop): speech becomes text, sorted into Goal, Limits ("don't…") and Done when ("make sure…"). A short dictation stays as you said it.
 - **Drafts survive a reload**: Home, the Captain and inbox replies, on this device only.
 - Pasting a DOM bridge line (see Composer) turns it into a brief about that element.
-- The **wand** next to Send has Structure, Sharpen and the starters, so a prompt can be shaped before the workspace exists. Each mode has its own headline.
+- The **wand** next to Send has Structure, Sharpen and the starters (Fix a bug, Feature, Review repo, Write tests, Polish UI), so a prompt can be shaped before the workspace exists. Each mode has its own headline.
 - Council: tap a seat to pick its model from a list with quotas; lens packs, Quick and Always rebut sit behind one pill.
-- Presets can be renamed and deleted (×, second tap). The theme strip opens to painting thumbnails.
+- Presets can be renamed and deleted (×, second tap). Under Home, a dot per theme (named on hover) and a light/dark switch.
 
 | Arena | Council |
 |---|---|
@@ -223,7 +223,7 @@ A tab in the Explorer of every workspace:
 |---|---|
 | ![Model sheet](docs/screenshots/chat-model.png) | ![Tools sheet](docs/screenshots/chat-tools.png) |
 
-In a chat on web and desktop, Faro's model pill replaces Paseo's. It shows the model and its effort as bars; open it for the provider's models, with the effort on a slider that applies when you let go. A running chat keeps its provider. In a narrow composer Paseo folds plugin controls into its overflow menu and keeps its own picker.
+In a chat on web and desktop, Faro's model control replaces Paseo's. It shows the model (the effort on hover); open it for the provider's models, with the efforts under the list. A running chat keeps its provider. In a narrow composer Paseo folds plugin controls into its overflow menu and keeps its own picker.
 
 **Tools**, the wand, holds everything Faro adds to a prompt, with search:
 
@@ -412,7 +412,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.9.2
+paseo plugin install git:ba-hc/paseo-faro --ref v1.10.0
 ```
 
 Or from a checkout:
@@ -539,6 +539,7 @@ paseo-faro/
 │  ├─ composer.tsx        Tools: Structure, Sharpen, steers and templates
 │  ├─ fleet.tsx           quota dock and vendor colours
 │  ├─ picker.tsx          model pickers for Home and chats: Auto, profiles, models, effort
+│  ├─ popover.tsx         the glass menu that floats from its control (a sheet on phones)
 │  ├─ settings.tsx        the settings screen
 │  ├─ next.tsx            "next agent waiting"
 │  ├─ themes.ts           seven themes and their palettes

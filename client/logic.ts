@@ -114,6 +114,15 @@ export function modelStem(id: string): string {
     .replace(/-(?:\d{4}-\d{2}-\d{2}|\d{3,8})$/, "");
 }
 
+/**
+ * A model's name for a list, without the build or date stamp some providers append to it
+ * ("DeepSeek V4.1 Flash 1017" is "DeepSeek V4.1 Flash"). A name that is only a number stays.
+ */
+export function tidyName(name: string): string {
+  const out = name.trim().replace(/(?<=\S)[\s-]+(?:\d{4}-\d{2}-\d{2}|\d{3,8})$/, "");
+  return out || name.trim();
+}
+
 /** Recent projects first, at most `limit`, always keeping the selected one in view. */
 export function recentProjects<P extends { projectId: string }>(projects: readonly P[], selected: string | null, limit = 6): P[] {
   const head = projects.slice(0, limit);

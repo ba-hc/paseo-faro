@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.10.0 — 2026-11-29
+
+A quieter Faro. Fewer things on every screen, one style of glass, and a model picker that works like a menu.
+
+### Model picker
+- **A menu, not a panel.** It floats from the control that opened it, over a dense sheet of glass, and closes on a click outside or Escape; on a phone it is a sheet from the bottom. A search on top, then Auto, your profiles and each provider's models, one 34 px line each: the vendor's mark, the name and a tick.
+- **Providers are headings**, the name in small grey letters and what's left of the quota as a percentage, amber and red only when it runs low. The vendor buttons, quota rings and the bolt for workhorses are gone; the search finds a vendor by name.
+- **Profiles are lines** with the model and effort they run in grey, not chips.
+- **Badges only where they change the decision**: Extra, Per use and Free. Plan and Go, the usual case, stay quiet; hover says how a model is paid for.
+- **The effort** is a segmented control under the list, shown only for a model with a choice of efforts. Done and the key hints are gone; the keys still work.
+- **The control in the composer** is plain text at rest (the mark, the name, Auto's pick in grey) with a soft wash on hover. The effort moved to its tooltip.
+- Dated build numbers are dropped from model names ("Sonnet 4.5 20250929" is "Sonnet 4.5").
+
+### Sidebar
+- **Projects are lines** with a small flat initial in the project's colour; their threads sit under the name as plain text, 30 px, with no avatar. The count, the guide lines and the second line of model and diff are gone.
+- **The open thread** is a soft wash, no edge or shadow. Status sits on the right: a spinner while working, a square when it needs you, a dot when unread.
+- The fold chevron shows beside a project's name on hover, and **+** only on hover.
+- The filter is a quiet field. The quota dock is one line, closed; it turns amber when a window will run out before it resets.
+
+### Home
+- One headline, no greeting or subtitle. The mode tabs are words.
+- **Plan first** and **Dictate** are icons beside the wand. The folder line shows only when it says more than "a chat".
+- The starters live in the wand. Recent rows show the title and the project.
+- The theme strip is a dot per theme and a light/dark switch.
+
+### Mission Control
+- Done rows lose their avatar and the diff bar; an unread dot sits in the margin so titles line up.
+- The header's search, view switch and Ask Captain are quiet controls; **New task** is the one accent.
+- Done's filters are words, no icons.
+
+### Glass
+- One recipe everywhere: fill, blur and saturation behind it, a lit edge. The highlight across the top is half as bright, and accent buttons are flat, without the glow.
+- Scrollbars show only while you hover a list.
+
 ## 1.9.2 — 2026-11-29
 
 A compact model picker that says how each model is paid for, and four fixes from an outside review.
