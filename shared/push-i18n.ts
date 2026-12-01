@@ -102,6 +102,7 @@ const LINES = compile([
   ["Continue on {lane}.", "Sigue en {lane}."],
   ["{n} tasks done in {folder}.", "{n} tareas hechas en {folder}."],
   ["{task}: the check still fails.", "{task}: el check sigue fallando."],
+  ["{task}: the agent stopped with an error.", "{task}: el agente se detuvo con un error."],
   ["{n} fixes tried; {checks} still failing. It needs you.", "{n} arreglos probados; {checks} sigue fallando. Te necesita."],
   ["{title} · after 1 fix", "{title} · tras 1 arreglo"],
   ["{title} · after {n} fixes", "{title} · tras {n} arreglos"],

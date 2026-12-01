@@ -8,7 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { recordFor } from "./bootstrap";
 import { checkCommand, invalidateCheck } from "./check";
 import { CONFIG_FILE, readProjectConfig } from "./project";
-import { hashCommandFiles, isTrusted, oversizedCommandFiles, readCommandFiles, safeCommand, trustIfUnchanged, trustedHash } from "./trust";
+import { hashCommandFiles, oversizedCommandFiles, readCommandFiles, safeCommand, trustIfUnchanged, trustState, trustedHash } from "./trust";
 
 /** Per file, so a long rules list still shows; the card is for reading, not for diffing. */
 /** The trust card shows every byte the trust hash covers, so nothing trusted goes unseen. */
@@ -19,20 +19,22 @@ export type RepoFile = { path: string; text: string; cut: boolean };
 const exists = (path: string) => stat(path).then(() => true, () => false);
 
 /**
- * Exactly the files the trust hash covers, as text. `hasConfig` is true when the folder has a
- * config, or is a worktree whose source repo has one (worktrees use the source's).
+ * Exactly the files the trust hash covers, as text: the ones the trust card counts, read once, so
+ * a worktree with no .faro files of its own shows its main checkout's. `hasConfig` is true when
+ * the folder has a config, or is a worktree whose source repo has one (worktrees use the source's).
  */
 export async function trustPreview(cwd: string): Promise<{ files: RepoFile[]; hash: string | null; trusted: boolean; hasConfig: boolean; check: string | null }> {
   if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
-  const read = await readCommandFiles(cwd);
-  const files = read.map(({ name, body }) => {
+  const state = await trustState(cwd);
+  const files = state.files.map(({ name, body }) => {
     const text = body.toString("utf8");
     return text.length > PREVIEW_MAX ? { path: name, text: text.slice(0, PREVIEW_MAX), cut: true } : { path: name, text, cut: false };
   });
   const source = recordFor(cwd)?.source;
-  const hasConfig = (await exists(join(cwd, CONFIG_FILE))) || (!!source && !!(await readProjectConfig(source).catch(() => null)));
+  const hasConfig =
+    state.files.some((f) => f.name === CONFIG_FILE) || (await exists(join(cwd, CONFIG_FILE))) || (!!source && !!(await readProjectConfig(source).catch(() => null)));
   const check = hasConfig ? null : safeCommand((await checkCommand(cwd).catch(() => null))?.command);
-  return { files, hash: read.length ? hashCommandFiles(read) : null, trusted: await isTrusted(cwd), hasConfig, check };
+  return { files, hash: state.hash, trusted: state.trusted, hasConfig, check };
 }
 
 /** The starting config: the detected check and the schema's list fields, empty. Exported for tests. */

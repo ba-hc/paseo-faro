@@ -24,8 +24,8 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 
 | Key | Default | Meaning |
 |---|---|---|
-| `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question, or when a top-level turn fails. |
-| `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. |
+| `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question (mid-turn, or a turn that ends on one), or when a top-level turn fails or hits a quota limit. |
+| `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. A turn that ends on a question follows `notifyNeedsYou`. |
 | `notifySwarmDone` | `true` | One push when every thread a captain dispatched has finished. |
 | `calmPush` | `true` | Finishes wait ~12 s and go out as one push; nothing goes to the phone while a Faro window has you (focused and touched in the last 2 minutes). Off: pushes go out even while you look, as before levels. |
 | `quiet` | `false` | Quiet: only urgent and critical notices break through; passive and active wait in the inbox. |

@@ -43,6 +43,14 @@ export function failNote(title: string | null, cwd: string, message: string): { 
   return { title: `${head} failed`, body: clip(first || "The turn ended with an error.", BODY_MAX) };
 }
 
+/**
+ * Whether the switch for this turn's end is on. One that ends on a question waits on you like a
+ * mid-turn question, so Notify when needed decides it; a plain finish, Notify when an agent finishes.
+ */
+export function finishPushOn(values: { notifyDone?: boolean; notifyNeedsYou?: boolean } | null, asks: boolean): boolean {
+  return !!(asks ? values?.notifyNeedsYou : values?.notifyDone);
+}
+
 type DoneAgent = { parentAgentId: string | null; background: boolean; metadata: Record<string, unknown> };
 
 /**

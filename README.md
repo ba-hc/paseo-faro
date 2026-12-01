@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need, only as lo
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.11.2** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.11.3** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -146,13 +146,13 @@ Change the starting levels in Faro's settings under **Agents & Alerts → Levels
 *Rendered from real payloads captured on a demo host.*
 
 - **Finished.** Title is the agent and its folder. Body is the first real paragraph of the answer, then its `Next:` line. The Next line is kept (up to 100 characters) and the summary is cut to make room.
-- **Asks.** When the answer ends on a question, with or without lettered options, the push carries the question and any options. The title ends in "asks", it never waits for Calm or the night, and the agent stays in Needs you until you answer.
+- **Asks.** When the answer ends on a question, with or without lettered options, the push carries the question and any options. The title ends in "asks", it never waits for Calm or the night, and the agent stays in Needs you until you answer. Like a question asked mid-turn, it follows **Notify when needed**, so it still pushes with Notify when an agent finishes off.
 - **Not verified.** When an answer says "done" or "works" without a command output, a test count or a `(measured)` tag, the push ends with "Not verified."
 - **Needs you.** Permission requests, plan approvals and mid-turn questions notify as they open, one notice per request, at their level.
 - **Failed.** A turn that ends in an error pushes with the error's first line. A quota limit gets its own card and push (see [Quota limits](#quota-limits)).
 - **Digest.** Every few hours (default 3) a single push lists what waits on you, what failed and what finished. It's sent only when that list changed, and `/digest` sends one now. Tapping it opens Mission Control.
 - **Quiet at night.** From 22:00 to 08:00 in your time zone, plain finishes aren't pushed (unread ones show in the morning digest), thread groups, arenas and council decisions aren't pushed, and the digest waits for the morning. Questions, permissions, failures and quota limits still push.
-- **Calm.** Finishes wait about 12 seconds and a burst arrives as one push. While a Faro window has you (focused and touched in the last 2 minutes), notices that follow your levels show inside the app instead of on your phone. Turn **Calm pushes** off to push even while you look. The digest and reports on runs (quota limits, arenas, councils, Auto-Run, Watch until green) push either way.
+- **Calm.** Finishes wait about 12 seconds and a burst arrives as one push. While a Faro window has you (focused and touched in the last 2 minutes), notices that follow your levels show inside the app instead of on your phone. Turn **Calm pushes** off to push even while you look. The digest and reports on runs (arenas, councils, Auto-Run, Watch until green) push either way.
 - **Quiet by design.** Subagents, threads, council seats, arena candidates, restarted agents, Auto-Run tasks and scheduled agents don't push when they finish. Threads send one push when the last one ends; councils and arenas push their result; a restart pushes when the new agent takes over. Paseo itself never pings you about the agent you're looking at.
 
 While you're in the app, a notice is a small card at the top that opens the inbox. When you're away, Faro pushes through Paseo's own notification system, which shows it on the desktop if you were there in the last 3 minutes and on your phone if not.
@@ -353,7 +353,7 @@ Arrow keys move through the model, arena and Tools lists; Enter picks.
 - **Council actions.** Decide without a stuck member, then Implement, Send to captain or Save as ADR (`docs/adr/`).
 - **Presets.** Save a Home setup (mode, models, council size, lens pack, quick round, toggles) and restore it in one tap.
 - **Pace alerts and routing log.** A push when a quota will run dry before it resets; settings list the last routing picks and why.
-- <a id="quota-limits"></a>**Quota limits.** When a turn hits a usage limit, a card offers **Continue on** another vendor's model, **Resume now** and, while a timer is armed, **Don't auto-resume**, and a push says so. With **Resume after quota reset** on and a known reset time, Faro sends "continue" a minute after the reset. **Hand off on quota** can move the work to another vendor at once.
+- <a id="quota-limits"></a>**Quota limits.** When a turn hits a usage limit, a card offers **Continue on** another vendor's model, **Resume now** and, while a timer is armed, **Don't auto-resume**, and a push says so at its level, like a failure. With **Resume after quota reset** on and a known reset time, Faro sends "continue" a minute after the reset. **Hand off on quota** can move the work to another vendor at once.
 - **Unverified badge.** A quiet mark on answers that claim done without a check.
 - **Claude Code context.** Claude sessions compact at 400K tokens and cap single reads at 10K, so long sessions stay useful.
 - **Full access by default.** Off unless you turn it on. Then new agents skip permission prompts unless you picked a mode (Claude's Always Ask counts as none, since Paseo sends it by default). Judges, council seats and critics always start in a mode that asks before edits and commands (Claude's Always Ask, OpenCode's Plan; Codex has no read-only mode in Paseo, so they get Auto, which keeps writes inside the folder).
@@ -697,7 +697,7 @@ flowchart TD
     C -->|no| F
     F --> R{"Retries left? (2)"}
     R -->|yes| A2["Next attempt gets the failure, 2500 chars"] --> A
-    R -->|no| ST["Pause, push: Auto-Run is stuck"]:::push
+    R -->|no| ST["Pause, push: Auto-Run is stuck,<br/>says if the check failed or the agent errored"]:::push
     C -->|yes| T["Tick the task, stage everything but Faro's scratch,<br/>unstage secret files"]:::faro
     T --> CM{"Commit 'Auto-Run: task'<br/>hooks get 10 minutes"}
     CM -->|fails| CF["Untick, reset the index, stop, push"]:::push
@@ -769,17 +769,19 @@ flowchart TD
     classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
 
-    A["A turn completed"] --> B{"Notify when an agent finishes?"}
-    B -->|off| Q1["No push"]:::quiet
-    B -->|on| C{"Quiet finish? background, subagent, thread,<br/>council, arena, restart, Auto-Run, schedule"}
+    A["A turn completed"] --> C{"Quiet finish? background, subagent, thread,<br/>council, arena, restart, Auto-Run, schedule"}
     C -->|yes| Q2["No push of its own:<br/>its group, council or arena reports"]:::quiet
     C -->|no| D{"Snoozed before it ended?"}
     D -->|yes| Q3["No push"]:::quiet
     D -->|no| E{"Ends on a question?"}
-    E -->|no| N{"Night? 22:00-08:00, Quiet at night on"}
+    E -->|no| B{"Notify when an agent finishes?"}
+    B -->|off| Q1["No push"]:::quiet
+    B -->|on| N{"Night? 22:00-08:00, Quiet at night on"}
     N -->|yes| Q4["No push; unread, it shows in the morning digest"]:::quiet
     N -->|no| L
-    E -->|yes| L["Level: question or finished<br/>your project rule, else Levels, else active"]:::faro
+    E -->|yes| NY{"Notify when needed?"}
+    NY -->|off| Q1
+    NY -->|on| L["Level: question or finished<br/>your project rule, else Levels, else active"]:::faro
     L --> P{"Who gets pinged says push?"}
     P -->|no| Q5["No push; it's in the sidebar and To review"]:::quiet
     P -->|yes| CALM{"Calm pushes on, and not a question?"}
@@ -838,6 +840,7 @@ flowchart TD
     classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef push fill:#fecaca,stroke:#b91c1c,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
 
     F["A turn fails"] --> D{"A quota limit?<br/>usage limit, rate limit, too many requests,<br/>or two of: 429, quota, resets in"}
     D -->|no| FL["Failure"]
@@ -845,14 +848,18 @@ flowchart TD
     G --> CARD["Limit card in the chat:<br/>Continue on model · Resume now · Don't auto-resume"]:::you
     G --> H{"Hand off on quota"}
     H -->|"subagents only (for a subagent), or every agent"| HO["Continue on another vendor now: the goal,<br/>latest request, last answer, uncommitted files"]:::agent
-    HO --> P1["Push: continued on X on its own"]:::push
     H -->|"ask me (default)"| AR{"Resume after quota reset on,<br/>a known reset, no other resumer?"}
     AR -->|yes| TM["Timer: reset + 60 s, survives a daemon restart"]:::faro
     TM --> CONT["Sends: continue exactly where you left off"]:::agent
-    AR --> P2["Push: X ran out of quota"]:::push
+    HO --> LV["Notify when needed on? Then the limit's level<br/>in this project: your rule, else Levels, else active"]:::faro
+    AR --> LV
+    LV --> WP{"Who gets pinged says push?<br/>Quiet, Send to phone, a window that has you"}
+    WP -->|"yes, handed off"| P1["Push: continued on X on its own"]:::push
+    WP -->|"yes, otherwise"| P2["Push: X ran out of quota"]:::push
+    WP -->|no| Q["No push: the card and Failures show it"]:::quiet
 ```
 
-Council seats, chairs, judges and arena candidates are never handed off on their own: they stay pinned to their model. The limit push follows only **Notify when needed** (see [Known limits](#known-limits)).
+Council seats, chairs, judges and arena candidates are never handed off on their own: they stay pinned to their model. The limit push follows **Notify when needed**, then its level and [who gets pinged](#who-gets-pinged), like a failure. Night hours don't hold it.
 
 #### Follow-up queue
 
@@ -1156,7 +1163,7 @@ stateDiagram-v2
 
 - **Untrusted** means no check at all and no config: no rules, route, snippets, hooks, worktree setup or preview. A file over 64 KB is never trusted.
 - **Trusted** is a SHA-256 of both files, read once and parsed from the same bytes. It lives in `~/.paseo/faro-trust.json`, keyed by the folder's real path.
-- **Worktrees** share their repo's trust while their `.faro` files match the main checkout's, or they have none.
+- **Worktrees** share their repo's trust while their `.faro` files match the main checkout's, or they have none. A worktree with none shows the main checkout's files on its card, and Inspect files and Trust work on those.
 
 Who may run a check:
 
@@ -1367,7 +1374,7 @@ sequenceDiagram
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.11.2
+paseo plugin install git:ba-hc/paseo-faro --ref v1.11.3
 ```
 
 Or from a checkout:
@@ -1393,8 +1400,8 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 
 | Setting | Default | |
 |---|---|---|
-| Notify when needed | on | Permissions, plans, mid-turn questions, failures and quota limits push. |
-| Notify when an agent finishes | on | The finish push: summary and next step, or the question it ended on. |
+| Notify when needed | on | Permissions, plans, questions (mid-turn or at the end of a turn), failures and quota limits push. |
+| Notify when an agent finishes | on | The finish push: summary and next step. A turn that ends on a question follows Notify when needed. |
 | Digest | every 3 hours | Off, 1, 3, 6 or 12 hours. |
 | Quiet at night | on | 22:00 to 08:00 in your time zone: no digest, no finish pushes. |
 | Notify when threads finish | on | One push per group, plus council and arena results. |
@@ -1430,7 +1437,7 @@ Per repo, once you trust it in the Overview panel, `.faro/config.json` can set `
 }
 ```
 
-A worktree shares its repo's trust while its `.faro` files are the same as the main checkout's (or it has none and reads the main checkout's), so a fresh worktree doesn't need trusting again; an edit in the worktree asks again. A check Faro detected itself (`package.json`, Makefile…) runs on its own (subagent results, Auto-Run, Arena, Schedules) when the repo's `.faro` files are trusted, or after you allow that command once for the repo. Copied paths must stay inside the repo; commands are one line each, and the trust card shows each one as it will run.
+A worktree shares its repo's trust while its `.faro` files are the same as the main checkout's (or it has none and reads the main checkout's), so a fresh worktree doesn't need trusting again; an edit in the worktree asks again. A check Faro detected itself (`package.json`, Makefile…) runs on its own (subagent results, Auto-Run, Arena, Schedules) when the repo's `.faro` files are trusted, or after you allow that command once for the repo. Copied paths must stay inside the repo; commands are one line each, and the trust card shows each one as it will run. A command that isn't one line of at most 400 characters without backticks is refused, never cut: it doesn't run, and Doctor names it.
 
 ---
 
@@ -1637,7 +1644,6 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **Agent metadata after a reload.** Paseo 0.18's app caches agents without the metadata plugins store on them, so after a reload older agents can lose their recap line and choice buttons until they change again. Faro re-sends waits (permissions, plans, questions) each time the app opens, so Needs you stays right. Reported as [getpaseo/paseo#11250](https://github.com/getpaseo/paseo/issues/11250).
 - **Unread and unarchive.** Paseo 0.18's plugin API can't clear an agent's unread state or unarchive it. **Mark all read** keeps Faro's own marks on this device (Paseo's dot clears when you open the agent), and **Undo** works by waiting 5 s before archiving.
 - **Desktop toasts** need the app to have been active in the last 3 minutes; otherwise Paseo sends the push to your phone instead.
-- **Quota-limit pushes** follow only Notify when needed, not levels, Quiet or Send to phone.
 - **Files a thread made** are remembered while the daemon runs. After a daemon restart Faro asks again about files a thread created before it.
 - **When I'm back** ends only on a desktop or web window; phones don't report presence.
 - **Thread groups** live in the daemon's memory: a daemon restart mid-group loses its "all done" push.

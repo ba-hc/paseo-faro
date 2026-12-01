@@ -47,6 +47,8 @@ export type InterruptValues = {
   allowRules: ReadonlyArray<AllowRule>;
   /** Calm pushes off: you asked for pushes even while Paseo has focus. */
   calmPush?: boolean;
+  /** Notify when needed: off, nothing that waits on you pushes. */
+  notifyNeedsYou?: boolean;
 };
 
 export type Project = { id: string; name: string };
@@ -202,6 +204,16 @@ export class Interrupts {
     // Calm pushes off means "push even while I'm here", as it did before levels.
     const away = values.pretendAway || values.calmPush === false || !presence.focused;
     return deliver(level, { quiet: values.quiet, busy: values.holdWhileBusy && presence.busy, away }, values.phoneMode).phone;
+  }
+
+  /**
+   * Does something that waits on you (a permission, a question, a failure, a quota limit) go to
+   * your phone now? Notify when needed, then its level in the agent's project, then Quiet, Send
+   * to phone and where you are.
+   */
+  async needsYou(paseo: PaseoApi, type: AlertType, agent: WaitContext, values: InterruptValues | null, presence: Presence): Promise<boolean> {
+    if (!values?.notifyNeedsYou) return false;
+    return this.pushes(this.levelOf(type, await this.project(paseo, agent), values), values, presence);
   }
 
   // ── Requests ──

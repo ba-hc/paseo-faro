@@ -98,6 +98,15 @@ export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: s
         : { area: "Project check", ok: false, warn: true, detail: "None found. Add one line to .faro/check or \"check\" to .faro/config.json." },
     );
     if (config) items.push({ area: "Repo config", ok: true, detail: `${CONFIG_FILE}: ${config.rules.length} rules, ${config.snippets.length} snippets${config.fullCheck ? ", full check set" : ""}.` });
+    // Refused, not cut: these never run, and nothing else would say so.
+    if (config?.refused.length) {
+      items.push({
+        area: "Repo config",
+        ok: false,
+        warn: true,
+        detail: `${config.refused.join(", ")} in ${CONFIG_FILE} ${config.refused.length > 1 ? "don't" : "doesn't"} run: a command must be one line of at most 400 characters, without backticks.`,
+      });
+    }
   }
   return items;
 }

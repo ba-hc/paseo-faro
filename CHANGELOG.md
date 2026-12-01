@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.11.3 — 2026-12-01
+
+Fixes found while drawing 1.11.2's flows.
+
+### Notifications
+- **Quota-limit pushes follow your levels.** They checked only Notify when needed, so a limit you'd made passive, Quiet and Send to phone never still pushed. They now go through the same gate as a failure: Notify when needed, the limit's level in that project, then Quiet, Send to phone and whether a Faro window has you. Like a failure, night hours don't hold them.
+- **A turn that ends on a question follows Notify when needed.** It was gated by Notify when an agent finishes, so turning finishes off also silenced questions that leave the agent waiting on you. Now it's treated like a question asked mid-turn. Plain finishes still follow Notify when an agent finishes.
+- **"Auto-Run is stuck" says what went wrong.** The push always said the check still fails, even when the last attempt's agent stopped with an error. It now says which happened, and so does the next attempt's brief.
+
+### Repo trust
+- **A worktree with no `.faro` files of its own can be trusted from its own panel.** Its card showed the main checkout's untrusted files, but Inspect files and Trust read only the worktree, so they showed nothing and answered "Nothing to trust". All three now read the same files, and Trust trusts the main checkout's, exactly as shown.
+- **Long config commands are refused, not cut.** `.faro/config.json` cut `worktree.setup`, `worktree.teardown`, `hooks.*` and `preview.capture` to 400 characters (`check` and `fullCheck` to 500) before checking them, so an over-long command ran as its first 400 characters, and that cut version was what you trusted. A command that isn't one line of at most 400 characters without backticks is now left out whole, and Doctor names it.
+
+### Unchanged on purpose
+- **`onVerifyFail` still fires only from Verify.** Check only shows you the output itself, Auto-Run feeds each failure to its next attempt and pushes once when stuck, and Schedules report through the digest. Firing the hook from those would page a script for failures nobody needs to act on yet.
+
 ## 1.11.2 — 2026-12-01
 
 A README that draws every flow, and a fix to Always rules found while drawing them.

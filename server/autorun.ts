@@ -39,6 +39,21 @@ export type AutoRunNotice = { title: string; body: string; key: string; agentId:
 
 const norm = normPath;
 
+/** How a failed attempt's note starts when the agent itself stopped (quota, a crash), not the check. */
+const AGENT_ERROR = "The agent stopped with an error";
+
+/**
+ * Why a task is stuck after its last attempt, for the panel and the push: the check still fails,
+ * or the agent errored before the check could run. Exported for tests.
+ */
+export function stuckNote(task: string, failure: string | null, tries: number): { message: string; body: string } {
+  const errored = !!failure?.startsWith(AGENT_ERROR);
+  const times = `${tries} time${tries === 1 ? "" : "s"}`;
+  return errored
+    ? { message: `"${task}" didn't finish ${times}. It needs you.`, body: `${task}: the agent stopped with an error.` }
+    : { message: `"${task}" failed the check ${times}. It needs you.`, body: `${task}: the check still fails.` };
+}
+
 /** The brief one task's agent gets. Exported for tests. */
 export function autorunPrompt(plan: string, task: PlanTask, check: string, failure: string | null): string {
   return [
@@ -51,7 +66,11 @@ export function autorunPrompt(plan: string, task: PlanTask, check: string, failu
     task.text,
     "",
     `Do only this task. Don't edit the checklist, don't commit, don't push. Run the project check (\`${check}\`) before you finish and fix what fails.`,
-    ...(failure ? ["", "## The last attempt failed the check", "```", failure, "```", "Start from what is there: find why it fails before changing anything else."] : []),
+    ...(failure
+      ? failure.startsWith(AGENT_ERROR)
+        ? ["", "## The last attempt didn't finish", failure, "Start from what is there: look at what it left before changing anything else."]
+        : ["", "## The last attempt failed the check", "```", failure, "```", "Start from what is there: find why it fails before changing anything else."]
+      : []),
   ].join("\n");
 }
 
@@ -183,7 +202,7 @@ export class AutoRun {
         // The agent itself failed (quota, a crash): the tree may be untouched, so a passing check
         // proves nothing about this task. A failed attempt, never a tick.
         if (result.status !== "idle") {
-          failure = `The agent stopped with an error before finishing: ${(result.error ?? result.status).slice(0, 400)}`;
+          failure = `${AGENT_ERROR} before finishing: ${(result.error ?? result.status).slice(0, 400)}`;
           this.log(cwd, `${task.text}: the agent failed (attempt ${attempt}): ${(result.error ?? result.status).split("\n")[0]!.slice(0, 120)}`);
           continue;
         }
@@ -216,9 +235,10 @@ export class AutoRun {
         }
       }
       if (!passed) {
-        const why = failure?.startsWith("The agent stopped with an error") ? "didn't finish" : "failed the check";
-        this.update(cwd, { state: "paused", message: `"${task.text}" ${why} ${retries + 1} time${retries ? "s" : ""}. It needs you.` });
-        await this.notify({ title: "Auto-Run is stuck", body: `${task.text}: the check still fails.`, key: `autorun:${key}:stuck:${task.line}`, agentId: this.status(cwd)?.agentId ?? null });
+        // The last attempt decides what the push blames: the check, or an agent that errored.
+        const stuck = stuckNote(task.text, failure, retries + 1);
+        this.update(cwd, { state: "paused", message: stuck.message });
+        await this.notify({ title: "Auto-Run is stuck", body: stuck.body, key: `autorun:${key}:stuck:${task.line}`, agentId: this.status(cwd)?.agentId ?? null });
         return;
       }
     }

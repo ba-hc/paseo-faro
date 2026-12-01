@@ -141,15 +141,21 @@ function markOf(metadata: Record<string, unknown> | null | undefined): LimitMark
   return typeof at === "string" && resetTime(at) != null ? { resumeAt: at } : null;
 }
 
+/**
+ * A limit push before it goes out. `workspaceId` is where the work is (the hand-off's new agent
+ * lands there too): it picks the project whose level for limits decides the push.
+ */
+export type LimitNotice = { paseo: PaseoApi; workspaceId: string | null; title: string; body: string; key: string; agentId: string };
+
 /** Timers past ~24 days overflow; a week is plenty for any quota window. */
 const MAX_WAIT = 7 * 86400_000;
 
 export class Limits {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private recovered = false;
-  private notify: (n: { title: string; body: string; key: string; agentId: string }) => Promise<void>;
+  private notify: (n: LimitNotice) => Promise<void>;
 
-  constructor(notify: (n: { title: string; body: string; key: string; agentId: string }) => Promise<void>) {
+  constructor(notify: (n: LimitNotice) => Promise<void>) {
     this.notify = notify;
   }
 
@@ -197,6 +203,8 @@ export class Limits {
       try {
         const moved = await this.handoff(paseo, agent, values, true);
         await this.notify({
+          paseo,
+          workspaceId: agent.workspaceId,
           title: `${agent.title ?? "An agent"} ran out of quota`,
           body: `Continued on ${moved.lane} on its own.`,
           key: `limit:${agent.id}`,
@@ -209,6 +217,8 @@ export class Limits {
     }
     if (auto && resetsAt) await this.schedule(paseo, agent.id, resetsAt);
     await this.notify({
+      paseo,
+      workspaceId: agent.workspaceId,
       title: `${agent.title ?? "An agent"} ran out of quota`,
       body: auto || resumedBy
         ? `${resumedBy ? `${resumedBy} resumes it` : "Resumes on its own"} when the quota resets.${alternative ? ` Or continue now on ${laneLabel(alternative)}.` : ""}`

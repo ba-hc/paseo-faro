@@ -18,7 +18,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
-import { trustState } from "./trust";
+import { safeCommand, trustState } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
 /** What a new worktree of this repo needs before an agent can run it. */
@@ -37,6 +37,8 @@ export type ProjectConfig = {
   worktree: WorktreeSetup | null;
   hooks: ProjectHooks;
   preview: PreviewConfig | null;
+  /** Commands left out because they aren't one safe line (`worktree.setup`, `hooks.onLimit`…). */
+  refused: string[];
 };
 
 /** A path inside the repo: relative, no "..", no drive letter. Exported for tests. */
@@ -57,6 +59,19 @@ const cache = new Map<string, { mtimeMs: number; size: number; value: ProjectCon
 
 const str = (v: unknown, max: number): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 
+/**
+ * A command the config would run: one line of at most 400 characters, no backticks or control
+ * characters, the rule `safeCommand` applies before anything runs. Anything else is refused and
+ * named in `refused`, never cut: a cut command is a different command, and the cut one is what
+ * you'd trust and Faro would run.
+ */
+function command(v: unknown, field: string, refused: string[]): string | null {
+  if (typeof v !== "string" || !v.trim()) return null;
+  const line = safeCommand(v);
+  if (!line) refused.push(field);
+  return line;
+}
+
 /** The config from raw JSON text; null when it isn't an object. Exported for tests. */
 export function parseProjectConfig(raw: string): ProjectConfig | null {
   let data: unknown;
@@ -67,6 +82,7 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const d = data as Record<string, unknown>;
+  const refused: string[] = [];
   const rules = Array.isArray(d.rules) ? d.rules.map((r) => str(r, 400)).filter((r): r is string => !!r).slice(0, 20) : [];
   const route = d.route && typeof d.route === "object" ? (d.route as Record<string, unknown>) : {};
   const overrides: Record<string, string> = {};
@@ -95,31 +111,32 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
   const worktree: WorktreeSetup | null = wt
     ? {
         copyFiles: Array.isArray(wt.copyFiles) ? wt.copyFiles.map((f) => str(f, 200)).filter((f): f is string => !!f && insideRepo(f)).slice(0, 30) : [],
-        setup: str(wt.setup, 400),
-        teardown: str(wt.teardown, 400),
+        setup: command(wt.setup, "worktree.setup", refused),
+        teardown: command(wt.teardown, "worktree.teardown", refused),
         ports: wt.ports === true,
       }
     : null;
   const rawHooks = d.hooks && typeof d.hooks === "object" ? (d.hooks as Record<string, unknown>) : {};
   const hooks: ProjectHooks = {};
   for (const name of HOOK_EVENTS) {
-    const command = str(rawHooks[name], 400);
-    if (command) hooks[name] = command;
+    const line = command(rawHooks[name], `hooks.${name}`, refused);
+    if (line) hooks[name] = line;
   }
   const webhook = url(rawHooks.webhook);
   if (webhook) hooks.webhook = webhook;
   const pv = d.preview && typeof d.preview === "object" ? (d.preview as Record<string, unknown>) : null;
   const previewUrl = pv ? str(pv.url, 300) : null;
-  const capture = pv ? str(pv.capture, 400) : null;
+  const capture = pv ? command(pv.capture, "preview.capture", refused) : null;
   return {
     worktree: worktree && (worktree.copyFiles.length || worktree.setup || worktree.teardown || worktree.ports) ? worktree : null,
     hooks,
     preview: previewUrl && capture ? { url: previewUrl, capture } : null,
-    check: str(d.check, 500),
-    fullCheck: str(d.fullCheck, 500),
+    check: command(d.check, "check", refused),
+    fullCheck: command(d.fullCheck, "fullCheck", refused),
     rules,
     route: { overrides, workhorses: workhorses?.length ? workhorses : null },
     snippets,
+    refused,
   };
 }
 

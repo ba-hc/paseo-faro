@@ -183,22 +183,27 @@ export type TrustState = {
  */
 export async function trustState(cwd: string): Promise<TrustState> {
   await loaded;
-  let home = cwd;
-  let oversized = await oversizedCommandFiles(cwd);
-  let files = await readCommandFiles(cwd);
+  const { home, files, oversized, main } = await commandHome(cwd);
+  const hash = files.length ? hashCommandFiles(files) : null;
+  const trusted = oversized.length === 0 && (hash === null || (await entryOf(home))?.hash === hash || (!!main && (await entryOf(main))?.hash === hash));
+  return { files, oversized, home, hash, trusted };
+}
+
+/**
+ * Where a folder's command files come from, read once: the folder itself, or, for a worktree with
+ * none of its own, its main checkout's. The trust card, Inspect files and Trust all read this, so
+ * what you trust from a worktree's panel is what its card showed.
+ */
+async function commandHome(cwd: string): Promise<{ home: string; files: Array<{ name: string; body: Buffer }>; oversized: string[]; main: string | null }> {
+  const oversized = await oversizedCommandFiles(cwd);
+  const files = await readCommandFiles(cwd);
   const main = await mainCheckout(cwd);
   if (main && !files.length && !oversized.length) {
     const theirs = await readCommandFiles(main);
     const big = await oversizedCommandFiles(main);
-    if (theirs.length || big.length) {
-      home = main;
-      files = theirs;
-      oversized = big;
-    }
+    if (theirs.length || big.length) return { home: main, files: theirs, oversized: big, main };
   }
-  const hash = files.length ? hashCommandFiles(files) : null;
-  const trusted = oversized.length === 0 && (hash === null || (await entryOf(home))?.hash === hash || (!!main && (await entryOf(main))?.hash === hash));
-  return { files, oversized, home, hash, trusted };
+  return { home: cwd, files, oversized, main };
 }
 
 /** True when the repo has no command files, or you trusted exactly these contents. Fails closed on a file over 64 KB. */
@@ -206,16 +211,18 @@ export async function isTrusted(cwd: string): Promise<boolean> {
   return (await trustState(cwd)).trusted;
 }
 
-/** Trust the repo's command files as they are now. Returns what was trusted. */
+/**
+ * Trust the repo's command files as they are now. Returns what was trusted. From a worktree with
+ * no .faro files of its own, that is its main checkout's, the ones its card shows.
+ */
 export async function trustRepo(cwd: string): Promise<string[]> {
   await loaded;
-  const big = await oversizedCommandFiles(cwd);
-  if (big.length) throw tooBig(big);
-  const now = await repoFiles(cwd);
-  if (!now) return [];
-  await put(cwd, { hash: now.hash });
+  const { home, files, oversized } = await commandHome(cwd);
+  if (oversized.length) throw tooBig(oversized);
+  if (!files.length) return [];
+  await put(home, { hash: hashCommandFiles(files) });
   await save();
-  return now.files;
+  return files.map((f) => f.name);
 }
 
 /**
@@ -241,13 +248,12 @@ export async function allowCheck(cwd: string, command: string): Promise<void> {
  */
 export async function trustIfUnchanged(cwd: string, hash: string): Promise<string[] | null> {
   await loaded;
-  const big = await oversizedCommandFiles(cwd);
-  if (big.length) throw tooBig(big);
-  const now = await repoFiles(cwd);
-  if (!now || now.hash !== hash) return null;
-  await put(cwd, { hash: now.hash });
+  const { home, files, oversized } = await commandHome(cwd);
+  if (oversized.length) throw tooBig(oversized);
+  if (!files.length || hashCommandFiles(files) !== hash) return null;
+  await put(home, { hash });
   await save();
-  return now.files;
+  return files.map((f) => f.name);
 }
 
 /** The hash you last trusted for this folder, if any. */

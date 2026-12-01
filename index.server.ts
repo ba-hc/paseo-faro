@@ -83,7 +83,7 @@ import { projectConfig, rulesNote } from "./server/project";
 import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads, turnEntries } from "./server/turns";
 import { Guards } from "./server/guards";
 import { Calm } from "./server/guard";
-import { doneNote, failNote, quietFinish } from "./server/done";
+import { doneNote, failNote, finishPushOn, quietFinish } from "./server/done";
 import { Digests, isNight } from "./server/digest";
 import { asksUser } from "./shared/recap";
 import { Councils } from "./server/council";
@@ -267,10 +267,7 @@ export default function contribute(host: PluginServerContext) {
   const interrupts = new Interrupts(async ({ paseo, agentId, title, type, workspaceId }) => {
     // A snooze ran out: the item is back in the inbox, and you hear about it at its own level (a
     // kind of notice you made passive stays off your phone).
-    const current = await valuesOrNull();
-    if (!current?.notifyNeedsYou) return;
-    const level = interrupts.levelOf(type, await interrupts.project(paseo, { workspaceId }), current);
-    if (!interrupts.pushes(level, current, presenceNow())) return;
+    if (!(await interrupts.needsYou(paseo, type, { workspaceId }, await valuesOrNull(), presenceNow()))) return;
     await notify({ title: `${title ?? "An agent"} is back`, body: "Back from snooze. It still waits on you.", key: `wake:${agentId}:${Date.now()}`.slice(0, 128), open: { type: "agent", agentId } });
   });
 
@@ -412,8 +409,10 @@ export default function contribute(host: PluginServerContext) {
   }
 
   // ── Quota limits: Faro owns the fallback, since neither Codex nor Claude Code switches on a 429 ──
-  const limits = new Limits(async ({ title, body, key, agentId }) => {
-    if (!(await valuesOrNull())?.notifyNeedsYou) return;
+  // A limit push follows its level in the project, Quiet and Send to phone, like a failure. It
+  // isn't held at night: the hand-off it offers can't wait for the morning.
+  const limits = new Limits(async ({ paseo, workspaceId, title, body, key, agentId }) => {
+    if (!(await interrupts.needsYou(paseo, "limit", { workspaceId }, await valuesOrNull(), presenceNow()))) return;
     await notify({ title, body, key, open: { type: "agent", agentId } });
   });
   server.handle(limitAction, async ({ agentId, action }, { paseo }) => {
@@ -897,9 +896,10 @@ export default function contribute(host: PluginServerContext) {
               if (!quietFinish(agent)) fire({ event: "onTurnAfter", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} finished`, detail: recap?.gist ?? undefined, agentId: agent.id, ok: true });
             }
             if (agent.metadata?.[SCHEDULE_META]) void schedules.settle(paseo, agent).catch((error) => console.error("Faro: schedule:", error));
-            if (!current?.notifyDone || quietFinish(agent) || snoozedBefore) return;
+            if (!current || quietFinish(agent) || snoozedBefore) return;
             // A question needs you now; a plain finish can wait for the morning digest.
             const asks = asksUser(recap);
+            if (!finishPushOn(current, asks)) return;
             if (!asks && quietNow(current)) return;
             // Its level (yours, if you set one) and where you are decide: phone, or the inbox only.
             // Looking at Paseo, it already shows the finish.
@@ -955,9 +955,7 @@ export default function contribute(host: PluginServerContext) {
           .catch(() => undefined);
         void valuesOrNull()
           .then(async (current) => {
-            if (!current?.notifyNeedsYou) return;
-            const level = interrupts.levelOf("failure", await interrupts.project(paseo, agent), current);
-            if (!interrupts.pushes(level, current, presenceNow())) return;
+            if (!(await interrupts.needsYou(paseo, "failure", agent, current, presenceNow()))) return;
             const note = failNote(agent.title, agent.cwd, outcome.error.message);
             await notify({ ...note, key: `failed:${agent.id}:${turnId ?? Date.now()}`.slice(0, 128), open: { type: "agent", agentId: agent.id } });
           })
@@ -1002,10 +1000,8 @@ export default function contribute(host: PluginServerContext) {
       // A snoozed agent asking again wakes early; this notice speaks for it.
       interrupts.event(paseo, agent.id, "asked");
       void waits.request(paseo, agent.id, request, { cwd: agent.cwd, workspaceId: agent.workspaceId }).catch((error) => console.error("Faro: waiting mark:", error));
-      if (!current?.notifyNeedsYou) return;
       const type = alertTypeOf(request, agent.cwd);
-      const level = interrupts.levelOf(type, await interrupts.project(paseo, agent), current);
-      if (!interrupts.pushes(level, current, presenceNow())) return;
+      if (!(await interrupts.needsYou(paseo, type, agent, current, presenceNow()))) return;
       const kind = (request as { kind?: string }).kind;
       const what =
         type === "destructive" ? "wants to run something that can't be undone" : kind === "question" ? "has a question" : kind === "plan" ? "wants plan approval" : "needs permission";
