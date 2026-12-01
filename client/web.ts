@@ -2254,3 +2254,73 @@ export function pluginSideRows(): SideRow[] {
   }
   return rows;
 }
+
+// ── Files for the Home composer's paperclip (web) ──
+
+/** A file picked for a task: an image as base64, or a text file's contents. Too big: neither. */
+export type PickedFile = { name: string; mimeType: string; image?: string; text?: string; tooBig?: boolean };
+
+const IMAGE_MAX = 8 * 1024 * 1024;
+const TEXT_MAX = 400 * 1024;
+
+/** True where a file picker can open (the web app and desktop); phones attach from Paseo's own composer. */
+export function canPickFiles(): boolean {
+  return isWeb();
+}
+
+/** The few file-input and blob members the picker uses (this file carries no DOM library). */
+type PickedBlob = { name: string; type: string; size: number; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> };
+type FileInput = {
+  type: string;
+  multiple: boolean;
+  style: { display: string };
+  files: ArrayLike<PickedBlob> | null;
+  addEventListener(type: string, fn: () => void): void;
+  click(): void;
+  remove(): void;
+};
+
+/** Base64 of a file's bytes, in chunks so a large image doesn't overflow the call stack. */
+async function base64Of(f: PickedBlob): Promise<string> {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return (globalThis as unknown as { btoa(s: string): string }).btoa(bin);
+}
+
+/** Opens the system file picker; resolves with what was picked (empty when cancelled). */
+export function pickFiles(): Promise<PickedFile[]> {
+  if (!isWeb()) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    const input = document.createElement("input") as unknown as FileInput;
+    input.type = "file";
+    input.multiple = true;
+    input.style.display = "none";
+    let done = false;
+    const finish = (files: PickedFile[]) => {
+      if (done) return;
+      done = true;
+      input.remove();
+      resolve(files);
+    };
+    input.addEventListener("cancel", () => finish([]));
+    input.addEventListener("change", () => {
+      const list = Array.from(input.files ?? []).slice(0, 10);
+      void Promise.all(
+        list.map(async (f): Promise<PickedFile> => {
+          const mimeType = f.type || "text/plain";
+          if (mimeType.startsWith("image/")) {
+            if (f.size > IMAGE_MAX) return { name: f.name, mimeType, tooBig: true };
+            return { name: f.name, mimeType, image: await base64Of(f) };
+          }
+          if (f.size > TEXT_MAX) return { name: f.name, mimeType, tooBig: true };
+          return { name: f.name, mimeType, text: await f.text() };
+        }),
+      )
+        .then(finish)
+        .catch(() => finish([]));
+    });
+    document.body.appendChild(input as unknown as FaroElement);
+    input.click();
+  });
+}

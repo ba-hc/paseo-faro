@@ -26,9 +26,9 @@ import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
 import { SANS, agentBucket, alpha, ago, folderName, hairline, isLight, isListed, isUnread, modelLabel, neutral, type Colors, type Hover } from "./tokens";
-import { Chip, Dot, IconButton, PixelLoader, Segmented, StatusSquare, dataAttr, edge, useEase } from "./ui";
+import { Chip, Dot, Enter, IconButton, PixelLoader, Segmented, StatusSquare, dataAttr, edge, useEase } from "./ui";
 import { onHomeProject, openFaro, shareNavigation, takeHomeProject, type HomeAsk } from "./nav";
-import { activeFaroTheme, currentThemeKey, switchTheme } from "./web";
+import { activeFaroTheme, canPickFiles, currentThemeKey, pickFiles, switchTheme, type PickedFile } from "./web";
 import { WherePicker } from "./home/ProjectSelector";
 import { CouncilSetup } from "./home/CouncilSetup";
 import { MAX_PRESETS, PresetMenu } from "./home/PresetBar";
@@ -261,6 +261,11 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [projectId, setProjectId] = useState<string | null>(null);
   const [isolate, setIsolate] = useState(false);
   const [planFirst, setPlanFirst] = useState(false);
+  // Mission contract: agree on approach, budget and limits before the agent starts. The setting
+  // decides the default (Always; Over 30 min reads a long brief); a tap overrides it for this task.
+  const [contractPick, setContractPick] = useState<boolean | null>(null);
+  // The paperclip: images and text files that travel with the first message.
+  const [files, setFiles] = useState<PickedFile[]>([]);
   /** The prompt before the wand's (or Clear's) last change, while the composer still shows the result. */
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -522,6 +527,24 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     inputRef.current?.focus();
   };
 
+  const contractWhen = settings.status === "ready" ? settings.values.contractWhen : "never";
+  const longBrief = prompt.trim().length > 400 || prompt.trim().split("\n").length > 6;
+  const contractOn = contractPick ?? (contractWhen === "always" || (contractWhen === "long" && longBrief));
+  const contractShows = mode === "project" && !!project;
+  const attach = async () => {
+    const got = await pickFiles();
+    const big = got.filter((f) => f.tooBig);
+    if (big.length) toast.error(t("Too big to attach: {names}", { names: big.map((f) => f.name).join(", ") }));
+    const fit = got.filter((f) => !f.tooBig);
+    if (fit.length) setFiles((cur) => [...cur.filter((x) => !fit.some((f) => f.name === x.name)), ...fit].slice(0, 10));
+  };
+  /** What the paperclip adds to the agent's first message. */
+  const carried = () => {
+    const images = files.filter((f) => f.image).map((f) => ({ data: f.image!, mimeType: f.mimeType }));
+    const attachments = files.filter((f) => f.text != null).map((f) => ({ type: "text" as const, mimeType: "text/plain" as const, text: f.text!, title: f.name }));
+    return { ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}) };
+  };
+
   async function submit() {
     if (!canSubmit) {
       setTriedSubmit(true);
@@ -538,6 +561,19 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     try {
       const text = prompt.trim() + (planFirst ? PLAN_FIRST : "");
       const firstLine = prompt.trim().split("\n")[0]!.slice(0, 60);
+
+      if (contractOn && contractShows && project) {
+        // The workspace first, with no agent: the contract sheet drafts the plan and starts it.
+        const ws =
+          isolate && isGit
+            ? await paseo.workspaces.create({ source: { kind: "worktree", cwd: project.projectRootPath, projectId: project.projectId, action: "branch-off" }, title: firstLine })
+            : await paseo.workspaces.create({ source: { kind: "directory", path: project.projectRootPath, projectId: project.projectId }, title: firstLine });
+        setPrompt("");
+        setUndo(null);
+        setContractPick(null);
+        openFaro("contract", { prompt: text, cwd: ws.directory ?? project.projectRootPath, workspaceId: ws.id, n: String(Date.now()) });
+        return;
+      }
 
       if (council) {
         // The chair gets its own workspace; members read the project if one is picked.
@@ -639,12 +675,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
             source: { kind: "worktree", cwd: project.projectRootPath, projectId: project.projectId, action: "branch-off" },
             title,
           });
-          await workspace.agents.create({ ...launch, prompt: text });
+          await workspace.agents.create({ ...launch, prompt: text, ...carried() });
         } else {
           workspace = await paseo.workspaces.create({
             source: { kind: "directory", path: project.projectRootPath, projectId: project.projectId },
             title,
-            agent: { ...launch, cwd: project.projectRootPath, prompt: text },
+            agent: { ...launch, cwd: project.projectRootPath, prompt: text, ...carried() },
           });
         }
       } else {
@@ -653,12 +689,13 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         workspace = await paseo.workspaces.create({
           source: { kind: "directory", path: folder.path },
           title: mode === "new" ? name.trim() : firstLine,
-          agent: { ...launch, cwd: folder.path, prompt: text },
+          agent: { ...launch, cwd: folder.path, prompt: text, ...carried() },
         });
       }
       setPrompt("");
       setName("");
       setUndo(null);
+      setFiles([]);
       navigation?.openWorkspace({ workspaceId: workspace.id });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -852,9 +889,28 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 </View>
               ) : null}
 
+              {files.length > 0 ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 2 }}>
+                  {files.map((f) => (
+                    <Enter key={f.name}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingLeft: 8, paddingRight: 2, borderRadius: 8, backgroundColor: alpha(c.foreground, 0.06) }}>
+                        <Icon name={f.image ? "Image" : "FileText"} size={13} color={c.foregroundMuted} />
+                        <Text numberOfLines={1} style={{ maxWidth: 180, color: c.foreground, fontSize: 12, fontFamily: SANS }}>
+                          {f.name}
+                        </Text>
+                        <IconButton c={c} icon="X" size={22} label={t("Remove {name}", { name: f.name })} onPress={() => setFiles((cur) => cur.filter((x) => x.name !== f.name))} />
+                      </View>
+                    </Enter>
+                  ))}
+                </View>
+              ) : null}
+
               {/* The chip row: where it runs, the model, the wand and presets; send stays bottom-right while the rest wraps. */}
               <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 4, marginLeft: -6 }}>
                 <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 2 }}>
+                  {canPickFiles() && !council ? (
+                    <ComposerIcon c={c} icon="Paperclip" label={files.length ? t("Attach files ({n})", { n: files.length }) : t("Attach files")} on={files.length > 0} onPress={() => void attach()} />
+                  ) : null}
                   {mode === "chat" ? null : (
                     <WherePicker
                       c={c}
@@ -989,6 +1045,15 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   </Text>
                 ) : null}
                 {!council ? <ComposerIcon c={c} icon="ListChecks" label={planFirst ? t("Plan first: on") : t("Plan first")} on={planFirst} onPress={() => setPlanFirst((v) => !v)} /> : null}
+                {contractShows ? (
+                  <ComposerIcon
+                    c={c}
+                    icon="Handshake"
+                    label={contractOn ? t("Mission contract: on. Agree on approach, budget and limits first") : t("Mission contract")}
+                    on={contractOn}
+                    onPress={() => setContractPick(!contractOn)}
+                  />
+                ) : null}
                 {recognizer ? (
                   <ComposerIcon
                     c={c}
