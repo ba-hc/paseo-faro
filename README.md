@@ -533,6 +533,7 @@ Sixteen themes, each in light and dark. Fifteen carry a painting behind frosted 
 - **Effects** are Auto, Full or Lite. Lite drops blur, grain and looping motion, and Auto picks it on a modest machine. **Motion** (Full, Calm or Reduced) is separate, per device and honoured by every screen: Calm keeps the fades and drops the loops, Reduced keeps only fades.
 - **An intro** plays once a session when the app opens: "faro" rises out of a blur while a lamp turns behind it, in under two seconds. Any key, click or tap skips it, and with reduced motion it is one still frame. Settings → Appearance → **Lighthouse at launch** turns it off.
 - Screens enter from a soft blur and paintings crossfade over a second. The reading column is 700 px and the Command Center 600 px.
+- **Skeletons, not spinners.** While the Overview's changes, a file's diff, the project check or the files Trust would read are loading, rows shaped like them stand in, with a light running down them (still on Calm), and what replaces them fades in where they were.
 
 ### Settings screen
 
@@ -2270,7 +2271,7 @@ paseo-faro/
 │  ├─ hold-list.ts, roving.ts   hold the list while you read, one Tab stop
 │  ├─ panel.tsx           the Overview panel: git, check, critic, commit
 │  ├─ more.tsx            the Overview's foot: Review, rewind and more
-│  ├─ flair.tsx           rolling numbers, states that swap in, a shake, the model stack, the meter
+│  ├─ flair.tsx           rolling numbers, states that swap in, a shake, the model stack, the meter, skeletons
 │  ├─ hive.tsx            the swarm card, its honeycomb, Home's size and How it works
 │  ├─ prpanel.tsx, prcards.tsx   the pull request: Fix, Look after this PR, Merge
 │  ├─ changes.tsx, review.tsx, tour.tsx   Changes in reading order, hard checks, the guided review

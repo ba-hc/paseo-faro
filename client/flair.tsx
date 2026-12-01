@@ -4,7 +4,8 @@
  * shake when something fails, a stack of the models at work that lifts under the pointer, and a
  * meter with the line where Faro starts to suggest something.
  *
- * Each one is still under reduced motion (Settings → Motion, or the system's), and none loops.
+ * Each one is still under reduced motion (Settings → Motion, or the system's). Only the skeleton
+ * loops, and it holds still on Calm too.
  */
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
@@ -12,7 +13,7 @@ import { Animated, Easing, Platform, Pressable, Text, View, type TextStyle, type
 import { useTooltip } from "./motion";
 import { ModelMark } from "./picker";
 import { SANS, alpha, modelLabel, type Colors } from "./tokens";
-import { useReducedMotion } from "./ui";
+import { useReducedMotion, useStillLoops } from "./ui";
 
 const WEB = Platform.OS === "web";
 const NATIVE = !WEB;
@@ -273,5 +274,70 @@ export function PopIcon({ name, size, color, k }: { name: string; size: number; 
     <Animated.View style={{ opacity: v.interpolate({ inputRange: [0, 0.4, 1], outputRange: [0, 1, 1], extrapolate: "clamp" }), transform: [{ scale: v }, { rotate: v.interpolate({ inputRange: [0, 1], outputRange: ["-40deg", "0deg"] }) }] }}>
       <Icon name={name} size={size} color={color} />
     </Animated.View>
+  );
+}
+
+// ── Skeleton ──────────────────────────────────────────────────────────────────────────────────
+
+/** How wide each placeholder bar is, row by row, so the rows don't read as one block. */
+const WIDTHS = [64, 46, 72, 54, 38, 66, 50, 58];
+
+/**
+ * Opacity over one loop for a row whose crest passes at `phase` (0 to 0.5): 1 at the crest, 0.45
+ * half a loop later. Shifted per row, the light runs down the list like a wave.
+ */
+function wave(v: Animated.Value, phase: number) {
+  const low = 0.45;
+  const at0 = 1 - (1 - low) * (phase / 0.5);
+  return v.interpolate({ inputRange: [0, phase, phase + 0.5, 1], outputRange: [at0, 1, low, at0] });
+}
+
+/**
+ * Rows shaped like what is coming while it loads: a file list (a status, a path, a diff count, a
+ * box to tick) or lines of code. A light runs down them; with Motion on Calm or reduced motion they
+ * hold still. Wrap what replaces them in Enter so it fades in where they were.
+ */
+export function Skeleton({ c, rows = 4, kind = "files", label }: { c: Colors; rows?: number; kind?: "files" | "lines"; label?: string }) {
+  const still = useStillLoops();
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (still) {
+      v.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(Animated.timing(v, { toValue: 1, duration: 1500, easing: Easing.linear, useNativeDriver: NATIVE }));
+    loop.start();
+    return () => loop.stop();
+  }, [still, v]);
+  const bar = alpha(c.foreground, 0.09);
+  const faint = alpha(c.foreground, 0.06);
+  const pill = (w: number | `${number}%`, h: number, color = bar) => <View style={{ width: w, height: h, borderRadius: h / 2, backgroundColor: color }} />;
+  return (
+    <View accessibilityRole="progressbar" accessibilityLabel={label ?? "Loading"} style={{ gap: kind === "files" ? 2 : 1 }}>
+      {Array.from({ length: rows }, (_, i) => {
+        const w = WIDTHS[i % WIDTHS.length]!;
+        const opacity = still ? 0.8 : wave(v, (i * 0.11) % 0.5);
+        return kind === "files" ? (
+          <Animated.View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 30, paddingLeft: 8, paddingRight: 8, opacity }}>
+            <View style={{ width: 9, height: 9, borderRadius: 3, backgroundColor: bar }} />
+            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 0 }}>
+              {pill(`${Math.round(w * 0.42)}%`, 8, faint)}
+              {pill(`${Math.round(w * 0.38)}%`, 8)}
+            </View>
+            <View style={{ flexDirection: "row", gap: 4 }}>
+              {pill(16 + (i % 3) * 4, 7)}
+              {pill(12 + ((i + 1) % 3) * 3, 7, faint)}
+            </View>
+            <View style={{ width: 13, height: 13, borderRadius: 4, borderWidth: 1.5, borderColor: bar, marginLeft: 4 }} />
+          </Animated.View>
+        ) : (
+          <Animated.View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 17, paddingHorizontal: 4, opacity }}>
+            {pill(14, 6, faint)}
+            <View style={{ width: (i % 4 === 1 ? 14 : 0) }} />
+            {pill(`${w}%`, 7)}
+          </Animated.View>
+        );
+      })}
+    </View>
   );
 }

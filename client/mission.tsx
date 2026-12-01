@@ -1627,7 +1627,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   // Your queue sits under the title: what you owe in answers and in review, with the oldest to review one tap away.
   const titleBlock = (
     <View style={{ gap: 5, flexShrink: 1, minWidth: 0 }}>
-      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 14, flexShrink: 1, minWidth: 0 }}>
+      {/* On a phone the counts go under the title: side by side, both were cut to "Mission Contr…". */}
+      <View style={{ flexDirection: layout.compact ? "column" : "row", alignItems: layout.compact ? "flex-start" : "baseline", gap: layout.compact ? 2 : 14, flexShrink: 1, minWidth: 0 }}>
         <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 22, fontWeight: "600", letterSpacing: -0.55, fontFamily: SANS }}>
           {t("Mission Control")}
         </Text>

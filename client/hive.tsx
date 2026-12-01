@@ -18,7 +18,7 @@ import { clockOf } from "./logic";
 import { Fold, useTooltip } from "./motion";
 import { ModelStack, PopIcon, RollNumber, Shake, SwapIn } from "./flair";
 import { ModelMark } from "./picker";
-import { MONO, SANS, T, alpha, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, SANS, T, alpha, channels, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
 import { Button, Card, CardFoot, Segmented, Tag, useReducedMotion, useStillLoops } from "./ui";
 
 const WEB = Platform.OS === "web";
@@ -185,6 +185,33 @@ function Honeycomb({ c, cells, live }: { c: Colors; cells: CellLook[]; live: boo
   );
 }
 
+// ── Colour ────────────────────────────────────────────────────────────────────────────────────
+
+/** A colour's hue in degrees, or null for a grey. */
+function hueOf(color: string): number | null {
+  const rgb = channels(color);
+  if (!rgb) return null;
+  const [r, g, b] = rgb.map((v) => v / 255) as [number, number, number];
+  const max = Math.max(r, g, b);
+  const d = max - Math.min(r, g, b);
+  if (d < 0.08) return null;
+  const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return h * 60;
+}
+
+/**
+ * The card's colours: work in progress takes the theme's accent, unless the accent is a red a
+ * failure would be mistaken for (Silk, Sakura, Ember). Then it takes the neutral ink Faro already
+ * uses for "working", so a red cell on the card only ever means it failed.
+ */
+export function swarmColors(c: Colors): Colors {
+  const a = hueOf(c.accent);
+  const d = hueOf(c.statusDanger);
+  if (a === null || d === null) return c;
+  const gap = Math.min(Math.abs(a - d), 360 - Math.abs(a - d));
+  return gap < 30 ? { ...c, accent: c.foreground } : c;
+}
+
 // ── Looks ─────────────────────────────────────────────────────────────────────────────────────
 
 /** "Haiku 5.5", "DeepSeek V4.1 Flash": the daemon keeps the id, the card says the name. */
@@ -216,7 +243,7 @@ function plannerLook(c: Colors, h: HiveView, t: ReturnType<typeof useT>, open: (
   const onPress = h.planner.agentId && open ? () => open(h.planner.agentId!) : undefined;
   if (h.planner.state === "run") return { key: "plan", fill: c.accent, fillOpacity: 0.22, ink: c.accent, ping: c.accent, icon: "Map", pop: "run", tip: `${t("The planner is splitting the task")}${who}`, onPress };
   if (h.planner.state === "failed") return { key: "plan", fill: c.statusDanger, ink: "#FFFFFF", ping: null, icon: "Map", pop: "failed", tip: `${t("The plan didn't come")}${who}`, onPress };
-  return { key: "plan", fill: c.accent, ink: "#FFFFFF", ping: null, icon: "Map", pop: "ok", tip: `${t("The plan")}${who}`, onPress };
+  return { key: "plan", fill: c.accent, ink: isLight(c.accent) ? "#14161A" : "#FFFFFF", ping: null, icon: "Map", pop: "ok", tip: `${t("The plan")}${who}`, onPress };
 }
 
 const STATE_TAG: Record<HiveView["state"], { label: string; tone: (c: Colors) => string | undefined; icon?: string }> = {
@@ -423,8 +450,9 @@ function Stats({ c, items }: { c: Colors; items: ReadonlyArray<{ key: string; la
 
 export function SwarmCard({ c, workspaceId, hostId, navigation, onChanges }: { c: Colors; workspaceId: string; hostId: string; navigation: Navigation; onChanges: () => void }) {
   const hive = useHive(workspaceId, hostId);
+  const cc = useMemo(() => swarmColors(c), [c]);
   if (!hive) return null;
-  return <SwarmBody c={c} hive={hive} hostId={hostId} navigation={navigation} onChanges={onChanges} />;
+  return <SwarmBody c={cc} hive={hive} hostId={hostId} navigation={navigation} onChanges={onChanges} />;
 }
 
 function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive: HiveView; hostId: string; navigation: Navigation; onChanges: () => void }) {

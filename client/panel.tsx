@@ -51,7 +51,7 @@ import { ModelMark, effortLabel } from "./picker";
 import { SwarmCard } from "./hive";
 import { editorUrl, homeShort } from "./logic";
 import { MoreMenu } from "./more";
-import { Meter, RollNumber } from "./flair";
+import { Meter, RollNumber, Skeleton } from "./flair";
 import { openExternal } from "./web";
 import { readRecap } from "../shared/recap";
 import { readWait } from "../shared/prcare";
@@ -871,9 +871,10 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
         <View style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 6 }}>
           <View style={{ padding: 8, borderRadius: 10, backgroundColor: k.code, ...ring(k.line2) }}>
             {open.diff === null ? (
-              <Loading c={c} />
+              <Skeleton c={c} kind="lines" rows={6} label={t("Loading")} />
             ) : (
               // Tap a line number to leave a note; the notes go to the agent together.
+              <Enter>
               <ReviewDiff
                 c={c}
                 path={open.path}
@@ -896,6 +897,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
                   },
                 }}
               />
+              </Enter>
             )}
           </View>
         </View>
@@ -1178,7 +1180,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
           {/* What Trust would trust, word for word: the same files its hash covers. */}
           <Fold open={inspect} gap={8}>
             {repo.isLoading ? (
-              <Loading c={c} />
+              <Skeleton c={c} kind="lines" rows={4} label={t("Loading")} />
             ) : !repo.data?.files.length ? (
               <Text style={muted}>{t("No files to show.")}</Text>
             ) : (
@@ -1533,7 +1535,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
         />
         {turnView ? (
           turn.isLoading ? (
-            <Loading c={c} />
+            <Skeleton c={c} label={t("Loading")} />
           ) : !turn.data?.base ? (
             <Text style={muted}>{t("No checkpoint for the last turn yet.")}</Text>
           ) : listed.length === 0 ? (
@@ -1542,21 +1544,21 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
               <Text style={muted}>{t("Nothing changed since the last turn began.")}</Text>
             </View>
           ) : (
-            fileList
+            <Enter>{fileList}</Enter>
           )
         ) : sinceView ? (
           sinceQ.isLoading ? (
-            <Loading c={c} />
+            <Skeleton c={c} label={t("Loading")} />
           ) : listed.length === 0 ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Icon name="CircleCheck" size={13} color={c.statusSuccess} />
               <Text style={muted}>{t("Nothing changed since you looked.")}</Text>
             </View>
           ) : (
-            fileList
+            <Enter>{fileList}</Enter>
           )
         ) : summary.isLoading ? (
-          <Loading c={c} />
+          <Skeleton c={c} label={t("Loading")} />
         ) : !data?.isRepo ? (
           <Text style={muted}>{t("Not a git repo.")}</Text>
         ) : listed.length === 0 ? (
@@ -1565,7 +1567,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
             <Text style={muted}>{t("Clean.")}</Text>
           </View>
         ) : (
-          fileList
+          <Enter>{fileList}</Enter>
         )}
         {turnView && turn.data?.base ? (
           <Text style={{ color: c.foregroundMuted, fontSize: T.micro, lineHeight: 15, paddingHorizontal: 8, paddingTop: 4, fontFamily: SANS }}>
@@ -1610,7 +1612,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
             </Text>
           </View>
         ) : summary.isLoading ? (
-          <Loading c={c} />
+          <Skeleton c={c} kind="lines" rows={1} label={t("Loading")} />
         ) : (
           <Text style={muted}>{lead ? t("No check command here: Verify asks the agent to check its work.") : t("No check found")}</Text>
         )}
