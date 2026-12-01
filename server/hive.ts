@@ -33,6 +33,9 @@ const WORKER_WAIT_MS = 45 * 60_000;
 const KEEP = 20;
 
 type Hive = HiveView & { projectId: string; root: string };
+
+/** Seconds since the swarm started: how long its planner has taken. */
+const sinceStart = (h: Hive): number => Math.max(0, Math.round((Date.now() - Date.parse(h.startedAt)) / 1000));
 export type HiveNotice = { title: string; body: string; key: string; agentId: string | null };
 
 type Created = { id: string; directory?: string | null; agents: { create(o: unknown): Promise<{ id: string }> } };
@@ -119,7 +122,7 @@ export class Hives {
       workspaceId: ws.id,
       cwd: dir,
       branch: await currentBranch(dir),
-      planner: { agentId: null, model: planPick.lane.model ?? planPick.lane.provider, vendor: planPick.lane.vendor, state: "run" },
+      planner: { agentId: null, model: planPick.lane.model ?? planPick.lane.provider, vendor: planPick.lane.vendor, state: "run", secs: null },
       steps: [],
       check: check?.command ?? null,
       final: null,
@@ -157,13 +160,13 @@ export class Hives {
     // 1. The plan.
     const done = await paseo.agents.ref(plannerId).waitForFinish(PLANNER_WAIT_MS);
     if (done.status !== "idle") {
-      this.patch(id, (h) => ({ planner: { ...h.planner, state: "failed" } }));
+      this.patch(id, (h) => ({ planner: { ...h.planner, state: "failed", secs: sinceStart(h) } }));
       throw new Error(done.status === "permission" ? "The planner waits for a permission: answer it in its chat, then start the swarm again." : `The planner stopped: ${(done.error ?? done.status).split("\n")[0]!.slice(0, 160)}`);
     }
     const plan = await readFile(join(h0.cwd, HIVE_PLAN), "utf8").catch(() => "");
     const parsed = planSteps(plan).filter((s) => !s.done && !s.human).slice(0, HIVE_MAX_STEPS);
     if (!parsed.length) {
-      this.patch(id, (h) => ({ planner: { ...h.planner, state: "failed" } }));
+      this.patch(id, (h) => ({ planner: { ...h.planner, state: "failed", secs: sinceStart(h) } }));
       throw new Error(`The planner wrote no steps to ${HIVE_PLAN}.`);
     }
     // Indexes are the plan's own (needs point at them); renumber to the open steps we keep.
@@ -177,8 +180,8 @@ export class Hives {
     if (left) await git(h0.cwd, ["commit", "-q", "-m", "Swarm: the planner's changes"], { timeout: COMMIT_TIMEOUT_MS }).catch(() => undefined);
     this.patch(id, (h) => ({
       state: "building",
-      planner: { ...h.planner, state: "ok" },
-      steps: steps.map((s, i) => ({ text: s.text, files: s.files, needs: s.needs, wave: waves[i] ?? 1, state: "wait" as const, agentId: null, model: null, vendor: null, note: null, secs: null })),
+      planner: { ...h.planner, state: "ok", secs: sinceStart(h) },
+      steps: steps.map((s, i) => ({ text: s.text, files: s.files, needs: s.needs, wave: waves[i] ?? 1, state: "wait" as const, agentId: null, model: null, vendor: null, note: null, secs: null, at: null })),
       message: `${steps.length} steps in ${Math.max(...waves)} wave${Math.max(...waves) === 1 ? "" : "s"}.`,
     }));
 
@@ -247,7 +250,7 @@ export class Hives {
     const h = this.all()[id]!;
     const started = Date.now();
     const secs = () => Math.round((Date.now() - started) / 1000);
-    this.step(id, step.index, { state: "run", model: pick.lane.model ?? pick.lane.provider, vendor: pick.lane.vendor, note: null });
+    this.step(id, step.index, { state: "run", model: pick.lane.model ?? pick.lane.provider, vendor: pick.lane.vendor, note: null, at: new Date(started).toISOString() });
     try {
       const ws = (await paseo.workspaces.create({ source: { kind: "worktree", cwd: h.cwd, projectId: h.projectId, action: "branch-off" }, title: `⬡ ${step.index + 1} · ${step.text}`.slice(0, 70) } as never)) as unknown as Created;
       const dir = ws.directory;

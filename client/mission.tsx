@@ -13,7 +13,8 @@ import {
 } from "@getpaseo/plugin/client";
 import { copyText, Icon, Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { RollLine, SLOT } from "./flair";
 import { Animated, Easing, Platform, Pressable, ScrollView, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from "react-native";
 import { LABEL_ROLE, ROLE_CAPTAIN, ROLE_CRITIC, ROUTE_META, captainHome, faroDevice, listProfiles, restartAgent, routeTask } from "../shared/contracts";
 import { vendorOf } from "../shared/router";
@@ -1535,10 +1536,27 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
 
   // ── Header ──
 
+  // Each count rolls to its new value as threads move (transitions.dev's number pop-in).
+  const summaryParts = [
+    { key: "needs", text: t("{n} need you", { n: SLOT }), n: allItems("needs").length },
+    { key: "running", text: t("{n} working", { n: SLOT }), n: allItems("running").length },
+    { key: "done", text: t("{n} done", { n: SLOT }), n: doneCount },
+  ];
   const summary =
-    total === 0
-      ? t("No active agents.")
-      : [t("{n} need you", { n: allItems("needs").length }), t("{n} working", { n: allItems("running").length }), t("{n} done", { n: doneCount })].join(" · ");
+    total === 0 ? (
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>
+        {t("No active agents.")}
+      </Text>
+    ) : (
+      <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
+        {summaryParts.map((p, i) => (
+          <Fragment key={p.key}>
+            {i ? <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>{" · "}</Text> : null}
+            <RollLine text={p.text} n={p.n} size={13} color={c.foregroundMuted} numberColor={p.key === "needs" && p.n ? c.foreground : c.foregroundMuted} numberWeight="500" />
+          </Fragment>
+        ))}
+      </View>
+    );
 
   const searchField = (
     <View
@@ -1613,9 +1631,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 22, fontWeight: "600", letterSpacing: -0.55, fontFamily: SANS }}>
           {t("Mission Control")}
         </Text>
-        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 13, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
-          {summary}
-        </Text>
+        {summary}
       </View>
       <YourQueue c={c} />
     </View>

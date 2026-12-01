@@ -722,6 +722,8 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   "The plan didn't come": "El plan no llegó",
   "The plan": "El plan",
   "after {steps}": "después de {steps}",
+  Missed: "Fallidos",
+  Timeline: "Línea de tiempo",
   "Open step {n}: {text}": "Abrir el paso {n}: {text}",
   "The planner is splitting the task.": "El planificador está dividiendo la tarea.",
   "Checking the merged work: {command}": "Comprobando el trabajo fusionado: {command}",

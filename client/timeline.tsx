@@ -40,6 +40,7 @@ import { GuardCard } from "./guard";
 import { CouncilCard, CouncilStepLine, Effort, effortText } from "./council";
 import { councilStepOf } from "../shared/council";
 import { untilLabel, vendorColor } from "./fleet";
+import { PopIcon } from "./flair";
 import { useT, type Translate } from "./i18n";
 import { editorUrl } from "./logic";
 import { Chevron, Collapse, useFlash } from "./motion";
@@ -335,7 +336,15 @@ function PlanCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<typ
                 ...(isDone ? null : ring(active ? c.accent : alpha(c.foreground, light ? 0.2 : 0.26), 1.5)),
               }}
             >
-              {isDone ? <Icon name="Check" size={10} color={inkOn(c.statusSuccess)} /> : active ? <PulseDot color={c.accent} size={5} /> : null}
+              {active && !isDone ? (
+                <PulseDot color={c.accent} size={5} />
+              ) : (
+                // Mounted before it's done, so the check pops in with a turn the moment it lands, and
+                // not each time the chat scrolls an old plan back into view.
+                <View style={{ opacity: isDone ? 1 : 0 }}>
+                  <PopIcon name="Check" size={10} color={inkOn(c.statusSuccess)} k={isDone ? "done" : "open"} />
+                </View>
+              )}
             </View>
             <Text
               ref={WEB ? dataMark("data-faro-shimmer", live && active && !reduce) : undefined}

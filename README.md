@@ -341,7 +341,7 @@ For a task too big for one turn but made of parts: an endpoint, the screen that 
 3. **Check.** Each finished step runs the project check in its worktree; Faro commits it and merges it into the swarm's worktree. A step that fails its check, stops for a permission, changes nothing or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on.
 4. **Land.** The merged whole gets a last check and one notification: done, with gaps, or failed. Your branch is untouched and nothing is pushed. Review the swarm's worktree like any other: its Overview has the changes, Verify and Open a pull request.
 
-The **swarm card** heads the Overview of the swarm's workspace: a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; each step with its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends the swarm after the models at work finish. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
+The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, Models) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends the swarm after the models at work finish. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
 
 ### Contracts and questions
 
@@ -376,7 +376,7 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 **Overview**
 
 - three facts on top: **Branch** with ↑ ahead ↓ behind, **Worktree** or **Folder** ("~/Work/paseo-faro") and **Model** with its effort; the changed lines are the header's diff pill, and the thread's state its status pill;
-- **Context**: how full the lead's context is, as a bar and a percentage, with **Restart fresh** from 60% while the lead isn't working;
+- **Context**: how full the lead's context is, as a meter with a mark at 60% and a percentage, amber from 60% and red from 85%, with **Restart fresh** from 60% while the lead isn't working;
 - the **swarm card** in a swarm's workspace. See [Swarm](#swarm);
 - the agents in the workspace with their state;
 - a card that says whether the work is **Verified**: a check passed after the agent's last edit. Otherwise it says why not (the check failed, the agent changed files after it, only other commands ran, nothing ran) and what the agent said it didn't cover, with **Verify now**. See [Evidence under an answer](#evidence-under-an-answer);
@@ -2270,6 +2270,7 @@ paseo-faro/
 │  ├─ hold-list.ts, roving.ts   hold the list while you read, one Tab stop
 │  ├─ panel.tsx           the Overview panel: git, check, critic, commit
 │  ├─ more.tsx            the Overview's foot: Review, rewind and more
+│  ├─ flair.tsx           rolling numbers, states that swap in, a shake, the model stack, the meter
 │  ├─ hive.tsx            the swarm card, its honeycomb, Home's size and How it works
 │  ├─ prpanel.tsx, prcards.tsx   the pull request: Fix, Look after this PR, Merge
 │  ├─ changes.tsx, review.tsx, tour.tsx   Changes in reading order, hard checks, the guided review

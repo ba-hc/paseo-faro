@@ -2,7 +2,8 @@ import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Animated, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { RollNumber } from "./flair";
+import { Animated, Platform, Pressable, ScrollView, Text, useWindowDimensions, View, type ViewStyle } from "react-native";
 import type { z } from "zod";
 import { faroSettings, readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
 import { VENDOR_LABEL, subscriptionOf, vendorOf, windowPace } from "../shared/router";
@@ -122,7 +123,14 @@ function Meter({ c, remaining, color, onPace }: { c: Colors; remaining: number; 
   return (
     <View style={{ flex: 1, height: 8, justifyContent: "center" }}>
       <View style={{ height: 4, borderRadius: R.chip, backgroundColor: alpha(c.foreground, 0.08), overflow: "hidden" }}>
-        <Animated.View style={[glideFill(fill), { height: 4, borderRadius: R.chip, backgroundColor: tone }]} />
+        <Animated.View
+          style={[
+            glideFill(fill),
+            { height: 4, borderRadius: R.chip, backgroundColor: tone },
+            // Evil Charts' gradient bars: the fill deepens toward what is left.
+            Platform.OS === "web" ? ({ backgroundImage: `linear-gradient(90deg, ${alpha(tone, 0.5)}, ${tone})` } as unknown as ViewStyle) : null,
+          ]}
+        />
       </View>
       {onPace != null ? (
         <View
@@ -445,11 +453,22 @@ export function QuotaPill({ c, hostId, onRouting }: { c: Colors; hostId: string;
                 {fleet.isLoading ? (
                   <PixelLoader color={c.foregroundMuted} size={1.5} />
                 ) : (
-                  <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: 11.5, fontFamily: SANS }}>
-                    {pill?.label ?? t("Quotas")}
-                    {pill?.pct != null ? <Text style={{ color: tone ?? c.foreground, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{`  ${pill.pct}%`}</Text> : null}
-                    {until ? <Text style={{ opacity: 0.62 }}>{` · ${t("resets {time}", { time: until === "now" ? t("now") : until })}`}</Text> : null}
-                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 1, minWidth: 0 }}>
+                    <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: 11.5, fontFamily: SANS }}>
+                      {pill?.label ?? t("Quotas")}
+                    </Text>
+                    {pill?.pct != null ? (
+                      // The share rolls to its new value as the quota moves (transitions.dev's number pop-in).
+                      <View style={{ marginLeft: 5 }}>
+                        <RollNumber value={`${pill.pct}%`} size={11.5} color={tone ?? c.foreground} />
+                      </View>
+                    ) : null}
+                    {until ? (
+                      <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, opacity: 0.62, fontSize: 11.5, fontFamily: SANS }}>
+                        {` · ${t("resets {time}", { time: until === "now" ? t("now") : until })}`}
+                      </Text>
+                    ) : null}
+                  </View>
                 )}
               </>
             );

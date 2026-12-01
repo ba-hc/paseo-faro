@@ -51,6 +51,7 @@ import { ModelMark, effortLabel } from "./picker";
 import { SwarmCard } from "./hive";
 import { editorUrl, homeShort } from "./logic";
 import { MoreMenu } from "./more";
+import { Meter, RollNumber } from "./flair";
 import { openExternal } from "./web";
 import { readRecap } from "../shared/recap";
 import { readWait } from "../shared/prcare";
@@ -376,20 +377,8 @@ function Fact({ c, label, children }: { c: Colors; label: string; children: Reac
   );
 }
 
-
 /** "VS Code" for the menu's Open in editor. */
 const EDITOR_NAME: Readonly<Record<string, string>> = { vscode: "VS Code", cursor: "Cursor", windsurf: "Windsurf", zed: "Zed" };
-
-/** How full the lead's context window is: a thin bar, amber past 75%. */
-function ContextBar({ c, share }: { c: Colors; share: number }) {
-  const pct = Math.max(0, Math.min(1, share));
-  const hot = pct > 0.75;
-  return (
-    <View style={{ width: 88, height: 4, borderRadius: 2, overflow: "hidden", backgroundColor: alpha(c.foreground, 0.1) }}>
-      <View style={{ width: `${Math.round(pct * 100)}%`, height: 4, borderRadius: 2, backgroundColor: hot ? c.statusWarning : c.foreground, opacity: hot ? 1 : 0.7 }} />
-    </View>
-  );
-}
 
 export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: PluginWorkspacePanelProps) {
   const c = theme.colors;
@@ -1092,8 +1081,13 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
         ) : null}
         {lead && typeof leadContext === "number" ? (
           <Fact c={c} label={t("Context")}>
-            <ContextBar c={c} share={leadContext} />
-            <Text style={{ color: c.foreground, fontSize: 12, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{`${Math.round(leadContext * 100)}%`}</Text>
+            <Meter c={c} share={leadContext} mark={0.6} width={92} />
+            <RollNumber
+              value={`${Math.round(leadContext * 100)}%`}
+              size={12}
+              weight="500"
+              color={leadContext >= 0.85 ? c.statusDanger : leadContext >= 0.6 ? c.statusWarning : c.foreground}
+            />
             {leadContext >= 0.6 && !leadRunning ? (
               <Button
                 c={c}

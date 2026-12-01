@@ -35,6 +35,8 @@ export const hiveStep = z.object({
   note: z.string().nullable(),
   /** Seconds it took, once it ended. */
   secs: z.number().nullable(),
+  /** When a model started on it (ISO), for the card's timeline; null before it starts. */
+  at: z.string().nullable().default(null),
 });
 export type HiveStep = z.infer<typeof hiveStep>;
 
@@ -47,7 +49,14 @@ export const hiveView = z.object({
   workspaceId: z.string(),
   cwd: z.string(),
   branch: z.string().nullable(),
-  planner: z.object({ agentId: z.string().nullable(), model: z.string().nullable(), vendor: z.string().nullable().default(null), state: z.enum(["run", "ok", "failed"]) }),
+  planner: z.object({
+    agentId: z.string().nullable(),
+    model: z.string().nullable(),
+    vendor: z.string().nullable().default(null),
+    state: z.enum(["run", "ok", "failed"]),
+    /** Seconds the plan took, once it came (or didn't). It starts with the swarm. */
+    secs: z.number().nullable().default(null),
+  }),
   steps: z.array(hiveStep),
   /** The project check: null when the repo has none Faro may run, and the steps are merged unchecked. */
   check: z.string().nullable(),

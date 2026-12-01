@@ -16,9 +16,10 @@ import { homeGlass } from "./home/Hero";
 import { useT } from "./i18n";
 import { clockOf } from "./logic";
 import { Fold, useTooltip } from "./motion";
+import { ModelStack, PopIcon, RollNumber, Shake, SwapIn } from "./flair";
 import { ModelMark } from "./picker";
-import { MONO, SANS, alpha, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
-import { Button, Card, CardFoot, CardHeader, Segmented, Tag, useReducedMotion, useStillLoops } from "./ui";
+import { MONO, SANS, T, alpha, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { Button, Card, CardFoot, Segmented, Tag, useReducedMotion, useStillLoops } from "./ui";
 
 const WEB = Platform.OS === "web";
 const NATIVE = !WEB;
@@ -95,17 +96,24 @@ const HexCell = memo(function HexCell({ c, look, w, x, y, pulse, wave }: { c: Co
   const reduce = useReducedMotion();
   const tip = useTooltip(c, look.tip);
   const pop = useRef(new Animated.Value(1)).current;
+  const shake = useRef(new Animated.Value(0)).current;
   const seen = useRef(look.pop);
   useEffect(() => {
     if (seen.current === look.pop) return;
     seen.current = look.pop;
     if (reduce) return;
+    if (look.pop === "failed") {
+      // transitions.dev's error shake: a short cubic-bezier wobble, then still.
+      const ease = Easing.bezier(0.36, 0.07, 0.19, 0.97);
+      Animated.sequence([-6, 5, -4, 3, -1.5, 0].map((to) => Animated.timing(shake, { toValue: to, duration: 60, easing: ease, useNativeDriver: NATIVE }))).start();
+      return;
+    }
     pop.setValue(0.62);
     Animated.spring(pop, { toValue: 1, stiffness: 360, damping: 13, mass: 1, useNativeDriver: NATIVE }).start();
-  }, [look.pop, reduce, pop]);
+  }, [look.pop, reduce, pop, shake]);
   const ease: ViewStyle | null = WEB && !reduce ? ({ transitionProperty: "transform", transitionDuration: "160ms" } as unknown as ViewStyle) : null;
   return (
-    <Animated.View style={{ position: "absolute", left: x, top: y, width: w, height: h, opacity: wave ?? (look.dim ? 0.5 : 1), transform: [{ scale: pop }] }}>
+    <Animated.View style={{ position: "absolute", left: x, top: y, width: w, height: h, opacity: wave ?? (look.dim ? 0.5 : 1), transform: [{ translateX: shake }, { scale: pop }] }}>
       {look.ping ? (
         <Animated.View
           pointerEvents="none"
@@ -134,7 +142,7 @@ const HexCell = memo(function HexCell({ c, look, w, x, y, pulse, wave }: { c: Co
         {/* Above the bars: on web a turned bar paints over a plain sibling. */}
         <View style={{ zIndex: 1, alignItems: "center", justifyContent: "center" }}>
           {look.icon ? (
-            <Icon name={look.icon} size={Math.round(w * 0.36)} color={look.ink} />
+            <PopIcon name={look.icon} size={Math.round(w * 0.36)} color={look.ink} k={look.pop} />
           ) : look.text ? (
             <Text style={{ color: look.ink, fontSize: Math.round(w * 0.31), fontWeight: "600", fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{look.text}</Text>
           ) : null}
@@ -263,7 +271,43 @@ function MiniHex({ c, look }: { c: Colors; look: CellLook }) {
   );
 }
 
-function StepRow({ c, step, index, look, onOpen }: { c: Colors; step: HiveStep; index: number; look: CellLook; onOpen: (() => void) | null }) {
+/** Where a piece of work sits on the swarm's clock, as shares of it; null before it started. */
+type Span = { from: number; to: number; live: boolean } | null;
+
+function spanOf(startMs: number, endMs: number, at: string | null, secs: number | null, live: boolean): Span {
+  const t0 = at ? Date.parse(at) : Number.NaN;
+  const total = endMs - startMs;
+  if (!Number.isFinite(t0) || !(total > 0)) return null;
+  const t1 = secs != null ? t0 + secs * 1000 : live ? endMs : t0;
+  const from = Math.max(0, Math.min(1, (t0 - startMs) / total));
+  return { from, to: Math.max(from, Math.min(1, (t1 - startMs) / total)), live: live && secs == null };
+}
+
+/**
+ * One lane of the swarm's waterfall (Kobra's trace): a hairline track as long as the swarm has run,
+ * with the step's bar where it ran. A bar still running grows with the clock and breathes.
+ */
+function Lane({ c, span, tone, breathe }: { c: Colors; span: Span; tone: string; breathe: Animated.Value }) {
+  if (!span) return null;
+  const width = `${Math.max(1.5, (span.to - span.from) * 100)}%`;
+  const grow: ViewStyle | null = WEB ? ({ transitionProperty: "left, width", transitionDuration: "950ms", transitionTimingFunction: "linear" } as unknown as ViewStyle) : null;
+  return (
+    <View style={{ height: 4, marginTop: 3, borderRadius: 2, backgroundColor: alpha(c.foreground, 0.06) }}>
+      <Animated.View
+        style={[
+          { position: "absolute", top: 0, bottom: 0, left: `${span.from * 100}%`, width, borderRadius: 2, backgroundColor: tone } as ViewStyle,
+          span.live ? { opacity: breathe.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.55, 1, 0.55] }) } : null,
+          grow,
+        ]}
+      />
+    </View>
+  );
+}
+
+const laneTone = (c: Colors, state: HiveStep["state"] | "plan"): string =>
+  state === "ok" || state === "plan" ? (state === "plan" ? c.accent : c.statusSuccess) : state === "failed" ? c.statusDanger : state === "check" ? c.statusWarning : c.accent;
+
+function StepRow({ c, step, index, look, onOpen, span, breathe }: { c: Colors; step: HiveStep; index: number; look: CellLook; onOpen: (() => void) | null; span: Span; breathe: Animated.Value }) {
   const t = useT();
   const k = neutral(isLight(c.surface0));
   const time = step.secs != null ? clockOf(step.secs * 1000) : null;
@@ -296,6 +340,7 @@ function StepRow({ c, step, index, look, onOpen }: { c: Colors; step: HiveStep; 
             {step.note}
           </Text>
         ) : null}
+        <Lane c={c} span={span} tone={laneTone(c, step.state)} breathe={breathe} />
       </View>
       {onOpen ? <Icon name="ChevronRight" size={14} color={hovered ? c.foreground : c.foregroundMuted} /> : null}
     </View>
@@ -347,7 +392,7 @@ export function useHive(workspaceId: string, hostId: string): HiveView | null {
 }
 
 /** A ticking clock from `from` while `live`; the time it took once it ended. */
-function useElapsed(from: string, to: string | null, live: boolean): string {
+function useElapsed(from: string, to: string | null, live: boolean): { text: string; startMs: number; endMs: number } {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!live) return;
@@ -356,7 +401,24 @@ function useElapsed(from: string, to: string | null, live: boolean): string {
   }, [live]);
   const start = Date.parse(from);
   const end = to ? Date.parse(to) : now;
-  return Number.isFinite(start) ? clockOf(Math.max(0, end - start)) : "";
+  return { text: Number.isFinite(start) ? clockOf(Math.max(0, end - start)) : "", startMs: start, endMs: end };
+}
+
+/** Kobra's run header: a few numbers side by side, each rolling to its new value. */
+function Stats({ c, items }: { c: Colors; items: ReadonlyArray<{ key: string; label: string; value: string; tone?: string }> }) {
+  const k = neutral(isLight(c.surface0));
+  return (
+    <View style={{ flexDirection: "row", borderRadius: 12, backgroundColor: k.well, ...({ borderWidth: 1, borderColor: k.line } as ViewStyle) }}>
+      {items.map((it, i) => (
+        <View key={it.key} style={{ flex: 1, minWidth: 0, paddingVertical: 8, paddingHorizontal: 10, gap: 2, borderLeftWidth: i ? 1 : 0, borderLeftColor: k.line }}>
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5, fontFamily: SANS }}>
+            {it.label}
+          </Text>
+          <RollNumber value={it.value} size={16} color={it.tone ?? c.foreground} />
+        </View>
+      ))}
+    </View>
+  );
 }
 
 export function SwarmCard({ c, workspaceId, hostId, navigation, onChanges }: { c: Colors; workspaceId: string; hostId: string; navigation: Navigation; onChanges: () => void }) {
@@ -376,6 +438,7 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
   const live = LIVE.has(hive.state);
   const line = hiveLine(hive.steps);
   const clock = useElapsed(hive.startedAt, hive.endedAt, live);
+  const breathe = useLoop(live, 1600, true);
   const open = useMemo(() => (navigation ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : null), [navigation, hostId]);
 
   const cells = useMemo(() => {
@@ -388,30 +451,50 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
   }, [c, hive, t, open]);
 
   const tag = STATE_TAG[hive.state];
-  const sub = clock;
-  const count = hive.steps.length ? [t("{done} of {total} merged", { done: line.done, total: line.total }), line.running ? t("{count} building", { count: line.running }) : null].filter(Boolean).join(" · ") : null;
   const rows = all ? hive.steps : hive.steps.slice(0, FIRST_ROWS);
+  const people = [{ vendor: hive.planner.vendor, model: hive.planner.model }, ...hive.steps.map((s) => ({ vendor: s.vendor, model: s.model }))];
+  const models = new Set(people.map((p) => p.model).filter(Boolean)).size;
+  const message = hiveMessage(hive, t);
+  const planSpan: Span = Number.isFinite(clock.startMs) && clock.endMs > clock.startMs
+    ? { from: 0, to: Math.min(1, hive.planner.secs != null ? (hive.planner.secs * 1000) / (clock.endMs - clock.startMs) : hive.planner.state === "run" ? 1 : 0), live: hive.planner.state === "run" }
+    : null;
+  const plannerName = named(hive.planner.model);
+  const plannerTime = hive.planner.secs != null ? clockOf(hive.planner.secs * 1000) : null;
 
   return (
     <Card c={c} padded={false} glow={false}>
-      <CardHeader
-        c={c}
-        lead={<Icon name="Hexagon" size={16} color={c.accent} />}
-        title={t("Swarm")}
-        sub={sub}
-        trailing={<Tag c={c} label={t(tag.label)} tone={tag.tone(c)} icon={tag.icon} />}
-      />
-      <View style={{ paddingHorizontal: 14, paddingBottom: 12, gap: 10 }}>
-        <Honeycomb c={c} cells={cells} live={live} />
-        {hive.steps.length ? (
-          <View style={{ gap: 6 }}>
-            <Progress c={c} done={line.done} running={line.running} total={line.total} />
-            {count && live ? <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500", fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
-          </View>
-        ) : null}
-        <Text accessibilityLiveRegion="polite" style={{ color: hive.state === "failed" ? c.statusDanger : c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
-          {hiveMessage(hive, t)}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 46, paddingVertical: 8, paddingLeft: 14, paddingRight: 10 }}>
+        <Icon name="Hexagon" size={16} color={c.accent} />
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: T.body, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
+          {t("Swarm")}
         </Text>
+        {clock.text ? <RollNumber value={clock.text} size={12} weight="400" color={c.foregroundMuted} /> : null}
+        <View style={{ flex: 1 }} />
+        <ModelStack c={c} models={people} size={20} max={4} />
+        <SwapIn k={hive.state}>
+          <Tag c={c} label={t(tag.label)} tone={tag.tone(c)} icon={tag.icon} />
+        </SwapIn>
+      </View>
+      <View style={{ paddingHorizontal: 14, paddingBottom: 12, gap: 10 }}>
+        {hive.steps.length ? (
+          <Stats
+            c={c}
+            items={[
+              { key: "merged", label: t("Merged"), value: `${line.done}/${line.total}`, tone: line.done && line.done === line.total ? c.statusSuccess : undefined },
+              { key: "work", label: t("Working"), value: String(line.running), tone: line.running ? c.accent : undefined },
+              { key: "failed", label: t("Missed"), value: String(line.failed), tone: line.failed ? c.statusDanger : undefined },
+              { key: "models", label: t("Models"), value: String(models) },
+            ]}
+          />
+        ) : null}
+        <Honeycomb c={c} cells={cells} live={live} />
+        {hive.steps.length ? <Progress c={c} done={line.done} running={line.running} total={line.total} /> : null}
+        <SwapIn k={message} rise={4}>
+          <Text accessibilityLiveRegion="polite" style={{ color: hive.state === "failed" ? c.statusDanger : c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
+            {message}
+          </Text>
+        </SwapIn>
+        <Shake k={hive.final ? (hive.final.ok ? "ok" : "fail") : "none"} on={!!hive.final && !hive.final.ok}>
         {hive.final ? (
           <View style={{ gap: 6 }}>
             <Pressable
@@ -435,10 +518,41 @@ ${hive.final.output}` : hive.final.output}
             </Fold>
           </View>
         ) : null}
+        </Shake>
         {hive.steps.length ? (
           <View style={{ marginHorizontal: -8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingBottom: 2 }}>
+              <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("Timeline")}</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{`0:00 – ${clock.text}`}</Text>
+            </View>
+            <View style={{ flexDirection: "row", gap: 10, paddingVertical: 7, paddingHorizontal: 8 }}>
+              <View style={{ paddingTop: 1 }}>
+                <MiniHex c={c} look={plannerLook(c, hive, t, null)} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>{t("The plan")}</Text>
+                {plannerName || plannerTime ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    {hive.planner.model ? <ModelMark c={c} vendor={hive.planner.vendor} model={hive.planner.model} size={11} /> : null}
+                    <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
+                      {[plannerName, plannerTime].filter(Boolean).join(" · ")}
+                    </Text>
+                  </View>
+                ) : null}
+                <Lane c={c} span={planSpan} tone={hive.planner.state === "failed" ? c.statusDanger : c.accent} breathe={breathe} />
+              </View>
+            </View>
             {rows.map((s, i) => (
-              <StepRow key={i} c={c} step={s} index={i} look={stepLook(c, s, i, t, null)} onOpen={s.agentId && open ? () => open(s.agentId!) : null} />
+              <StepRow
+                key={i}
+                c={c}
+                step={s}
+                index={i}
+                look={stepLook(c, s, i, t, null)}
+                onOpen={s.agentId && open ? () => open(s.agentId!) : null}
+                span={spanOf(clock.startMs, clock.endMs, s.at, s.secs, live && (s.state === "run" || s.state === "check"))}
+                breathe={breathe}
+              />
             ))}
             {hive.steps.length > FIRST_ROWS ? (
               <Pressable accessibilityRole="button" onPress={() => setAll((v) => !v)} style={{ paddingVertical: 6, paddingHorizontal: 8 }}>
