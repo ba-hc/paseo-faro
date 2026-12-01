@@ -42,6 +42,8 @@ export type ApproveDeps = {
   append: (agentId: string, id: string, data: { id: string; at: string }) => Promise<void>;
   push: (title: string, body: string, key: string, agentId: string) => Promise<void>;
   now: () => number;
+  /** Faro answered a request for you: Mission's "Resolved without you". */
+  decided?: (agentId: string, what: string) => void;
 };
 
 const CARD_WINDOW_MS = 10 * 60_000;
@@ -110,6 +112,7 @@ export class ApproveForMe {
         const response = v === "ok" ? { behavior: "allow" as const, ...(onceAction(request.actions) ? { selectedActionId: onceAction(request.actions) } : {}) } : { behavior: "deny" as const, message: `Faro blocked this: ${t.why} Choose another way, or ask the user.`, ...(denyAction(request.actions) ? { selectedActionId: denyAction(request.actions) } : {}) };
         await this.answer(agent.id, requestId, response);
         answered = true;
+        this.deps.decided?.(agent.id, entry.cmd);
       } catch (error) {
         console.error(`Faro: approve ${agent.id.slice(0, 8)}:`, error);
         entry = { ...entry, v: "ask", why: "Faro couldn't answer it, so it's yours." };
@@ -219,8 +222,9 @@ export function httpJudge(mode: "go" | "gemini" | "off" | undefined, deps: { fet
 }
 
 /** The real dependencies, made from one call's Paseo API. */
-export function approveDeps(paseo: PaseoApi, extra: { judge: ApproveDeps["judge"]; push: ApproveDeps["push"] }): ApproveDeps {
+export function approveDeps(paseo: PaseoApi, extra: { judge: ApproveDeps["judge"]; push: ApproveDeps["push"]; decided?: ApproveDeps["decided"] }): ApproveDeps {
   return {
+    ...(extra.decided ? { decided: extra.decided } : {}),
     judge: extra.judge,
     respond: (agentId, requestId, response) => paseo.agents.ref(agentId).respondToPermission({ requestId, response }),
     setMeta: (agentId, patch) => paseo.agents.ref(agentId).setMetadata(patch as never),

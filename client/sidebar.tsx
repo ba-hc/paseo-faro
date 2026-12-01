@@ -75,6 +75,9 @@ import { peekKind } from "./peek-state";
 import { usePulse } from "./pulse";
 import { isRovingKey, rovingMove, tabStop, type RovingKey } from "./roving";
 import { mmss, stallOf } from "./stall";
+import { readOutage } from "../shared/turns";
+import { outageText } from "./outage";
+import { useDensityFeed } from "./density";
 
 const WEB = Platform.OS === "web";
 const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => lastActive(b).localeCompare(lastActive(a));
@@ -273,6 +276,9 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     if (introSetting !== null) rememberIntro(introSetting);
   }, [introSetting]);
   const introOn = introSetting ?? rememberedIntro() ?? false;
+
+  // The transcript density (Everything / Hide passing steps / Zen) applies from launch, not first composer.
+  useDensityFeed();
 
   // The logo's lamp pulses while any agent works.
   const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" });
@@ -714,6 +720,8 @@ type Roster = {
   route: RouteFn;
   /** How much of the state glyphs' motion plays: Full, Calm or Reduced. */
   look: MotionLook;
+  /** "No output for m:ss" on a working row that went quiet (Settings, stallClock). */
+  stallClock: boolean;
   /** The list holds while the pointer rests on it (1.16). */
   hold: { enter(): void; leave(): void; pressed(): void };
   /** The peek cards (1.12): stable, so a card opening redraws no row. */
@@ -732,6 +740,7 @@ const RosterContext = createContext<Roster>({
   openWhenReady: () => undefined,
   route: () => Promise.reject(new Error("No router.")),
   look: { mode: "full", loops: true, moves: true },
+  stallClock: true,
   hold: { enter: () => undefined, leave: () => undefined, pressed: () => undefined },
   peeks: {
     hoverRow: () => undefined,
@@ -926,6 +935,8 @@ function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
         const drift = readDrift(a.metadata);
         const off = drift && drift.state === "open" ? `${t(DRIFT_LABEL)}: ${drift.did}` : null;
         const asked = readSet(a.metadata);
+        // A vendor down or overloaded: "Anthropic overloaded · try 3 of 6" in place of the preview.
+        const outage = readOutage(a.metadata);
         return {
           id: a.id,
           title: a.title?.trim() || null,
@@ -933,7 +944,7 @@ function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
           asks: waitsOnAnswer(a),
           provider: a.provider || null,
           model: a.model,
-          preview: rowPreview({ failed: readFailed(a.metadata)?.message, question: off ?? recap?.question, gist: recap?.gist, waiting: waiting?.title }),
+          preview: rowPreview({ failed: readFailed(a.metadata)?.message ?? (outage ? outageText(t, outage) : null), question: off ?? recap?.question, gist: recap?.gist, waiting: waiting?.title }),
           wakeAt: wake?.kind === "time" ? wake.at : null,
           bg: a.backgroundWork?.count ?? 0,
           lastAt: a.lastActivityAt,
@@ -982,7 +993,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
   const glyph = rowGlyph({ bucket, failed, unread, snoozed: roster.snoozed.has(reference.key) });
   const meta = rowMeta({ glyph, reason: lead.reason, asks: lead.asks, project: ws.projectDisplayName, inProject: inProject || depth > 0 });
   const lines = rowLines(roster.dense, lead.preview);
-  const stall = stallOf({ working, known: !!pulse, lastOutputAt: pulse?.lastOutputAt ?? null, tool: pulse?.tool ?? null, toolSince: pulse?.toolSince ?? null, backgroundWork: lead.bg, now });
+  const stall = !roster.stallClock ? null : stallOf({ working, known: !!pulse, lastOutputAt: pulse?.lastOutputAt ?? null, tool: pulse?.tool ?? null, toolSince: pulse?.toolSince ?? null, backgroundWork: lead.bg, now });
   const stuck = stall?.kind === "stuck";
   const fresh = glyph === "unread" && !!lead.lastAt && Date.now() - Date.parse(lead.lastAt) < 3_000;
   const kind = peekKind({ glyph });
@@ -1665,6 +1676,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   const look = useSettings(faroSettings);
   const listBy = look.status === "ready" ? look.values.listBy : "time";
   const dense = look.status === "ready" ? look.values.dense : true;
+  const stallClock = look.status === "ready" ? look.values.stallClock !== false : true;
   const effects = look.status === "ready" ? look.values.effects : "auto";
   const lite = useMemo(() => liteEffects(effects), [effects]);
   const saveLook = (patch: { listBy?: "time" | "project"; dense?: boolean }) => {
@@ -1799,10 +1811,11 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
       openWhenReady,
       route,
       look: motionLook,
+      stallClock,
       hold: listHold,
       peeks: peek.api,
     }),
-    [leadGroups, childGroups, filter, hits, busy, snoozed, dense, lite, touch, openWhenReady, route, motionLook, listHold, peek.api],
+    [leadGroups, childGroups, filter, hits, busy, snoozed, dense, lite, touch, openWhenReady, route, motionLook, stallClock, listHold, peek.api],
   );
   const total = needs.length + dozing.length + pinned.length + groups.reduce((n, g) => n + g.items.length, 0);
   // While filtering, folded groups open so their matches show; the fold itself isn't changed.

@@ -14,6 +14,8 @@ export const DISCIPLINE = [
   "- Put lessons in the strongest layer: type, test, lint, script. A note is last.",
   "- In large files, search first and read only the range you need.",
   "- To offer a choice, ask one question with lines «A) …», «B) …» and mark one (recommended).",
+  "- In a plan, list what it takes for granted as «Assumes: …» lines.",
+  "- After changing files, end with «Not covered: …» (what you didn't check) and «Sure: …», «Unsure: … To be sure I'd need: …» or «Guessing: …».",
   "- Reply in the user's language. End final answers with «Next: …».",
 ].join("\n");
 

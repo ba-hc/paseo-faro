@@ -1,13 +1,19 @@
-/** The before/after card a UI turn leaves in the chat, with Approve and Reject. */
+/**
+ * The before/after card a UI turn leaves in the chat, with Approve and Reject. Mark up (1.12) lets you
+ * pin notes on any frame, take a fresh shot of the running page to pin on, and send the pins, marked
+ * on the pictures, to the agent.
+ */
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Modal, Platform, Pressable, Text, View, type GestureResponderEvent, type ViewStyle } from "react-native";
 import type { z } from "zod";
-import { VISUAL_META, readShot, visualAction, visualCard } from "../shared/contracts";
+import { VISUAL_META, visualAction, visualCard } from "../shared/contracts";
+import { VISUAL_LIVE_META, visualFresh } from "../shared/pin-contracts";
+import { readLive, type Frame } from "../shared/pins";
 import { useT } from "./i18n";
 import { useTooltip } from "./motion";
+import { PinLayer, PinPanel, naturalSize, useShot, usePinEditor, type NumberedPin, type PinEditor } from "./pins";
 import { R, SANS, T, alpha, type Colors, type Hover } from "./tokens";
 import { Chip, Enter, InlineInput, PixelLoader, Segmented, Sheen, edge, listGlass, useEase } from "./ui";
 
@@ -16,14 +22,10 @@ const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as c
 const WEB = Platform.OS === "web";
 const RATIO = 16 / 10;
 
-type Mode = "side" | "slider" | "after";
+type Mode = "side" | "slider" | "after" | "live";
 type Shown = { url: string; label: string };
-
-function useShot(cwd: string, file: string | null, host: string) {
-  const read = useRpc(readShot);
-  return useQuery({ queryKey: ["faro-shot", host, cwd, file], queryFn: () => read({ cwd, file: file! }), enabled: !!file, staleTime: Infinity, retry: 1 });
-}
 type ShotQuery = ReturnType<typeof useShot>;
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Where a screenshot would be: a loader while it reads, else why there is none. */
 function Placeholder({ c, q, file }: { c: Colors; q: ShotQuery; file: string | null }) {
@@ -45,25 +47,35 @@ function Placeholder({ c, q, file }: { c: Colors; q: ShotQuery; file: string | n
   );
 }
 
-/** One screenshot under its label; a click opens it full size. */
-function Shot({ c, q, file, label, onOpen }: { c: Colors; q: ShotQuery; file: string | null; label: string; onOpen: (shot: Shown) => void }) {
+/** One screenshot under its label; a click opens it full size, and while marking up it takes pins instead. */
+function Shot({ c, q, file, label, onOpen, marking, overlay }: { c: Colors; q: ShotQuery; file: string | null; label: string; onOpen: (shot: Shown) => void; marking: boolean; overlay?: ReactNode }) {
   const t = useT();
   const url = q.data?.dataUrl ?? null;
-  const tip = useTooltip(c, url ? t("Open full size") : null);
+  const tip = useTooltip(c, url && !marking ? t("Open full size") : null);
   const ease = useEase("transform, opacity", 140);
+  const picture = url ? (
+    <View style={{ width: "100%", aspectRatio: RATIO }}>
+      <Image source={{ uri: url }} accessibilityLabel={t("{label} screenshot", { label })} style={{ width: "100%", height: "100%", borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.04) }} resizeMode="contain" />
+      {overlay}
+    </View>
+  ) : null;
   return (
     <View style={{ flex: 1, minWidth: 160, gap: 5 }}>
       <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "600", fontFamily: SANS }}>{label}</Text>
-      {url ? (
-        <Pressable
-          {...tip}
-          accessibilityRole="imagebutton"
-          accessibilityLabel={t("{label} screenshot. Open full size", { label })}
-          onPress={() => onOpen({ url, label })}
-          style={(st) => [{ borderRadius: R.control, opacity: (st as Hover).hovered ? 0.9 : 1, transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }] }, ease]}
-        >
-          <Image source={{ uri: url }} accessibilityLabel={t("{label} screenshot", { label })} style={{ width: "100%", aspectRatio: RATIO, borderRadius: R.control, backgroundColor: alpha(c.foreground, 0.04) }} resizeMode="contain" />
-        </Pressable>
+      {picture ? (
+        marking ? (
+          picture
+        ) : (
+          <Pressable
+            {...tip}
+            accessibilityRole="imagebutton"
+            accessibilityLabel={t("{label} screenshot. Open full size", { label })}
+            onPress={() => onOpen({ url: url!, label })}
+            style={(st) => [{ borderRadius: R.control, opacity: (st as Hover).hovered ? 0.9 : 1, transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }] }, ease]}
+          >
+            {picture}
+          </Pressable>
+        )
       ) : (
         <Placeholder c={c} q={q} file={file} />
       )}
@@ -84,7 +96,7 @@ function Corner({ text, side }: { text: string; side: "left" | "right" }) {
  * Before under After, the After cut at a divider you drag (or tap) across: left of it is Before,
  * right of it After. Both images share one box and one fit, so their pixels line up.
  */
-function Slider({ c, before, after }: { c: Colors; before: string; after: string }) {
+function Slider({ c, before, after, pinsBefore, pinsAfter }: { c: Colors; before: string; after: string; pinsBefore?: (box: number) => ReactNode; pinsAfter?: (box: number) => ReactNode }) {
   const t = useT();
   const [w, setW] = useState(0);
   const [pct, setPct] = useState(0.5);
@@ -143,6 +155,17 @@ function Slider({ c, before, after }: { c: Colors; before: string; after: string
             </View>
           </>
         ) : null}
+        {/* Each frame's pins sit on that frame's side of the divider, so a pin never marks a picture that is hidden. */}
+        {w > 0 && pinsBefore ? (
+          <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: x, overflow: "hidden" }}>
+            <View style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: w }}>{pinsBefore(w)}</View>
+          </View>
+        ) : null}
+        {w > 0 && pinsAfter ? (
+          <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: w - x, overflow: "hidden" }}>
+            <View style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: w }}>{pinsAfter(w)}</View>
+          </View>
+        ) : null}
         <Corner text={t("Before")} side="left" />
         <Corner text={t("After")} side="right" />
       </View>
@@ -195,13 +218,22 @@ export function VisualCard({ item, theme, agentId, host }: PluginTimelineItemPro
   const d = item.data;
   const t = useT();
   const act = useRpc(visualAction);
+  const fresh = useRpc(visualFresh);
   const toast = useToast();
   const verdict = useAgent(agentId, (a) => {
     const v = (a.metadata as Record<string, unknown>)[VISUAL_META] as Record<string, string> | undefined;
     return v?.[d.id] ?? null;
   });
+  // The fresh shot of the running page, when one was taken: a third frame to pin on.
+  const live = useAgent(agentId, (a) => readLive((a.metadata as Record<string, unknown>)[VISUAL_LIVE_META], d.id), sameJson);
+  const ed = usePinEditor(agentId, d.id);
+  // A verdict (from here or another device) ends the marking: the keys and the crosshair let go.
+  useEffect(() => {
+    if (verdict && ed.mark) ed.setMark(false);
+  }, [verdict, ed]);
   const before = useShot(d.cwd, d.before, host.id);
   const after = useShot(d.cwd, d.after, host.id);
+  const liveShot = useShot(d.cwd, live?.file ?? null, host.id, live?.at ?? 0);
   // Comparing needs two pictures; with one there is nothing to switch.
   const both = !!d.before && !!d.after;
   const [mode, setMode] = useState<Mode>("side");
@@ -210,6 +242,8 @@ export function VisualCard({ item, theme, agentId, host }: PluginTimelineItemPro
   const [note, setNote] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
+  const [shooting, setShooting] = useState(false);
+  const [shotError, setShotError] = useState<string | null>(null);
   const send = async (v: "approve" | "reject") => {
     setBusy(v);
     try {
@@ -223,9 +257,51 @@ export function VisualCard({ item, theme, agentId, host }: PluginTimelineItemPro
       setBusy(null);
     }
   };
+  /** Takes a screenshot of the page as it runs now, and shows it. */
+  const retake = async () => {
+    setShooting(true);
+    setShotError(null);
+    try {
+      const r = await fresh({ agentId, id: d.id });
+      if (r.error || !r.file) setShotError(r.error ?? t("The capture command wrote no image."));
+      else setMode("live");
+    } catch (e) {
+      setShotError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setShooting(false);
+    }
+  };
   const beforeUrl = before.data?.dataUrl ?? null;
   const afterUrl = after.data?.dataUrl ?? null;
-  const view = both ? mode : "side";
+  const hasLive = !!live;
+  const chosen: Mode = mode === "live" && !hasLive ? "side" : both || mode === "live" ? mode : "side";
+  // While marking, the slider rests: you pin what you see, on After.
+  const view: Mode = ed.mark && chosen === "slider" ? "after" : chosen;
+  const draft = ed.draft ? { ...ed.draft, n: ed.pins.length + 1 } : null;
+  /** The pins of one frame over its picture: the layer takes taps while marking, and only shows them otherwise. */
+  const layer = (frame: Frame, q: ShotQuery, showOnly = false): ReactNode =>
+    q.data?.dataUrl ? (
+      <PinLayer
+        c={c}
+        frame={frame}
+        pins={ed.pins.filter((p: NumberedPin) => p.frame === frame)}
+        natural={naturalSize(q.data.dataUrl)}
+        mark={ed.mark && !showOnly}
+        draft={draft}
+        hot={ed.hot}
+        selected={ed.selected}
+        onSelect={ed.select}
+        onShape={ed.place}
+        onMove={ed.move}
+      />
+    ) : null;
+  const shot = (frame: Frame, q: ShotQuery, file: string | null, label: string) => <Shot c={c} q={q} file={file} label={label} onOpen={setShown} marking={ed.mark} overlay={layer(frame, q)} />;
+  const options: Array<{ key: Mode; label: string }> = [
+    { key: "side", label: t("Side by side") },
+    { key: "slider", label: t("Slider") },
+    { key: "after", label: t("After only") },
+    ...(hasLive ? [{ key: "live" as const, label: t("Live page") }] : []),
+  ];
   return (
     <Enter style={{ ...COLUMN, paddingVertical: 6 }}>
       <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
@@ -241,36 +317,41 @@ export function VisualCard({ item, theme, agentId, host }: PluginTimelineItemPro
               {d.url}
             </Text>
           </View>
-          {both ? (
-            <Segmented
-              c={c}
-              label={t("Compare")}
-              stretch={false}
-              value={mode}
-              onChange={setMode}
-              options={[
-                { key: "side", label: t("Side by side") },
-                { key: "slider", label: t("Slider") },
-                { key: "after", label: t("After only") },
-              ]}
-            />
-          ) : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            {both || hasLive ? <Segmented c={c} label={t("Compare")} stretch={false} value={chosen} onChange={setMode} options={options} /> : null}
+            <View style={{ flex: 1 }} />
+            {verdict ? null : (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Chip c={c} icon="Camera" label={hasLive ? t("Retake live page") : t("Live page")} busy={shooting} disabled={shooting} onPress={() => void retake()} accessibilityLabel={t("Take a screenshot of the running page")} />
+                <Chip c={c} icon="Pin" label={t("Mark up")} active={ed.mark} count={ed.pins.length || undefined} onPress={() => ed.setMark(!ed.mark)} accessibilityLabel={ed.mark ? t("Stop marking up") : t("Mark up the screenshots")} />
+              </View>
+            )}
+          </View>
           {view === "slider" ? (
             beforeUrl && afterUrl ? (
-              <Slider c={c} before={beforeUrl} after={afterUrl} />
+              <Slider c={c} before={beforeUrl} after={afterUrl} pinsBefore={() => layer("before", before, true)} pinsAfter={() => layer("after", after, true)} />
             ) : (
               <Placeholder c={c} q={beforeUrl ? after : before} file={beforeUrl ? d.after : d.before} />
             )
+          ) : view === "live" ? (
+            <View style={{ flexDirection: "row" }}>{shot("live", liveShot, live?.file ?? null, t("Live page"))}</View>
           ) : view === "after" ? (
-            <View style={{ flexDirection: "row" }}>
-              <Shot c={c} q={after} file={d.after} label={t("After")} onOpen={setShown} />
-            </View>
+            <View style={{ flexDirection: "row" }}>{shot("after", after, d.after, t("After"))}</View>
           ) : (
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-              <Shot c={c} q={before} file={d.before} label={t("Before")} onOpen={setShown} />
-              <Shot c={c} q={after} file={d.after} label={t("After")} onOpen={setShown} />
+              {shot("before", before, d.before, t("Before"))}
+              {shot("after", after, d.after, t("After"))}
             </View>
           )}
+          <PinPanel c={c} ed={ed as PinEditor} onMiddle={() => ed.place(view === "live" ? "live" : "after", { x: 0.5, y: 0.5 })} />
+          {shotError ? (
+            <View style={{ flexDirection: "row", gap: 6, alignItems: "flex-start" }}>
+              <Icon name="TriangleAlert" size={13} color={c.statusWarning} />
+              <Text selectable style={{ flex: 1, color: c.statusWarning, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>
+                {shotError}
+              </Text>
+            </View>
+          ) : null}
           {d.error ? (
             <View style={{ flexDirection: "row", gap: 6, alignItems: "flex-start" }}>
               <Icon name="TriangleAlert" size={13} color={c.statusWarning} />
@@ -287,20 +368,27 @@ export function VisualCard({ item, theme, agentId, host }: PluginTimelineItemPro
               </Text>
             </View>
           ) : rejecting ? (
-            <InlineInput
-              c={c}
-              value={note}
-              onChange={setNote}
-              onSubmit={() => void send("reject")}
-              onCancel={() => {
-                setRejecting(false);
-                setNote("");
-              }}
-              placeholder={t("What looks wrong? (optional)")}
-              optional
-              submitLabel={t("Send back")}
-              busy={busy === "reject"}
-            />
+            <View style={{ gap: 6 }}>
+              {ed.pins.length ? (
+                <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+                  {ed.pins.length === 1 ? t("Your pin goes back with it, on the marked frame.") : t("Your {count} pins go back with it, on the marked frames.", { count: ed.pins.length })}
+                </Text>
+              ) : null}
+              <InlineInput
+                c={c}
+                value={note}
+                onChange={setNote}
+                onSubmit={() => void send("reject")}
+                onCancel={() => {
+                  setRejecting(false);
+                  setNote("");
+                }}
+                placeholder={t("What looks wrong? (optional)")}
+                optional
+                submitLabel={t("Send back")}
+                busy={busy === "reject"}
+              />
+            </View>
           ) : (
             <View style={{ flexDirection: "row", gap: 6 }}>
               <Chip c={c} icon="Check" label={t("Approve")} busy={busy === "approve"} disabled={!!busy} onPress={() => void send("approve")} />

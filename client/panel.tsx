@@ -49,6 +49,10 @@ import { readWait } from "../shared/prcare";
 import { ApproveRow } from "./approve";
 import { HardChecksSection } from "./review";
 import { FileList } from "./changes";
+import { MissionSection } from "./contract";
+import { CriticPanel, usePlanView } from "./contract-plan";
+import { DoneReviewing, useReviewLoad } from "./load";
+import { TurnsList } from "./rewind";
 import { FindingsSection, TourCard, useReview, type TourState } from "./tour";
 import { afterSend, undoText, type ChangeHunk, type HunkDecision } from "../shared/hunks";
 import { reviewLook, reviewMark, reviewMarks, reviewSince, reviewSinceDiff } from "../shared/review-contracts";
@@ -334,6 +338,25 @@ function criticBrief(data: Summary | null): string {
 
 /** Changes since you last looked, since the lead's last turn began, or the whole branch. */
 type ChangeView = "since" | "branch" | "turn";
+
+/** The critic's verdict on the folder's plan, beside Auto-Run (contract-plan.tsx); nothing while none ran. */
+function PlanCritic({ c, cwd, workspaceId }: { c: Colors; cwd: string; workspaceId: string }) {
+  const { view, reload } = usePlanView(cwd);
+  if (!view || view.critic.state === "none") return null;
+  return <CriticPanel c={c} cwd={cwd} workspaceId={workspaceId} critic={view.critic} onChange={() => void reload()} />;
+}
+
+/** "Done reviewing" for the lead thread, when it still counts toward your review load. */
+function DoneReviewingRow({ c, id }: { c: Colors; id: string }) {
+  const load = useReviewLoad();
+  const title = useAgent(id, (a) => a.title ?? null) ?? null;
+  if (!load.refs.has(id)) return null;
+  return (
+    <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+      <DoneReviewing c={c} load={load} id={id} title={title} />
+    </View>
+  );
+}
 
 export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWorkspacePanelProps) {
   const c = theme.colors;
@@ -1168,6 +1191,9 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         </View>
       ) : null}
 
+      {/* The mission's contract, when the lead has one: milestones, done-when, limits. */}
+      {lead ? <MissionSection c={c} agentId={lead.id} /> : null}
+
       {ship?.kind === "commit" ? (
         <ShipCard
           c={c}
@@ -1193,6 +1219,9 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       {cwd ? <WorktreeCard c={c} cwd={cwd} hostId={host.id} /> : null}
       {cwd && data?.isRepo ? <PrPanel c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} editor={editor} onOpenChanges={() => setTab("changes")} /> : null}
       {cwd && data?.isRepo ? <AutoRunSection c={c} cwd={cwd} hostId={host.id} workspaceId={workspaceId} /> : null}
+      {cwd && data?.isRepo ? <PlanCritic c={c} cwd={cwd} workspaceId={workspaceId} /> : null}
+      {/* The lead's last turns, each with Restore and Branch from here (rewind.tsx). */}
+      {lead && data?.isRepo ? <TurnsList c={c} agentId={lead.id} /> : null}
 
       <View style={{ gap: 2 }}>
         <Label c={c} small count={agents.length}>
@@ -1278,6 +1307,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
           </Pressable>
         </View>
       ) : null}
+      {/* Takes this thread off your review load at its current size (load.tsx). */}
+      {lead ? <DoneReviewingRow c={c} id={lead.id} /> : null}
       {checkpointAt && !leadRunning ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <CautionChip

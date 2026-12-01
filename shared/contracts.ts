@@ -136,6 +136,19 @@ export const faroSettings = defineSettings({
      * once instead of waiting for a click or the reset. "subagents": only threads Faro delegated.
      */
     autoHandoff: z.enum(["off", "subagents", "all"]).default("off"),
+    // ── 1.12 G: other accounts and paid credits. Every default keeps today's behaviour. ──
+    /** When a thread runs out and another login of the same plan has quota: offer it on the card (ask), move on its own, or never. */
+    otherAccounts: z.enum(["ask", "own", "never"]).default("ask"),
+    /** Paid credits (an API login): confirm on the card first, never offer them, or allow an unattended hand-off to use them as a last resort. */
+    paidCredits: z.enum(["ask", "never", "allowed"]).default("ask"),
+    /**
+     * Logins you named: a provider on this host (such as claude-work beside claude), what to call it, and
+     * whether it draws on a plan or on paid credits. Names and provider ids only: Faro never reads a key.
+     */
+    accounts: z
+      .array(z.object({ provider: z.string().min(1).max(80), name: z.string().max(40).default(""), kind: z.enum(["plan", "credits"]).default("plan") }))
+      .max(12)
+      .default([]),
     /** Who commits from the Overview panel: a short-lived fast model with only the diff, or the main agent. */
     commitWith: z.enum(["fast", "lead"]).default("fast"),
     /** Who writes the progress file on Restart fresh: the agent itself, or a fast model from its last messages and the diff. */
@@ -198,6 +211,23 @@ export const faroSettings = defineSettings({
     visualChecks: z.boolean().default(true),
     /** One push when an agent passes this many turns on one task (0 = off). */
     turnBudget: z.number().int().min(0).max(200).default(0),
+    // ── 1.12 E: what a turn costs and leaves behind. Every default keeps today's behaviour. ──
+    /** The transcript: every step, only the steps that failed, or Zen (your message and the answer, plus failures). */
+    density: z.enum(["full", "quiet", "zen"]).default("full"),
+    /** Tokens, price and speed under each answer: when you point at it, always, or never. */
+    costShow: z.enum(["hover", "always", "never"]).default("hover"),
+    /** The agent's own "Next:" line offered as your next message. */
+    suggestNext: z.boolean().default(true),
+    /** A clock on a working thread that says "No output for 1:05" with a Nudge. */
+    stallClock: z.boolean().default(true),
+    /** A line in the chat when the model or account of a thread changes, and what it costs to read the context again. */
+    logSwitches: z.boolean().default(true),
+    /**
+     * When a vendor's API is down or overloaded: wait and try again (10 s, 20 s, up to 6 tries, then it
+     * asks you), hand the thread to another vendor at once, or only show a card with the buttons. A try
+     * sends "continue" to the agent, so it is off by default.
+     */
+    outage: z.enum(["off", "retry", "handoff"]).default("off"),
     /** Recurring agents: each run opens a worktree, works, checks, and only reports through the digest. */
     schedules: z
       .array(
@@ -236,7 +266,7 @@ export const faroDevice = defineSettings({
   version: 1,
   schema: z.object({
     collapsed: z.array(z.string()).default([]),
-    missionLayout: z.enum(["board", "list", "tree"]).default("board"),
+    missionLayout: z.enum(["board", "list", "tree", "graph"]).default("board"),
     /** Interface language. Agents' text is never translated. */
     language: z.enum(["en", "es"]).default("en"),
     /** A soft tone when an agent asks or finishes while Paseo isn't focused. Off by default. */
@@ -611,6 +641,10 @@ export const quotaInfo = z.object({
       durationSeconds: z.number().nullable().optional(),
     }),
   ),
+  /** An API balance the source reports (money or credits left), when it does. */
+  balances: z
+    .array(z.object({ id: z.string(), label: z.string(), unit: z.enum(["usd", "credits", "requests", "tokens"]), used: z.number().nullable(), remaining: z.number().nullable(), limit: z.number().nullable() }))
+    .optional(),
 });
 
 /** Providers the host can run and the quota left on each subscription. */

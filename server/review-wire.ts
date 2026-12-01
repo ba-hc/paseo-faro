@@ -35,6 +35,8 @@ export type ReviewDeps = {
   push: (title: string, body: string, key: string, agentId: string | null) => Promise<void>;
   /** The Paseo API from the latest hook or RPC, for timers that have no context of their own. */
   paseo: () => PaseoApi | null;
+  /** Faro answered or merged for you: Mission's "Resolved without you". */
+  decided?: (agentId: string, what: string, how: "approve" | "merge") => void;
 };
 
 type HookAgent = { id: string; background: boolean; cwd?: string | null; metadata?: Readonly<Record<string, unknown>> | null };
@@ -108,7 +110,7 @@ async function reviewMaterial(cwd: string): Promise<ReviewMaterial> {
 export function registerReview(server: PluginServerContext, deps: ReviewDeps): Review {
   // The cap on CI fix wakes follows "Watch until green"'s: one setting for how many tries Faro makes.
   let wakeCap = 3;
-  const care = new PrCare((paseo) => careDeps(paseo, { push: deps.push, wakeCap: () => wakeCap, queue: queueOf(paseo) }));
+  const care = new PrCare((paseo) => careDeps(paseo, { push: deps.push, wakeCap: () => wakeCap, queue: queueOf(paseo), decided: (agentId, what) => deps.decided?.(agentId, what, "merge") }));
   const asView = (c: CareState | null) => (c ? { agentId: c.agentId, settings: c.settings, merged: c.merged, archiveAt: c.archiveAt, held: c.held, checkedAt: c.checkedAt } : null);
 
   server.handle(hardChecksRpc, async ({ cwd, agentId }, { paseo }) => {
@@ -229,6 +231,7 @@ export function registerReview(server: PluginServerContext, deps: ReviewDeps): R
         approveDeps(paseo, {
           judge: async () => httpJudge((await deps.values())?.routeDecider),
           push: deps.push,
+          decided: (agentId, what) => deps.decided?.(agentId, what, "approve"),
         }),
       );
       approvers.set("daemon", a);

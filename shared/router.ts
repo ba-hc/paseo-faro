@@ -53,6 +53,8 @@ export type QuotaInfo = {
     runsOutAt: string | null;
     durationSeconds?: number | null;
   }>;
+  /** Money or credits the source reports (an API balance), when it does. Faro never prices anything itself. */
+  balances?: Array<{ id: string; label: string; unit: "usd" | "credits" | "requests" | "tokens"; used: number | null; remaining: number | null; limit: number | null }>;
 };
 
 export type Lane = {
@@ -762,7 +764,10 @@ type RawUsage = {
     runsOutAt?: string | null;
     durationSeconds?: number;
   }>;
+  balances?: Array<{ id: string; label: string; unit?: string; used?: number | null; remaining?: number | null; limit?: number | null }>;
 };
+
+const BALANCE_UNITS = new Set(["usd", "credits", "requests", "tokens"]);
 
 export function quotasFromUsage(providers: unknown): QuotaInfo[] {
   const list = Array.isArray(providers) ? (providers as RawUsage[]) : [];
@@ -789,6 +794,13 @@ export function quotasFromUsage(providers: unknown): QuotaInfo[] {
         runsOutAt: w.runsOutAt ?? null,
         durationSeconds: w.durationSeconds ?? null,
       })),
+      ...(u.balances?.length
+        ? {
+            balances: u.balances
+              .filter((b) => b.unit && BALANCE_UNITS.has(b.unit))
+              .map((b) => ({ id: b.id, label: b.label, unit: b.unit as "usd" | "credits" | "requests" | "tokens", used: b.used ?? null, remaining: b.remaining ?? null, limit: b.limit ?? null })),
+          }
+        : {}),
     };
   });
 }

@@ -110,7 +110,8 @@ import { clearTurnEnding, markTurnEnding, onQueueTurn, queueAct } from "./server
 import { archiveTree as archiveSubtree } from "./server/tree";
 import { Schedules, SCHEDULE_META } from "./server/schedules";
 import { emit } from "./server/events";
-import { Visual, readShot as loadShot, visualVerdict } from "./server/visual";
+import { Visual, readShot as loadShot, registerPins, visualVerdict } from "./server/visual";
+import { registerAccounts } from "./server/accounts";
 import { Spend } from "./server/spend";
 import { RESULT_BLOCK_HELP } from "./shared/worker";
 import { nextTask, planProgress } from "./shared/plan";
@@ -122,6 +123,9 @@ import { readFile } from "node:fs/promises";
 import { normPath } from "./shared/path";
 import { registerComposer } from "./server/composer-wire";
 import { registerContract } from "./server/contract-wire";
+import { registerTurns } from "./server/turns-wire";
+import { registerMission } from "./server/mission-wire";
+import { eventLog } from "./server/crew";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -366,6 +370,7 @@ export default function contribute(host: PluginServerContext) {
     const pick = (await routeNow(paseo, await valuesOrNull(), { kind: kind as never, escalate: true, avoidVendors }, cwd)).picks[0];
     return pick && pick.score > -5 ? { config: pickConfig(pick) as Record<string, unknown>, metadata: routeMeta(pick, kind as never), label: laneLabel(pick) } : null;
   });
+  guards.valuesOf = valuesOrNull;
   const calm = new Calm((note) => notify(note));
   server.handle(guardAction, async (input, { paseo }) => guards.act(paseo, input));
   server.handle(reportPresence, async ({ client, focused, busy }, { paseo }) => {
@@ -419,38 +424,8 @@ export default function contribute(host: PluginServerContext) {
     if (!(await interrupts.needsYou(paseo, "limit", { workspaceId }, await valuesOrNull(), presenceNow()))) return;
     await notify({ title, body, key, open: { type: "agent", agentId } });
   });
-  server.handle(limitAction, async ({ agentId, action }, { paseo }) => {
-    if (action === "cancel") {
-      const had = limits.cancel(agentId, paseo);
-      return { ok: true, agentId: null, message: had ? "Auto-resume off." : "Nothing pending." };
-    }
-    if (action === "resume") {
-      limits.cancel(agentId, paseo);
-      await paseo.agents.ref(agentId).send("Continue exactly where you left off.");
-      return { ok: true, agentId, message: "Resumed." };
-    }
-    const handle = paseo.agents.ref(agentId);
-    await handle.refresh();
-    const snap = handle.current();
-    if (!snap) throw new Error("Agent not found.");
-    const result = await limits.handoff(
-      paseo,
-      {
-        id: snap.id,
-        workspaceId: snap.workspaceId ?? null,
-        cwd: snap.cwd,
-        provider: snap.provider,
-        title: snap.title ?? null,
-        metadata: (snap.metadata ?? {}) as Record<string, unknown>,
-        model: snap.model ?? null,
-        parentAgentId: (snap as { parentAgentId?: string | null }).parentAgentId ?? null,
-        labels: snap.labels ?? null,
-        modeId: snap.currentModeId ?? null,
-      },
-      await valuesOrNull(),
-    );
-    return { ok: true, agentId: result.agentId, message: `Handoff to ${result.lane}.` };
-  });
+  // The card's buttons live in Limits.act: a hand-off onto a model that bills extra credits is refused there unless the request says you confirmed it.
+  server.handle(limitAction, async (input, { paseo }) => limits.act(paseo, input, await valuesOrNull()));
   server.handle(wallpaperKey, async () => faro.wallpaperKey(await values()));
 
   // ── Council: several vendors debate a decision; the daemon runs the rounds from turn hooks ──
@@ -893,6 +868,8 @@ export default function contribute(host: PluginServerContext) {
             void guards.after(paseo, agent, outcome, entries, current).catch((error) => console.error("Faro: guard:", error));
             // 1.12 F: evidence under the answer, hard checks, PR care.
             void review.afterTurn(paseo, agent, turnId, entries, current).catch((error) => console.error("Faro: review:", error));
+            // 1.12 C: which threads edited the same files.
+            mission.afterTurn(agent, entries);
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
@@ -954,13 +931,15 @@ export default function contribute(host: PluginServerContext) {
           .catch((error) => console.error("Faro: limit:", error));
       } else if (outcome.kind === "failed" && !quietFinish(agent)) {
         // Threads, seats and candidates fail into their parent or card; a top-level failure needs you.
-        // What it failed on, for the inbox card (secrets masked).
-        void paseo.agents
-          .ref(agent.id)
-          .setMetadata({ [FAILED_META]: { message: redactSecrets(outcome.error.message).slice(0, 600), at: new Date().toISOString() } })
-          .catch(() => undefined);
         void valuesOrNull()
           .then(async (current) => {
+            // 1.12 E: a vendor outage that Faro retries or hands on quietly is no failure that needs you yet.
+            if (await turnsWire.outage(paseo, agent, outcome.error.message, current).catch(() => false)) return;
+            // What it failed on, for the inbox card (secrets masked).
+            await paseo.agents
+              .ref(agent.id)
+              .setMetadata({ [FAILED_META]: { message: redactSecrets(outcome.error.message).slice(0, 600), at: new Date().toISOString() } })
+              .catch(() => undefined);
             if (!(await interrupts.needsYou(paseo, "failure", agent, current, presenceNow()))) return;
             const note = failNote(agent.title, agent.cwd, outcome.error.message);
             await notify({ ...note, key: `failed:${agent.id}:${turnId ?? Date.now()}`.slice(0, 128), open: { type: "agent", agentId: agent.id } });
@@ -1068,7 +1047,13 @@ export default function contribute(host: PluginServerContext) {
   removers.push(() => composerWire.dispose());
 
   // ── 1.12 F review ──
-  const review = registerReview(server, { values: valuesOrNull, push: pushTo, paseo: () => lastPaseo });
+  const review = registerReview(server, {
+    values: valuesOrNull,
+    push: pushTo,
+    paseo: () => lastPaseo,
+    // Mission's "Resolved without you" lists what Approve for me and Merge when ready did.
+    decided: (agentId, what, how) => mission.decision({ agentId, what, how }),
+  });
 
   // ── 1.12 D contract ──
   // The mission contract and its checker, drift and limits; the critic before Auto-Run; parallel
@@ -1085,8 +1070,39 @@ export default function contribute(host: PluginServerContext) {
   // ── 1.12 B attention ──
   const peeks = registerPeek(server);
 
+  // ── 1.12 G pins + accounts ──
+  // Pins on the before/after card: kept on the agent, sent with the marked frames, a fresh shot to pin on.
+  registerPins(server, visual);
+  // Other accounts and paid credits on the limit card: the accounts you named, what a stopped thread may continue on, the tap.
+  registerAccounts(server, { values: valuesOrNull, cancelResume: (agentId, paseo) => void limits.cancel(agentId, paseo) });
+
+  // ── 1.12 C mission ──
+  // Pull requests on cards, the same files, the event log, CREW.md and linked tasks.
+  const mission = registerMission(server, {
+    values: valuesOrNull,
+    push: pushTo,
+    plainChat: (cwd, current) => inChatsFolder(cwd, current),
+    coordinate: (paseo, agentId, otherId) => guards.act(paseo, { agentId, action: "coordinate", otherId }),
+  });
+  interrupts.onAuto = (decision) => mission.decision(decision);
+  void eventLog.enable(join(faroHome, "faro-events.jsonl"));
+
+  // ── 1.12 E turns ──
+  // What each answer used, a mission's budget (asks at 80 %, stops at 100 %), the checkpoints behind
+  // Restore and Branch, the handoff sheet, a line on a model change, and a vendor that is down.
+  const turnsWire = registerTurns(server, {
+    values: valuesOrNull,
+    needsYou: async (paseo, type, agent, current) => interrupts.needsYou(paseo, type, agent as never, current, presenceNow()),
+    push: pushTo,
+    limits,
+    paseo: () => lastPaseo,
+  });
+
   return () => {
+    turnsWire.dispose();
     peeks.dispose();
+    mission.dispose();
+    interrupts.onAuto = null;
     contractWire.dispose();
     review.dispose();
     releaseLogs();

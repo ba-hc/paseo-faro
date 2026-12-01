@@ -88,11 +88,14 @@ export type CareDeps = {
   now: () => number;
   /** "15:30" for a moment, in the host's time. */
   clock: (ms: number) => string;
+  /** Faro merged for you (Merge when ready): Mission's "Resolved without you". */
+  decided?: (agentId: string, what: string) => void;
 };
 
 /** The real dependencies, made from one call's Paseo API. */
-export function careDeps(paseo: PaseoApi, extra: { push: CareDeps["push"]; wakeCap: () => number; queue: FixDeps["queue"] }): CareDeps {
+export function careDeps(paseo: PaseoApi, extra: { push: CareDeps["push"]; wakeCap: () => number; queue: FixDeps["queue"]; decided?: CareDeps["decided"] }): CareDeps {
   return {
+    ...(extra.decided ? { decided: extra.decided } : {}),
     status: prStatus,
     excerpts: (cwd, head) => jobExcerpts(cwd, head),
     fix: {
@@ -443,6 +446,7 @@ export class PrCare {
       return;
     }
     if (!result.merged) return;
+    deps.decided?.(care.agentId, `merge #${snap.number}`);
     await this.merged(deps, care, snap, null);
     await deps.push(`Merged #${snap.number}`, "Checks passed and the review was approved, so Faro squashed it.", `care:${care.cwd}:merged:${snap.number}`, care.agentId).catch(() => undefined);
   }

@@ -26,6 +26,8 @@ import { POP_PAD, PopDivider, PopHeader, PopRow, Popover, rowFill, swallowEscape
 import { MONO, R, SANS, T, alpha, hairline, isLight, isStepped, modelLabel, neutral, type Colors, type Hover } from "./tokens";
 import { Chip, PixelLoader, Segmented, edge, quotaTone, useEase } from "./ui";
 import { holdNativePicker } from "./web";
+import { useSwitchLog } from "./modellog";
+import { useSelf } from "./self";
 
 /**
  * The model picker: a frosted popover that springs out of its button. Search sits on top; under
@@ -1179,6 +1181,8 @@ function isAlias(alias: string, model: string | null): boolean {
  */
 export function ChatModel({ theme, host, layout }: PluginComposerItemProps) {
   const composer = useComposer();
+  const logSwitch = useSwitchLog();
+  const self = useSelf();
   const toast = useToast();
   const t = useT();
   const c = theme.colors;
@@ -1226,6 +1230,8 @@ export function ChatModel({ theme, host, layout }: PluginComposerItemProps) {
       const changing = switching || o.lane.key !== current?.lane.key;
       if (switching) await composer.setProvider(o.lane.provider);
       if (changing) await composer.setModel(o.lane.model);
+      // A running thread notes the switch in its chat (modellog.tsx; off with the setting).
+      if (changing && self) logSwitch(self.agentId, title, o.name ?? o.lane.model);
       // A new provider or model resets the effort, so set it again even when the name matches.
       if (next.effort && (changing || next.effort !== a.thinking)) await composer.setThinking(next.effort);
       if (done) setOpen(false);

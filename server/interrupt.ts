@@ -34,6 +34,7 @@ import {
 import { redactSecrets } from "../shared/redact";
 import { AUTO_META, SNOOZE_META, readAuto, readFailed, readSnooze, readWaiting, type WaitingDetail } from "../shared/waiting";
 import type { Request, WaitContext } from "./waiting";
+import type { Decision } from "../shared/mission";
 
 /** The settings this module reads (a slice of FaroValues). */
 export type InterruptValues = {
@@ -167,6 +168,8 @@ export class Interrupts {
   private recovering = false;
   private readonly now: () => number;
   private readonly onWake: (wake: Woke) => Promise<void>;
+  /** Faro allowed a request for you (an Always rule, or the thread's own files): Mission's "Resolved without you". */
+  onAuto: ((decision: Decision) => void) | null = null;
 
   constructor(onWake: (wake: Woke) => Promise<void>, now: () => number = Date.now) {
     this.onWake = onWake;
@@ -335,6 +338,7 @@ export class Interrupts {
           .setMetadata({ [AUTO_META]: { what, why, ...(rule ? { rule } : {}), at: new Date(this.now()).toISOString(), n: (prev?.n ?? 0) + 1 } })
           .catch(() => undefined);
         this.settled(agent.id, request.id, true);
+        this.noteAuto(paseo, agent, what, why, rule);
         return true;
       } catch (error) {
         if (attempt === 2) console.error(`Faro: allow ${agent.id.slice(0, 8)}:`, error);
@@ -342,6 +346,16 @@ export class Interrupts {
       }
     }
     return false;
+  }
+
+  /** Tells Mission what was answered for you. Never lets a failure here touch the answer itself. */
+  private noteAuto(paseo: PaseoApi, agent: AgentLike, what: string, why: "rule" | "own", pattern: string | undefined): void {
+    const tell = this.onAuto;
+    if (!tell || !what) return;
+    void this.project(paseo, agent as WaitContext)
+      .catch(() => null)
+      .then((project) => tell({ agentId: agent.id, title: agent.title ?? null, cwd: agent.cwd ?? null, proj: project?.id ?? null, what, how: why, pattern: pattern ?? null }))
+      .catch(() => undefined);
   }
 
   /** Answers an open permission from a card: once, with a rule, denied, or "archive instead". */

@@ -35,6 +35,7 @@ import { readRecap } from "../shared/recap";
 import { vendorOf } from "../shared/router";
 import { ChoicesCard, RecapLine } from "./choices";
 import { PlanCardV2 } from "./contract-plan";
+import { LimitAccountsRow, LimitLanes } from "./accounts";
 import { GuardCard } from "./guard";
 import { CouncilCard, CouncilStepLine, Effort, effortText } from "./council";
 import { councilStepOf } from "../shared/council";
@@ -172,10 +173,10 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
     (x, y) => x === y || (!!x && !!y && x.running === y.running && x.handedTo === y.handedTo && x.open === y.open),
   );
   const resolved = !!state && (state.running || !!state.handedTo || (!!d.at && state.open !== d.at));
-  const run = async (action: "handoff" | "resume" | "cancel") => {
+  const run = async (action: "handoff" | "resume" | "cancel", confirmed = false) => {
     setBusy(action);
     try {
-      const result = await act({ agentId: d.agentId, action });
+      const result = await act({ agentId: d.agentId, action, ...(confirmed ? { confirmed: true } : {}) });
       if (action === "cancel") setAuto(false);
       toast.show(result.message);
       if (action === "handoff" && result.agentId) openAgent(result.agentId, host.id);
@@ -245,11 +246,18 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
               {when}
             </Text>
           </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {d.alternative ? button("handoff", t("Continue on {model}", { model: d.alternative }), "ArrowRightLeft", true) : null}
-            {button("resume", t("Resume now"), "Play")}
-            {auto ? button("cancel", t("Don't auto-resume"), "BellOff") : null}
-          </View>
+          {/* Your other account first, then another vendor, waiting, and paid credits last (accounts.tsx). */}
+          <LimitLanes
+            c={c}
+            agentId={d.agentId}
+            hostId={host.id}
+            provider={d.provider}
+            alternative={d.alternative}
+            auto={auto}
+            busy={busy}
+            onAction={(a, confirmed) => void run(a, confirmed)}
+            onMoved={(id) => openAgent(id, host.id)}
+          />
           {/* The provider's own words tell a session limit from exhausted credits; folded, they don't shout. */}
           {d.message.trim() ? (
             <View>
@@ -267,6 +275,7 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
                   <Text selectable style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS, paddingTop: 6, borderTopWidth: 1, borderTopColor: hairline(c) }}>
                     {d.message.trim()}
                   </Text>
+                  <LimitAccountsRow c={c} agentId={d.agentId} hostId={host.id} />
                 </View>
               </Collapse>
             </View>

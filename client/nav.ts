@@ -46,7 +46,7 @@ export function setOpenScreen(fn: ((input: PluginOpenScreenInput) => void) | nul
   open = fn;
 }
 
-export function openFaro(screenId: "home" | "mission" | "inbox", params?: Record<string, string>): void {
+export function openFaro(screenId: "home" | "mission" | "inbox" | "contract", params?: Record<string, string>): void {
   open?.({ screenId, ...(params ? { params } : {}) });
 }
 

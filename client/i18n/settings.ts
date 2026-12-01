@@ -290,8 +290,8 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   // 1.9.1: the Faro layout is a button with a backup; helpers always ask.
   "Faro's own screens and pushes. What agents write stays as they wrote it.": "Las pantallas y los avisos de Faro. Lo que escriben los agentes queda tal cual.",
   "Faro layout": "Diseño de Faro",
-  "Changes Paseo's own settings: Faro theme and fonts, a 680 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.":
-    "Cambia ajustes propios de Paseo: tema y fuentes de Faro, una columna de lectura de 680 px, turnos de herramientas plegados, e Inicio y Mission Control primero en la barra lateral. Antes se guarda tu diseño, y la página se recarga.",
+  "Changes Paseo's own settings: Faro theme and fonts, a 700 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.":
+    "Cambia ajustes propios de Paseo: tema y fuentes de Faro, una columna de lectura de 700 px, turnos de herramientas plegados, e Inicio y Mission Control primero en la barra lateral. Antes se guarda tu diseño, y la página se recarga.",
   Apply: "Aplicar",
   "Already using the Faro layout.": "Ya usas el diseño de Faro.",
   "Your layout from before": "Tu diseño de antes",

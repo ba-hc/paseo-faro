@@ -13,12 +13,12 @@ import {
 } from "@getpaseo/plugin/client";
 import { copyText, Icon, Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, Platform, Pressable, ScrollView, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from "react-native";
 import { LABEL_ROLE, ROLE_CAPTAIN, ROLE_CRITIC, ROUTE_META, captainHome, faroDevice, listProfiles, restartAgent, routeTask } from "../shared/contracts";
 import { vendorOf } from "../shared/router";
 import { WAITING_LABEL, readSnooze, readWaiting } from "../shared/waiting";
-import { readRecap, waitsOnAnswer } from "../shared/recap";
+import { isTaste, readRecap, waitsOnAnswer } from "../shared/recap";
 import {
   EASE_FLUID,
   MONO,
@@ -44,22 +44,36 @@ import {
 import { isMarkedRead, markAgentsRead, openFaro, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { enterSends, monogram } from "./logic";
 import { useT, type Translate } from "./i18n";
-import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, liquid, raised, useArm, useEase, useReducedMotion, DiffStat, Elapsed } from "./ui";
-import { AgentGlyph, AgentTree, FoldButton, SectionLabel, StateDot, agentMatches, dotState, useFluid } from "./graph";
+import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, liquid, raised, useArm, useEase, useNow, useReducedMotion, DiffStat, Elapsed } from "./ui";
+import { AgentGlyph, AgentTree, FoldButton, MessageGraph, SectionLabel, StateDot, agentMatches, dotState, useFluid } from "./graph";
 import { useDraft } from "./draft";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { anchorRect, installCaptainShortcut, installKeys, isMacKeys } from "./web";
 import { setPendingArchives, usePendingArchives } from "./pending";
 import { AnswerCard } from "./answer";
-import { UndoToast } from "./undo";
+import { UndoToast, offerUndo, useAnswered } from "./undo";
 import { EmptyState } from "./art";
+import { UNBLOCK_BASE, clockOf, faroMission, laneOrder, pairKey, titleFrom, unblockText, type MissionValues } from "../shared/mission";
+import { linkRemove, linkStart, missionCoordinate, missionNote } from "../shared/mission-rpc";
+import { BriefSection, OrderLog, OrderSuggestions, useOrderEnv, useOrders } from "./brief";
+import { CrewSheet, ResolvedSheet, useCrewCount, useCrewProjects } from "./crew";
+import { SoftTag } from "./contract-ask";
+import { YourQueue } from "./load";
+import { LiveLineView, OverlapBadge, PrBadge, Ring, StatusLineView, ToggleChip, VerdictTag, statusLook } from "./mission-chips";
+import { useCardPrs, useEvents, useLinks, useOverlaps, type Pair } from "./mission-data";
+import { LinkPopover, QueuedCard } from "./mission-link";
+import { MissionCtx, MissionPeekOverlay, useMission, type MissionCtxValue } from "./mission-peek";
+import { byNeedRank, kbAct, kbMove, kbStarts, peekKindOf, resolvedToday, statusLine } from "./mission-state";
+import { usePeeks, type PeekTarget } from "./peek";
+import { pulseOf } from "./pulse";
+import { stallOf } from "./stall";
 
 const WEB = Platform.OS === "web";
 
 const QUICK_ORDERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
   { label: "Status", icon: "Activity", text: "Give me the status of every agent: what's running, what waits on me, what needs review." },
   { label: "Review done", icon: "Eye", text: "Review what the agents in Review delivered: read each diff, run its check, tell me what you'd approve." },
-  { label: "Unblock", icon: "Unlock", text: "Find agents that are blocked, asking permission or failed. Fix what you can and tell me what you need from me." },
+  { label: "Unblock", icon: "Unlock", text: UNBLOCK_BASE },
   { label: "Plan today", icon: "CalendarCheck", text: "Propose today's plan from what's open: priorities, what to delegate, in what order." },
 ];
 
@@ -136,6 +150,8 @@ type Actions = {
   /** Hides the card at once and archives after the Undo window. */
   archive: (agent: PluginAgentSnapshot) => void;
   mention: (agent: PluginAgentSnapshot) => void;
+  /** "Then...": start another task when this thread finishes. */
+  link?: (agent: PluginAgentSnapshot) => void;
   critic: (agent: PluginAgentSnapshot) => Promise<void>;
   restart: (agent: PluginAgentSnapshot) => Promise<void>;
   reply: (agent: PluginAgentSnapshot, text: string) => Promise<void>;
@@ -402,6 +418,7 @@ function ActionButtons({ c, agent, actions, onBusy }: { c: Colors; agent: Plugin
       {bucket !== "needs" ? (
         <IconButton c={c} icon="ShieldCheck" label={t("Critic")} size={26} busy={busy.critic} disabled={busy.critic} onPress={() => run("critic", () => actions.critic(agent))} />
       ) : null}
+      {bucket === "running" && actions.link ? <IconButton c={c} icon="Link" label={t("Then…")} tip={t("Start another task when this one finishes")} size={26} onPress={() => actions.link?.(agent)} /> : null}
       <IconButton c={c} icon="AtSign" label={t("Mention to captain")} size={26} onPress={() => actions.mention(agent)} />
       {bucket === "rest" ? (
         <IconButton c={c} icon="Archive" label={t("Archive")} size={26} busy={busy.archive} disabled={busy.archive} onPress={() => run("archive", () => actions.archive(agent))} />
@@ -481,21 +498,41 @@ function RestartHint({ c, agent, actions }: { c: Colors; agent: PluginAgentSnaps
  * An agent on the board, the prototype's card: its mark and model, the title, what it is doing (or
  * where it left off), and a footer with the project, threads, diff and time. A raised sheet that
  * lifts a pixel on hover, with its actions in a capsule over the corner (in the footer on touch).
+ * Resting on it opens its peek (a long press on touch); what it waits on, what is off, its PR and
+ * the files it shares sit on its own lines, and nothing here changes its height after it appears.
  */
-function BoardCard({ agentRef, c, actions, threads, touch }: { agentRef: AgentRef; c: Colors; actions: Actions; threads: number; touch: boolean }) {
+const BoardCard = memo(function BoardCard({ agentRef, c, actions, threads, touch }: { agentRef: AgentRef; c: Colors; actions: Actions; threads: number; touch: boolean }) {
   const t = useT();
   const agent = useAgent(agentRef);
+  const mission = useMission();
   useReadMarks();
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState(false);
   const reduce = useReducedMotion();
   const lift = useFluid("box-shadow, transform", 250);
+  const anchor = useRef<View | null>(null);
+  const glow = useMemo(() => (WEB ? dataAttr("data-faro-glow", "") : null), []);
+  const bucketNow = agent ? agentBucket(agent) : "rest";
+  const kind = peekKindOf(bucketNow);
+  const target = useMemo<PeekTarget>(() => ({ key: agentRef.key, ref: agentRef, kind, anchor }), [agentRef.key, kind]);
+  const { register } = mission;
+  useEffect(() => {
+    register(agentRef.id, target);
+    return () => register(agentRef.id, null);
+  }, [register, agentRef.id, target]);
+  const place = useCallback(
+    (node: View | null) => {
+      anchor.current = node;
+      glow?.(node);
+    },
+    [glow],
+  );
   if (!agent) return null;
   const k = neutral(isLight(c.surface0));
   const title = agent.title?.trim() || t("Untitled");
   const project = folderName(agent.cwd);
-  const bucket = agentBucket(agent);
+  const bucket = bucketNow;
   const running = bucket === "running";
   const role = roleLabel(agent.labels["faro/role"]);
   const unread = unreadNow(agent);
@@ -504,14 +541,26 @@ function BoardCard({ agentRef, c, actions, threads, touch }: { agentRef: AgentRe
   // Past 60 % of its window, a fresh agent reading a progress file does better.
   const heavy = !running && (recap?.context ?? 0) >= 0.6;
   const showActions = !touch && (hover || focused || busy);
+  const status = statusLine(agent.metadata, bucket);
+  const pr = mission.prs[agent.cwd] ?? null;
+  const pair = mission.pairs.find((p) => p.a === agent.id || p.b === agent.id);
   return (
     <Pressable
-      ref={WEB ? dataAttr("data-faro-glow", "") : undefined}
+      ref={place}
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${t(running ? "Working" : "Done")}${unread ? `. ${t("Unread")}` : ""}`}
       onPress={() => actions.open(agent)}
-      onHoverIn={() => setHover(true)}
-      onHoverOut={() => setHover(false)}
+      onLongPress={touch ? () => mission.peek?.openFor(target) : undefined}
+      onHoverIn={() => {
+        setHover(true);
+        if (running) mission.hold(true);
+        mission.peek?.hoverRow(target, target.key);
+      }}
+      onHoverOut={() => {
+        setHover(false);
+        if (running) mission.hold(false);
+        mission.peek?.leaveRow();
+      }}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       style={(st) => [
@@ -526,6 +575,7 @@ function BoardCard({ agentRef, c, actions, threads, touch }: { agentRef: AgentRe
         lift,
       ]}
     >
+      <Ring c={c} on={mission.kbId === agent.id} radius={CARD_R} />
       {touch ? null : (
         <ActionCapsule c={c} show={showActions} style={{ top: 8, right: 8 }}>
           <ActionButtons c={c} agent={agent} actions={actions} onBusy={setBusy} />
@@ -552,16 +602,21 @@ function BoardCard({ agentRef, c, actions, threads, touch }: { agentRef: AgentRe
       {running ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
           <PixelLoader color={c.foregroundMuted} size={2} />
-          {/* The text shimmers on web (data-faro-shimmer, web.ts): alive without another spinner. */}
-          <Text ref={WEB && !reduce ? dataAttr("data-faro-shimmer", "") : undefined} numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-            {gist ?? t("Working")}
-          </Text>
+          {mission.line === "live" ? (
+            <LiveLineView c={c} agentId={agent.id} fallback={gist ?? t("Working")} shimmer={WEB && !reduce} />
+          ) : (
+            // The text shimmers on web (data-faro-shimmer, web.ts): alive without another spinner.
+            <Text ref={WEB && !reduce ? dataAttr("data-faro-shimmer", "") : undefined} numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+              {gist ?? t("Working")}
+            </Text>
+          )}
         </View>
       ) : gist ? (
         <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
           {gist}
         </Text>
       ) : null}
+      {status ? <StatusLineView c={c} line={status} /> : null}
       {heavy ? <RestartHint c={c} agent={agent} actions={actions} /> : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 7, marginTop: 9, paddingTop: 9, borderTopWidth: 1, borderTopColor: k.line2, minHeight: 24, minWidth: 0 }}>
         <ProjectInitial name={project} />
@@ -575,6 +630,9 @@ function BoardCard({ agentRef, c, actions, threads, touch }: { agentRef: AgentRe
             <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{threads}</Text>
           </View>
         ) : null}
+        <SoftTag c={c} metadata={agent.metadata} />
+        {pair ? <OverlapBadge c={c} pair={pair} other={mission.nameOf(pair.a === agent.id ? pair.b : pair.a)} onPress={mission.onPairs} /> : null}
+        {pr ? <PrBadge c={c} chip={pr} /> : null}
         <WorkspaceDiff c={c} wsRef={agent.workspace} />
         {running ? null : <Since c={c} agent={agent} size={11} />}
         {touch ? (
@@ -585,7 +643,7 @@ function BoardCard({ agentRef, c, actions, threads, touch }: { agentRef: AgentRe
       </View>
     </Pressable>
   );
-}
+});
 
 /** A lane of the board: a soft well, its state and count on top, the cards inside. */
 function Lane({ c, state, title, count, tools, below, wide, children }: { c: Colors; state: "work" | "done"; title: string; count: number; tools?: ReactNode; below?: ReactNode; wide: boolean; children: ReactNode }) {
@@ -626,40 +684,73 @@ function Head({ c, children, flex, width, right }: { c: Colors; children: string
 
 /**
  * One agent as a 44 px row: state, title, project, what it is doing, model and time. Narrow, the
- * project and what it is doing share a second line. Actions drop in over the right on hover.
+ * project and what it is doing share a second line. Actions drop in over the right on hover; resting
+ * on the row opens its peek. Open questions, its PR and shared files sit after the title; what is
+ * off (drift) or what it waits on replaces "what it is doing", and its verdict is a tag after it.
  */
-function ListRow({ agentRef, c, actions, wide, touch, last }: { agentRef: AgentRef; c: Colors; actions: Actions; wide: boolean; touch: boolean; last: boolean }) {
+const ListRow = memo(function ListRow({ agentRef, c, actions, wide, touch, last }: { agentRef: AgentRef; c: Colors; actions: Actions; wide: boolean; touch: boolean; last: boolean }) {
   const t = useT();
   const agent = useAgent(agentRef);
+  const mission = useMission();
   useReadMarks();
   const [hover, setHover] = useState(false);
   const [busy, setBusy] = useState(false);
   const ease = useEase("background-color", 120);
+  const anchor = useRef<View | null>(null);
+  const bucketNow = agent ? agentBucket(agent) : "rest";
+  const kind = peekKindOf(bucketNow);
+  const target = useMemo<PeekTarget>(() => ({ key: agentRef.key, ref: agentRef, kind, anchor }), [agentRef.key, kind]);
+  const { register } = mission;
+  useEffect(() => {
+    register(agentRef.id, target);
+    return () => register(agentRef.id, null);
+  }, [register, agentRef.id, target]);
   if (!agent) return null;
   const k = neutral(isLight(c.surface0));
-  const bucket = agentBucket(agent);
+  const bucket = bucketNow;
   const state = dotState(agent, bucket);
   const unread = unreadNow(agent);
   const recap = readRecap(agent.metadata);
   const project = folderName(agent.cwd);
   const title = agent.title?.trim() || t("Untitled");
-  const now =
-    bucket === "needs"
+  const status = statusLine(agent.metadata, bucket);
+  const look = status && status.kind !== "verdict" ? statusLook(c, status, t) : null;
+  const verdict = status && status.kind === "verdict" ? status : null;
+  const now = look
+    ? look.text
+    : bucket === "needs"
       ? t(needLabel(agent))
       : bucket === "running"
         ? recap?.next
           ? t("Next: {next}", { next: recap.next })
           : t("Working")
         : (recap?.gist ?? (unread ? t("Unread") : ""));
-  const nowColor = state === "failed" ? c.statusDanger : state === "need" ? c.statusWarning : c.foregroundMuted;
+  const nowColor = look ? look.tone : state === "failed" ? c.statusDanger : state === "need" ? c.statusWarning : c.foregroundMuted;
   const showActions = !touch && (hover || busy);
+  const pr = mission.prs[agent.cwd] ?? null;
+  const pair = mission.pairs.find((p) => p.a === agent.id || p.b === agent.id);
+  const badges = (
+    <>
+      <SoftTag c={c} metadata={agent.metadata} />
+      {pair ? <OverlapBadge c={c} pair={pair} other={mission.nameOf(pair.a === agent.id ? pair.b : pair.a)} onPress={mission.onPairs} /> : null}
+      {pr ? <PrBadge c={c} chip={pr} /> : null}
+    </>
+  );
   return (
     <Pressable
+      ref={anchor}
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${now}`}
       onPress={() => actions.open(agent)}
-      onHoverIn={() => setHover(true)}
-      onHoverOut={() => setHover(false)}
+      onLongPress={touch ? () => mission.peek?.openFor(target) : undefined}
+      onHoverIn={() => {
+        setHover(true);
+        mission.peek?.hoverRow(target, target.key);
+      }}
+      onHoverOut={() => {
+        setHover(false);
+        mission.peek?.leaveRow();
+      }}
       style={[
         {
           flexDirection: "row",
@@ -668,7 +759,7 @@ function ListRow({ agentRef, c, actions, wide, touch, last }: { agentRef: AgentR
           minHeight: wide ? 44 : 52,
           paddingHorizontal: 14,
           paddingVertical: wide ? 0 : 7,
-          backgroundColor: hover ? k.hover : "transparent",
+          backgroundColor: mission.kbId === agent.id ? alpha(c.accent, 0.12) : mission.hoverId === agent.id ? alpha(c.accent, 0.07) : hover ? k.hover : "transparent",
           borderBottomWidth: last ? 0 : 1,
           borderBottomColor: k.line2,
         },
@@ -680,19 +771,30 @@ function ListRow({ agentRef, c, actions, wide, touch, last }: { agentRef: AgentR
       </View>
       {wide ? (
         <>
-          <Text numberOfLines={1} style={{ flex: 2.2, minWidth: 0, color: c.foreground, fontSize: 12.5, fontWeight: unread ? "600" : "500", fontFamily: SANS }}>
-            {agent.parentAgentId ? "↳ " : ""}
-            {title}
-          </Text>
+          <View style={{ flex: 2.2, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: c.foreground, fontSize: 12.5, fontWeight: unread ? "600" : "500", fontFamily: SANS }}>
+              {agent.parentAgentId ? "↳ " : ""}
+              {title}
+            </Text>
+            {badges}
+          </View>
           <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
             <ProjectInitial name={project} />
             <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>
               {project}
             </Text>
           </View>
-          <Text numberOfLines={1} style={{ flex: 1.6, minWidth: 0, color: nowColor, fontSize: 12.5, fontWeight: bucket === "needs" ? "500" : "400", fontFamily: SANS }}>
-            {now}
-          </Text>
+          <View style={{ flex: 1.6, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+            {look ? <Icon name={look.icon} size={12} color={look.tone} /> : null}
+            {bucket === "running" && mission.line === "live" && !look ? (
+              <LiveLineView c={c} agentId={agent.id} fallback={now} size={12.5} />
+            ) : (
+              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: nowColor, fontSize: 12.5, fontWeight: bucket === "needs" ? "500" : "400", fontFamily: SANS }}>
+                {now}
+              </Text>
+            )}
+            {verdict ? <VerdictTag c={c} line={verdict} /> : null}
+          </View>
           <View style={{ width: 90, flexDirection: "row", alignItems: "center", gap: 6 }}>
             <AgentGlyph c={c} agent={agent} size={12} />
             <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>
@@ -702,13 +804,19 @@ function ListRow({ agentRef, c, actions, wide, touch, last }: { agentRef: AgentR
         </>
       ) : (
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: unread ? "600" : "500", fontFamily: SANS }}>
-            {agent.parentAgentId ? "↳ " : ""}
-            {title}
-          </Text>
-          <Text numberOfLines={1} style={{ color: nowColor, fontSize: 11.5, fontFamily: SANS }}>
-            {[project, now].filter(Boolean).join(" · ")}
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: c.foreground, fontSize: 13, fontWeight: unread ? "600" : "500", fontFamily: SANS }}>
+              {agent.parentAgentId ? "↳ " : ""}
+              {title}
+            </Text>
+            {badges}
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: nowColor, fontSize: 11.5, fontFamily: SANS }}>
+              {[project, now].filter(Boolean).join(" · ")}
+            </Text>
+            {verdict ? <VerdictTag c={c} line={verdict} /> : null}
+          </View>
         </View>
       )}
       <View style={{ width: wide ? 60 : undefined, alignItems: "flex-end" }}>
@@ -721,7 +829,7 @@ function ListRow({ agentRef, c, actions, wide, touch, last }: { agentRef: AgentR
       )}
     </Pressable>
   );
-}
+});
 
 // ── Header and captain ────────────────────────────────────────────────────────────────────────
 
@@ -818,8 +926,119 @@ function CaptainReply({ agentRef, c, inset }: { agentRef: AgentRef; c: Colors; i
 
 // ── Screen ────────────────────────────────────────────────────────────────────────────────────
 
-type MissionView = "board" | "list" | "tree";
+type MissionView = "board" | "list" | "tree" | "graph";
 type DoneFilter = "all" | "unread" | "changes";
+
+const DEFAULT_PREFS: MissionValues = faroMission.schema.parse({});
+
+/** A needs-you card in the grid: its answer card, the ring the keyboard or the brief puts on it, and its place for the peek. */
+function NeedCell({ agentRef, c, cell, delay, touch, compact, onOpen, first }: { agentRef: AgentRef; c: Colors; cell: number; delay: number; touch: boolean; compact: boolean; onOpen: (agent: PluginAgentSnapshot) => void; first: boolean }) {
+  const mission = useMission();
+  const anchor = useRef<View | null>(null);
+  const target = useMemo<PeekTarget>(() => ({ key: `grid:${agentRef.key}`, ref: agentRef, kind: "ask", anchor }), [agentRef.key]);
+  const { register } = mission;
+  useEffect(() => {
+    register(agentRef.id, target);
+    return () => register(agentRef.id, null);
+  }, [register, agentRef.id, target]);
+  return (
+    <Enter delay={delay} style={cell ? { width: cell } : { flexGrow: 1, flexBasis: NEED_MIN, minWidth: 0 }}>
+      <View ref={anchor}>
+        <AnswerCard agentRef={agentRef} c={c} touch={touch} compact={compact} onOpen={onOpen} keys={first && !touch} />
+        <Ring c={c} on={mission.kbId === agentRef.id} radius={CARD_R} />
+        <Ring c={c} on={mission.hoverId === agentRef.id && mission.kbId !== agentRef.id} soft radius={CARD_R} />
+      </View>
+    </Enter>
+  );
+}
+
+/** The pairs of threads that edited the same files, with a way to ask both to coordinate. */
+function PairsStrip({ c, pairs, nameOf, busy, onCoordinate }: { c: Colors; pairs: readonly Pair[]; nameOf: (id: string) => string; busy: string | null; onCoordinate: (pair: Pair) => void }) {
+  const t = useT();
+  const k = neutral(isLight(c.surface0));
+  if (!pairs.length) return null;
+  return (
+    <View style={{ gap: 2, marginBottom: 14, padding: 6, borderRadius: CARD_R, backgroundColor: k.well }}>
+      {pairs.map((p) => {
+        const key = pairKey(p.a, p.b);
+        return (
+          <View key={key} style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, minHeight: 36, paddingHorizontal: 8 }}>
+            <Icon name="Files" size={14} color={p.co ? c.foregroundMuted : c.statusWarning} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 12.5, fontFamily: SANS }}>
+              <Text style={{ fontWeight: "600" }}>{nameOf(p.a)}</Text>
+              {" ↔ "}
+              <Text style={{ fontWeight: "600" }}>{nameOf(p.b)}</Text>
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, flexShrink: 1, minWidth: 0 }}>
+              {p.files.slice(0, 3).map((f) => (
+                <View key={f} style={{ paddingHorizontal: 6, height: 20, justifyContent: "center", borderRadius: 5, backgroundColor: alpha(c.foreground, 0.07) }}>
+                  <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11, fontFamily: MONO }}>
+                    {f.split("/").pop()}
+                  </Text>
+                </View>
+              ))}
+              {p.files.length > 3 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, alignSelf: "center", fontFamily: SANS }}>{`+${p.files.length - 3}`}</Text> : null}
+            </View>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${t("since")} ${clockOf(p.at)}`}</Text>
+            <View style={{ flex: 1 }} />
+            {p.co ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <Icon name="CircleCheck" size={13} color={c.statusSuccess} />
+                <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("Coordinated")}</Text>
+              </View>
+            ) : (
+              <Button c={c} size="xs" variant="secondary" icon="ArrowLeftRight" label={t("Coordinate")} tip={t("Each one gets a note with the other's files.")} busy={busy === key} disabled={busy === key} onPress={() => onCoordinate(p)} />
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+/** The keys Mission answers, as a quiet pill at the foot while the keyboard is on a card. */
+function KeyHint({ c, board, bottom }: { c: Colors; board: boolean; bottom: number }) {
+  const t = useT();
+  const Item = ({ keys, label }: { keys: string[]; label: string }) => (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+      {keys.map((x) => (
+        <Kbd key={x} c={c}>
+          {x}
+        </Kbd>
+      ))}
+      <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{label}</Text>
+    </View>
+  );
+  return (
+    <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom, alignItems: "center", paddingHorizontal: 16 }}>
+      <Enter>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[liquid(c, "fill", 24), { flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "center", gap: 14, minHeight: 36, paddingHorizontal: 14, paddingVertical: 6, borderRadius: R.float }]}>
+          <Item keys={["↑", "↓"]} label={t("move")} />
+          {board ? <Item keys={["←", "→"]} label={t("lanes")} /> : null}
+          <Item keys={["Space"]} label={t("look")} />
+          <Item keys={["↵"]} label={t("open")} />
+          <Item keys={["Esc"]} label={t("done")} />
+        </View>
+      </Enter>
+    </View>
+  );
+}
+
+/** Threads that have gone quiet while they work, for "Blocked first": the stream's own read, five seconds apart. */
+function useStalled(enabled: boolean): ReadonlySet<string> {
+  const now = useNow(5_000, enabled);
+  const working = useAgents({ where: (a) => enabled && isListed(a) && !isCaptain(a) && agentBucket(a) === "running", groupBy: (a) => `${a.id}|${a.backgroundWork?.count ?? 0}` });
+  return useMemo(() => {
+    const out = new Set<string>();
+    for (const g of working) {
+      const [id, bg] = String(g.key).split("|");
+      const p = pulseOf(id);
+      const s = stallOf({ working: true, known: !!p, lastOutputAt: p?.lastOutputAt ?? null, tool: p?.tool ?? null, toolSince: p?.toolSince ?? null, backgroundWork: Number(bg) || 0, now });
+      if (s?.kind === "stuck") out.add(id!);
+    }
+    return out;
+  }, [working, now]);
+}
 
 export function MissionScreen({ theme, layout, navigation, params, host }: PluginScreenProps) {
   const t = useT();
@@ -829,7 +1048,13 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const fetchProfiles = useRpc(listProfiles);
   const fetchRoute = useRpc(routeTask);
   const restart = useRpc(restartAgent);
+  const noteRpc = useRpc(missionNote);
+  const coordinateRpc = useRpc(missionCoordinate);
+  const linkStartRpc = useRpc(linkStart);
+  const linkRemoveRpc = useRpc(linkRemove);
   const device = useSettings(faroDevice);
+  const missionSettings = useSettings(faroMission);
+  const prefs = missionSettings.status === "ready" ? missionSettings.values : DEFAULT_PREFS;
   const c = theme.colors;
   const k = neutral(isLight(c.surface0));
   useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
@@ -855,7 +1080,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const answered = usePendingArchives();
   const snoozedRefs = useAgents({ where: (a) => listed(a) && agentBucket(a) === "needs" && !!readSnooze(a.metadata) });
   const snoozedIds = useMemo(() => new Set(snoozedRefs.map((r) => r.id)), [snoozedRefs]);
-  const groups = useAgents({ where: (a) => listed(a) && agentMatches(a, q), orderBy: byActivity, groupBy: agentBucket });
+  // Needs you goes by what blocks most when "Blocked first" is on, newest first otherwise.
+  const groups = useAgents({ where: (a) => listed(a) && agentMatches(a, q), orderBy: prefs.blockedFirst ? byNeedRank : byActivity, groupBy: agentBucket });
   // Workspaces with uncommitted changes, for "Changes".
   const changedRefs = useWorkspaces({ where: (ws) => !!ws.diffStat && ws.diffStat.additions + ws.diffStat.deletions > 0 });
   const changed = useMemo(() => new Set(changedRefs.map((r) => r.key)), [changedRefs]);
@@ -884,8 +1110,36 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const captain = captains[0] ?? null;
   const captainStatus = useAgent(captain ?? "", (a) => a.status);
   const captainSeen = useAgent(captain ?? "", (a) => a.lastActivityAt);
+  const captainCwd = useAgent(captain ?? "", (a) => a.cwd);
+  const captainWorkspace = useAgent(captain ?? "", (a) => a.workspaceId);
   const captainWorking = captainStatus === "running" || captainStatus === "initializing";
   const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
+  // Taste calls ("your call") are never settled in bulk: "Unblock" names them and leaves them alone.
+  const tasteGroups = useAgents({ where: (a) => listed(a) && agentBucket(a) === "needs" && isTaste(readRecap(a.metadata)), groupBy: (a) => a.title?.trim() || "Untitled" });
+
+  // What the daemon knows that the agents' own snapshots don't: PRs, shared files, linked tasks, what Faro did for you.
+  const cwdGroups = useAgents({ where: (a) => isListed(a) && !isCaptain(a), groupBy: (a) => a.cwd });
+  const cwds = useMemo(() => cwdGroups.map((g) => String(g.key)), [cwdGroups]);
+  const prs = useCardPrs(host.id, cwds);
+  const pairs = useOverlaps(host.id);
+  const { links, refresh: refreshLinks } = useLinks(host.id);
+  const { events: decisionEvents } = useEvents(host.id, "decision", 200);
+  const resolved = resolvedToday(decisionEvents, new Date()).length;
+  const nameGroups = useAgents({ where: (a) => isListed(a), groupBy: (a) => `${a.id}\n${a.title?.trim() || ""}` });
+  const nameMap = useMemo(
+    () =>
+      new Map(
+        nameGroups.map((g) => {
+          const [id, ...rest2] = String(g.key).split("\n");
+          return [id!, rest2.join("\n")] as const;
+        }),
+      ),
+    [nameGroups],
+  );
+  const nameOf = useCallback((id: string) => nameMap.get(id) || t("Untitled"), [nameMap, t]);
+  const undoHidden = useAnswered();
+  const visibleLinks = links.filter((l) => !undoHidden.has(l.id) && (!q || l.prompt.toLowerCase().includes(q)));
+  const livePairs = useMemo(() => pairs.filter((p) => nameMap.has(p.a) && nameMap.has(p.b)), [pairs, nameMap]);
 
   const [draft, setDraft] = useDraft("captain", params.prompt ?? "");
   // A new prompt passed in (Command Center, a link) replaces the draft; reopening with the same one doesn't.
@@ -897,29 +1151,61 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   const [showAllRest, setShowAllRest] = useState(false);
   const inputRef = useRef<{ focus(): void } | null>(null);
   const searchRef = useRef<{ focus(): void; blur(): void } | null>(null);
+  const rootRef = useRef<View>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const scrollY = useRef(0);
   const openCaptain = useCallback(() => inputRef.current?.focus(), []);
   // Cmd+J / Ctrl+J opens the captain from anywhere on this screen.
   useEffect(() => installCaptainShortcut(openCaptain), [openCaptain]);
   const captainKeys = isMacKeys() ? "⌘J" : "Ctrl J";
-  // "/" focuses the search (web). installKeys says whether focus is in a field or under a dialog;
-  // the field's own box says whether Mission is the screen you see, since Paseo keeps hidden
-  // screens mounted at zero size. The header doesn't scroll, so the field is always in view.
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  useEffect(() => {
-    if (touch) return;
-    return installKeys((key) => {
-      if (!slashFocuses(key)) return false;
-      if (!boxShows(anchorRect(searchRef.current), viewRef.current.width, viewRef.current.height)) return false;
-      searchRef.current?.focus();
-      return true;
-    });
-  }, [touch]);
+
+  // ── Looking at a card, and the keyboard ──
+  const peeks = usePeeks(prefs.peek && !touch);
+  const targets = useRef(new Map<string, PeekTarget>());
+  const register = useCallback((id: string, target: PeekTarget | null) => {
+    if (target) targets.current.set(id, target);
+    else targets.current.delete(id);
+  }, []);
+  const [kbId, setKbId] = useState<string | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [laneHeld, setLaneHeld] = useState(false);
+
+  // ── Sheets and popovers ──
+  const [crewOpen, setCrewOpen] = useState(false);
+  const [crewLine, setCrewLine] = useState<string | null>(null);
+  const [resolvedOpen, setResolvedOpen] = useState(false);
+  const crewRef = useRef<View>(null);
+  const resolvedRef = useRef<View>(null);
+  const crewProjects = useCrewProjects();
+  const crewStart = crewProjects[0]?.root ?? null;
+  const crewCount = useCrewCount(host.id, crewStart);
+  const [linkFor, setLinkFor] = useState<PluginAgentSnapshot | null>(null);
+  const linkAnchor = useRef<unknown>(null);
+  const [linkBusy, setLinkBusy] = useState<string | null>(null);
+  const [pairBusy, setPairBusy] = useState<string | null>(null);
 
   const layoutPref: MissionView = device.status === "ready" ? device.values.missionLayout : "board";
   const setLayoutPref = (value: MissionView) => {
     if (device.status === "ready") void device.save({ ...device.values, missionLayout: value }, device.revision).catch(() => undefined);
   };
+  const setPrefs = (patch: Partial<MissionValues>) => {
+    if (missionSettings.status === "ready") void missionSettings.save({ ...missionSettings.values, ...patch }, missionSettings.revision).catch(() => undefined);
+  };
+  const setPrefsRef = useRef(setPrefs);
+  setPrefsRef.current = setPrefs;
+  // While the pointer is on a working card the lane's order holds; it lets go a moment after the pointer leaves.
+  const heldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdLane = useCallback((on: boolean) => {
+    if (heldTimer.current) clearTimeout(heldTimer.current);
+    if (on) setLaneHeld(true);
+    else heldTimer.current = setTimeout(() => setLaneHeld(false), 200);
+  }, []);
+  useEffect(
+    () => () => {
+      if (heldTimer.current) clearTimeout(heldTimer.current);
+    },
+    [],
+  );
   // Lanes side by side once there is room for both; before the first measure, trust the layout.
   const wide = contentW > 0 ? contentW >= WIDE_MIN : !layout.compact;
 
@@ -938,6 +1224,10 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         const m = `Re "${agent.title?.trim() || "untitled"}" (${agent.id.slice(0, 7)}, ${folderName(agent.cwd)}): `;
         setDraft((d) => (d.trim() ? `${d.trimEnd()}\n${m}` : m));
         openCaptain();
+      },
+      link: (agent) => {
+        linkAnchor.current = targets.current.get(agent.id)?.anchor.current ?? null;
+        setLinkFor(agent);
       },
       critic: async (agent) => {
         try {
@@ -977,12 +1267,13 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         try {
           await paseo.agents.ref(agent.ref).send(text, { activeTurnBehavior: "steer" });
           toast.show(t("Sent"));
+          void noteRpc({ to: agent.id, text, tn: agent.title?.trim() || undefined }).catch(() => undefined);
         } catch (e) {
           toast.error(errText(e));
         }
       },
     }),
-    [navigation, paseo, toast, profiles.data, fetchProfiles, fetchRoute, restart, archiveAgents, openCaptain, t],
+    [navigation, paseo, toast, profiles.data, fetchProfiles, fetchRoute, restart, noteRpc, archiveAgents, openCaptain, t],
   );
 
   // "Mark all read" answers in place: the button turns into a green check for a moment.
@@ -1002,12 +1293,19 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     archiveAgents(oldDone.map((ref) => ({ ref, title: null })));
   };
 
-  async function sendToCaptain() {
+  // The brief and the orders read what is on the board.
+  const skip = useMemo(() => new Set<string>([...hidden, ...answered, ...snoozedIds]), [hidden, answered, snoozedIds]);
+  const env = useOrderEnv(prs, skip, hoverId);
+  const orders = useOrders({ env, draft, setDraft });
+
+  /** Sends free text to the captain, starting one when there is none. Returns who got it. */
+  async function sendToCaptain(): Promise<void> {
     const text = draft.trim();
     if (!text || busy) return;
     setBusy(true);
     try {
       let delivered = false;
+      let targetId: string | null = captain?.id ?? null;
       if (captain && !fresh) {
         try {
           await paseo.agents.ref(captain).send(text, { activeTurnBehavior: "steer" });
@@ -1025,7 +1323,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         const chosen = pinnedProfile ?? (pick ? null : profile);
         if (!pick && !chosen) throw new Error(t("No provider available for the captain."));
         const ws = await paseo.workspaces.create({ source: { kind: "directory", path }, title: "Captain" });
-        await ws.agents.create({
+        const created = await ws.agents.create({
           config: pick
             ? { provider: pick.key, ...(pick.thinking ? { thinkingOptionId: pick.thinking } : {}) }
             : {
@@ -1041,10 +1339,14 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
             "faro.role": ROLE_CAPTAIN,
           },
         });
+        targetId = created.id;
       }
       setDraft("");
       setFresh(false);
       toast.show(t("Sent to captain"));
+      if (targetId) void noteRpc({ to: targetId, text, tn: "Captain" }).catch(() => undefined);
+      // A line that reads like a standing rule offers to become one in CREW.md.
+      orders.noted(text);
     } catch (e) {
       toast.error(errText(e));
     } finally {
@@ -1052,15 +1354,168 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     }
   }
 
+  /** Enter in the Captain's box: an order Faro runs itself, or free text for the captain. */
+  async function submit(): Promise<void> {
+    const text = draft.trim();
+    if (!text || busy) return;
+    if (await orders.run(text)) return;
+    await sendToCaptain();
+  }
+
+  /** The "Mission" button: the mission contract sheet, with the captain leading it. */
+  async function openContract(): Promise<void> {
+    try {
+      let cwd = captainCwd ?? "";
+      let workspaceId = captainWorkspace ?? "";
+      if (!cwd || !workspaceId) {
+        // No captain yet: its workspace is made now (a folder entry, nothing starts) so the sheet has somewhere to put the mission.
+        const { path } = await home({});
+        const ws = await paseo.workspaces.create({ source: { kind: "directory", path }, title: "Captain" });
+        cwd = ws.directory ?? path;
+        workspaceId = ws.id;
+      }
+      openFaro("contract", { prompt: draft.trim(), cwd, workspaceId, captain: "1", n: String(Date.now()) });
+    } catch (e) {
+      toast.error(errText(e));
+    }
+  }
+
+  // ── Linked cards ──
+  const startLink = async (id: string) => {
+    if (linkBusy) return;
+    setLinkBusy(id);
+    try {
+      const r = await linkStartRpc({ id });
+      if (r.ok) toast.show(t("Started."));
+      else toast.error(r.message);
+      await refreshLinks();
+    } catch (e) {
+      toast.error(errText(e));
+    } finally {
+      setLinkBusy(null);
+    }
+  };
+  const unlink = (link: { id: string; prompt: string }) => {
+    offerUndo({
+      label: "Unlinked",
+      detail: titleFrom(link.prompt),
+      icon: "Unlink",
+      hide: [link.id],
+      run: async () => {
+        await linkRemoveRpc({ id: link.id });
+        await refreshLinks();
+      },
+      onError: (m) => toast.error(m),
+    });
+  };
+  const coordinate = async (p: Pair) => {
+    const key = pairKey(p.a, p.b);
+    if (pairBusy) return;
+    setPairBusy(key);
+    try {
+      const r = await coordinateRpc({ a: p.a, b: p.b });
+      if (r.ok) toast.show(t("Both were asked to coordinate."));
+      else toast.error(r.message);
+    } catch (e) {
+      toast.error(errText(e));
+    } finally {
+      setPairBusy(null);
+    }
+  };
+
   const pad = layout.compact ? 16 : 24;
   // Snoozed threads wait in the inbox's "Coming up"; one just answered waits out its Undo.
   const needs = items("needs").filter((ref) => !snoozedIds.has(ref.id) && !answered.has(ref.id));
-  const running = items("running");
+  const stalled = useStalled(prefs.blockedFirst);
+  // The Working lane: stalled threads first. While the pointer is on it the order holds, so nothing moves under it.
+  const runningAll = items("running");
+  const lastLane = useRef<string[] | null>(null);
+  const laneIds = laneOrder(
+    runningAll.map((r) => r.id),
+    stalled,
+    { first: prefs.blockedFirst, hold: laneHeld, prev: lastLane.current },
+  );
+  if (!laneHeld) lastLane.current = laneIds;
+  const byRunId = new Map(runningAll.map((r) => [r.id, r]));
+  const running = laneIds.map((id) => byRunId.get(id)!).filter(Boolean);
   const filtering = !!project || doneFilter !== "all";
   const restShown = showAllRest || search || filtering ? rest : rest.slice(0, REST_LIMIT);
   // The list keeps every finished agent the search matches; the lane's filters are the board's.
   const listRest = showAllRest || search ? items("rest") : items("rest").slice(0, REST_LIMIT);
   const doneCount = allItems("rest").length;
+  const listRefs = [...needs, ...running, ...listRest];
+
+  // The keyboard moves through the cards in the order they are drawn: needs you, working, done; or the list.
+  const lanes = layoutPref === "list" ? [listRefs.map((r) => r.id)] : layoutPref === "board" ? [needs.map((r) => r.id), running.map((r) => r.id), restShown.map((r) => r.id)] : [];
+  const live = useRef({ lanes, kbId, board: layoutPref === "board", peeks, view, host: host.id, navigation, touch });
+  live.current = { lanes, kbId, board: layoutPref === "board", peeks, view, host: host.id, navigation, touch };
+  const kbRows = lanes.flat().join("|");
+  // A card that left the board takes the keyboard's place with it.
+  useEffect(() => {
+    if (kbId && !lanes.flat().includes(kbId)) setKbId(null);
+  }, [kbRows]);
+
+  /** Scrolls the card the keyboard is on into view, clear of the header and the hint at the foot. */
+  const reveal = (id: string) => {
+    const node = targets.current.get(id)?.anchor.current;
+    const card = anchorRect(node);
+    const pane = anchorRect(scrollRef.current);
+    if (!card || !pane) return;
+    const top = pane.y + 12;
+    const bottom = pane.y + pane.h - 72;
+    if (card.y < top) scrollRef.current?.scrollTo({ y: Math.max(0, scrollY.current + (card.y - top)), animated: true });
+    else if (card.y + card.h > bottom) scrollRef.current?.scrollTo({ y: scrollY.current + (card.y + card.h - bottom), animated: true });
+  };
+  // "/" focuses the search; the arrows, j and k, Space, Enter and Esc move through the cards (web).
+  // installKeys says whether focus is in a field or under a dialog; the field's own box says whether
+  // Mission is the screen you see, since Paseo keeps hidden screens mounted at zero size.
+  useEffect(() => {
+    if (touch) return;
+    return installKeys((key) => {
+      const on = () => boxShows(anchorRect(searchRef.current), live.current.view.width, live.current.view.height);
+      if (slashFocuses(key)) {
+        if (!on()) return false;
+        searchRef.current?.focus();
+        return true;
+      }
+      const act = kbAct(key);
+      const now = live.current;
+      if (!act || !now.lanes.flat().length || !on()) return false;
+      if (act === "leave") {
+        if (now.peeks.target) {
+          now.peeks.api.close();
+          return true;
+        }
+        if (now.kbId) {
+          setKbId(null);
+          return true;
+        }
+        return false;
+      }
+      if (now.kbId === null && !kbStarts(act)) return false;
+      if (act === "look") {
+        const tgt = targets.current.get(now.kbId!);
+        if (!tgt) return false;
+        if (tgt.key.startsWith("grid:")) return true;
+        if (now.peeks.target?.key === tgt.key) now.peeks.api.close();
+        else now.peeks.api.openFor(tgt);
+        return true;
+      }
+      if (act === "open") {
+        if (!now.kbId) return false;
+        now.navigation?.openAgent({ agentId: now.kbId, serverId: now.host });
+        return true;
+      }
+      const next = kbMove(now.lanes, now.kbId, act);
+      if (!next) return false;
+      setKbId(next);
+      reveal(next);
+      // The look follows the keyboard when one is open.
+      const tgt = targets.current.get(next);
+      if (now.peeks.target && tgt) now.peeks.api.openFor(tgt);
+      return true;
+    });
+  }, [touch]);
 
   // Enter in the search opens the first match, in the order the board reads.
   const openFirst = () => {
@@ -1143,6 +1598,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
           { key: "board", label: t("Board") },
           { key: "list", label: t("List") },
           { key: "tree", label: t("Tree") },
+          { key: "graph", label: t("Graph") },
         ]}
       />
       {searchField}
@@ -1150,14 +1606,18 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     </View>
   );
 
+  // Your queue sits under the title: what you owe in answers and in review, with the oldest to review one tap away.
   const titleBlock = (
-    <View style={{ flexDirection: "row", alignItems: "baseline", gap: 14, flexShrink: 1, minWidth: 0 }}>
-      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 22, fontWeight: "600", letterSpacing: -0.55, fontFamily: SANS }}>
-        {t("Mission Control")}
-      </Text>
-      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 13, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
-        {summary}
-      </Text>
+    <View style={{ gap: 5, flexShrink: 1, minWidth: 0 }}>
+      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 14, flexShrink: 1, minWidth: 0 }}>
+        <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 22, fontWeight: "600", letterSpacing: -0.55, fontFamily: SANS }}>
+          {t("Mission Control")}
+        </Text>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 13, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
+          {summary}
+        </Text>
+      </View>
+      <YourQueue c={c} />
     </View>
   );
 
@@ -1169,8 +1629,11 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
       ? t("Looking across {n} agents…", { n: total })
       : t("Quiet · last active {time}", { time: t(ago(captainSeen ?? "")) });
 
+  const [inputW, setInputW] = useState(0);
+  const briefOn = layoutPref === "board" || layoutPref === "list";
+
   const captainCard = (
-    <Enter key="captain" delay={40} style={{ marginBottom: 14 }}>
+    <Enter key="captain" delay={40} style={{ marginBottom: 14, zIndex: 5 }}>
       <View style={[raised(c), { borderRadius: CARD_R }]}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 12, paddingTop: 10, paddingBottom: 10, paddingLeft: 12, paddingRight: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12, minWidth: 0, flexShrink: 1 }}>
@@ -1198,13 +1661,14 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                 icon={o.icon}
                 label={t(o.label)}
                 onPress={() => {
-                  setDraft(o.text);
+                  setDraft(o.label === "Unblock" ? unblockText(tasteGroups.map((g) => String(g.key))) : o.text);
                   openCaptain();
                 }}
               />
             ))}
+            <Button c={c} size="xs" variant="secondary" icon="Flag" label={t("Mission")} tip={t("Plan a long task with milestones, limits and a checker")} onPress={() => void openContract()} />
           </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexGrow: 1, flexBasis: 220, minWidth: 0 }}>
+          <View onLayout={(e) => setInputW(e.nativeEvent.layout.width)} style={{ flexDirection: "row", alignItems: "center", gap: 6, flexGrow: 1, flexBasis: 220, minWidth: 0, position: "relative" }}>
             <View
               style={{
                 flex: 1,
@@ -1224,33 +1688,70 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
               <TextInput
                 ref={inputRef as never}
                 value={draft}
-                onChangeText={setDraft}
+                onChangeText={orders.onChange}
+                onFocus={orders.onFocus}
+                onBlur={orders.onBlur}
                 multiline
-                placeholder={t("Tell the captain what to do across agents")}
+                placeholder={t("Tell the captain: “merge #15”, “wait till Monday”…")}
                 placeholderTextColor={c.foregroundMuted}
                 accessibilityLabel={t("Task for the captain")}
+                accessibilityHint={orders.open ? t("Orders are suggested below. Arrow keys choose, Tab fills, Enter runs.") : undefined}
                 style={{ flex: 1, minWidth: 0, minHeight: 30, maxHeight: 120, paddingVertical: 6, color: c.foreground, fontSize: 12.5, lineHeight: 18, fontFamily: SANS, outlineWidth: 0, borderWidth: 0 }}
                 onKeyPress={(event) => {
                   const native = event.nativeEvent as { key: string; shiftKey?: boolean };
+                  // The suggestions take the arrows, Tab and Esc while they are open; Enter on one runs it.
+                  if (orders.onKey(native)) {
+                    event.preventDefault?.();
+                    return;
+                  }
                   // Same rule as Home: Enter sends on web, a hardware Enter on iPad, never mid-IME.
                   if (enterSends(native, Platform.OS)) {
                     event.preventDefault?.();
-                    void sendToCaptain();
+                    void submit();
                   }
                 }}
               />
               {draft.trim() ? (
                 <>
                   {captain ? <Button c={c} size="xs" variant={fresh ? "accent" : "ghost"} label={t("New")} accessibilityLabel={t("Start a new captain")} onPress={() => setFresh((v) => !v)} /> : null}
-                  <IconButton c={c} icon="ArrowUp" busy={busy} label={t("Send to captain")} filled size={24} disabled={busy} onPress={() => void sendToCaptain()} />
+                  <IconButton c={c} icon="ArrowUp" busy={busy} label={t("Send to captain")} filled size={24} disabled={busy} onPress={() => void submit()} />
                 </>
               ) : touch ? null : (
                 <Kbd c={c}>Enter</Kbd>
               )}
             </View>
             {captain ? <IconButton c={c} icon="ArrowUpRight" label={t("Open captain")} size={28} onPress={() => navigation?.openAgent({ agentId: captain.id, serverId: captain.hostId })} /> : null}
+            <OrderSuggestions c={c} orders={orders} width={Math.max(300, Math.min(460, inputW))} />
           </View>
         </View>
+        <OrderLog
+          c={c}
+          orders={orders}
+          onAdd={(rule) => {
+            setCrewLine(rule);
+            setCrewOpen(true);
+          }}
+        />
+        {briefOn ? (
+          <BriefSection
+            c={c}
+            compact={layout.compact}
+            open={prefs.brief}
+            onToggle={() => setPrefs({ brief: !prefs.brief })}
+            skip={skip}
+            resolved={resolved}
+            crew={crewCount}
+            onHover={setHoverId}
+            onOpenCard={(ref, anchor) => peeks.api.openFor({ key: `brief:${ref.key}`, ref, kind: "ask", anchor })}
+            onResolved={() => setResolvedOpen(true)}
+            onCrew={() => {
+              setCrewLine(null);
+              setCrewOpen(true);
+            }}
+            resolvedRef={resolvedRef}
+            crewRef={crewRef}
+          />
+        ) : null}
         {captain ? <CaptainReply agentRef={captain} c={c} inset={layout.compact ? 12 : 56} /> : null}
       </View>
     </Enter>
@@ -1268,9 +1769,7 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: NEED_GAP }}>
           {needs.map((ref, i) => (
-            <Enter key={ref.key} delay={Math.min(i, 6) * 30} style={cell ? { width: cell } : { flexGrow: 1, flexBasis: NEED_MIN, minWidth: 0 }}>
-              <AnswerCard agentRef={ref} c={c} touch={touch} compact={layout.compact} onOpen={actions.open} keys={i === 0 && !touch} />
-            </Enter>
+            <NeedCell key={ref.key} agentRef={ref} c={c} cell={cell} delay={Math.min(i, 6) * 30} touch={touch} compact={layout.compact} onOpen={actions.open} first={i === 0} />
           ))}
         </View>
       </Enter>
@@ -1326,6 +1825,13 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
         ) : null}
       </View>
     ) : undefined;
+  // The Working lane's tools: blocked threads first, and the threads that share files.
+  const workTools = (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
+      <ToggleChip c={c} icon="ArrowUpNarrowWide" label={t("Blocked first")} on={prefs.blockedFirst} onPress={() => setPrefs({ blockedFirst: !prefs.blockedFirst })} accessibilityLabel={t("Blocked first: failures and stopped threads go to the top")} />
+      {livePairs.length ? <ToggleChip c={c} icon="Files" label={t("Same files")} count={livePairs.length} on={prefs.sameFiles} onPress={() => setPrefs({ sameFiles: !prefs.sameFiles })} accessibilityLabel={t("Same files: threads that edit the same files")} /> : null}
+    </View>
+  );
   // A lane too narrow for its tools gets them on a line of their own.
   const toolsBelow = contentW > 0 && (wide ? contentW / 2 : contentW) < 470;
 
@@ -1358,17 +1864,38 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     </Collapse>
   );
 
+  const queued = (link: (typeof visibleLinks)[number]) => (
+    <Enter key={`link:${link.id}`}>
+      <QueuedCard c={c} link={link} afterTitle={byRunId.has(link.after) ? nameOf(link.after) : null} busy={linkBusy === link.id} onStart={() => void startLink(link.id)} onUnlink={() => unlink(link)} />
+    </Enter>
+  );
+  // A link whose thread isn't working any more still shows, at the top of the lane, so it can start or go.
+  const orphanLinks = visibleLinks.filter((l) => !byRunId.has(l.after));
+  const workEmpty = running.length === 0 && orphanLinks.length === 0;
+
   const board = (
     <Enter delay={120} style={{ flexDirection: wide ? "row" : "column", gap: 14, alignItems: wide ? "flex-start" : "stretch" }}>
-      <Lane c={c} wide={wide} state="work" title={t("Working")} count={running.length}>
-        {running.length === 0
+      <Lane
+        c={c}
+        wide={wide}
+        state="work"
+        title={t("Working")}
+        count={running.length}
+        tools={toolsBelow ? undefined : workTools}
+        below={toolsBelow ? <View style={{ paddingHorizontal: 4 }}>{workTools}</View> : undefined}
+      >
+        {workEmpty
           ? laneEmpty("running")
-          : running.map((ref, i) => (
-              // Keyed per agent: a card that changes lane fades and lifts into its new place.
-              <Enter key={ref.key} delay={Math.min(i, 6) * 25}>
-                <BoardCard agentRef={ref} c={c} actions={actions} threads={childCounts.get(ref.id) ?? 0} touch={touch} />
-              </Enter>
-            ))}
+          : [
+              ...orphanLinks.map(queued),
+              ...running.flatMap((ref, i) => [
+                // Keyed per agent: a card that changes lane fades and lifts into its new place.
+                <Enter key={ref.key} delay={Math.min(i, 6) * 25}>
+                  <BoardCard agentRef={ref} c={c} actions={actions} threads={childCounts.get(ref.id) ?? 0} touch={touch} />
+                </Enter>,
+                ...visibleLinks.filter((l) => l.after === ref.id).map(queued),
+              ]),
+            ]}
       </Lane>
       <Lane
         c={c}
@@ -1398,7 +1925,6 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
 
   // ── List ──
 
-  const listRefs = [...needs, ...running, ...listRest];
   const list = (
     <Enter delay={100}>
       <View style={[raised(c), { borderRadius: CARD_R, overflow: "hidden" }]}>
@@ -1427,45 +1953,73 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
   );
 
   const nothingMatches = q && shown === 0 && total > 0;
+  const ctx: MissionCtxValue = useMemo(
+    () => ({ peek: peeks.api, kbId, hoverId, register, prs, pairs: livePairs, line: prefs.line, onPairs: () => setPrefsRef.current({ sameFiles: true }), onLink: null, nameOf, hold: holdLane }),
+    [peeks.api, kbId, hoverId, register, prs, livePairs, prefs.line, nameOf, holdLane],
+  );
 
   return (
-    <View testID="faro-mission" style={{ flex: 1, backgroundColor: "transparent" }}>
-      {/* The header stays put while the board scrolls under it, so search and views are always a key away. */}
-      <View style={{ paddingTop: layout.compact ? 14 : 20, paddingBottom: 14, paddingHorizontal: pad, alignItems: "center" }}>
-        <Enter style={{ width: "100%", maxWidth: MAX_W, ...(layout.compact ? { gap: 10 } : { flexDirection: "row", alignItems: "center", gap: 8 }) }}>
-          {titleBlock}
-          {layout.compact ? null : <View style={{ flex: 1 }} />}
-          {tools}
-        </Enter>
-      </View>
-      <ScrollView contentContainerStyle={{ paddingHorizontal: pad, paddingBottom: 96, alignItems: "center" }} keyboardShouldPersistTaps="handled">
-        <View style={{ width: "100%", maxWidth: MAX_W }} onLayout={(e) => setContentW(Math.round(e.nativeEvent.layout.width))}>
-          {captainCard}
-          {layoutPref === "board" ? inboxSection : null}
-          {layoutPref === "tree" ? (
-            <Enter delay={120}>
-              <AgentTree c={c} q={q} count={total} touch={touch} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
-            </Enter>
-          ) : nothingMatches ? (
-            <View style={{ borderRadius: CARD_R, backgroundColor: k.well }}>
-              <EmptyState
-                c={c}
-                art="compass"
-                title={t("No matching agents")}
-                hint={t("Nothing matches “{q}” by title, project or provider.", { q: search.trim() })}
-                action={{ label: t("Clear search"), icon: "X", onPress: () => setSearch("") }}
-              />
-            </View>
-          ) : layoutPref === "list" ? (
-            list
-          ) : (
-            board
-          )}
-          {profiles.isLoading ? <Loading c={c} /> : null}
+    <MissionCtx.Provider value={ctx}>
+      <View ref={rootRef} testID="faro-mission" style={{ flex: 1, backgroundColor: "transparent" }}>
+        {/* The header stays put while the board scrolls under it, so search and views are always a key away. */}
+        <View style={{ paddingTop: layout.compact ? 14 : 20, paddingBottom: 14, paddingHorizontal: pad, alignItems: "center" }}>
+          <Enter style={{ width: "100%", maxWidth: MAX_W, ...(layout.compact ? { gap: 10 } : { flexDirection: "row", alignItems: "center", gap: 8 }) }}>
+            {titleBlock}
+            {layout.compact ? null : <View style={{ flex: 1 }} />}
+            {tools}
+          </Enter>
         </View>
-      </ScrollView>
-      {undoable.label ? <UndoBar c={c} label={undoable.label} due={undoable.due} onUndo={undoable.undo} /> : null}
-      <UndoToast c={c} bottom={undoable.label ? 76 : 20} />
-    </View>
+        <ScrollView
+          ref={scrollRef}
+          onScroll={(e) => {
+            scrollY.current = e.nativeEvent.contentOffset.y;
+          }}
+          scrollEventThrottle={32}
+          contentContainerStyle={{ paddingHorizontal: pad, paddingBottom: 96, alignItems: "center" }}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={{ width: "100%", maxWidth: MAX_W }} onLayout={(e) => setContentW(Math.round(e.nativeEvent.layout.width))}>
+            {captainCard}
+            {layoutPref === "board" ? inboxSection : null}
+            {layoutPref === "board" && prefs.sameFiles ? (
+              <Enter>
+                <PairsStrip c={c} pairs={livePairs} nameOf={nameOf} busy={pairBusy} onCoordinate={(p) => void coordinate(p)} />
+              </Enter>
+            ) : null}
+            {layoutPref === "tree" ? (
+              <Enter delay={120}>
+                <AgentTree c={c} q={q} count={total} touch={touch} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />
+              </Enter>
+            ) : layoutPref === "graph" ? (
+              <Enter delay={120}>
+                <MessageGraph c={c} hostId={host.id} touch={touch} onOpen={(agentId) => navigation?.openAgent({ agentId, serverId: host.id })} isShown={() => boxShows(anchorRect(searchRef.current), live.current.view.width, live.current.view.height)} />
+              </Enter>
+            ) : nothingMatches ? (
+              <View style={{ borderRadius: CARD_R, backgroundColor: k.well }}>
+                <EmptyState
+                  c={c}
+                  art="compass"
+                  title={t("No matching agents")}
+                  hint={t("Nothing matches “{q}” by title, project or provider.", { q: search.trim() })}
+                  action={{ label: t("Clear search"), icon: "X", onPress: () => setSearch("") }}
+                />
+              </View>
+            ) : layoutPref === "list" ? (
+              list
+            ) : (
+              board
+            )}
+            {profiles.isLoading ? <Loading c={c} /> : null}
+          </View>
+        </ScrollView>
+        {kbId && !touch ? <KeyHint c={c} board={layoutPref === "board"} bottom={undoable.label ? 76 : 20} /> : null}
+        {undoable.label ? <UndoBar c={c} label={undoable.label} due={undoable.due} onUndo={undoable.undo} /> : null}
+        <UndoToast c={c} bottom={undoable.label ? 76 : 20} />
+        <MissionPeekOverlay peeks={peeks} c={c} rootRef={rootRef} touch={touch} compact={layout.compact} hostId={host.id} prs={prs} onOpen={actions.open} onArchive={actions.archive} />
+        <CrewSheet c={c} open={crewOpen} onClose={() => setCrewOpen(false)} anchor={crewRef} compact={layout.compact} hostId={host.id} projects={crewProjects} start={crewStart} prefill={crewLine} />
+        <ResolvedSheet c={c} open={resolvedOpen} onClose={() => setResolvedOpen(false)} anchor={resolvedRef} compact={layout.compact} hostId={host.id} />
+        <LinkPopover c={c} agent={linkFor} anchor={linkAnchor} compact={layout.compact} onClose={() => setLinkFor(null)} onLinked={() => void refreshLinks()} />
+      </View>
+    </MissionCtx.Provider>
   );
 }

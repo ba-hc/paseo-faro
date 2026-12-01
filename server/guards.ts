@@ -21,6 +21,7 @@ import {
 import { git } from "./git";
 import { invalidateCheck } from "./check";
 import type { TurnEntry } from "./turns";
+import { recordSwitch } from "./modellog";
 
 type HookAgent = {
   id: string;
@@ -48,6 +49,8 @@ export class Guards {
   /** Per agent: the last write to its done marks, so two marks in a row both land. */
   private marking = new Map<string, Promise<void>>();
   private readonly route: EscalateRoute | null;
+  /** Faro's settings, for the switch line an escalation leaves (set by the entry). */
+  valuesOf: () => Promise<FaroValues | null> = async () => null;
 
   constructor(route: EscalateRoute | null = null) {
     this.route = route;
@@ -287,6 +290,11 @@ export class Guards {
       metadata: { ...placed.metadata, [DELEGATED_BY]: parentId, "faro.escalatedFrom": threadId },
     };
     const child = thread.workspaceId ? await paseo.workspaces.ref(thread.workspaceId).agents.create(options) : await paseo.agents.create({ ...options, cwd: thread.cwd });
+    // The new thread's chat says where it came from (modellog.ts; off with the setting).
+    const from = thread.model ?? thread.provider ?? "";
+    void this.valuesOf()
+      .then((values) => recordSwitch(paseo, child.id, { from, to: placed.label, why: "the guard flagged a loop" }, values))
+      .catch(() => undefined);
     return { ok: true, message: `Escalated to ${placed.label}.`, agentId: child.id };
   }
 

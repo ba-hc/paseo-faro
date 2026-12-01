@@ -19,6 +19,7 @@ import { itemSince, itemType } from "./attention";
 import { ChoiceChips, YourCall, useAnswer } from "./choices";
 import { DriftActions, DriftFacts } from "./contract";
 import { readDrift } from "../shared/contract";
+import { unsureNote } from "../shared/approve";
 import { HoldButton } from "./hold";
 import { useT, type Translate } from "./i18n";
 import { useRules } from "./rules";
@@ -291,6 +292,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   // Off the plan (contract.tsx): what the contract says, what it did, and the three answers.
   const drift = agent ? readDrift(agent.metadata) : null;
   const off = drift?.state === "open" ? drift : null;
+  // Approve for me sent this one to you: the judge's reason (approve.ts).
+  const unsure = agent && waiting?.id ? unsureNote(agent.metadata, waiting.id) : null;
   const auto = agent ? readAuto(agent.metadata) : null;
   const failed = agent ? readFailed(agent.metadata) : null;
   const answerable = !!waiting?.id && (type === "permission" || type === "destructive");
@@ -622,6 +625,18 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
       ) : null}
 
       {off ? <DriftFacts c={c} drift={off} /> : null}
+
+      {unsure ? (
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+          <View style={{ marginTop: 2 }}>
+            <Icon name="Scale" size={13} color={c.foregroundMuted} />
+          </View>
+          <Text numberOfLines={3} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.small, lineHeight: 18, fontFamily: SANS }}>
+            {t("The judge wasn't sure.")}
+            {unsure.why ? ` ${unsure.why}` : ""}
+          </Text>
+        </View>
+      ) : null}
 
       {answerable || waiting?.command ? <Runs c={c} t={t} command={waiting?.command} file={waiting?.file} notes={waiting?.notes} touch={touch} /> : null}
 

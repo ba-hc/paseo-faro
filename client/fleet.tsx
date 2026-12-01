@@ -1,17 +1,19 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Animated, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import type { z } from "zod";
-import { readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
-import { vendorOf, windowPace } from "../shared/router";
+import { faroSettings, readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
+import { VENDOR_LABEL, subscriptionOf, vendorOf, windowPace } from "../shared/router";
+import type { AccountOut } from "../shared/account-contracts";
 import { useT } from "./i18n";
 import { MONO, R, SANS, alpha, hairline, type Colors, type Hover } from "./tokens";
 import { Enter, PixelLoader, StatusSquare, glideFill, useGlide, useNow } from "./ui";
 import { hasVendorMark, VendorMark } from "./art";
 import { quotaPill } from "./logic";
 import { Chevron, Collapse } from "./motion";
+import { AccountLines, useAccounts } from "./accounts";
 
 type Provider = z.output<typeof providerInfo>;
 type Quota = z.output<typeof quotaInfo>;
@@ -234,6 +236,14 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
   // The open panel scrolls inside the sidebar instead of running over the footer rows below it.
   const { height: windowHeight } = useWindowDimensions();
   const rows = fleet.data ? rowsOf(fleet.data.providers, fleet.data.quotas) : [];
+  // The logins you named, one quiet line each under their vendor's last row (none named: nothing changes).
+  const settings = useSettings(faroSettings);
+  const accounts = useAccounts(hostId, settings.status === "ready" && settings.values.accounts.length > 0);
+  const byFamily = new Map<string, AccountOut[]>();
+  for (const a of accounts.data?.accounts ?? []) byFamily.set(a.family, [...(byFamily.get(a.family) ?? []), a]);
+  const lastOfFamily = new Map<string, number>();
+  rows.forEach((r, i) => lastOfFamily.set(subscriptionOf(r.provider), i));
+  const orphans = [...byFamily].filter(([family]) => !lastOfFamily.has(family));
   const updated = fleet.dataUpdatedAt ? Math.max(0, Math.round((now - fleet.dataUpdatedAt) / 60_000)) : null;
   const healthy = rows.filter((r) => !r.problem).length;
   // Below 35 % the header says how low, so a tight window shows without opening the dock.
@@ -310,6 +320,17 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
           {rows.map((r, i) => (
             <Enter key={r.key} delay={i * 30}>
               <FleetRow c={c} row={r} now={now} lowest={low == null ? null : Math.round(low * 100)} />
+              {lastOfFamily.get(subscriptionOf(r.provider)) === i ? <AccountLines c={c} accounts={byFamily.get(subscriptionOf(r.provider)) ?? []} now={now} /> : null}
+            </Enter>
+          ))}
+          {orphans.map(([family, list]) => (
+            <Enter key={`accounts:${family}`}>
+              <View style={{ gap: 4, paddingVertical: 5, paddingHorizontal: 8 }}>
+                <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>
+                  {VENDOR_LABEL[vendorOf(family, null)] ?? family}
+                </Text>
+                <AccountLines c={c} accounts={list} now={now} />
+              </View>
             </Enter>
           ))}
           <Collapse open={legend}>

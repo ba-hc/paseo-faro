@@ -15,7 +15,9 @@ import { FaroSidebarView, HomeItem, InboxItem, MissionItem } from "./client/side
 import { addFaroThemes } from "./client/themes";
 import { addTimeline } from "./client/timeline";
 import { addReviewTimeline } from "./client/evidence";
+import { addPinsTimeline } from "./client/pins";
 import { addContract } from "./client/contract-wire";
+import { addTurns } from "./client/turns-wire";
 import { applyFontOnce, installNextShortcut, installShortcuts, releaseLook, switchTheme, toggledTheme } from "./client/web";
 
 /** The middle of the window on web, where a theme switched from the keyboard grows from. */
@@ -38,8 +40,12 @@ export default function contribute(client: PluginClientContext) {
     ...addTimeline(client),
     // ── 1.12 F review ──
     ...addReviewTimeline(client),
+    // ── 1.12 G pins + accounts ── the frames a message with pins carried
+    ...addPinsTimeline(client),
     // ── 1.12 D contract ── the mission contract and its cards, the sheet, questions that don't block
     ...addContract(client),
+    // ── 1.12 E turns ── cost under answers, the mission budget, restore and branch, the handoff sheet, a vendor that is down, the transcript
+    ...addTurns(client),
     ...addComposerItems(client),
 
     // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses

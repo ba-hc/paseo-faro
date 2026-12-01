@@ -6,7 +6,8 @@
  * fed live by `faro.peek` while it is open. Also: the stall line and its Nudge (3.8).
  */
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
-import { useAgent, usePaseo, useSubscription, useWorkspace, type AgentRef } from "@getpaseo/plugin/client";
+import { useAgent, usePaseo, useSettings, useSubscription, useWorkspace, type AgentRef } from "@getpaseo/plugin/client";
+import { faroSettings } from "../shared/contracts";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
@@ -239,11 +240,13 @@ function WorkCard({ agentRef, c, touch, onOpen, onClose }: PeekCardProps) {
   const state = usePeekState(agentRef.id);
   const pulse = usePulse(agentRef.id);
   const nudge = useNudge(agentRef);
+  const settings = useSettings(faroSettings);
+  const stallClock = settings.status !== "ready" || settings.values.stallClock !== false;
   const now = useNow(1000);
   if (!agent) return null;
   const working = agent.status === "running" || agent.status === "initializing";
   // The peek's own read is the more exact one while it is open; the pulse fills in until it arrives.
-  const stall = stallOf({
+  const stall = !stallClock ? null : stallOf({
     working,
     known: !!state || !!pulse,
     lastOutputAt: state?.lastOutputAt ?? pulse?.lastOutputAt ?? null,

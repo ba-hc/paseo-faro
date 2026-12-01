@@ -44,6 +44,8 @@ export type UndoJob = {
   revert?: () => Promise<void>;
   /** Shown if `run` or `revert` fails. */
   onError?: (message: string) => void;
+  /** The window, when it isn't the usual 5 s (a restore gets 7 s). */
+  ms?: number;
 };
 
 type Live = UndoJob & { id: number; left: number; resumedAt: number | null };
@@ -134,7 +136,7 @@ async function commit(id: number): Promise<void> {
 /** Offers an undo in front of the stack. Past three, the oldest goes out now. */
 export function offerUndo(job: UndoJob): void {
   for (const id of job.hide ?? []) store.hidden.add(id);
-  const live: Live = { ...job, id: ++store.seq, left: UNDO_MS, resumedAt: null };
+  const live: Live = { ...job, id: ++store.seq, left: job.ms ?? UNDO_MS, resumedAt: null };
   const { stack, over } = admit(store.jobs, live);
   store.jobs = stack;
   for (const old of over) clearTimer(old.id);
@@ -208,7 +210,7 @@ function Drain({ c, job, paused }: { c: Colors; job: Live; paused: boolean }) {
   const v = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     const left = timeLeft(job.left, job.resumedAt, Date.now());
-    v.setValue(left / UNDO_MS);
+    v.setValue(left / (job.ms ?? UNDO_MS));
     if (paused) return;
     const anim = Animated.timing(v, { toValue: 0, duration: left, easing: Easing.linear, useNativeDriver: NATIVE_DRIVER });
     anim.start();

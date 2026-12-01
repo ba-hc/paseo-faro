@@ -29,8 +29,11 @@ import { BackupSettings, DomBridgeSettings, ScheduleSettings, SpendRows, Workben
 import { ComposerSettings } from "./settings-composer";
 import { InterruptSettings } from "./settings-interrupt";
 import { ReviewSettings } from "./settings-review";
+import { AccountsSettings } from "./settings-accounts";
 import { ContractSettings } from "./settings-contract";
 import { AttentionSettings } from "./settings-attention";
+import { MissionSettings } from "./settings-mission";
+import { OutageSettings, TranscriptSettings } from "./settings-turns";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
@@ -631,7 +634,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
         <SettingsSwitch label={t("Chat cards")} hint={t("Threads, plans and compaction as cards.")} value={values.chatCards} onValueChange={(chatCards) => patch({ chatCards })} />
         <SettingsAction
           label={t("Faro layout")}
-          hint={t("Changes Paseo's own settings: Faro theme and fonts, a 680 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.")}
+          hint={t("Changes Paseo's own settings: Faro theme and fonts, a 700 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.")}
           actionLabel={t("Apply")}
           onPress={() => {
             if (!applyFaroLayout()) toast.show(t("Already using the Faro layout."));
@@ -737,7 +740,9 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <InterruptSettings values={values} patch={patch} />
       <ContractSettings values={values} patch={patch} />
       <AttentionSettings c={theme.colors} />
+      <MissionSettings />
       <ComposerSettings values={values} patch={patch} />
+      <TranscriptSettings values={values} patch={patch} />
       <WorkbenchSettings values={values} patch={patch} />
       <ReviewSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
@@ -844,6 +849,9 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           />
         </SettingsCard>
       </SettingsSection>
+
+      <AccountsSettings values={values} patch={patch} hostId={host.id} />
+      <OutageSettings values={values} patch={patch} />
 
       <SettingsSection title={t("Pinned models")}>
         <SettingsCard>
