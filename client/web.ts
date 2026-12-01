@@ -1343,7 +1343,13 @@ let mainPane: FaroElement | null = null;
  * pane" isn't "Home is on screen": the glass follows the screen you see.
  */
 function markScreen(main: FaroElement): void {
-  const screen = onScreen(main, '[data-testid="faro-home"]') ? "home" : onScreen(main, '[data-testid="faro-mission"]') ? "mission" : "chat";
+  const screen = onScreen(main, '[data-testid="faro-home"]')
+    ? "home"
+    : onScreen(main, '[data-testid="faro-mission"]')
+      ? "mission"
+      : onScreen(main, '[data-testid="faro-inbox"]')
+        ? "inbox"
+        : "chat";
   if (main.getAttribute(SCREEN) !== screen) main.setAttribute(SCREEN, screen);
 }
 
@@ -2101,4 +2107,131 @@ export function watchBusy(report: (busy: boolean) => void): () => void {
     s.listeners.delete(check);
     if (timer) clearTimeout(timer);
   };
+}
+
+// ── Faro's sidebar top and foot (web) ─────────────────────────────────────────────────────────
+
+const SIDE_CHROME_ID = "faro-side-chrome";
+/** The test id on Faro's sidebar view while it draws its own top and foot. */
+export const SIDE_MARK = "faro-side";
+/** The sidebar column that holds Faro's view; Paseo's rows above and below the view are its children. */
+const SIDE = `div:has(> [data-testid="plugin-sidebar-view"] [data-testid="${SIDE_MARK}"])`;
+const TEST_ID = /^[a-z0-9][a-z0-9_-]*$/i;
+/** The main pane while it shows one of Faro's own screens. */
+const FARO_SCREEN = `:is([data-faro-screen="home"], [data-faro-screen="mission"], [data-faro-screen="inbox"])`;
+
+type Pressable = FaroElement & { click?: () => void; outerHTML?: string };
+
+/**
+ * Faro's view draws the prototype's top (the Faro menu, Search, Mission, Hide sidebar) and foot
+ * (Settings, the quota pill). Paseo's rows above and below it step out of sight but stay laid out
+ * at the sidebar's top and foot, so a menu Paseo or a plugin opens from one (Hosts, Help, a
+ * plugin's popover) still opens there when the Faro menu presses it. Better Paseo's history
+ * arrows go too: the prototype's top line has no room for them.
+ */
+export function applySideChrome(on: boolean): void {
+  if (!isWeb()) return;
+  const existing = document.getElementById(SIDE_CHROME_ID);
+  if (!on) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const style = document.createElement("style");
+  style.id = SIDE_CHROME_ID;
+  style.textContent = `
+${SIDE} { position: relative; }
+${SIDE} > [data-testid="sidebar-nav-scroll"], ${SIDE} > [data-testid="sidebar-footer"] {
+  position: absolute !important; left: 0 !important; right: 0 !important; z-index: -1 !important;
+  visibility: hidden !important; pointer-events: none !important;
+}
+${SIDE} > [data-testid="sidebar-nav-scroll"] { top: 52px !important; max-height: calc(100% - 110px) !important; -webkit-mask-image: none !important; mask-image: none !important; }
+${SIDE} > [data-testid="sidebar-footer"] { bottom: 0 !important; }
+${SIDE} > [data-testid="sidebar-nav-separator"], ${SIDE} > .pws-history-spacer { display: none !important; }
+body:has([data-testid="${SIDE_MARK}"]) .pws-history { display: none !important; }
+[data-testid="faro-side-list"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+}
+/* Faro's screens have no title bar: the bar keeps its height (the window's own controls and drag
+   area live there) but its title, host chip, close button and hairline go. The Faro menu picks the
+   host; the sidebar button shows only while the sidebar is hidden. */
+${FARO_SCREEN} [data-testid="composer-dock-header"] :is([data-testid="plugin-surface-title"], [data-testid="plugin-host-filter-trigger"], [data-testid="plugin-surface-close"]) {
+  visibility: hidden !important;
+}
+${FARO_SCREEN} [data-testid="composer-dock-header"] > div > div { border-bottom-color: transparent !important; }
+body:has([data-testid="${SIDE_MARK}"]) ${FARO_SCREEN} [data-testid="composer-dock-header"] [data-testid="menu-button"][aria-label="Close menu"] { visibility: hidden !important; }
+`;
+  document.head.appendChild(style);
+}
+
+/** The first of these on screen (a control Paseo draws twice, one per pane, shows once). */
+function firstShown(selector: string): Pressable | null {
+  const all = Array.from(document.querySelectorAll(selector)) as Pressable[];
+  return all.find((el) => el.offsetWidth > 0) ?? all[0] ?? null;
+}
+
+/**
+ * Presses one of the controls Faro's top and foot stand in for: Paseo's Settings, Hosts, History,
+ * Search, a plugin's row. False when it isn't there (another Paseo, a phone).
+ */
+export function pressPaseo(testId: string): boolean {
+  if (!isWeb() || !TEST_ID.test(testId)) return false;
+  const el = firstShown(`[data-testid="${testId}"]`);
+  if (!el?.click) return false;
+  el.click();
+  return true;
+}
+
+/**
+ * Shows one of Faro's screens from another host: Paseo's host chip on the screen's bar (hidden)
+ * opens its menu, and the line for that host is pressed. False when no Faro screen is open.
+ */
+export function pickSurfaceHost(label: string): boolean {
+  if (!isWeb() || !pressPaseo("plugin-host-filter-trigger")) return false;
+  setTimeout(() => {
+    const lines = Array.from(document.querySelectorAll('[role="button"]')) as Pressable[];
+    const line = lines.find((el) => el.getAttribute("data-testid") !== "plugin-host-filter-trigger" && el.offsetWidth > 0 && (el.textContent ?? "").startsWith(label));
+    line?.click?.();
+  }, 140);
+  return true;
+}
+
+/** Ctrl B: Paseo's own sidebar toggle, the button at the start of the main pane's header. */
+export function toggleSidebar(): boolean {
+  return pressPaseo("menu-button");
+}
+
+/** Paseo's keyboard shortcuts sheet, as "?" opens it: with focus out of any text field. */
+export function showPaseoShortcuts(): void {
+  if (!isWeb()) return;
+  const doc = document as unknown as { activeElement?: { blur?: () => void } | null; body: { dispatchEvent(e: unknown): boolean } };
+  const Key = (globalThis as unknown as { KeyboardEvent?: new (type: string, init: Record<string, unknown>) => unknown }).KeyboardEvent;
+  if (!Key) return;
+  doc.activeElement?.blur?.();
+  doc.body.dispatchEvent(new Key("keydown", { key: "?", code: "Slash", shiftKey: true, bubbles: true, cancelable: true }));
+}
+
+/** A row another plugin put in Paseo's sidebar top or foot, which Faro's top hides; the Faro menu lists it. */
+export type SideRow = { id: string; label: string; svg: string | null };
+
+export function pluginSideRows(): SideRow[] {
+  if (!isWeb()) return [];
+  const side = document.querySelector('[data-testid="plugin-sidebar-view"]')?.parentElement;
+  if (!side) return [];
+  const rows: SideRow[] = [];
+  const seen = new Set<string>();
+  const found = side.querySelectorAll(
+    ':scope > [data-testid="sidebar-nav-scroll"] [role="button"][data-testid^="plugin-sidebar-"], :scope > [data-testid="sidebar-footer"] [role="button"][data-testid^="plugin-sidebar-"]',
+  );
+  for (const el of Array.from(found) as Pressable[]) {
+    const id = el.getAttribute("data-testid") ?? "";
+    if (!TEST_ID.test(id) || seen.has(id) || /^plugin-sidebar-(footer-)?faro-/.test(id)) continue;
+    const label = (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim();
+    if (!label) continue;
+    seen.add(id);
+    const icon = el.querySelectorAll("svg")[0] as Pressable | undefined;
+    rows.push({ id, label, svg: icon?.outerHTML ?? null });
+  }
+  return rows;
 }

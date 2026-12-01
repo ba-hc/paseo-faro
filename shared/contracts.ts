@@ -273,6 +273,8 @@ export const faroDevice = defineSettings({
     chime: z.boolean().default(false),
     /** The Settings tab you were on. */
     settingsTab: z.enum(["appearance", "agents", "routing", "insights"]).default("appearance"),
+    /** Faro draws the sidebar's top and foot (web): the Faro menu, New thread, Settings and the quota pill. */
+    sideChrome: z.boolean().default(true),
   }),
 });
 

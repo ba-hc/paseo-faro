@@ -202,7 +202,8 @@ const iso = (ms) => new Date(ms).toISOString();
   assert.deepEqual(quotaPill([{ ...claude, windows: [] }]), { label: "Claude", pct: null, resetsAt: null });
   assert.deepEqual(quotaPill([{ ...claude, windows: [{ remainingPct: null, resetsAt: "x" }] }]), { label: "Claude", pct: null, resetsAt: null });
   assert.equal(quotaPill([{ ...claude, problem: "CLI not found" }]), null);
-  assert.equal(quotaPill([claude, { ...claude, label: "Codex" }]), null);
+  assert.deepEqual(quotaPill([claude, { ...claude, label: "Codex (me@example.com)", windows: [{ remainingPct: 12.4, resetsAt: "y" }] }]), { label: "Codex", pct: 12, resetsAt: "y" });
+  assert.deepEqual(quotaPill([{ ...claude, problem: "x" }, { ...claude, label: "Gemini", windows: [] }]), { label: "Gemini", pct: null, resetsAt: null });
   assert.equal(quotaPill([]), null);
   console.log("ok: quota pill");
 }

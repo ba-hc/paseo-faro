@@ -53,7 +53,7 @@ import { useT, type Translate } from "./i18n";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, liteEffects, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { SIDE_MARK, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, liteEffects, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
 import { useStageHeld } from "./stage";
 import { FaroIntro } from "./intro";
 import { useQueryClient } from "@tanstack/react-query";
@@ -78,6 +78,7 @@ import { mmss, stallOf } from "./stall";
 import { readOutage } from "../shared/turns";
 import { outageText } from "./outage";
 import { useDensityFeed } from "./density";
+import { NewThreadRow, SideBrand, SideFoot, useSideChrome } from "./sidechrome";
 
 const WEB = Platform.OS === "web";
 const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => lastActive(b).localeCompare(lastActive(a));
@@ -1607,6 +1608,35 @@ function ListBar({
   );
 }
 
+/** The view menu under the funnel (Faro's own sidebar top): the filter, then the view options. */
+function ViewMenu({ c, query, setQuery, options, close }: { c: Colors; query: string; setQuery: (q: string) => void; options: ReactNode; close: () => void }) {
+  const t = useT();
+  const ink = faint(c);
+  return (
+    <View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 38, paddingLeft: 14, paddingRight: 8 }}>
+        <Icon name="ListFilter" size={14} color={ink} />
+        <TextInput
+          autoFocus
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t("Filter threads")}
+          placeholderTextColor={ink}
+          accessibilityLabel={t("Filter threads")}
+          onSubmitEditing={close}
+          onKeyPress={(e) => {
+            if ((e.nativeEvent as { key: string }).key === "Escape" && query) setQuery("");
+          }}
+          style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 13, paddingVertical: 0, borderWidth: 0, outlineWidth: 0, fontFamily: SANS }}
+        />
+        {query ? <RowButton c={c} ink={ink} icon="X" label={t("Clear filter")} onPress={() => setQuery("")} /> : null}
+      </View>
+      <View style={{ height: 1, backgroundColor: hairline(c) }} />
+      {options}
+    </View>
+  );
+}
+
 /** What the list draws: the structure the hold keeps still while the pointer rests on it. */
 type ListSnapshot = {
   listBy: "time" | "project";
@@ -1627,10 +1657,10 @@ const shapeOfList = (v: ListSnapshot): string =>
   ]);
 
 /** "New order waits while you read": floats under the filter, so the list never moves to fit it. */
-function OrderPill({ c, onShow }: { c: Colors; onShow: () => void }) {
+function OrderPill({ c, onShow, top = 42 }: { c: Colors; onShow: () => void; top?: number }) {
   const t = useT();
   return (
-    <Enter style={{ position: "absolute", top: 42, left: 12, right: 12, zIndex: 5 }}>
+    <Enter style={{ position: "absolute", top, left: 12, right: 12, zIndex: 5 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("Show the new order")}
@@ -1672,6 +1702,12 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
     return () => setHere({ workspaceKey: null, agentId: null });
   }, [openWorkspaceKey, openAgentId]);
   const dockHost = useThisHost();
+  // Faro's own sidebar top and foot (web); Paseo's rows above and below step out of sight.
+  const chrome = useSideChrome();
+  useEffect(() => {
+    applySideChrome(chrome);
+    return () => applySideChrome(false);
+  }, [chrome]);
   const device = useSettings(faroDevice);
   const look = useSettings(faroSettings);
   const listBy = look.status === "ready" ? look.values.listBy : "time";
@@ -1916,32 +1952,63 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   };
 
   // Under the intro the rows aren't mounted yet, so they slide in once it lifts.
-  if (held) return <View style={{ flex: 1 }} />;
+  if (held) return <View testID={chrome ? SIDE_MARK : undefined} style={{ flex: 1 }} />;
 
   return (
     <RosterContext.Provider value={roster}>
       <BootContext.Provider value={order}>
         <RovingContext.Provider value={rove}>
-        <View ref={rootRef} collapsable={false} style={{ flex: 1 }}>
-          <ListBar
-            c={c}
-            query={query}
-            setQuery={setQuery}
-            compact={layout.compact}
-            tuned={show !== "all" || listBy !== "time" || !dense}
-            options={
-              <ViewOptions
+        <View ref={rootRef} testID={chrome ? SIDE_MARK : undefined} collapsable={false} style={{ flex: 1 }}>
+          {chrome ? (
+            <>
+              <SideBrand c={c} compact={layout.compact} />
+              <NewThreadRow
                 c={c}
-                listBy={listBy}
-                dense={dense}
-                show={show}
-                onListBy={(v) => saveLook({ listBy: v })}
-                onDense={() => saveLook({ dense: !dense })}
-                onShow={setShow}
+                compact={layout.compact}
+                tuned={!!filter || show !== "all" || listBy !== "time" || !dense}
+                menu={(close) => (
+                  <ViewMenu
+                    c={c}
+                    query={query}
+                    setQuery={setQuery}
+                    close={close}
+                    options={
+                      <ViewOptions
+                        c={c}
+                        listBy={listBy}
+                        dense={dense}
+                        show={show}
+                        onListBy={(v) => saveLook({ listBy: v })}
+                        onDense={() => saveLook({ dense: !dense })}
+                        onShow={setShow}
+                      />
+                    }
+                  />
+                )}
               />
-            }
-          />
+            </>
+          ) : (
+            <ListBar
+              c={c}
+              query={query}
+              setQuery={setQuery}
+              compact={layout.compact}
+              tuned={show !== "all" || listBy !== "time" || !dense}
+              options={
+                <ViewOptions
+                  c={c}
+                  listBy={listBy}
+                  dense={dense}
+                  show={show}
+                  onListBy={(v) => saveLook({ listBy: v })}
+                  onDense={() => saveLook({ dense: !dense })}
+                  onShow={setShow}
+                />
+              }
+            />
+          )}
           <ScrollView
+            testID="faro-side-list"
             style={{ flex: 1 }}
             contentContainerStyle={{ paddingBottom: 22 }}
             showsVerticalScrollIndicator={false}
@@ -2012,10 +2079,10 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
             </View>
           </ScrollView>
           {/* The new order waits behind a pill that floats over the list: nothing moves to make room. */}
-          {heldView.waits ? <OrderPill c={c} onShow={listHold.pressed} /> : null}
+          {heldView.waits ? <OrderPill c={c} onShow={listHold.pressed} top={chrome ? 86 : 42} /> : null}
           <PeekOverlay peeks={peek} c={c} rootRef={rootRef} touch={touch} compact={layout.compact} onOpen={(a) => navigation.openAgent(a.ref)} />
           {/* The sidebar spans hosts and has no host of its own; its RPCs go to the one it was loaded from. */}
-          {dockHost ? <FleetDock c={c} hostId={dockHost} /> : null}
+          {chrome ? <SideFoot c={c} hostId={dockHost} /> : dockHost ? <FleetDock c={c} hostId={dockHost} /> : null}
         </View>
         </RovingContext.Provider>
       </BootContext.Provider>

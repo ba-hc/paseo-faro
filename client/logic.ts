@@ -551,18 +551,22 @@ export function bootDelay(index: number): number | null {
 type QuotaRowLike = { label: string; problem: string | null; windows: ReadonlyArray<{ remainingPct: number | null; resetsAt: string | null }> };
 
 /**
- * The quota foot as one pill ("Claude 62% · resets in 3h") when there is one subscription and it
- * is healthy: its name, its tightest window and when that one resets. Null otherwise; the foot
- * then sums up every source.
+ * The quota foot as one pill ("Claude 62% · resets 3h"): the healthy subscription whose window
+ * runs lowest, its tightest window and when that one resets; an account in brackets after the
+ * name is left out. Null when no subscription is healthy.
  */
 export function quotaPill(rows: readonly QuotaRowLike[]): { label: string; pct: number | null; resetsAt: string | null } | null {
-  if (rows.length !== 1) return null;
-  const row = rows[0]!;
-  if (row.problem) return null;
-  let low: { remainingPct: number; resetsAt: string | null } | null = null;
-  for (const w of row.windows) {
-    if (w.remainingPct == null) continue;
-    if (!low || w.remainingPct < low.remainingPct) low = { remainingPct: w.remainingPct, resetsAt: w.resetsAt };
+  let pick: { label: string; low: { remainingPct: number; resetsAt: string | null } | null } | null = null;
+  for (const row of rows) {
+    if (row.problem) continue;
+    let low: { remainingPct: number; resetsAt: string | null } | null = null;
+    for (const w of row.windows) {
+      if (w.remainingPct == null) continue;
+      if (!low || w.remainingPct < low.remainingPct) low = { remainingPct: w.remainingPct, resetsAt: w.resetsAt };
+    }
+    if (!pick || (low && (!pick.low || low.remainingPct < pick.low.remainingPct))) pick = { label: row.label, low };
   }
-  return { label: row.label, pct: low ? Math.round(low.remainingPct) : null, resetsAt: low?.resetsAt ?? null };
+  if (!pick) return null;
+  const label = pick.label.replace(/\s*\([^)]*\)\s*$/, "").trim() || pick.label;
+  return { label, pct: pick.low ? Math.round(pick.low.remainingPct) : null, resetsAt: pick.low?.resetsAt ?? null };
 }

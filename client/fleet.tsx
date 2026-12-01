@@ -1,7 +1,7 @@
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Animated, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import type { z } from "zod";
 import { faroSettings, readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
@@ -14,6 +14,7 @@ import { hasVendorMark, VendorMark } from "./art";
 import { quotaPill } from "./logic";
 import { Chevron, Collapse } from "./motion";
 import { AccountLines, useAccounts } from "./accounts";
+import { POP_PAD, PopDivider, PopRow, Popover } from "./popover";
 
 type Provider = z.output<typeof providerInfo>;
 type Quota = z.output<typeof quotaInfo>;
@@ -143,7 +144,7 @@ function Meter({ c, remaining, color, onPace }: { c: Colors; remaining: number; 
 /** Faro's own problem labels, translated; anything else came from the usage source as is. */
 const OWN_PROBLEMS = new Set(["CLI not found", "Error"]);
 
-function FleetRow({ c, row, now, lowest }: { c: Colors; row: Row; now: number; lowest: number | null }) {
+function FleetRow({ c, row, now, lowest, label }: { c: Colors; row: Row; now: number; lowest: number | null; label?: string }) {
   const t = useT();
   const color = vendorColor(row.vendor);
   // The provider's own mark, else its vendor's; one-colour marks take the text colour. A row with a
@@ -154,7 +155,7 @@ function FleetRow({ c, row, now, lowest }: { c: Colors; row: Row; now: number; l
       <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
         {mark ? <VendorMark vendor={mark} size={12} color={c.foreground} /> : <StatusSquare color={row.problem ? c.statusWarning : color} size={7} />}
         <Text numberOfLines={1} style={{ color: row.problem ? c.foregroundMuted : c.foreground, fontSize: 12, fontWeight: "500", flexShrink: 1, fontFamily: SANS }}>
-          {row.label}
+          {label ?? row.label}
         </Text>
         {row.plan ? (
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
@@ -377,5 +378,143 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
         </ScrollView>
       </Collapse>
     </View>
+  );
+}
+
+/**
+ * The prototype's foot pill: "Claude 62% · resets 3h", 28px, 11.5. It names the subscription
+ * that runs out first, and opens a 310px popover with every subscription's windows.
+ */
+export function QuotaPill({ c, hostId, onRouting }: { c: Colors; hostId: string; onRouting: () => void }) {
+  const t = useT();
+  const fleet = useFleet(hostId);
+  const [open, setOpen] = useState(false);
+  const [legend, setLegend] = useState(false);
+  const anchor = useRef<View>(null);
+  const now = useNow(open ? 30_000 : 60_000);
+  // A provider whose CLI isn't installed has nothing to spend: the pill's popover leaves it out.
+  const rows = fleet.data ? rowsOf(fleet.data.providers, fleet.data.quotas).filter((r) => r.problem !== "CLI not found") : [];
+  // "Claude (you@example.com)" reads "Claude", unless two rows would then read the same.
+  const shortOf = (label: string) => label.replace(/\s*\([^)]*\)\s*$/, "").trim() || label;
+  const shortCount = new Map<string, number>();
+  for (const r of rows) shortCount.set(shortOf(r.label), (shortCount.get(shortOf(r.label)) ?? 0) + 1);
+  const nameOf = (r: Row) => (shortCount.get(shortOf(r.label)) === 1 ? shortOf(r.label) : r.label);
+  const settings = useSettings(faroSettings);
+  const reserve = settings.status === "ready" ? settings.values.routeReserve : 10;
+  const accounts = useAccounts(hostId, settings.status === "ready" && settings.values.accounts.length > 0);
+  const byFamily = new Map<string, AccountOut[]>();
+  for (const a of accounts.data?.accounts ?? []) byFamily.set(a.family, [...(byFamily.get(a.family) ?? []), a]);
+  const lastOfFamily = new Map<string, number>();
+  rows.forEach((r, i) => lastOfFamily.set(subscriptionOf(r.provider), i));
+  const low = lowestLeft(rows);
+  const updated = fleet.dataUpdatedAt ? Math.max(0, Math.round((now - fleet.dataUpdatedAt) / 60_000)) : null;
+  const dry = rows.some((r) => !r.problem && r.windows.some((w) => runsDry(w, now)));
+  const pill = quotaPill(rows);
+  const until = pill ? untilLabel(pill.resetsAt, now) : null;
+  const tone = pill?.pct != null && pill.pct < 35 ? (pill.pct < 15 ? c.statusDanger : c.statusWarning) : dry ? c.statusWarning : null;
+  if (!fleet.isLoading && rows.length === 0) return null;
+  return (
+    <>
+      <View ref={anchor} collapsable={false} style={{ flexShrink: 1, minWidth: 0 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            pill
+              ? [pill.label, pill.pct != null ? t("{pct}% left", { pct: pill.pct }) : null, until ? t("resets in {time}", { time: until === "now" ? t("now") : until }) : null]
+                  .filter(Boolean)
+                  .join(", ")
+              : t("Quotas")
+          }
+          accessibilityState={{ expanded: open }}
+          onPress={() => setOpen((v) => !v)}
+          style={(s) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            height: 28,
+            paddingHorizontal: 9,
+            borderRadius: 8,
+            backgroundColor: (s as Hover).hovered || open ? alpha(c.foreground, 0.07) : "transparent",
+          })}
+        >
+          {(s) => {
+            const ink = (s as Hover).hovered || open ? c.foreground : c.foregroundMuted;
+            return (
+              <>
+                <Icon name="Gauge" size={14} color={tone ?? ink} />
+                {fleet.isLoading ? (
+                  <PixelLoader color={c.foregroundMuted} size={1.5} />
+                ) : (
+                  <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: 11.5, fontFamily: SANS }}>
+                    {pill?.label ?? t("Quotas")}
+                    {pill?.pct != null ? <Text style={{ color: tone ?? c.foreground, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{`  ${pill.pct}%`}</Text> : null}
+                    {until ? <Text style={{ opacity: 0.62 }}>{` · ${t("resets {time}", { time: until === "now" ? t("now") : until })}`}</Text> : null}
+                  </Text>
+                )}
+              </>
+            );
+          }}
+        </Pressable>
+      </View>
+      <Popover c={c} open={open} onClose={() => setOpen(false)} anchor={anchor} width={310} maxHeight={520} label={t("Quotas")}>
+        <ScrollView contentContainerStyle={{ padding: POP_PAD }}>
+          <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 6, height: 28, paddingHorizontal: 8, paddingBottom: 5 }}>
+            <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>{t("Quotas")}</Text>
+            <Text style={{ color: alpha(c.foregroundMuted, 0.8), fontSize: 11, fontFamily: SANS }}>
+              {fleet.isFetching ? t("Updating…") : updated == null ? "" : updated < 1 ? t("Updated just now") : t("Updated {n}m ago", { n: updated })}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={legend ? t("Hide what the tick means") : t("What does the tick mean?")}
+              hitSlop={6}
+              onPress={() => setLegend((v) => !v)}
+              style={(s) => ({ width: 18, height: 18, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: legend || (s as Hover).hovered ? alpha(c.foreground, 0.08) : "transparent" })}
+            >
+              <Icon name="CircleHelp" size={12} color={c.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Refresh quotas")}
+              disabled={fleet.isFetching}
+              hitSlop={6}
+              onPress={() => void fleet.refetch()}
+              style={(s) => ({ width: 18, height: 18, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.08) : "transparent" })}
+            >
+              {fleet.isFetching ? <PixelLoader color={c.foregroundMuted} size={1.5} /> : <Icon name="RefreshCw" size={11} color={c.foregroundMuted} />}
+            </Pressable>
+          </View>
+          <Collapse open={legend}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 8, paddingBottom: 6 }}>
+              <View style={{ width: 2, height: 8, borderRadius: 1, backgroundColor: alpha(c.foreground, 0.55) }} />
+              <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11, lineHeight: 15, fontFamily: SANS }}>
+                {t("Even pace. A bar short of its tick is spending faster than the window allows.")}
+              </Text>
+            </View>
+          </Collapse>
+          {rows.map((r, i) => (
+            <Enter key={r.key} delay={i * 30}>
+              <FleetRow c={c} row={r} now={now} lowest={low == null ? null : Math.round(low * 100)} label={nameOf(r)} />
+              {lastOfFamily.get(subscriptionOf(r.provider)) === i ? <AccountLines c={c} accounts={byFamily.get(subscriptionOf(r.provider)) ?? []} now={now} /> : null}
+            </Enter>
+          ))}
+          <PopDivider c={c} />
+          <PopRow
+            c={c}
+            check={false}
+            label={t("Routing keeps a {n}% reserve", { n: reserve })}
+            onPress={() => {
+              setOpen(false);
+              onRouting();
+            }}
+          >
+            <Icon name="Route" size={14} color={c.foregroundMuted} />
+            <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontFamily: SANS }}>
+              {t("Routing keeps a {n}% reserve", { n: reserve })}
+            </Text>
+            <Icon name="ChevronRight" size={13} color={c.foregroundMuted} />
+          </PopRow>
+        </ScrollView>
+      </Popover>
+    </>
   );
 }
