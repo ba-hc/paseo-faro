@@ -27,7 +27,15 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `notifyNeedsYou` | `true` | Push when an agent asks for permission or a question, or when a top-level turn fails. |
 | `notifyDone` | `true` | Push the summary when a top-level agent finishes a turn. Not while you're looking at it. |
 | `notifySwarmDone` | `true` | One push when every thread a captain dispatched has finished. |
-| `calmPush` | `true` | Finishes wait ~12 s and go out as one push; none while you're using Paseo (a window focused and touched in the last 2 minutes). Questions don't wait. |
+| `calmPush` | `true` | Finishes wait ~12 s and go out as one push; nothing goes to the phone while a Faro window has you (focused and touched in the last 2 minutes). Off: pushes go out even while you look, as before levels. |
+| `quiet` | `false` | Quiet: only urgent and critical notices break through; passive and active wait in the inbox. |
+| `holdWhileBusy` | `true` | While you type or work through the inbox, notices wait for your next pause and arrive as one line. Critical ones don't wait. |
+| `phoneMode` | `"away"` | When notices go to your phone: `away` (no Faro window has you), `always` or `never`. Passive notices never do. |
+| `pretendAway` | `false` | Treat every window as away, to try phone notices from a desk. |
+| `allowOwnFiles` | `true` | Don't ask before a thread edits or removes files it created itself, inside its project. A recursive delete still asks. |
+| `levelDefaults` | `{}` | Your starting level per kind of notice (`permission`, `plan`, `question`, `failure`, `limit`, `finished`): `passive`, `active` or `urgent`. `destructive` is always critical. |
+| `levelRules` | `[]` | Corrections made on a card: `{ type, project, name?, level, at }`, at most 60. They win over `levelDefaults`. |
+| `allowRules` | `[]` | Always rules: `{ project, name?, pattern, at }`, at most 100. `pattern` is an exact command or a prefix ending in ` *`, with secrets masked. Never covers a destructive command; a broad one never covers a chain, redirect or substitution. |
 | `guardTurns` | `true` | A silent `git stash create` checkpoint before each top-level turn (Rewind turn in the Overview panel), and cards for loops, stuck threads and overlapping edits. |
 | `notifyPace` | `true` | One push per window when a subscription will run dry before it resets (under half left). |
 | `digestHours` | `3` | A roll-up push at most every N hours, only when it changed. `0` turns it off. 0–24. |
@@ -132,7 +140,21 @@ Reviews default to avoiding the author's vendor. Subagents start in the same wor
 
 ## Notifications
 
-All go through Paseo's plugin notification API. Paseo picks the device: the desktop if it was active in the last 3 minutes, otherwise a mobile push, and nothing when that agent is open and focused.
+Every notice has a level, from your rule for the project, else `levelDefaults`, else the default:
+
+| Kind | Default level | Why, as the card says it |
+|---|---|---|
+| `destructive` | critical (fixed) | Deletes data that can't be undone |
+| `permission` | urgent | Blocked mid-turn until you answer |
+| `failure` | urgent | It stopped with an error |
+| `plan` | active | Nothing runs until you approve |
+| `question` | active | A judgement call. It waits for yours |
+| `limit` | active | Out of quota. It can wait for the reset |
+| `finished` | active | Finished. Review when you have a moment |
+
+The same rule decides the in-app notice and the push. Passive goes to the inbox only. With `quiet`, active does too. Critical notifies at once. Otherwise, while you're busy (typing or reviewing, with `holdWhileBusy`) and a window has you, the notice waits for your next pause. A push goes out only when `phoneMode` allows it: `always`, or `away` with no Faro window focused (or `pretendAway`, or `calmPush` off).
+
+Pushes go through Paseo's plugin notification API. Paseo picks the device: the desktop if it was active in the last 3 minutes, otherwise a mobile push, and nothing when that agent is open and focused.
 
 | When | Title | Body | Opens |
 |---|---|---|---|
@@ -161,8 +183,8 @@ Limits from Paseo: a repeated key is dropped for 60 s; bursts of 10, then one ev
 | `agent.create.after` | Tracks arena candidates, council members and delegated threads; adds the thread card to the parent's chat. |
 | `agent.turn.before` | A new turn cancels a pending auto-resume; starts the turn clock; takes the "before" screenshot of a UI turn. |
 | `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push; clears the wait mark. Since 1.7: turn-end snapshot for Hand back, the follow-up queue, the "after" screenshot, scheduled-run settling, claim release for subagents, spend and turn budget, event hooks. |
-| `agent.permission.before` | "Needs you" push; marks the agent as waiting (`faro.waiting`). |
-| `agent.permission.after` | Clears the wait mark once nothing else is pending. |
+| `agent.permission.before` | Reads what the request runs or changes; allows it at once when an Always rule covers it or it only touches the thread's own files (`allowOwnFiles`); otherwise marks the agent as waiting (`faro.waiting`) and notifies at the request's level. |
+| `agent.permission.after` | Clears the wait mark once nothing else is pending; an allowed write makes its files the thread's own. |
 | `agent.archive.after` | Forgets the agent's arena, council and resume state. |
 
 ---
@@ -189,7 +211,9 @@ Client → daemon, all under `faro.*`.
 | `faro.trust` | Trust (or forget) a repo's `.faro/check` and `.faro/config.json`, by content hash. With `hash` (from `faro.trust-preview`), only when the files still match what the card showed. |
 | `faro.guard-action` | On a guard card: `premise`, `rethink`, `escalate`, `coordinate`; or `rewind` the agent's last turn. Takes the card's `at`, recorded in `faro.guard.done`. `escalate` returns the new agent's id. |
 | `faro.file-diff` | One changed file's diff for the Overview panel (`git diff HEAD`, or a new file's first 400 lines), cut at 12,000 characters. Only files git reports as changed. |
-| `faro.presence` | A client's window gained or lost focus, for calm pushes. |
+| `faro.presence` | A client's window gained or lost focus, for calm pushes; `busy` while you type or work through the inbox, repeated every 30 s while focused. |
+| `faro.answer` | Answer an open permission from a card: `allow`, `deny` or `instead` (decline and ask the agent to move things aside). A destructive `allow` needs `held`. `always` is the rule the card offered; the daemon checks it again and returns it to save only when it is that exact or broad rule and not destructive. |
+| `faro.snooze` | Snooze an agent out of the inbox until a time, its next turn, your return, a PR merge or its checks; `wake: null` brings it back now. |
 | `faro.logs` | Faro's recent log lines on the daemon, newest first. |
 | `faro.digest` | Send the digest now, even when nothing changed. |
 | `faro.restart` | Restart fresh: write progress, continue in a new agent. |
@@ -218,9 +242,10 @@ Client → daemon, all under `faro.*`.
 | Kind | Id | What |
 |---|---|---|
 | Screen | `home` | Home: five modes, Auto routing, recent agents. |
+| Screen | `inbox` | The inbox; `params.process` starts Process mode. |
 | Screen | `mission` | Mission Control. |
 | Screen | `next` | Opens the next agent waiting. |
-| Sidebar header item | `home`, `mission` | Home and Mission Control rows; Mission Control shows the waiting count. |
+| Sidebar header item | `home`, `inbox`, `mission` | Home, Inbox (what needs you, red when urgent, a moon while Quiet is on) and Mission Control (agents working). |
 | Sidebar view | `faro` | Needs you, pinned, projects. |
 | Workspace panel | `overview` | The Overview panel, in the Explorer. |
 | Settings screen | `faro` | All settings above. |
@@ -228,8 +253,8 @@ Client → daemon, all under `faro.*`.
 | Timeline renderers | see [Chat cards](#chat-cards) | |
 | Timeline transformers | `council-step`, `plan`, `compaction` | Council round messages folded to one line; plans and compactions drawn as cards. |
 | Themes | 7 | `Faro Sunset`, `Lavender`, `Matcha`, `Aurora`, `Ember`, `Pixel`, `Graphite`. |
-| Slash commands | 8 | `/captain`, `/arena`, `/project`, `/council`, `/restart`, `/next`, `/digest`, `/mission`. |
-| Command Center | 10 | Home, Arena, Council, New project, Mission Control, Next agent waiting, Overview, Restart fresh, Toggle light / dark, Faro settings. |
+| Slash commands | 10 | `/captain`, `/arena`, `/project`, `/council`, `/restart`, `/next`, `/digest`, `/doctor`, `/inbox [process]`, `/mission`. |
+| Command Center | 13 | Home, Arena, Council, New project, Inbox, Process inbox, Mission Control, Next agent waiting, Next unread agent, Overview, Restart fresh, Toggle light / dark, Faro settings. |
 | Shortcut | `Ctrl+Shift+.` | Next agent waiting. |
 
 ---
@@ -259,6 +284,8 @@ Plugin timeline items Faro appends and draws.
 |---|---|---|
 | `faro.recap` | Every agent after a turn | Gist, Next, question (lettered or a closing «?»), choices, unverified flag, context use, time. The question and choices are cleared when the next turn starts. |
 | `faro.waiting` | Agents waiting mid-turn | `plan`, `question` or `permission`, the request's title, and when the wait began. Paseo shows plugin clients no pending permissions, so Faro mirrors them here; checked against the daemon every 10 minutes. |
+| `faro.failed` | Top-level agents whose turn failed | The error's first lines (secrets masked) and when, for the inbox's Failures. Cleared when a turn succeeds. |
+| `faro.snooze` | Agents you snoozed | `{ wake, at }`: when it comes back (`time`, `turn`, `back`, `merge` or `checks`) and when you snoozed it. Timers are re-armed from it after a daemon restart. |
 | `faro.role` | Role agents | `captain`, `critic`, `judge`, `swarm`, `council`, `council-chair`. |
 | `faro.route.kind`, `.lane`, `.why` | Routed agents | Task kind, chosen lane, reasons. |
 | `faro.delegatedBy` | Threads | The id of the agent that delegated. |

@@ -2,11 +2,11 @@
 
 A [Paseo](https://paseo.sh) plugin for people who run many coding agents and don't want to watch them.
 
-Agents tell you when they finish, what they found and what they need. You answer from the notification, the sidebar or Mission Control. Faro also picks the model for each task, lets the main agent hand work to cheaper models, runs councils and arenas, and paints the app.
+Agents tell you when they finish, what they found and what they need, only as loudly as it deserves. You answer from one inbox, a notification or Mission Control. Faro also picks the model for each task, lets the main agent hand work to cheaper models, runs councils and arenas, and paints the app.
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.10.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.11.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents.*
 
@@ -35,12 +35,57 @@ Full tables of settings, RPCs, hooks, agent tools and contributions: [docs/REFER
 Most agent apps assume you sit in front of them and review every chat. In practice you start five agents, walk away, and come back to a wall of "Done". Faro is built for the other way of working:
 
 1. **Agents report to you.** When one finishes, you get a push with its summary and its next step, or its question with the options. If it claimed success without running a check, the push says so.
-2. **Only what needs you rises.** The sidebar puts permissions, plan approvals, questions and failures on top. Finished work is a dot, not a task.
+2. **Only what needs you rises, at its own volume.** Every notice has a level. A command that deletes data always breaks through; a finished thread waits for your next pause; you can turn any kind down for a project. Finished work is a dot, not a task.
 3. **Nothing reads your agents with a model to do this.** Summaries, questions and options come from parsing the agent's last answer. No extra tokens, nothing leaves the machine.
 
 ---
 
 ## What's in v1
+
+### Inbox
+
+![Inbox](docs/screenshots/inbox.jpg)
+
+Everything that waits on you, on one screen: **Approvals**, **Questions** and **Failures**, most urgent first, then **To review** (finished work) and **Coming up** (what you snoozed). It sits first in the sidebar with a count, and in the Command Center; `/inbox` opens it.
+
+Each card answers in place, and it's the same card in Mission Control. The verbs that fit the request sit on top: Allow once, Always… and Deny on a permission; the options of a question the agent ended on; Retry on a failure. A plan, or a question asked mid-turn, has **Open to approve** or **Open to answer**. Below the verbs, one line says how loud the notice is and why, with Reply, Snooze and Open at its end. An answer waits five seconds before it goes out, and the toast names what it undoes (Undo allow, Undo deny, Undo snooze). ⌘Z / Ctrl+Z takes it back.
+
+<img src="docs/screenshots/inbox-more.jpg" width="600" alt="A question with its options, To review and Coming up">
+
+- **Permissions that know the risk.** **What it runs** shows the real command, judged by its worst part (`cd x && rm -rf y`), in plain words: only reads, deletes files, can't be undone, takes the whole folder, reaches outside the project, downloads a script and runs it, installs packages, carries a secret.
+- **Hold to run.** A command that can't be undone needs a press and hold, with **Archive** and **Deny** as the easy ways out. The daemon refuses a destructive allow that wasn't held.
+- **Always…** shows the rule before it saves it: exactly this command, or anything that starts the same (`npm install *`), with how many requests from the last week it would have covered. Secrets never go into a rule, a destructive command never gets one, and a chain of commands never matches a broad rule.
+- **Files the thread made.** When a thread edits or deletes files it created itself, inside its project, Faro allows it for you and says so on the card. A recursive delete still asks.
+- **Snooze** for 30 minutes, 1 or 3 hours, until tomorrow at 9:00, until its next turn ends or until you're back; on a thread with a PR, until its checks pass or it merges. **When…** takes plain words ("in 45 min", "after CI", "when #212 merges"), in English or Spanish. A snoozed card comes back early if it asks again, fails or someone replies.
+
+| Always… | Snooze |
+|---|---|
+| ![The Always sheet](docs/screenshots/inbox-always.png) | ![The Snooze sheet](docs/screenshots/inbox-snooze.png) |
+
+**Process mode** shows one card at a time, with "1 of 3" and a progress bar. Back and Skip, J and K, or a swipe on a phone; Esc leaves. `/inbox process` starts it. When nothing is left, the inbox says **All caught up** and how many threads are still working.
+
+![Process mode](docs/screenshots/inbox-process.png)
+
+On a phone the sheets rise from the bottom, Reply, Snooze and Open become icons, and Hold to run takes the full width.
+
+![The inbox on a phone](docs/screenshots/inbox-phone.jpg)
+
+### Levels
+
+Every notice has one of four levels.
+
+| Level | What it does | Starts here |
+|---|---|---|
+| **Passive** | Shows in the inbox, never pings. | Nothing, until you move it there. |
+| **Active** | A notice at your next pause. | Plans, questions, usage limits, finished threads. |
+| **Urgent** | Breaks through Quiet. | Permissions (the agent is blocked mid-turn) and failures. |
+| **Critical** | Always breaks through. | A command that deletes data. Always, and nothing else. |
+
+Change the starting levels in **Settings → Faro → Levels**, or correct a card: tap its level line to move that kind of notice in that project up or down. The card then says why it sits there ("Your rule for design-notes"), and Settings lists every rule with Remove.
+
+- **Quiet**, the moon in the inbox and on its sidebar row: only urgent and critical break through, the rest wait in the inbox.
+- **Hold while I type or review.** While you type or work through the inbox, notices wait for your next pause and arrive together ("While you were busy: 2 need you"). Critical ones don't wait.
+- **Send to phone** when you're away (no Faro window has you), always, or never. Passive notices never go to your phone.
 
 ### Notifications
 
@@ -51,14 +96,14 @@ Most agent apps assume you sit in front of them and review every chat. In practi
 - **Finished.** Title is the agent and its project. Body is the first real paragraph of the answer, then its `Next:` line. The Next line always fits, the summary is cut to make room.
 - **Asks.** When the answer ends on a question, lettered options or a plain "Shall I push?", the push carries the question and any options. The title ends in "asks", and the agent stays in Needs you until you answer.
 - **Not verified.** When an answer says "done" or "works" without a command output, a test count or a `(measured)` tag, the push ends with "Not verified."
-- **Needs you.** Permission requests and plan approvals push right away, one push per request.
+- **Needs you.** Permission requests, plan approvals and questions notify as they open, one notice per request, at their level.
 - **Failed.** A turn that ends in an error pushes with the error's first line. Quota limits get their own card instead.
 - **Digest.** Every few hours (default 3) a single push lists what waits on you, what failed and what finished. It's sent only when that list changed, and `/digest` sends one now. Tapping it opens Mission Control.
 - **Quiet at night.** From 22:00 to 08:00 in your time zone, finishes, thread groups, arenas, council decisions and the digest wait for the morning digest. Questions, permissions and failures still push.
-- **Calm.** Finishes wait about 12 seconds and a burst arrives as one push. Nothing pushes while you're using Paseo (focused and touched in the last 2 minutes); questions don't wait.
+- **Calm.** Finishes wait about 12 seconds and a burst arrives as one push. While a Faro window has you (focused and touched in the last 2 minutes), nothing is pushed: notices show inside the app. Turn **Calm pushes** off to push even while you look.
 - **Quiet by design.** Subagents, council seats, arena candidates and restarted agents don't push on their own. Their group sends one push when it ends. Paseo itself never pings you about the agent you're looking at.
 
-Pushes go through Paseo's own notification system: to the desktop when you're at it, to your phone when you're not.
+While you're in the app, a notice is a small card at the top that opens the inbox. When you're away, Faro pushes through Paseo's own notification system, which shows it on the desktop if you were there in the last 3 minutes and on your phone if not.
 
 ### Sidebar
 
@@ -66,11 +111,12 @@ Pushes go through Paseo's own notification system: to the desktop when you're at
 
 Select it in **Settings → Sidebar → View → Faro**.
 
-- **Needs you** on top: every agent waiting on a permission, a plan approval, a question or a failure, with its project and what it waits on.
+- **Inbox** first, with what needs you counted (red when something is urgent) and a moon while Quiet is on. Mission Control below it shows how many agents are working.
+- **Needs you** on top of the list: every agent waiting on a permission, a plan approval, a question or a failure, with its project and what it waits on.
 - **Pinned**, then **projects**, five recent workspaces each with "N older" behind a tap. The active one always shows.
 - Checkouts named after a branch (`main`, `master`, `dev`…) show the lead agent's title instead.
 - Each project is a line with its initial; its threads sit under its name as plain text. Unread finishes are bold with a dot. Working rows have a spinner.
-- The window title counts what waits on you: `(2) Paseo`.
+- The window title counts what's in the inbox: `(2) Paseo`.
 - **+** on a project (on hover) starts a thread there. Nested worktrees sit indented under their workspace. While you filter, folded groups open and empty ones hide.
 - The quota dock is one line, closed: it shows the lowest window once one drops under 35 %, and turns amber when a window will run out before it resets.
 
@@ -84,7 +130,7 @@ Every agent on the host: **Needs you** across the top, then **Working** and **Do
 
 The third layout, **Tree**, draws who started whom, live: Captain → workers → critics, council chair → seats, judge → arena candidates. Each node shows its state, time, model, context and diff. A node with children can **archive its finished part** or **stop the whole subtree** (Paseo has no cancel, so stopping archives; it takes a second tap).
 
-Needs you comes first: above the Captain whenever something waits, and a card waiting on a permission or plan has an **Open to approve** button (typing a reply doesn't approve). Card actions show on touch screens, and **Archive** can be undone for 5 seconds. Done filters by project, unread or changes, lists unread first, and **Archive old done** clears what you've read. **Mark all read** clears Faro's unread marks; `Ctrl+Shift+,` opens the next unread agent.
+Needs you comes first, above the Captain whenever something waits, and its cards are the inbox's answer card: allow, deny or pick an option right there. A plan opens in its chat to approve (typing a reply doesn't approve). Card actions show on touch screens, and **Archive** can be undone for 5 seconds. Done filters by project, unread or changes, lists unread first, and **Archive old done** clears what you've read. **Mark all read** clears Faro's unread marks; `Ctrl+Shift+,` opens the next unread agent.
 
 On top sits the **Captain**: a long-lived orchestrator agent; idle, it folds to one line. It writes `.faro/plan.md`, keeps a ledger, delegates one task per agent, reviews each result and checks the whole branch at the end. Shortcuts: Status, Review done, Unblock, Plan today.
 
@@ -247,7 +293,7 @@ Arrow keys move through the model, arena and Tools lists; Enter picks.
 - **Faro discipline.** Short working rules appended to every agent: smallest change, pick the check first, prototype when an experiment can decide, fix root causes, verify before claiming, tag claims (measured) / (inferred) / (guess), end with `Next:`. On by default.
 - **Restart fresh.** A long chat writes its own progress file (`.faro/progress-<id>.md`), then a new agent with an empty context continues from it, on the same model, mode and effort, told which commit and files it started from. `/restart`, or the button on the context meter past 75 %.
 - **Check only.** The Overview panel runs the project check on the host and shows the output; a failure goes to the agent in one tap.
-- **Chime.** Off by default: a soft tone when an agent asks or finishes while Paseo isn't focused. Quiet at night, at most one per 12 s with Calm pushes.
+- **Chime.** Off by default: a soft tone when something that isn't passive arrives while Paseo isn't focused, following each project's levels. With Quiet on, only urgent and critical. Quiet at night, at most one per 12 s with Calm pushes.
 - **Español.** Settings → Appearance → Language switches Faro's own screens, cards and pushes to Spanish. What agents write is never translated.
 - **Faro layout.** Off until you tap it: Settings → Appearance → **Faro layout** changes Paseo's own settings (theme and fonts, a 680 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar). Your layout is saved first; **Restore** puts it back.
 - **Profile tags.** Words in a Paseo profile's notes that Faro reads: `[faro:default]` is the profile new chats start with, `[faro:captain]` the Captain's, `[faro:hidden]` (or `[subagent]`) keeps a profile out of the pickers. Untagged, the first profile is the default and the Captain is routed.
@@ -280,6 +326,10 @@ Seven themes. Six carry an original oil or pixel painting behind frosted glass: 
 
 Under **Settings → Plugins → Faro**, in four tabs: Appearance, Agents & Alerts, Routing, Insights & Cleanup. **Export / Import** copies every setting as JSON to set up another host. Every option is listed in [docs/REFERENCE.md](docs/REFERENCE.md#settings).
 
+**Agents & Alerts** opens with **Interruptions**: Quiet, Hold while I type or review, Send to phone, and Don't ask about files a thread created. Under it, **Levels** sets where each kind of notice starts, and **Rules from your corrections** lists the levels and Always rules you made on cards, each with Remove.
+
+![Interruptions, Levels and your rules](docs/screenshots/settings-interrupt.jpg)
+
 ---
 
 ## How it works
@@ -299,12 +349,33 @@ flowchart TD
     D --> H{"Quiet finish? (thread, council seat, arena run, restart, background)"}
     H -- no --> I{"Notify when an agent finishes?"}
     I -- yes --> Q{"Asks you, or daytime?"}
-    Q -- yes --> J["Push: summary + Next, or question + options, or 'Not verified.'"]
+    Q -- yes --> J["Notice at its level: summary + Next, or question + options, or 'Not verified.'"]
     Q -- no --> R["Waits for the morning digest"]
     H -- yes --> K["Group push when the last one ends"]
     B --> L{"Outcome is a quota limit?"}
     L -- yes --> M["Limit card: switch, resume now, resume at reset"]
     L -- no, other failure --> N["Push: agent failed + first error line"]
+```
+
+### How loud a notice is
+
+The same rule runs in the app (the notice at the top) and on the daemon (the push to your phone).
+
+```mermaid
+flowchart TD
+    A["New item: permission, plan, question, failure, limit, finished"] --> L["Level: your rule for this project, else Settings → Levels, else the default.<br/>A command that deletes data is always critical."]
+    L --> P{"Passive?"}
+    P -- yes --> I["Inbox only"]
+    P -- no --> Q{"Quiet on, and active?"}
+    Q -- yes --> I
+    Q -- no --> C{"Critical?"}
+    C -- yes --> N["Notice now"]
+    C -- no --> B{"Typing or reviewing, with Hold on?"}
+    B -- yes --> H["Held: 'While you were busy: 2 need you' at your next pause"]
+    B -- no --> N
+    N --> W{"Send to phone: always, or away and no Faro window has you?"}
+    W -- yes --> F["Push through Paseo"]
+    W -- no --> K["In the app only"]
 ```
 
 ### Where a push goes
@@ -412,7 +483,7 @@ flowchart TD
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.10.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.11.0
 ```
 
 Or from a checkout:
@@ -443,7 +514,12 @@ The ones you'll touch first. All of them: [docs/REFERENCE.md](docs/REFERENCE.md#
 | Digest | every 3 hours | Off, 1, 3, 6 or 12 hours. |
 | Quiet at night | on | 22:00 to 08:00 in your time zone: no digest, no finish pushes. |
 | Notify when threads finish | on | One push per group. |
-| Calm pushes | on | Finishes grouped over ~12 s, none while Paseo has focus. |
+| Calm pushes | on | Finishes grouped over ~12 s; nothing goes to your phone while a Faro window has you. |
+| Quiet | off | Only urgent and critical break through; the rest wait in the inbox. |
+| Hold while I type or review | on | Notices wait for your next pause. Critical ones don't. |
+| Send to phone | when I'm away | Or always, or never. Passive notices never push. |
+| Don't ask about files a thread created | on | Edits and deletes of the thread's own files in its project are allowed for you. A recursive delete still asks. |
+| Levels | see [Levels](#levels) | Where each kind of notice starts. Destructive commands stay critical. |
 | Turn guard | on | Checkpoints for Rewind; cards for loops, stuck threads and overlapping edits. |
 | Auto by default | on | Faro picks the model on Home. |
 | Strategy | balanced | Or quality, or saver. |
@@ -484,10 +560,13 @@ A worktree shares its repo's trust while its `.faro` files are the same as the m
 | `/restart` | Save progress, continue in a fresh agent. |
 | `/next` | Open the next agent waiting (`Ctrl+Shift+.`; next unread: `Ctrl+Shift+,`). |
 | `/digest` | Push what waits on you now. |
+| `/inbox` | Open the inbox. `/inbox process` starts Process mode. |
 | `/mission` | Open Mission Control. |
 | `/doctor` | Check the setup: CLIs, quotas, decider key, paintings, project check. |
 
-Command Center: Home, Arena, Council, New project, Mission Control, Next agent waiting, Next unread agent, Overview, Restart fresh, Toggle light / dark, Faro settings.
+Command Center: Home, Arena, Council, New project, Inbox, Process inbox, Mission Control, Next agent waiting, Next unread agent, Overview, Restart fresh, Toggle light / dark, Faro settings.
+
+In the inbox and Process mode, the first card takes keys: ⏎ answers, D denies, S snoozes, R replies, O opens, J and K move, Esc leaves. ⌘Z / Ctrl+Z undoes the last answer.
 
 ---
 
@@ -522,6 +601,15 @@ paseo-faro/
 │  ├─ home.tsx            Home: five modes, Auto routing, recent agents
 │  ├─ home/               Home's parts: council setup, project selector, presets, theme gallery, wand
 │  ├─ mission.tsx         Mission Control and the Captain
+│  ├─ inbox.tsx           the inbox, Process mode and its sidebar row
+│  ├─ attention.ts        what needs you, grouped and ordered by level
+│  ├─ answer.tsx          the answer card: verbs, What it runs, level line
+│  ├─ sheets.tsx          Snooze, level and Always sheets (bottom sheets on phones)
+│  ├─ hold.tsx            press and hold to confirm
+│  ├─ undo.tsx            the undo toast and its five-second clock
+│  ├─ notice.tsx          in-app notices, held while you're busy
+│  ├─ rules.ts            level and Always rules, saved without dropping one another
+│  ├─ settings-interrupt.tsx  Interruptions, Levels and your rules
 │  ├─ sidebar.tsx         the Faro sidebar view and header items
 │  ├─ panel.tsx           the Overview panel: git, check, critic, commit, PR
 │  ├─ workbench.tsx       panel sections: worktree, pull request, Auto-Run, claims, review diff, handover
@@ -569,6 +657,7 @@ paseo-faro/
 │  ├─ roles.ts            discipline and role prompts
 │  ├─ faro.ts             profiles, folders, auto-archive
 │  ├─ waiting.ts          mirrors pending permissions, plans and questions
+│  ├─ interrupt.ts        answers from cards, Always and own-file allows, snoozes, phone pushes
 │  ├─ paseo.ts            the Paseo API type
 │  ├─ scenery.ts          serves the theme paintings
 │  ├─ bootstrap.ts        worktree copy files, ports, setup and teardown
@@ -595,13 +684,14 @@ paseo-faro/
 │  ├─ plan.ts             .faro/plan.md as a checklist
 │  ├─ worker.ts           subagent result blocks and their verification
 │  ├─ queue.ts            the follow-up queue's shape
-│  └─ waiting.ts          what an agent waits on
+│  ├─ interrupt.ts        levels, delivery, what a command really runs, rules, snooze times
+│  └─ waiting.ts          what an agent waits on, failures, snoozes
 ├─ assets/wallpapers/     the six paintings and their small thumbnails
 ├─ tests/                 node --test suites, no framework
 └─ docs/                  reference and screenshots
 ```
 
-About 31,000 lines of TypeScript, plus 4,400 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
+About 35,600 lines of TypeScript, plus 5,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
 
 ---
 
@@ -610,7 +700,7 @@ About 31,000 lines of TypeScript, plus 4,400 lines of tests. No runtime dependen
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 34 suites with node --test, against the TypeScript sources
+npm test             # 37 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:
@@ -626,7 +716,8 @@ Client rules that keep it working on phones: React Native primitives only, every
 
 ## Privacy
 
-- Recaps, choices, the unverified check, the project check and the digest run locally with no model call.
+- Recaps, choices, the unverified check, the project check and the digest run locally with no model call. So do levels, What it runs and the plain-words snooze times.
+- Your level and Always rules live in Faro's host settings. A rule never holds a secret: tokens and passwords are masked before the rule is shown or saved.
 - By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the start of an **unclear** task goes to it so it can name the task kind: at most ~800 characters of prose, with code blocks dropped and keys, tokens and credentials masked first.
 - Repo trust (`~/.paseo/faro-trust.json`), the digest's last send (`~/.paseo/faro-state.json`) and checkpoints (dangling git objects in your repo) stay local.
 - Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
@@ -644,6 +735,7 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **Agent metadata after a reload.** Paseo 0.18's app caches agents without the metadata plugins store on them, so after a reload older agents can lose their recap line and choice buttons until they change again. Faro re-sends waits (permissions, plans, questions) each time the app opens, so Needs you stays right. Reported as [getpaseo/paseo#11250](https://github.com/getpaseo/paseo/issues/11250).
 - **Unread and unarchive.** Paseo 0.18's plugin API can't clear an agent's unread state or unarchive it. **Mark all read** keeps Faro's own marks on this device (Paseo's dot clears when you open the agent), and **Undo** works by waiting 5 s before archiving.
 - **Desktop toasts** need the app to have been active in the last 3 minutes; otherwise Paseo sends the push to your phone instead.
+- **Files a thread made** are remembered while the daemon runs. After a daemon restart Faro asks again about files a thread created before it.
 - **Full access by default** is convenient and risky, so it's off until you turn it on. Leave it off if your agents touch anything you can't undo.
 - Tested on Paseo 0.18.1 with Claude Code, Codex and OpenCode on Linux and Windows.
 
