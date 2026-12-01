@@ -15,6 +15,7 @@ import { routeMeta, routeNow } from "./fleet";
 import { git, gitSummary } from "./git";
 import { insights } from "./insights";
 import { projectConfig } from "./project";
+import { steering } from "./steer";
 
 const NL = "\n";
 const DIFF_MAX = 12_000;
@@ -45,7 +46,8 @@ export async function verify(paseo: PaseoApi, cwd: string, agentId: string | nul
   const check = await checkCommand(cwd);
   if (!check) {
     if (!agentId) return { command: null, ok: false, code: null, output: "", ms: 0, timedOut: false, sent: false, message: "No check found. Add one line to .faro/check." };
-    await paseo.agents.ref(agentId).send("Run the tests, typecheck and lint, fix what fails, and quote the output.", { activeTurnBehavior: "steer" });
+    // Through the steer module, so a message that joins a running turn leaves its "Steered" line.
+    await steering.send(paseo, { agentId, text: "Run the tests, typecheck and lint, fix what fails, and quote the output.", mode: "steer", hold: false }, 0);
     return { command: null, ok: false, code: null, output: "", ms: 0, timedOut: false, sent: true, message: "No check found: asked the agent to verify." };
   }
   // Verify is a button you pressed, with the check named on it.
@@ -64,7 +66,7 @@ export async function verify(paseo: PaseoApi, cwd: string, agentId: string | nul
     return { ...run, sent: false, message: `Passed in ${secs} s, no model needed.` };
   }
   if (!agentId) return { ...run, sent: false, message: "Failed." };
-  await paseo.agents.ref(agentId).send(failurePrompt(run), { activeTurnBehavior: "steer" });
+  await steering.send(paseo, { agentId, text: failurePrompt(run), mode: "steer", hold: false }, 0);
   return { ...run, sent: true, message: "Failed: sent the failing lines to the agent." };
 }
 

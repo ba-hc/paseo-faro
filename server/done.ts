@@ -22,8 +22,9 @@ export function doneNote(title: string | null, cwd: string, recap: Recap | null)
   const where = folder(cwd);
   const head = where && !name.toLowerCase().includes(where.toLowerCase()) ? `${name} · ${where}` : name;
   if (recap?.question) {
+    // A taste call says so, and shows no pick: the push can't anchor a choice that is yours.
     const options = (recap.choices ?? []).map((c) => `${c.letter}) ${c.text}`).join("\n");
-    return { title: `${head} asks`, body: clip([recap.question, options].filter(Boolean).join("\n"), BODY_MAX) };
+    return { title: `${head} asks`, body: clip([recap.taste ? `Your call: ${recap.question}` : recap.question, options].filter(Boolean).join("\n"), BODY_MAX) };
   }
   // The Next line is what you act on: it keeps its room and the gist gets what is left.
   const tail = recap?.unverified ? "\nNot verified." : "";

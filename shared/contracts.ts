@@ -76,6 +76,14 @@ export const faroSettings = defineSettings({
     timeZone: z.string().default(""),
     /** Draw the cards Faro adds to the chat: delegated threads, plans and compaction dividers. */
     chatCards: z.boolean().default(true),
+    /** Under each final answer that changed files: what actually ran (checks, screenshots) and whether it proves the work. */
+    evidenceCards: z.boolean().default(true),
+    /**
+     * Lets a thread turn on "Approve for me": a decision model answers its routine permission
+     * requests, blocks risky ones and leaves the rest to you. Off by default, because it sends the
+     * command text (secrets masked) to that model. Needs the decision model in Routing to be set.
+     */
+    approveForMe: z.boolean().default(false),
     /** Restyle the desktop chat, composer and chrome. */
     chromePolish: z.boolean().default(true),
     /** Colour fields painted over the window by atmospheric themes (used when backdrop is "fields"). */
@@ -165,6 +173,21 @@ export const faroSettings = defineSettings({
     verifyResults: z.boolean().default(true),
     /** Auto-Run: new attempts per task after the first fails the check. */
     autorunRetries: z.number().int().min(0).max(5).default(2),
+    // ── 1.12 D: long work and questions that don't block. Every default keeps today's behaviour. ──
+    /** When Home offers a mission contract before long work: when it looks over 30 minutes, always, or never. */
+    contractWhen: z.enum(["long", "always", "never"]).default("never"),
+    /** A checker from another vendor reads each milestone against the contract. Applies only to missions with a contract. */
+    checkMilestones: z.boolean().default(true),
+    /** A mission that leaves its contract pauses and asks. Applies only to missions with a contract. */
+    stopOnDrift: z.boolean().default(true),
+    /** Another vendor reads the plan before Auto-Run starts, and an open risk holds the run. Starts a helper agent, so off by default. */
+    criticBeforeAutorun: z.boolean().default(false),
+    /** Build plans in parallel: off, or this many agents at once, each in its own worktree. Needs your tap each time. */
+    parallelBuild: z.number().int().min(0).max(3).default(0),
+    /** While an agent asks: wait for you (today), or keep going with the default it states. */
+    askMode: z.enum(["wait", "go"]).default("wait"),
+    /** With "keep going", the defaults stand after this many minutes (0 = never). Never before push, merge, delete, migrations or paid APIs. */
+    askDefaultAfter: z.number().int().min(0).max(30).default(5),
     /** Watch until green: fixes Faro sends before it gives up and pushes. */
     prWatchMax: z.number().int().min(1).max(5).default(3),
     /** "Open in editor" in the Overview panel. */
@@ -191,6 +214,12 @@ export const faroSettings = defineSettings({
       )
       .max(20)
       .default([]),
+    /** How long a steer made from the composer waits before it is sent, so you can cancel or edit it (0 = send at once). */
+    steerHold: z.number().int().min(0).max(10).default(3),
+    /** A card under an answer that offers its shell commands with a Run button (it runs only when you tap it). */
+    runBlocks: z.boolean().default(true),
+    /** After you answer a card, open the next agent that waits on you, with a few seconds to stay. Off by default. */
+    openNext: z.boolean().default(false),
     /** The user's own prompts, saved from the composer's Tools sheet. `steer` ones go before the draft. */
     snippets: z
       .array(z.object({ id: z.string(), label: z.string().max(60), text: z.string().max(4000), steer: z.boolean().default(false) }))
@@ -246,7 +275,9 @@ export const ROLE_JUDGE = "judge";
 export const ROLE_COUNCIL = "council";
 export const ROLE_COUNCIL_CHAIR = "council-chair";
 /** Helpers that only read and report: they never start in full access. */
-export const READ_ONLY_ROLES: ReadonlySet<string> = new Set([ROLE_CRITIC, ROLE_JUDGE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR]);
+/** The side chat's helper (/btw, "Is this right?"): reads the thread and answers, changes nothing. */
+export const ROLE_BTW = "btw";
+export const READ_ONLY_ROLES: ReadonlySet<string> = new Set([ROLE_CRITIC, ROLE_JUDGE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_BTW]);
 
 /**
  * The mode a new agent starts in, or undefined to leave the request as it is. A judge, council
@@ -1056,4 +1087,93 @@ export const turnFileDiff = defineRpc({
   name: "faro.turn-file-diff",
   input: z.object({ cwd: z.string(), agentId: z.string(), path: z.string().min(1).max(1000) }),
   output: z.object({ diff: z.string(), cut: z.boolean() }),
+});
+
+// ── 1.12 A composer ─────────────────────────────────────────────────────────────────────────────
+
+/** The agent's own id, stamped on its metadata so its composer (which can't name it) can find it. */
+export const SELF_META = "faro.me";
+/** A tag a composer writes when its agent isn't stamped yet; `composerWho` finds the agent by it. */
+export const WHO_META = "faro.who";
+export const composerWho = defineRpc({
+  name: "faro.composer-who",
+  input: z.object({ kick: z.string().min(4).max(64) }),
+  output: z.object({ agentId: z.string() }),
+});
+
+/** A message sent while a turn runs: a steer waits a few seconds on the daemon, an interrupt goes at once. */
+export const steerSend = defineRpc({
+  name: "faro.steer",
+  input: z.object({ agentId: z.string(), text: z.string().min(1).max(8000), mode: z.enum(["steer", "interrupt"]), hold: z.boolean() }),
+  output: z.object({ held: z.boolean() }),
+});
+/** `now` sends the held steer at once; `cancel` drops it and returns its text (Edit puts that back in the composer). */
+export const steerAct = defineRpc({
+  name: "faro.steer-act",
+  input: z.object({ agentId: z.string(), action: z.enum(["now", "cancel"]) }),
+  output: z.object({ text: z.string().nullable() }),
+});
+
+/** The little line Faro adds to the chat after a steer or an interrupt it sent. */
+export const MARK_KIND = "faro-mark";
+
+/** The side chat: a question about the thread, answered by a cheap read-only helper that changes nothing. */
+export const btwAsk = defineRpc({
+  name: "faro.btw-ask",
+  input: z.object({ agentId: z.string(), question: z.string().min(1).max(2000) }),
+  output: z.object({ answer: z.string(), by: z.string() }),
+});
+/** "Is this right?": the same helper from another vendor when there is one, asked for a verdict on one claim. */
+export const btwCheck = defineRpc({
+  name: "faro.btw-check",
+  input: z.object({ agentId: z.string(), claim: z.string().min(1).max(1500) }),
+  output: z.object({ verdict: z.enum(["right", "partly", "wrong"]).nullable(), evidence: z.string(), by: z.string(), otherVendor: z.boolean() }),
+});
+/** The last answer's sentences, to pick one to check. */
+export const btwClaims = defineRpc({
+  name: "faro.btw-claims",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ claims: z.array(z.string()) }),
+});
+/** Archives the helper the side chat started. Called when the panel closes. */
+export const btwClose = defineRpc({
+  name: "faro.btw-close",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ closed: z.boolean() }),
+});
+
+/** Shell commands an answer offers, as a card under it. Nothing runs until a tap. */
+export const COMMANDS_KIND = "faro-commands";
+export const commandsCard = z.object({
+  commands: z
+    .array(
+      z.object({
+        command: z.string(),
+        risk: z.enum(["read", "write", "destructive"]),
+        notes: z.array(z.object({ text: z.string(), tone: z.enum(["info", "warn", "bad", "ok"]), vars: z.record(z.string(), z.string()).optional() })).max(6),
+      }),
+    )
+    .max(6),
+});
+/** Runs one of them in a terminal in the agent's folder. A destructive one needs `held` (press and hold). */
+export const runCommand = defineRpc({
+  name: "faro.run",
+  input: z.object({ agentId: z.string(), command: z.string().min(1).max(700), held: z.boolean().optional() }),
+  output: z.object({ terminalId: z.string(), name: z.string() }),
+});
+/** The terminal's latest lines, and the exit code once the command ended. */
+export const runRead = defineRpc({
+  name: "faro.run-read",
+  input: z.object({ terminalId: z.string(), command: z.string().max(700) }),
+  output: z.object({ lines: z.array(z.string()), exit: z.number().nullable(), alive: z.boolean() }),
+});
+/** Searches the attachment source Faro registers for the composer's + menu: other threads' recaps. */
+export const attachSearch = defineRpc({
+  name: "faro.attach-search",
+  input: z.object({ query: z.string().max(200).default("") }),
+  output: z.object({
+    items: z.array(
+      z.object({ id: z.string(), identifier: z.string(), title: z.string(), subtitle: z.string().optional(), url: z.string(), text: z.string(), resourceType: z.string() }),
+    ),
+  }),
 });

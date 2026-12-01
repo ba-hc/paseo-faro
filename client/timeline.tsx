@@ -34,6 +34,7 @@ import {
 import { readRecap } from "../shared/recap";
 import { vendorOf } from "../shared/router";
 import { ChoicesCard, RecapLine } from "./choices";
+import { PlanCardV2 } from "./contract-plan";
 import { GuardCard } from "./guard";
 import { CouncilCard, CouncilStepLine, Effort, effortText } from "./council";
 import { councilStepOf } from "../shared/council";
@@ -628,7 +629,7 @@ function CompactionDivider({ item, theme }: PluginTimelineItemProps<z.output<typ
 export function addTimeline(client: PluginClientContext): Array<() => void> {
   return [
     client.addTimelineRenderer({ kind: DELEGATION_KIND, version: 1, schema: delegationCard, Component: guarded("thread card", ThreadCard) }),
-    client.addTimelineRenderer({ kind: PLAN_KIND, version: 1, schema: planCard, Component: guarded("plan card", PlanCard) }),
+    client.addTimelineRenderer({ kind: PLAN_KIND, version: 1, schema: planCard, Component: guarded("plan card", PlanCardV2) }),
     client.addTimelineRenderer({ kind: COMPACTION_KIND, version: 1, schema: compactionCard, Component: guarded("divider", CompactionDivider) }),
     client.addTimelineRenderer({ kind: LIMIT_KIND, version: 1, schema: limitCard, Component: guarded("quota card", LimitCard) }),
     client.addTimelineRenderer({ kind: CHOICES_KIND, version: 1, schema: choicesCard, Component: guarded("options card", ChoicesCard) }),

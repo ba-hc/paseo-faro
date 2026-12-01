@@ -9,9 +9,15 @@ import { failureExcerpt } from "../shared/clean";
 import { GH_MISSING, gh } from "./shell";
 import { faroState } from "./state";
 import { normPath } from "../shared/path";
+import { heldWords, isHold } from "../shared/hardchecks";
+import { mergeHold } from "./hardchecks";
+import { PRFIX_META, combineFix, mergeFix, queuedFixKeys, readPendingFix, type FixPart, type PendingFix } from "../shared/prfix";
 
 export type CheckSummary = { passing: number; failing: number; pending: number; failed: string[] };
-export type ReviewThread = { path: string; line: number | null; author: string; body: string };
+/** `id` is GitHub's thread id: it is what a per-comment Fix names. Absent on older reads. */
+export type ReviewThread = { path: string; line: number | null; author: string; body: string; id?: string };
+/** A failing check with where to read it: its job's name, the workflow it belongs to and its page. */
+export type FailedCheck = { name: string; workflow: string | null; url: string | null };
 export type PrInfo = {
   number: number;
   url: string;
@@ -30,13 +36,26 @@ export type PrStatus = {
   checks: CheckSummary;
   threads: ReviewThread[];
   watching: { attempts: number; max: number } | null;
+  /** The failing checks one by one, so each can have its own Fix. */
+  failedChecks?: FailedCheck[];
 };
 
 const EMPTY_CHECKS: CheckSummary = { passing: 0, failing: 0, pending: 0, failed: [] };
 const FAIL = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
 const PASS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
-type RollupEntry = { name?: string; context?: string; status?: string; conclusion?: string | null; state?: string };
+type RollupEntry = { name?: string; context?: string; status?: string; conclusion?: string | null; state?: string; workflowName?: string; detailsUrl?: string; targetUrl?: string };
+
+/** The failing entries of a statusCheckRollup, with their workflow and page. Exported for tests. */
+export function failedChecks(rollup: readonly RollupEntry[] | null | undefined): FailedCheck[] {
+  const out: FailedCheck[] = [];
+  for (const c of rollup ?? []) {
+    if (!FAIL.has((c.conclusion || c.state || "").toUpperCase())) continue;
+    out.push({ name: c.name ?? c.context ?? "check", workflow: c.workflowName || null, url: c.detailsUrl || c.targetUrl || null });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 /** Counts a statusCheckRollup. Exported for tests. */
 export function summarizeChecks(rollup: readonly RollupEntry[] | null | undefined): CheckSummary {
@@ -60,7 +79,7 @@ export function parsePrUrl(url: string): { owner: string; repo: string; number: 
 }
 
 const THREADS_QUERY =
-  "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{body author{login}}}}}}}}";
+  "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved path line comments(first:1){nodes{body author{login}}}}}}}}";
 
 async function unresolvedThreads(cwd: string, url: string): Promise<ReviewThread[]> {
   const ref = parsePrUrl(url);
@@ -68,11 +87,11 @@ async function unresolvedThreads(cwd: string, url: string): Promise<ReviewThread
   const res = await gh(cwd, ["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-F", `o=${ref.owner}`, "-F", `r=${ref.repo}`, "-F", `n=${ref.number}`]);
   if (!res.ok) return [];
   try {
-    type Node = { isResolved: boolean; path: string; line: number | null; comments: { nodes: Array<{ body: string; author: { login: string } | null }> } };
+    type Node = { id?: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: Array<{ body: string; author: { login: string } | null }> } };
     const nodes = (JSON.parse(res.stdout) as { data: { repository: { pullRequest: { reviewThreads: { nodes: Node[] } } } } }).data.repository.pullRequest.reviewThreads.nodes;
     return nodes
       .filter((n) => !n.isResolved)
-      .map((n) => ({ path: n.path, line: n.line, author: n.comments.nodes[0]?.author?.login ?? "someone", body: (n.comments.nodes[0]?.body ?? "").slice(0, 800) }));
+      .map((n) => ({ ...(n.id ? { id: n.id } : {}), path: n.path, line: n.line, author: n.comments.nodes[0]?.author?.login ?? "someone", body: (n.comments.nodes[0]?.body ?? "").slice(0, 800) }));
   } catch {
     return [];
   }
@@ -119,7 +138,7 @@ export async function prStatus(cwd: string): Promise<PrStatus> {
       head: d.headRefOid,
     };
     const threads = d.state === "OPEN" ? await unresolvedThreads(cwd, d.url) : [];
-    return { available: true, reason: null, pr, checks: summarizeChecks(d.statusCheckRollup), threads, watching };
+    return { available: true, reason: null, pr, checks: summarizeChecks(d.statusCheckRollup), threads, watching, failedChecks: failedChecks(d.statusCheckRollup) };
   } catch {
     return { available: true, reason: "Couldn't read gh's answer.", pr: null, checks: EMPTY_CHECKS, threads: [], watching };
   }
@@ -289,20 +308,237 @@ export class PrWatch {
   }
 }
 
+// ── Merge ──────────────────────────────────────────────────────────────────────────────────────
+
+export type MergeDeps = {
+  status: (cwd: string) => Promise<PrStatus>;
+  /** Skipped tests nobody decided about (8.5c). */
+  hold: (cwd: string) => Promise<{ n: number; items: string[] }>;
+  gh: typeof gh;
+};
+
+export type MergeResult = { message: string; merged: boolean; anyway: boolean; held: number; number: number | null };
+
 /**
  * Squash-merges the PR, only as it was shown: open, not a draft, no conflicts, no check failing
  * or still running, and the head commit the status was read at (a push in between refuses).
+ * A skipped test the diff added holds the merge until you decide (Unskip and fix, or keep it
+ * skipped with a reason): the refusal starts with "Held:". `anyway` merges past that hold, and the
+ * result says so, so the thread and the PR can carry a line about it.
  */
-export async function mergePr(cwd: string): Promise<string> {
-  const s = await prStatus(cwd);
-  if (!s.pr) return s.reason ?? "No pull request for this branch.";
-  if (s.pr.state !== "OPEN") return `PR #${s.pr.number} is ${s.pr.state.toLowerCase()}.`;
+export async function mergePrDetailed(cwd: string, opts: { anyway?: boolean } = {}, deps: Partial<MergeDeps> = {}): Promise<MergeResult> {
+  const status = deps.status ?? prStatus;
+  const run = deps.gh ?? gh;
+  const s = await status(cwd);
+  const none = (message: string): MergeResult => ({ message, merged: false, anyway: false, held: 0, number: s.pr?.number ?? null });
+  if (!s.pr) return none(s.reason ?? "No pull request for this branch.");
+  if (s.pr.state !== "OPEN") return none(`PR #${s.pr.number} is ${s.pr.state.toLowerCase()}.`);
   if (s.pr.draft) throw new Error(`PR #${s.pr.number} is a draft. Mark it ready for review first.`);
   if (s.pr.mergeable === "CONFLICTING") throw new Error(`PR #${s.pr.number} has conflicts with its base.`);
   if (s.checks.failing) throw new Error(`${s.checks.failing} check${s.checks.failing === 1 ? " is" : "s are"} failing.`);
   if (s.checks.pending) throw new Error(`${s.checks.pending} check${s.checks.pending === 1 ? " is" : "s are"} still running.`);
+  const hold = await (deps.hold ?? mergeHold)(cwd);
+  if (hold.n > 0 && !opts.anyway) {
+    const where = hold.items.slice(0, 3).join(", ");
+    throw new Error(`${heldWords(hold.n)}${where ? `: ${where}` : ""}. Unskip and fix it, or keep it skipped with a reason.`);
+  }
   const pinned = /^[0-9a-f]{40}$/i.test(s.pr.head) ? ["--match-head-commit", s.pr.head] : [];
-  const res = await gh(cwd, ["pr", "merge", String(s.pr.number), "--squash", ...pinned], 60_000);
+  const res = await run(cwd, ["pr", "merge", String(s.pr.number), "--squash", ...pinned], 60_000);
   if (!res.ok) throw new Error(res.stderr.split("\n")[0]?.slice(0, 300) || "gh couldn't merge it.");
-  return `Merged PR #${s.pr.number}.`;
+  const anyway = hold.n > 0;
+  return { message: anyway ? `Merged PR #${s.pr.number} anyway: ${heldWords(hold.n).slice("Held: ".length)} left as it was.` : `Merged PR #${s.pr.number}.`, merged: true, anyway, held: hold.n, number: s.pr.number };
+}
+
+/** The merge as the Merge button and the older RPC use it: the message only. */
+export async function mergePr(cwd: string, opts: { anyway?: boolean } = {}, deps: Partial<MergeDeps> = {}): Promise<string> {
+  return (await mergePrDetailed(cwd, opts, deps)).message;
+}
+
+export { isHold };
+
+// ── A comment on the PR ────────────────────────────────────────────────────────────────────────
+
+/** A comment on the folder's PR, written by an action of yours (a skip you kept, with your reason). */
+export async function commentPr(cwd: string, body: string, deps: { status?: (cwd: string) => Promise<PrStatus>; gh?: typeof gh } = {}): Promise<boolean> {
+  const s = await (deps.status ?? prStatus)(cwd);
+  if (!s.pr || s.pr.state !== "OPEN") return false;
+  const res = await (deps.gh ?? gh)(cwd, ["pr", "comment", String(s.pr.number), "--body", body.slice(0, 4000)], 30_000);
+  return res.ok;
+}
+
+// ── A draft PR ─────────────────────────────────────────────────────────────────────────────────
+
+export type OpenDraftPrInput = {
+  cwd: string;
+  /** The branch the PR merges into: a stacked PR names the one below it. */
+  base: string;
+  /** The branch with the work. It has to be on the remote already unless `push` is set. */
+  head: string;
+  title: string;
+  body: string;
+  /** Push `head` to origin first. Off unless the caller was told to by you: nothing here pushes on its own. */
+  push?: boolean;
+};
+
+const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)[\w./@+-]{1,200}$/;
+
+/**
+ * Opens a DRAFT pull request with the GitHub CLI and returns where it is. A draft can't merge and
+ * asks nobody for a review, so it is safe to create on your behalf; it still goes to the remote, so
+ * the caller decides (from an action of yours) whether to `push` the head branch first.
+ * Arguments go to gh as an array, never through a shell. Exported for the stacked-PR flow.
+ */
+export async function openDraftPr(
+  input: OpenDraftPrInput,
+  deps: { gh?: typeof gh; push?: (cwd: string, head: string) => Promise<void> } = {},
+): Promise<{ url: string; number: number }> {
+  const { cwd, base, head } = input;
+  if (!BRANCH.test(base) || !BRANCH.test(head)) throw new Error("That isn't a branch name.");
+  if (base === head) throw new Error("A pull request needs two different branches.");
+  const title = input.title.replace(/\s+/g, " ").trim().slice(0, 240);
+  if (!title) throw new Error("A pull request needs a title.");
+  if (input.push) {
+    const push =
+      deps.push ??
+      (async (dir: string, branch: string) => {
+        const { git } = await import("./git");
+        await git(dir, ["push", "--set-upstream", "origin", branch], { timeout: 120_000 });
+      });
+    await push(cwd, head);
+  }
+  const res = await (deps.gh ?? gh)(cwd, ["pr", "create", "--draft", "--base", base, "--head", head, "--title", title, "--body", input.body.slice(0, 60_000)], 60_000);
+  if (!res.ok) throw new Error(res.stderr.split("\n").find((l) => l.trim())?.slice(0, 300) || "gh couldn't open the pull request.");
+  const ref = parsePrUrl(res.stdout.split(/\s+/).find((w) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(w)) ?? "");
+  if (!ref) throw new Error("gh didn't say where the pull request is.");
+  return { url: `https://github.com/${ref.owner}/${ref.repo}/pull/${ref.number}`, number: ref.number };
+}
+
+// ── Fix per check and per comment ──────────────────────────────────────────────────────────────
+
+/**
+ * A failed run's log by job. `gh run view --log-failed` prefixes each line with the job, the step
+ * and a timestamp, separated by tabs; the job's own lines are what its Fix is shown. Exported for tests.
+ */
+export function splitFailedLog(log: string): Record<string, string> {
+  const jobs: Record<string, string[]> = {};
+  for (const raw of log.split(/\r?\n/)) {
+    const m = /^([^\t]+)\t[^\t]*\t(.*)$/.exec(raw);
+    if (!m) continue;
+    const text = m[2]!.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, "");
+    (jobs[m[1]!] ??= []).push(text);
+  }
+  const out: Record<string, string> = {};
+  for (const [job, lines] of Object.entries(jobs)) out[job] = failureExcerpt(lines.join("\n"), 3000);
+  return out;
+}
+
+const excerpts = new Map<string, { at: number; jobs: Record<string, string> }>();
+const EXCERPT_MS = 10 * 60_000;
+
+/** The failing jobs' log excerpts for a commit, once per commit for ten minutes. Empty when gh can't read them. */
+export async function jobExcerpts(cwd: string, head: string, deps: { gh?: typeof gh; now?: number } = {}): Promise<Record<string, string>> {
+  const run = deps.gh ?? gh;
+  const now = deps.now ?? Date.now();
+  const key = `${normPath(cwd)}:${head}`;
+  const hit = excerpts.get(key);
+  if (hit && now - hit.at < EXCERPT_MS) return hit.jobs;
+  const list = await run(cwd, ["run", "list", "--commit", head, "--json", "databaseId,name,conclusion,status", "--limit", "20"]);
+  let runs: Array<{ databaseId: number; conclusion: string }> = [];
+  try {
+    runs = list.ok ? JSON.parse(list.stdout) : [];
+  } catch {
+    runs = [];
+  }
+  const jobs: Record<string, string> = {};
+  for (const r of runs.filter((x) => FAIL.has((x.conclusion ?? "").toUpperCase())).slice(0, 3)) {
+    const log = await run(cwd, ["run", "view", String(r.databaseId), "--log-failed"], 60_000);
+    if (log.ok && log.stdout.trim()) Object.assign(jobs, splitFailedLog(log.stdout));
+  }
+  excerpts.set(key, { at: now, jobs });
+  if (excerpts.size > 20) excerpts.delete(excerpts.keys().next().value as string);
+  return jobs;
+}
+
+/** What Fix sends for one failing check. Exported for tests. */
+export function fixCheckPrompt(pr: { number: number; url: string }, check: { name: string; workflow?: string | null }, excerpt: string | null): string {
+  return [
+    `CI check "${check.name}"${check.workflow ? ` (workflow ${check.workflow})` : ""} failed on PR #${pr.number}: ${pr.url}`,
+    "",
+    ...(excerpt ? ["The failing part of its log:", "```", excerpt.slice(0, 5000), "```", ""] : ["(Its log couldn't be read here; open the run on GitHub.)", ""]),
+    "Find the root cause and fix it with the smallest change. Run the project check, then commit and push to this branch. Don't skip or weaken the failing test.",
+  ].join("\n");
+}
+
+/** One review comment, as a message of its own. Exported for tests. */
+export function fixThreadPrompt(pr: { number: number }, thread: ReviewThread): string {
+  return reviewPrompt(pr, [thread]);
+}
+
+/** Several fixes as one message: the failing checks and the review comments, in one pass. Exported for tests. */
+export function fixAllPrompt(pr: { number: number; url: string }, checks: ReadonlyArray<{ name: string; workflow?: string | null; excerpt: string | null }>, threads: readonly ReviewThread[]): string {
+  const out = [`PR #${pr.number} has ${checks.length + threads.length} things to fix: ${pr.url}`, ""];
+  if (checks.length) {
+    out.push("## Failing checks", "");
+    for (const c of checks) {
+      out.push(`### ${c.name}${c.workflow ? ` (${c.workflow})` : ""}`);
+      out.push(...(c.excerpt ? ["```", c.excerpt.slice(0, 2500), "```"] : ["(its log couldn't be read here)"]), "");
+    }
+  }
+  if (threads.length) {
+    out.push("## Unresolved review comments", "");
+    for (const t of threads.slice(0, 20)) out.push(`- ${t.path}${t.line ? `:${t.line}` : ""} (${t.author}): ${t.body.replace(/\s+/g, " ").slice(0, 400)}`);
+    out.push("");
+  }
+  out.push("Fix all of it in one pass with the smallest changes. Run the project check, then commit and push to this branch. Don't skip or weaken a failing test; for a review comment, address it or say why not.");
+  return out.join("\n");
+}
+
+/** The thing a Fix names: a check by its name, or a review comment by its thread (its id, else where it sits). */
+export type FixItem = { kind: "check"; name: string } | { kind: "thread"; key: string };
+export const threadKey = (t: ReviewThread): string => t.id ?? `${t.path}:${t.line ?? 0}`;
+
+export { PRFIX_META, combineFix, mergeFix, queuedFixKeys, readPendingFix, type FixPart, type PendingFix };
+
+export type FixDeps = {
+  /** The agent: its status and metadata, fresh. */
+  agent: (agentId: string) => Promise<{ status: string | undefined; metadata: Record<string, unknown> | null } | null>;
+  send: (agentId: string, text: string) => Promise<void>;
+  queue: {
+    read: (agentId: string) => Promise<string[]>;
+    add: (agentId: string, text: string) => Promise<void>;
+    remove: (agentId: string, index: number) => Promise<void>;
+  };
+  setPending: (agentId: string, value: PendingFix | null) => Promise<void>;
+};
+
+/**
+ * Sends fixes to the agent now, or, while it works, queues them for the end of its turn (Faro's
+ * own queue: it sends when the turn ends well and waits when it asks you something). A second
+ * fix asked for meanwhile replaces the first with one message covering both.
+ */
+export async function sendFix(agentId: string, parts: readonly FixPart[], deps: FixDeps): Promise<{ queued: boolean; merged: boolean; duplicate: boolean }> {
+  const snap = await deps.agent(agentId);
+  if (!snap) throw new Error("The agent isn't there.");
+  const busy = snap.status === "running" || snap.status === "initializing";
+  if (!busy) {
+    await deps.send(agentId, combineFix(parts));
+    await deps.setPending(agentId, null).catch(() => undefined);
+    return { queued: false, merged: false, duplicate: false };
+  }
+  const queue = await deps.queue.read(agentId);
+  const { next, replace, duplicate } = mergeFix(readPendingFix(snap.metadata), queue, parts);
+  if (duplicate) return { queued: true, merged: false, duplicate: true };
+  // The old item goes first (a full queue would refuse the new one), and comes back if the new one is refused.
+  if (replace >= 0) {
+    const old = queue[replace]!;
+    await deps.queue.remove(agentId, replace);
+    try {
+      await deps.queue.add(agentId, next.combined);
+    } catch (error) {
+      await deps.queue.add(agentId, old).catch(() => undefined);
+      throw error;
+    }
+  } else await deps.queue.add(agentId, next.combined);
+  await deps.setPending(agentId, next);
+  return { queued: true, merged: replace >= 0, duplicate: false };
 }

@@ -4,22 +4,23 @@
  * under "Coming up"; when nothing is left, "All caught up".
  */
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
-import { useAgent, useAgents, useRpc, useSettings, useWorkspaces, type AgentRef, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspaces, type AgentRef, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, PanResponder, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { faroDevice, faroSettings, snoozeAgent } from "../shared/contracts";
 import { INBOX_GROUP_LABEL, levelRank, wakeLabel, type InboxGroup } from "../shared/interrupt";
 import { AnswerCard } from "./answer";
-import { GROUP_ORDER, nextIndex, toItems, unpack, pack, type InboxItem, type Packed, type Project } from "./attention";
+import { GROUP_ORDER, SETTLED_META, nextIndex, settledValue, toItems, unpack, pack, type InboxItem, type Packed, type Project } from "./attention";
 import { useT } from "./i18n";
-import { isMarkedRead, openFaroSettings, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
+import { DoneReviewing, useDigits, useReviewLoad, useReviewTime, type ReviewLoad } from "./load";
+import { isMarkedRead, markAgentsRead, openFaroSettings, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { usePendingArchives } from "./pending";
 import { useHostPatch, useRules } from "./rules";
 import { say } from "./sheets";
 import { R, SANS, T, ago, agentBucket, alpha, folderName, hairline, isCaptain, isListed, isUnread, type Colors, type Hover } from "./tokens";
 import { Enter, Kbd, Label, Progress, Sheen, liquid, useReducedMotion } from "./ui";
-import { UndoToast } from "./undo";
+import { UndoToast, offerUndo, useAnswered } from "./undo";
 import { installKeys, setReviewing } from "./web";
 
 const WEB = Platform.OS === "web";
@@ -82,24 +83,78 @@ function CaughtUp({ c, working, onDone }: { c: Colors; working: number; onDone?:
   );
 }
 
-/** A finished thread you haven't read: one line, opens on tap. */
-function ReviewLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onOpen: (a: PluginAgentSnapshot) => void }) {
+/** A finished thread you haven't read: one line with the lines it owes, opens on tap; Done reviewing takes it off. */
+function ReviewLine({ agentRef, c, onOpen, load }: { agentRef: AgentRef; c: Colors; onOpen: (a: PluginAgentSnapshot) => void; load: ReviewLoad }) {
   const t = useT();
+  const digits = useDigits();
   const agent = useAgent(agentRef);
   if (!agent) return null;
+  const owed = load.threads.find((x) => x.id === agentRef.id)?.lines ?? 0;
   return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: owed ? 6 : 0 }}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => onOpen(agent)}
+        style={(s) => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10, minHeight: 40, paddingHorizontal: 10, borderRadius: R.control, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent" })}
+      >
+        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} />
+        <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: T.body, fontFamily: SANS }}>
+          {agent.title?.trim() || t("Untitled")}
+          <Text style={{ color: c.foregroundMuted }}>{`  ${folderName(agent.cwd)}`}</Text>
+        </Text>
+        {owed ? <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{t("{n} lines", { n: digits(owed) })}</Text> : null}
+        <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{t(ago(agent.lastActivityAt))}</Text>
+      </Pressable>
+      {owed ? <DoneReviewing c={c} load={load} id={agentRef.id} title={agent.title} compact /> : null}
+    </View>
+  );
+}
+
+/**
+ * Under a card: "Settle" (dealt with elsewhere: off the list, counted as read) and "Ignore until it
+ * changes" (stop telling me; it comes back when it asks again, fails or starts something new). Both
+ * wait out the same five seconds as an answer, with an Undo.
+ */
+function Triage({ c, agentRef, touch }: { c: Colors; agentRef: AgentRef; touch: boolean }) {
+  const t = useT();
+  const paseo = usePaseo();
+  const toast = useToast();
+  const answered = useAnswered();
+  const agent = useAgent(agentRef);
+  if (!agent || answered.has(agent.id)) return null;
+  const title = agent.title?.trim() || t("Untitled");
+  const act = (kind: "settle" | "ignore") => {
+    const mark = settledValue(kind, agent);
+    const handle = paseo.agents.ref(agentRef);
+    offerUndo({
+      label: kind === "settle" ? "Settled" : "Ignoring until it changes",
+      detail: title.length > 40 ? `${title.slice(0, 39)}…` : title,
+      icon: kind === "settle" ? "CircleCheck" : "EyeOff",
+      hide: [agent.id],
+      run: async () => {
+        await handle.setMetadata({ [SETTLED_META]: mark });
+        if (kind === "settle") markAgentsRead([{ id: agent.id, lastActivityAt: agent.lastActivityAt }]);
+      },
+      onError: (m) => toast.error(m),
+    });
+  };
+  const button = (kind: "settle" | "ignore", icon: string, label: string) => (
     <Pressable
       accessibilityRole="button"
-      onPress={() => onOpen(agent)}
-      style={(s) => ({ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 40, paddingHorizontal: 10, borderRadius: R.control, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent" })}
+      accessibilityLabel={label}
+      onPress={() => act(kind)}
+      hitSlop={6}
+      style={(s) => ({ height: touch ? 36 : 26, paddingHorizontal: 9, borderRadius: R.chip, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.07) : "transparent" })}
     >
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} />
-      <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: T.body, fontFamily: SANS }}>
-        {agent.title?.trim() || t("Untitled")}
-        <Text style={{ color: c.foregroundMuted }}>{`  ${folderName(agent.cwd)}`}</Text>
-      </Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{t(ago(agent.lastActivityAt))}</Text>
+      <Icon name={icon} size={13} color={c.foregroundMuted} />
+      <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{label}</Text>
     </Pressable>
+  );
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 2, marginTop: -2 }}>
+      {button("settle", "CircleCheck", t("Settle"))}
+      {button("ignore", "EyeOff", t("Ignore until it changes"))}
+    </View>
   );
 }
 
@@ -237,7 +292,12 @@ function Process({
         <Progress c={c} value={total ? handled / total : 0} />
       </View>
       <Animated.View {...swipe.panHandlers} style={{ transform: [{ translateX: slide }] }}>
-        {ref ? <AnswerCard key={current.id} agentRef={ref} c={c} touch={touch} compact={compact} onOpen={onOpen} keys focus onAnswered={answered} /> : null}
+        {ref ? (
+          <View key={current.id} style={{ gap: 6 }}>
+            <AnswerCard agentRef={ref} c={c} touch={touch} compact={compact} onOpen={onOpen} keys focus onAnswered={answered} />
+            <Triage c={c} agentRef={ref} touch={touch} />
+          </View>
+        ) : null}
       </Animated.View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Pressable
@@ -286,6 +346,9 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
   const quiet = settings.status === "ready" ? settings.values.quiet : false;
   const hold = settings.status === "ready" ? settings.values.holdWhileBusy : true;
   const { open, snoozed, refs } = useInbox();
+  const load = useReviewLoad();
+  const digits = useDigits();
+  const reviewTime = useReviewTime();
   const review = useAgents({ where: (a) => isListed(a) && !isCaptain(a) && isUnread(a) && !isMarkedRead(a), orderBy: ["lastActivityAt", "desc"] });
   const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
   const [processing, setProcessing] = useState(params.process === "1");
@@ -391,7 +454,12 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
                   // The top card takes the keyboard, so ⏎ answers what heads the list.
                   const keys = first && !touch;
                   first = false;
-                  return <AnswerCard key={item.id} agentRef={ref} c={c} touch={touch} compact={layout.compact} onOpen={onOpen} keys={keys} />;
+                  return (
+                    <View key={item.id} style={{ gap: 6 }}>
+                      <AnswerCard agentRef={ref} c={c} touch={touch} compact={layout.compact} onOpen={onOpen} keys={keys} />
+                      <Triage c={c} agentRef={ref} touch={touch} />
+                    </View>
+                  );
                 })}
               </Enter>
             ))
@@ -399,13 +467,17 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
 
           {!processing && review.length ? (
             <Enter style={{ gap: 4 }}>
-              <Label c={c} count={review.length}>
+              <Label
+                c={c}
+                count={review.length}
+                trailing={load.lines ? <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{t("{lines} lines · {time}", { lines: digits(load.lines), time: reviewTime(load.lines) })}</Text> : undefined}
+              >
                 {t("To review")}
               </Label>
               <View style={[liquid(c, "soft", 18), { borderRadius: R.card, paddingVertical: 4 }]}>
                 <Sheen c={c} inset={R.card} />
                 {review.slice(0, 6).map((ref) => (
-                  <ReviewLine key={ref.key} agentRef={ref} c={c} onOpen={onOpen} />
+                  <ReviewLine key={ref.key} agentRef={ref} c={c} onOpen={onOpen} load={load} />
                 ))}
               </View>
             </Enter>

@@ -47,6 +47,10 @@ const TITLES = compile([
   ["Auto-Run needs you", "Auto-Run te necesita"],
   ["Auto-Run waits on a permission", "Auto-Run espera un permiso"],
   ["Auto-Run is stuck", "Auto-Run está atascado"],
+  ["Auto-Run waits on the critic", "Auto-Run espera al crítico"],
+  ["Parallel build stopped", "La construcción en paralelo se detuvo"],
+  ["Parallel build finished", "La construcción en paralelo terminó"],
+  ["Mission done: {goal}", "Misión cumplida: {goal}"],
   ["PR watch stopped", "Vigilancia del PR detenida"],
   ["PR #{n} is green", "PR #{n} en verde"],
   ["PR #{n} is still red", "PR #{n} sigue en rojo"],
@@ -63,6 +67,7 @@ const TITLES = compile([
   ["{name} wants plan approval", "{name} pide aprobar un plan"],
   ["{name} needs permission", "{name} necesita permiso"],
   ["{name} asks", "{name} pregunta"],
+  ["{name} is off the plan", "{name} se salió del plan"],
   ["{name} failed", "{name} falló"],
 ]);
 
@@ -80,6 +85,10 @@ const PHRASES: Readonly<Record<string, string>> = {
     "Merece un vistazo: reiniciar en limpio o acotar el encargo suele costar menos que más turnos.",
   "Both agents edited these in the last half hour, in the same folder. One may overwrite the other.":
     "Los dos agentes editaron estos ficheros en la última media hora, en la misma carpeta. Uno puede pisar al otro.",
+  "A risk in the plan is still open.": "Sigue abierto un riesgo del plan.",
+  "Auto-Run waits on the critic.": "Auto-Run espera al crítico.",
+  "Every step passed its check and is merged in the build's worktree. Split it into PRs when you are ready.":
+    "Cada paso pasó su check y está fusionado en el worktree de la construcción. Divídelo en PRs cuando quieras.",
   failed: "falló",
   "wants permission": "pide permiso",
   "asks you to choose": "te pide que elijas",
@@ -90,6 +99,11 @@ const PHRASES: Readonly<Record<string, string>> = {
 const LINES = compile([
   ["{who}: Next: {text}", "{who}: Siguiente: {text}"],
   ["Next: {text}", "Siguiente: {text}"],
+  ["Your call: {text}", "Tú decides: {text}"],
+  ["{n} of {total} confirmed, {a} not confirmed, {b} for you.", "{n} de {total} confirmados, {a} sin confirmar, {b} para ti."],
+  ["{n} of {total} confirmed, {a} not confirmed.", "{n} de {total} confirmados, {a} sin confirmar."],
+  ["{n} of {total} confirmed, {a} for you.", "{n} de {total} confirmados, {a} para ti."],
+  ["{n} of {total} confirmed.", "{n} de {total} confirmados."],
   ["+{n} more", "+{n} más"],
   ["Nothing waits on you. {n} working.", "Nada te espera. {n} trabajando."],
   ["{n} of {total} finished. The judge is comparing them.", "{n} de {total} terminaron. El juez los está comparando."],

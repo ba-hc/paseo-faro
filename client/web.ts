@@ -244,10 +244,22 @@ ${steps}
 @keyframes faro-flow-y { from { background-position: 0 0; } to { background-position: 0 -200%; } }
 [data-faro-flow="x"] { background-size: 200% 100% !important; animation: faro-flow-x 1.6s linear infinite; }
 [data-faro-flow="y"] { background-size: 100% 200% !important; animation: faro-flow-y 2s linear infinite; }
+/* The sidebar's state glyphs: thinking, compacting, waiting, and the ring a settled thread sheds. */
+@keyframes faro-thk { 0%, 70%, 100% { opacity: 0.3; transform: translateY(0); } 35% { opacity: 1; transform: translateY(-2.5px); } }
+@keyframes faro-cmp-a { 0%, 100% { transform: translateX(-3px); opacity: 0.5; } 45%, 60% { transform: translateX(1px); opacity: 1; } }
+@keyframes faro-cmp-b { 0%, 100% { transform: translateX(3px); opacity: 0.5; } 45%, 60% { transform: translateX(-1px); opacity: 1; } }
+@keyframes faro-breath { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
+@keyframes faro-settle { 0% { transform: scale(1); opacity: 1; } 45% { transform: scale(1.7); opacity: 0; } 46% { transform: scale(0.7); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+[data-faro-glyph="think"] { animation: faro-thk 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+[data-faro-glyph="cmp-a"] { animation: faro-cmp-a 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+[data-faro-glyph="cmp-b"] { animation: faro-cmp-b 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+[data-faro-glyph="wait"] { animation: faro-breath 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+[data-faro-glyph="settle"] { animation: faro-settle 1.4s cubic-bezier(0.215, 0.61, 0.355, 1) 2; }
 @media (prefers-reduced-motion: reduce) {
   [data-faro-pulse] { animation: none; }
   [data-faro-px] { animation: none; opacity: 0.6; }
   [data-faro-flow] { animation: none; }
+  [data-faro-glyph] { animation: none; }
 }`;
 }
 

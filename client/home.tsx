@@ -41,6 +41,7 @@ import { HOME_PROMPT_ID, WandPanel } from "./home/Wand";
 import { shapePrompt, type Shape } from "./composer";
 import { useT } from "./i18n";
 import { useDraft } from "./draft";
+import { ReviewBrake, useReviewBrake } from "./load";
 import { ELEMENT_TAG, elementPrompt, parseElement, speechRecognizer, structureDictation } from "./bridge";
 
 const WEB = Platform.OS === "web";
@@ -188,6 +189,15 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [name, setName] = useState(params.name ?? "");
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
   const [prompt, setPromptRaw] = useDraft("home", params.prompt ?? "");
+  // When you already owe a lot of review, a gentle offer to queue the next task (load.tsx).
+  const brake = useReviewBrake();
+  const [startQueued, setStartQueued] = useState<string | null>(null);
+  useEffect(() => {
+    if (startQueued === null || prompt !== startQueued) return;
+    setStartQueued(null);
+    void submit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startQueued, prompt]);
   /** A pasted DOM-bridge line becomes a brief about that element. */
   const setPrompt = (next: string) => {
     if (next.includes(ELEMENT_TAG)) {
@@ -518,6 +528,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       return;
     }
     setTriedSubmit(false);
+    if (mode !== "new" && brake.shouldQueue()) {
+      brake.enqueue({ text: prompt.trim(), setup: { mode, planFirst } });
+      setPromptRaw("");
+      toast.show(t("Queued until you've caught up on review."));
+      return;
+    }
     setBusy(true);
     try {
       const text = prompt.trim() + (planFirst ? PLAN_FIRST : "");
@@ -1075,6 +1091,22 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
               </Popover>
             </View>
           </Animated.View>
+
+          {mode !== "new" ? (
+            <View style={{ marginTop: 10 }}>
+              <ReviewBrake
+                c={c}
+                brake={brake}
+                typed={!!prompt.trim()}
+                onStart={(task) => {
+                  // Back in the composer and sent as it stands, past the brake this once.
+                  brake.setQueueOn(false);
+                  setPromptRaw(task.text);
+                  setStartQueued(task.text);
+                }}
+              />
+            </View>
+          ) : null}
 
           {/* What will happen: who Auto picks and why, who you picked, how an arena or council runs. */}
           <WhyLine c={c} light={light} why={why} appearDelay={whyDelay} />

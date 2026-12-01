@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { Platform, Text } from "react-native";
-import { useReducedMotion } from "./ui";
+import { useStillLoops } from "./ui";
 
 export const BRAILLE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
@@ -50,7 +50,7 @@ const STILL: Source = { get: () => 2, subscribe: () => () => undefined };
 
 /** `size` 13 in a row's lead column, 11 in a header or beside a label. */
 export function Braille({ color, size = 13, still = false }: { color: string; size?: number; still?: boolean }) {
-  const reduce = useReducedMotion();
+  const reduce = useStillLoops();
   const source = reduce || still ? STILL : ticker;
   const frame = useSyncExternalStore(source.subscribe, source.get, source.get);
   return (

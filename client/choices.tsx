@@ -4,11 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import type { z } from "zod";
 import { restartAgent, type choicesCard } from "../shared/contracts";
-import { RECAP_META, answerFor, readRecap, type Choice } from "../shared/recap";
+import { ASK_DECIDED_META, clock, readTimer, secondsLeft } from "../shared/contract-ask";
+import { askAction } from "../shared/contract-rpc";
+import { RECAP_META, answerFor, answerForMany, answerForRank, readRecap, type Choice, type Recap } from "../shared/recap";
 import { useT } from "./i18n";
 import { useTooltip } from "./motion";
 import { SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
-import { Badge, Button, Enter, Kbd, PixelLoader, Tag, ring, soft, useEase } from "./ui";
+import { Badge, Button, Enter, IconButton, Kbd, PixelLoader, Tag, ring, soft, useEase, useNow } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -56,6 +58,7 @@ export function ChoiceChips({
   keys,
   pending,
   answered,
+  taste,
 }: {
   c: Colors;
   choices: readonly Choice[];
@@ -66,6 +69,8 @@ export function ChoiceChips({
   keys?: boolean;
   pending?: string | null;
   answered?: string | null;
+  /** A taste call: each option argues its case under its text, and none is recommended. */
+  taste?: boolean;
 }) {
   const t = useT();
   const ease = useEase("background-color, box-shadow, transform, opacity");
@@ -145,9 +150,16 @@ export function ChoiceChips({
                       </Text>
                     )}
                   </View>
-                  <Text numberOfLines={compact ? 1 : 2} style={{ flex: 1, color: c.foreground, fontSize: compact ? 12.5 : 13, lineHeight: compact ? 17 : 19, fontFamily: SANS }}>
-                    {choice.text}
-                  </Text>
+                  <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                    <Text numberOfLines={compact ? 1 : 2} style={{ color: c.foreground, fontSize: compact ? 12.5 : 13, lineHeight: compact ? 17 : 19, fontFamily: SANS }}>
+                      {choice.text}
+                    </Text>
+                    {taste && choice.case ? (
+                      <Text numberOfLines={compact ? 1 : 2} style={{ color: c.foregroundMuted, fontSize: T.micro, lineHeight: 16, fontFamily: SANS }}>
+                        {choice.case}
+                      </Text>
+                    ) : null}
+                  </View>
                   {choice.recommended && !sent ? <Badge c={c} tone={c.accent} label={t("Recommended")} /> : null}
                   {/* Always laid out, faded in on hover: mounting them on hover shifted the row. */}
                   {keys && WEB ? (
@@ -199,13 +211,15 @@ export function useAnswer(agentId: string, at?: string | null) {
   const key = at ? `${agentId}:${at}` : null;
   const [answeredKey, setAnsweredKey] = useState<string | null>(null);
   const done = !!key && (answeredKey === key || answered.has(key));
-  const pick = async (choice: Choice) => {
+  /** `before`: a taste call, chosen before (true) or after (false) seeing the agent's lean; kept on the agent. */
+  const send = async (text: string, before?: boolean) => {
     // Claimed before the send: the same question shown in the chat and in Mission Control can't be answered twice.
     if (sending || done || (key && answered.has(key))) return;
     if (key) answered.add(key);
     setSending(true);
     try {
-      await paseo.agents.ref(agentId).send(answerFor(choice));
+      if (before !== undefined && at) void paseo.agents.ref(agentId).setMetadata({ [ASK_DECIDED_META]: { at, before } }).catch(() => undefined);
+      await paseo.agents.ref(agentId).send(text);
       setAnsweredKey(key);
     } catch (e) {
       if (key) answered.delete(key);
@@ -214,13 +228,14 @@ export function useAnswer(agentId: string, at?: string | null) {
       setSending(false);
     }
   };
+  const pick = (choice: Choice, before?: boolean) => send(answerFor(choice), before);
   const note = composer
     ? (choice: Choice | null) => {
         composer.setPrompt(choice ? `${answerFor(choice)}. ` : "");
         void composer.focus().catch(() => undefined);
       }
     : undefined;
-  return { pick, note, sending, done };
+  return { pick, send, note, sending, done };
 }
 
 /** The parts of a DOM keydown event the shortcuts read (no DOM types in this build). */
@@ -248,21 +263,38 @@ function busyElsewhere(): boolean {
 export function ChoicesCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<typeof choicesCard>>) {
   const c = theme.colors;
   const t = useT();
-  const live = useAgent(agentId, (a) => {
-    const raw = a.metadata[RECAP_META] as { at?: unknown } | undefined;
-    return a.status !== "running" && a.status !== "initializing" && raw?.at === item.data.at;
-  });
-  const { pick, note, sending, done } = useAnswer(agentId, item.data.at);
+  // The recap on the agent is the full one (kind, taste, the agent's lean); the card's own data is a copy of the plain parts.
+  const state = useAgent(
+    agentId,
+    (a) => {
+      const raw = a.metadata[RECAP_META] as { at?: unknown } | undefined;
+      const open = a.status !== "running" && a.status !== "initializing" && raw?.at === item.data.at;
+      const recap = open ? readRecap(a.metadata) : null;
+      const timer = readTimer(a.metadata);
+      return { open, recap, until: recap && timer && timer.at === recap.at ? timer.until : null };
+    },
+    (x, y) => x === y || JSON.stringify(x) === JSON.stringify(y),
+  );
+  const live = !!state?.open;
+  const recap = state?.recap ?? null;
+  const taste = !!recap?.taste;
+  const kind = recap?.kind === "many" || recap?.kind === "rank" ? recap.kind : "one";
+  const options = recap?.choices ?? item.data.choices;
+  const { pick, send, note, sending, done } = useAnswer(agentId, item.data.at);
   const active = !!live && !done;
   /** The option being sent, by tap or by key, so its box can show the loader at once. */
   const [picked, setPicked] = useState<string | null>(null);
+  /** A taste call: has the agent's lean been looked at? It decides what the answer is recorded as. */
+  const [revealed, setRevealed] = useState(false);
+  const [decided, setDecided] = useState<boolean | null>(null);
   const choose = (choice: Choice) => {
     setPicked(choice.letter);
-    void pick(choice);
+    if (taste) setDecided(!revealed);
+    void pick(choice, taste ? !revealed : undefined);
   };
   // The latest handlers, so the key listener never answers through a stale closure.
-  const handlers = useRef({ choose, note, choices: item.data.choices, sending });
-  handlers.current = { choose, note, choices: item.data.choices, sending };
+  const handlers = useRef({ choose, note, choices: options, sending, kind });
+  handlers.current = { choose, note, choices: options, sending, kind };
   // Shortcuts belong to one question only: with two chats open on questions, a letter would
   // otherwise answer both. While more than one is live, the keys stay off and the buttons work.
   const sole = useSoleLive(active ? `${agentId}:${item.data.at}` : null);
@@ -274,7 +306,8 @@ export function ChoicesCard({ item, theme, agentId }: PluginTimelineItemProps<z.
     const onKey = (e: KeyEv) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || busyElsewhere()) return;
       const h = handlers.current;
-      if (h.sending) return;
+      // A letter answers only a pick-one question; "pick any" and "order them" are answered with their button.
+      if (h.sending || h.kind !== "one") return;
       const choice = h.choices.find((x) => x.letter.toLowerCase() === e.key.toLowerCase());
       if (!choice) return;
       e.preventDefault();
@@ -285,18 +318,156 @@ export function ChoicesCard({ item, theme, agentId }: PluginTimelineItemProps<z.
     return () => doc.removeEventListener("keydown", onKey);
   }, [active, sole]);
 
-  if (!active) return null;
-  const letters = item.data.choices.map((x) => x.letter);
+  if (!active) {
+    // A taste call you just settled says how: before or after seeing the agent's lean.
+    return decided !== null && taste ? (
+      <View style={[COLUMN, { paddingBottom: 8 }]}>
+        <Text style={{ color: c.foregroundMuted, fontSize: T.micro, paddingHorizontal: 10, fontFamily: SANS }}>{decided ? t("You decided before seeing its pick.") : t("You decided after seeing its pick.")}</Text>
+      </View>
+    ) : null;
+  }
+  const letters = options.map((x) => x.letter);
   const range = letters.length > 1 ? `${letters[0]}–${letters[letters.length - 1]}` : (letters[0] ?? "");
+  if (kind === "many" || kind === "rank") {
+    return (
+      <View style={[COLUMN, { paddingTop: 2, paddingBottom: 8, gap: 8 }]}>
+        <PickMany c={c} kind={kind} choices={options} busy={sending} onSend={(text) => void send(text)} onNote={note} />
+        {state?.until ? <DefaultsLine c={c} agentId={agentId} at={item.data.at} until={state.until} /> : null}
+      </View>
+    );
+  }
   return (
     <View style={[COLUMN, { paddingTop: 2, paddingBottom: 8, gap: 6 }]}>
-      <ChoiceChips c={c} choices={item.data.choices} onPick={choose} onNote={note} disabled={sending} keys={sole} pending={sending ? picked : null} />
+      {taste ? <YourCall c={c} recap={recap} revealed={revealed} onReveal={() => setRevealed(true)} /> : null}
+      <ChoiceChips c={c} choices={options} onPick={choose} onNote={note} disabled={sending} keys={sole} pending={sending ? picked : null} taste={taste} />
+      {state?.until ? <DefaultsLine c={c} agentId={agentId} at={item.data.at} until={state.until} /> : null}
       {/* Shortcuts only show on hover otherwise: one quiet line says they exist. */}
       {WEB && sole && range ? (
         <Text style={{ color: c.foregroundMuted, opacity: 0.75, fontSize: T.micro, fontFamily: SANS, paddingHorizontal: 10 }}>
           {note ? t("Press {range} · Shift+key to add a note", { range }) : t("Press {range}", { range })}
         </Text>
       ) : null}
+    </View>
+  );
+}
+
+/** "Your call": a taste question has no default, and the agent's lean stays hidden until you ask for it. */
+export function YourCall({ c, recap, revealed, onReveal }: { c: Colors; recap: Recap | null; revealed: boolean; onReveal: () => void }) {
+  const t = useT();
+  const lean = recap?.pick ? recap.choices?.find((x) => x.letter === recap.pick) : null;
+  return (
+    <View style={{ gap: 6, paddingHorizontal: 2 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <Tag c={c} tone={c.accent} icon="Scale" label={t("Your call")} />
+        <Text style={{ flex: 1, flexBasis: 220, color: c.foregroundMuted, fontSize: T.micro, lineHeight: 16, fontFamily: SANS }}>
+          {revealed ? "" : t("No default here. Each option argues its case; its pick stays hidden until you ask, so it can't anchor yours.")}
+        </Text>
+        {!revealed && lean ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={t("What would you pick?")} hitSlop={6} onPress={onReveal}>
+            <Text style={{ color: c.accent, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("What would you pick?")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {revealed && lean ? (
+        <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 18, fontFamily: SANS }}>
+          {t("I'd pick {letter}.", { letter: lean.letter })} {recap?.why ?? ""} <Text style={{ fontWeight: "600" }}>{t("It's a taste call, so yours wins.")}</Text>
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** "Defaults in 1:52 · Keep the defaults now": the default is sent when the clock runs out, unless you answer first. */
+export function DefaultsLine({ c, agentId, at, until }: { c: Colors; agentId: string; at: string; until: string }) {
+  const t = useT();
+  const toast = useToast();
+  const act = useRpc(askAction);
+  const now = useNow(1000);
+  const [busy, setBusy] = useState(false);
+  const left = secondsLeft(until, now) ?? 0;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: 10 }}>
+      <Icon name="Timer" size={13} color={c.foregroundMuted} />
+      <Text accessibilityLabel={t("Defaults in {time}", { time: clock(left) })} style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
+        {t("Defaults in")} <Text style={{ color: c.foreground, fontWeight: "600" }}>{clock(left)}</Text>
+      </Text>
+      <Button
+        c={c}
+        size="xs"
+        variant="ghost"
+        label={t("Keep the defaults now")}
+        busy={busy}
+        onPress={async () => {
+          setBusy(true);
+          try {
+            const r = await act({ agentId, at, action: "keep" });
+            if (!r.ok) toast.error(r.message);
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : String(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+    </View>
+  );
+}
+
+/**
+ * "Pick any" and "Order them": tick the options or move them into order, then send once. The
+ * agent hears them as one line. A phone has no drag, so each row has its arrows.
+ */
+function PickMany({ c, kind, choices, busy, onSend, onNote }: { c: Colors; kind: "many" | "rank"; choices: readonly Choice[]; busy: boolean; onSend: (text: string) => void; onNote?: (choice: Choice | null) => void }) {
+  const t = useT();
+  const k = neutral(isLight(c.surface0));
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [order, setOrder] = useState<string[]>(() => choices.map((x) => x.letter));
+  const move = (from: number, to: number) => {
+    if (to < 0 || to >= order.length) return;
+    const next = [...order];
+    const [x] = next.splice(from, 1);
+    next.splice(to, 0, x!);
+    setOrder(next);
+  };
+  const byLetter = new Map(choices.map((x) => [x.letter, x]));
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: T.micro, paddingHorizontal: 10, fontFamily: SANS }}>{kind === "many" ? t("Pick any") : t("Order them")}</Text>
+      {kind === "many"
+        ? choices.map((x) => {
+            const on = ticked.includes(x.letter);
+            return (
+              <Pressable key={x.letter} accessibilityRole="checkbox" accessibilityState={{ checked: on, disabled: busy }} disabled={busy} onPress={() => setTicked(on ? ticked.filter((l) => l !== x.letter) : [...ticked, x.letter])}>
+                {(s) => (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 38, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, backgroundColor: on ? alpha(c.accent, 0.1) : (s as Hover).hovered ? k.hover : "transparent", ...ring(on ? c.accent : (s as Hover).hovered ? alpha(c.foreground, 0.24) : k.line, on ? 1.5 : 1) }}>
+                    <View style={{ width: 16, height: 16, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: on ? c.accent : "transparent", ...(on ? null : ring(alpha(c.foreground, 0.3), 1.5)) }}>
+                      {on ? <Icon name="Check" size={10} color={c.accentForeground} /> : null}
+                    </View>
+                    <Text style={{ flex: 1, color: c.foreground, fontSize: 13, lineHeight: 19, fontFamily: SANS }}>{x.text}</Text>
+                  </View>
+                )}
+              </Pressable>
+            );
+          })
+        : order.map((letter, p) => (
+            <View key={letter} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, paddingLeft: 10, paddingRight: 4, borderRadius: 10, backgroundColor: k.raised, ...ring(k.line2) }}>
+              <Text style={{ width: 18, color: c.foregroundMuted, fontSize: 11, fontWeight: "600", textAlign: "center", fontVariant: ["tabular-nums"], fontFamily: SANS }}>{p + 1}</Text>
+              <Text numberOfLines={2} style={{ flex: 1, color: c.foreground, fontSize: 13, lineHeight: 19, fontFamily: SANS }}>{byLetter.get(letter)?.text}</Text>
+              <IconButton c={c} icon="ChevronUp" size={26} label={t("Move up")} disabled={busy || p === 0} onPress={() => move(p, p - 1)} />
+              <IconButton c={c} icon="ChevronDown" size={26} label={t("Move down")} disabled={busy || p === order.length - 1} onPress={() => move(p, p + 1)} />
+            </View>
+          ))}
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, paddingHorizontal: 2 }}>
+        <Button
+          c={c}
+          size="sm"
+          variant="primary"
+          busy={busy}
+          label={kind === "many" ? (ticked.length ? t("Send {n} chosen", { n: ticked.length }) : t("Send none")) : t("Send order")}
+          onPress={() => onSend(kind === "many" ? answerForMany(choices, ticked) : answerForRank(choices, order))}
+        />
+        {onNote ? <Button c={c} size="sm" variant="ghost" icon="Pencil" label={t("Other answer…")} disabled={busy} onPress={() => onNote(null)} /> : null}
+      </View>
     </View>
   );
 }

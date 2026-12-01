@@ -116,8 +116,12 @@ import { RESULT_BLOCK_HELP } from "./shared/worker";
 import { nextTask, planProgress } from "./shared/plan";
 import { configureRepo as writeRepoConfig, trustPreview as readTrustPreview } from "./server/repofiles";
 import { turnChanges as readTurnChanges, turnFileDiff as readTurnFileDiff } from "./server/lastturn";
+import { registerReview } from "./server/review-wire";
+import { registerPeek } from "./server/peek";
 import { readFile } from "node:fs/promises";
 import { normPath } from "./shared/path";
+import { registerComposer } from "./server/composer-wire";
+import { registerContract } from "./server/contract-wire";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -887,6 +891,8 @@ export default function contribute(host: PluginServerContext) {
             // One timeline read serves the recap and the guard.
             const entries = await turnEntries(paseo, agent.id, turnId);
             void guards.after(paseo, agent, outcome, entries, current).catch((error) => console.error("Faro: guard:", error));
+            // 1.12 F: evidence under the answer, hard checks, PR care.
+            void review.afterTurn(paseo, agent, turnId, entries, current).catch((error) => console.error("Faro: review:", error));
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
@@ -993,10 +999,14 @@ export default function contribute(host: PluginServerContext) {
     server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
       if (agent.background) return;
       lastPaseo = paseo;
+      // 1.12 D: a limit of the agent's mission refuses the request first, before a rule of yours could allow it.
+      if (await contractWire.enforce(paseo, agent, request as never)) return;
       const current = await valuesOrNull();
       await interrupts.note(paseo, agent, request).catch((error) => console.error("Faro: request:", error));
       // Covered by an Always rule of yours, or only the thread's own files: answered before you see it.
       if (await interrupts.autoAllow(paseo, agent, request, current)) return;
+      // 1.12 F: Approve for me (only with its setting and this thread's switch on).
+      if (await review.approve(paseo, agent, request as never, current).catch((error) => (console.error("Faro: approve:", error), false))) return;
       // A snoozed agent asking again wakes early; this notice speaks for it.
       interrupts.event(paseo, agent.id, "asked");
       void waits.request(paseo, agent.id, request, { cwd: agent.cwd, workspaceId: agent.workspaceId }).catch((error) => console.error("Faro: waiting mark:", error));
@@ -1052,7 +1062,33 @@ export default function contribute(host: PluginServerContext) {
     }),
   );
 
+  // ── 1.12 A composer ──
+  // Steer and interrupt, the side chat, Run on shell blocks, which agent a composer belongs to.
+  const composerWire = registerComposer(server, { values: valuesOrNull });
+  removers.push(() => composerWire.dispose());
+
+  // ── 1.12 F review ──
+  const review = registerReview(server, { values: valuesOrNull, push: pushTo, paseo: () => lastPaseo });
+
+  // ── 1.12 D contract ──
+  // The mission contract and its checker, drift and limits; the critic before Auto-Run; parallel
+  // builds and split PRs; questions that don't block. Its `enforce` runs first in the permission hook above.
+  const contractWire = registerContract(server, {
+    values: valuesOrNull,
+    push: pushTo,
+    needsYou: async (paseo, type, agent, current) => interrupts.needsYou(paseo, type, agent as never, current, presenceNow()),
+    autorun,
+    plainChat: (cwd, current) => inChatsFolder(cwd, current),
+    paseo: () => lastPaseo,
+  });
+
+  // ── 1.12 B attention ──
+  const peeks = registerPeek(server);
+
   return () => {
+    peeks.dispose();
+    contractWire.dispose();
+    review.dispose();
     releaseLogs();
     unsubscribeSettings();
     clearInterval(digestTimer);

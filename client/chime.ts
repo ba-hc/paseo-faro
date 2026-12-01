@@ -1,16 +1,22 @@
 /**
- * A soft two-note tone when an agent newly needs you or newly finishes unread, while Paseo isn't
- * focused (Settings → Agents & Alerts → Chime). Synthesised with Web Audio: no files, web only.
- * It follows the levels: a passive item never chimes, and Quiet lets only urgent and critical
- * through.
+ * Two sounds when an agent newly needs you or newly finishes unread (Settings → Agents & Alerts →
+ * Chime): one for "needs you", another for "finished", so you know without looking. On the web they
+ * are synthesised with Web Audio; on a phone the same recipes are rendered to a WAV and played
+ * through the app's `playAudio`. It follows the levels (a passive item never sounds, Quiet lets only
+ * urgent and critical through), plays at most one per 12 s, and stays quiet while Paseo has focus
+ * unless you ask, for the thread you are in, at night, and while a timed mute runs.
  */
 import { useAgents, useSettings, type AgentRef } from "@getpaseo/plugin/client";
-import { useEffect, useRef } from "react";
+import { createElement, useEffect, useRef, type ReactElement } from "react";
 import { Platform } from "react-native";
+import { faroAttention, type DoneSound, type NeedsSound } from "../shared/attention";
 import { faroDevice, faroSettings } from "../shared/contracts";
 import { deliver, levelFor } from "../shared/interrupt";
+import { useHere } from "./here";
 import { useInbox, useProjects } from "./inbox";
+import { SOUNDS, newKeys, soundVerdict, wavBase64, type SoundName } from "./sound";
 import { isListed, isUnread } from "./tokens";
+import { AttentionHost } from "./watchers";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface FaroParam {
@@ -81,22 +87,36 @@ function audio(): FaroAudio | null {
   return s.ctx;
 }
 
-/** Rising for "needs you", falling for "done": two short sines with a soft attack, low gain. */
-function play(kind: "needs" | "done"): void {
-  const ac = audio();
-  if (!ac) return;
-  const notes = kind === "needs" ? [659.25, 880] : [880, 659.25];
+// ── Playing ───────────────────────────────────────────────────────────────────────────────────
+
+type Player = (source: { base64: string; mimeType: string }) => Promise<void>;
+let player: Player | null = null;
+
+/** The app's `playAudio`, handed over once the plugin loads. Phones have no Web Audio; this is their sound. */
+export function setAudioPlayer(fn: Player | null): () => void {
+  player = fn;
+  return () => {
+    if (player === fn) player = null;
+  };
+}
+
+/** Whether a sound can play on this device at all. */
+export const canSound = (): boolean => !!Ctor || !!player;
+
+/** The recipe on Web Audio: soft attack, an exponential let-go, an optional glide of pitch. */
+function synth(ac: FaroAudio, sound: SoundName): void {
   const go = () => {
     const t0 = ac.currentTime + 0.01;
-    notes.forEach((freq, i) => {
-      const at = t0 + i * 0.13;
+    for (const tone of SOUNDS[sound]) {
+      const at = t0 + tone.at;
       const osc = ac.createOscillator();
       const gain = ac.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, at);
+      osc.type = tone.wave ?? "sine";
+      osc.frequency.setValueAtTime(tone.f, at);
+      if (tone.glide) osc.frequency.exponentialRampToValueAtTime(tone.glide, at + tone.dur * 0.6);
       gain.gain.setValueAtTime(0.0001, at);
-      gain.gain.linearRampToValueAtTime(0.05, at + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.15);
+      gain.gain.linearRampToValueAtTime(tone.gain, at + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + tone.dur);
       osc.connect(gain);
       gain.connect(ac.destination);
       // Let go of both nodes once the note has played.
@@ -106,11 +126,24 @@ function play(kind: "needs" | "done"): void {
         gain.disconnect();
       };
       osc.start(at);
-      osc.stop(at + 0.16);
-    });
+      osc.stop(at + tone.dur + 0.03);
+    }
   };
   if (ac.state === "suspended") ac.resume().then(go, () => undefined);
   else go();
+}
+
+/**
+ * Plays one sound now, with none of the quiet rules. Web Audio where there is one, else the app's
+ * `playAudio` (a phone). Rejects when the app can't play it, so the Play button in Settings can say so.
+ */
+export function playSound(sound: SoundName): Promise<void> {
+  const ac = audio();
+  if (ac) {
+    synth(ac, sound);
+    return Promise.resolve();
+  }
+  return player ? player({ base64: wavBase64(sound), mimeType: "audio/wav" }) : Promise.reject(new Error("No audio here."));
 }
 
 /** 22:00 to 08:00 in the user's zone (the host's `timeZone` setting), else this device's. */
@@ -124,26 +157,28 @@ function isNight(timeZone: string): boolean {
   return hour >= 22 || hour < 8;
 }
 
-/** Keys that just appeared in `now` but weren't in `seen` (and pass `counts`); `seen` becomes `now`. */
-function fresh(seen: { current: Set<string> }, now: readonly string[], counts: (key: string) => boolean = () => true): number {
-  const next = new Set(now);
-  let added = 0;
-  for (const k of next) if (!seen.current.has(k) && counts(k)) added++;
-  seen.current = next;
-  return added;
-}
-
-/** Plays the chime; renders nothing. Mount once per client. */
-export function ChimeWatcher(): null {
+/** Plays the sounds; draws nothing of its own, but carries the other always-on pieces. Mount once per client. */
+export function ChimeWatcher(): ReactElement {
   const device = useSettings(faroDevice);
+  const attention = useSettings(faroAttention);
   const host = useSettings(faroSettings);
-  const on = !!Ctor && device.status === "ready" && device.values.chime;
+  const on = canSound() && device.status === "ready" && device.values.chime;
   const values = host.status === "ready" ? host.values : null;
   const quiet = values?.quiet ?? false;
-  // Away from the window, so nothing is held for a pause: what isn't passive (or held by Quiet) chimes.
+  const choice = attention.status === "ready" ? attention.values : null;
+  const here = useHere();
+  // Away from the window, so nothing is held for a pause: what isn't passive (or held by Quiet) sounds.
   const { open } = useInbox();
-  const needs = open.filter((i) => deliver(i.level, { quiet, busy: false, away: true }, "never").ping !== "inbox").map((i) => `${i.id}:${i.since}`);
-  // A finish chimes at its project's level: "Finished threads in acme-web: Passive" keeps it silent.
+  const needs: string[] = [];
+  /** Which workspace each key belongs to, to tell the thread you are in. */
+  const home = new Map<string, string>();
+  for (const i of open) {
+    if (deliver(i.level, { quiet, busy: false, away: true }, "never").ping === "inbox") continue;
+    const key = `${i.id}:${i.since}`;
+    needs.push(key);
+    home.set(key, i.workspaceKey);
+  }
+  // A finish sounds at its project's level: "Finished threads in acme-web: Passive" keeps it silent.
   const projects = useProjects();
   const unreadGroups = useAgents({ where: (a) => isListed(a) && isUnread(a), groupBy: (a) => a.workspace.key });
   const unread: string[] = [];
@@ -154,12 +189,15 @@ export function ChimeWatcher(): null {
     const loud = deliver(level, { quiet, busy: false, away: true }, "never").ping !== "inbox";
     for (const ref of group.items as readonly AgentRef[]) {
       unread.push(ref.key);
+      home.set(ref.key, group.key);
       if (loud) doneLoud.add(ref.key);
     }
   }
   const seenNeeds = useRef(new Set<string>());
   const seenDone = useRef(new Set<string>());
   const settleUntil = useRef(0);
+  const latest = useRef({ choice, here, home, values });
+  latest.current = { choice, here, home, values };
 
   // Turning it on (or mounting) starts from what is already there: nothing old chimes.
   useEffect(() => {
@@ -183,19 +221,39 @@ export function ChimeWatcher(): null {
   }, [on]);
 
   useEffect(() => {
-    const asked = fresh(seenNeeds, needs);
-    const done = fresh(seenDone, unread, (k) => doneLoud.has(k));
-    if (!on || (!asked && !done)) return;
+    const asked = newKeys(seenNeeds.current, needs);
+    const done = newKeys(seenDone.current, unread, (k) => doneLoud.has(k));
+    seenNeeds.current = asked.next;
+    seenDone.current = done.next;
+    if (!on || (!asked.added.length && !done.added.length)) return;
     const now = Date.now();
-    if (now < settleUntil.current) return;
-    if (g.document?.hasFocus?.() ?? true) return;
-    if (values?.digestQuiet && isNight(values.timeZone)) return;
     const s = shared();
-    if (now - s.lastTone < ((values?.calmPush ?? true) ? CALM_MS : SAME_MOMENT_MS)) return;
+    const { choice: picks, here: at, home: homes, values: v } = latest.current;
+    const kind = asked.added.length ? "needs" : "done";
+    const keys = kind === "needs" ? asked.added : done.added;
+    // The thread you are in only counts as "here" when every new thing is from it.
+    const inHere = !!at.workspaceKey && keys.every((k) => homes.get(k) === at.workspaceKey);
+    const sound = kind === "needs" ? (picks?.soundNeeds ?? "chime") : (picks?.soundDone ?? "bell");
+    const verdict = soundVerdict({
+      choice: sound as NeedsSound | DoneSound,
+      now,
+      settleUntil: settleUntil.current,
+      muteUntil: picks?.muteUntil ?? 0,
+      // Without a window to blur (a phone), the app on screen is the app with focus.
+      focused: g.document?.hasFocus?.() ?? true,
+      soundFocused: picks?.soundFocused ?? false,
+      soundHere: picks?.soundHere ?? true,
+      here: inHere,
+      night: !!v?.digestQuiet && isNight(v.timeZone),
+      lastTone: s.lastTone,
+      spacingMs: (v?.calmPush ?? true) ? CALM_MS : SAME_MOMENT_MS,
+    });
+    if (verdict !== "play" || sound === "off") return;
     s.lastTone = now;
-    play(asked ? "needs" : "done");
+    void playSound(sound).catch(() => undefined);
     // Both lists are rebuilt each render; their joined keys say when they really changed.
   }, [needs.join("|"), unread.join("|"), [...doneLoud].join("|"), on, values]);
 
-  return null;
+  // The other always-on pieces ride along, so Home's header item (which mounts this) stays as it is.
+  return createElement(AttentionHost);
 }

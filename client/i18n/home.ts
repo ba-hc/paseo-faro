@@ -503,4 +503,5 @@ export const ES_HOME: Readonly<Record<string, string>> = {
     "¿Construir <pieza> o usar <servicio o librería>?\n\nRestricciones: <coste, RGPD, mantenimiento>.",
   "<module> is hard to change. Refactor in steps or rewrite?\n\nWhat hurts: <symptoms>.":
     "<módulo> es difícil de cambiar. ¿Refactorizar por pasos o reescribir?\n\nQué duele: <síntomas>.",
+  "Queued until you've caught up on review.": "En cola hasta que te pongas al día con la revisión.",
 };

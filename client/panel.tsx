@@ -1,6 +1,7 @@
 import {
   useAgent,
   useAgents,
+  useComposers,
   usePaseo,
   useRpc,
   useSettings,
@@ -35,13 +36,23 @@ import {
   type GitFile,
 } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
+import { readEvidence, trustView, verdictWords } from "../shared/evidence";
 import { vendorOf } from "../shared/router";
 import { useT } from "./i18n";
 import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, inkOn, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
 import { Collapse, Fold, useFlash } from "./motion";
 import { shareNavigation, useCoarsePointer } from "./nav";
 import { Button, Chip, DiffStat, Dot, Enter, IconButton, Label, Loading, Mark, PixelLoader, Segmented, StatusPill, Tag, dataAttr, pillKind, ring, soft, useArm, useEase, type PillKind } from "./ui";
-import { AutoRunSection, ClaimsSection, HandoverRow, PrSection, ReviewBar, ReviewDiff, WorktreeCard, copyText, reviewMessage } from "./workbench";
+import { AutoRunSection, ClaimsSection, HandoverRow, ReviewBar, ReviewDiff, WorktreeCard, copyText, reviewMessage } from "./workbench";
+import { PrPanel, waitTitle } from "./prpanel";
+import { readWait } from "../shared/prcare";
+import { ApproveRow } from "./approve";
+import { HardChecksSection } from "./review";
+import { FileList } from "./changes";
+import { FindingsSection, TourCard, useReview, type TourState } from "./tour";
+import { afterSend, undoText, type ChangeHunk, type HunkDecision } from "../shared/hunks";
+import { reviewLook, reviewMark, reviewMarks, reviewSince, reviewSinceDiff } from "../shared/review-contracts";
+import type { Mark as ViewMark } from "../shared/reviewfiles";
 import type { ReviewNote } from "./logic";
 import { readDraft, writeDraft } from "./draft";
 
@@ -321,7 +332,8 @@ function criticBrief(data: Summary | null): string {
     .join(nl);
 }
 
-type ChangeView = "branch" | "turn";
+/** Changes since you last looked, since the lead's last turn began, or the whole branch. */
+type ChangeView = "since" | "branch" | "turn";
 
 export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWorkspacePanelProps) {
   const c = theme.colors;
@@ -332,7 +344,24 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   /** The action in flight, so a double click can't start it twice. */
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [allFiles, setAllFiles] = useState(false);
+  /** When you last looked at this folder's Changes, from the daemon; null the first time. */
+  const [lookedAt, setLookedAt] = useState<string | null>(null);
+  /** The guided review's tour: which stop you are on. */
+  const [tour, setTour] = useState<TourState>(null);
+  /** The line a tour stop pointed you at, so its diff can tint it. */
+  const [focus, setFocus] = useState<{ path: string; line: number } | null>(null);
+  /** A viewed mark shown at once while the daemon saves it. */
+  const [markDraft, setMarkDraft] = useState<Record<string, ViewMark | undefined>>({});
+  /** Keep or Undo per change, kept on this device with the notes. */
+  const hunkKey = `review-hunks:${workspaceId}`;
+  const [decisions, setDecisions] = useState<Record<string, HunkDecision>>(() => {
+    try {
+      const raw = JSON.parse(readDraft(hunkKey) || "{}") as unknown;
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, HunkDecision>) : {};
+    } catch {
+      return {};
+    }
+  });
   /** The latest check run from this panel, with when it ended so the trust card can weigh it. */
   const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean; at: string } | null>(null);
   /** Overview, Changes or Checks: the 50px top bar's segmented tabs. */
@@ -358,6 +387,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   /** Rewind resets tracked files to before the lead's last turn, so it takes a second tap (5 s). */
   const rewindArm = useArm();
   const readDiff = useRpc(fileDiff);
+  const lookRpc = useRpc(reviewLook);
+  const sinceRpc = useRpc(reviewSince);
+  const sinceDiffRpc = useRpc(reviewSinceDiff);
+  const marksRpc = useRpc(reviewMarks);
+  const markRpc = useRpc(reviewMark);
   /** The file whose diff is open under its row, read with git on the daemon: no model, no tokens. */
   const [openFile, setOpenFile] = useState<{ path: string; view: ChangeView; diff: string | null; cut: boolean } | null>(null);
   /** Changes on the branch, or only since the lead's last turn began (what Rewind would undo). */
@@ -377,11 +411,13 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     }
   });
   useEffect(() => writeDraft(reviewKey, notes.length ? JSON.stringify(notes) : ""), [reviewKey, notes]);
+  useEffect(() => writeDraft(hunkKey, Object.keys(decisions).length ? JSON.stringify(decisions) : ""), [hunkKey, decisions]);
   const agents = useAgents({
     where: (a) => a.workspaceId === workspaceId && !a.background,
     orderBy: (a, b) => (a.parentAgentId ? 1 : 0) - (b.parentAgentId ? 1 : 0) || b.lastActivityAt.localeCompare(a.lastActivityAt),
   });
   const lead = useAgents({ where: (a) => a.workspaceId === workspaceId && !a.background && !a.parentAgentId, orderBy: ["lastActivityAt", "desc"] })[0];
+  const composers = useComposers({ agentId: lead?.id ?? "" });
   const leadProvider = useAgent(lead ?? "", (a) => a.provider);
   // The model too: DeepSeek through OpenCode is DeepSeek's vendor, not OpenCode's.
   const leadModel = useAgent(lead ?? "", (a) => a.model ?? null);
@@ -395,6 +431,9 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     return typeof cp?.at === "string" ? cp.at : null;
   });
   const leadRunning = useAgent(lead ?? "", (a) => a.status === "running") ?? false;
+  /** "Waiting for checks on #13": what the thread waits on while its PR is looked after. */
+  const waitJson = useAgent(lead ?? "", (a) => JSON.stringify(readWait(a.metadata as Record<string, unknown> | null | undefined)));
+  const leadWait = waitJson && waitJson !== "null" ? (JSON.parse(waitJson) as NonNullable<ReturnType<typeof readWait>>) : null;
   /** The lead's state for the top bar's pill: working, needs you, failed or done. */
   const leadPill = useAgent(lead ?? "", (a) => pillKind(agentBucket(a), a.status === "error"));
   /** Evidence of the latest Verify, written on the lead by the daemon: `{ ok, command, ms, at }`. */
@@ -405,6 +444,12 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       return v && typeof v === "object" ? (v as { ok?: unknown; command?: unknown; at?: unknown }) : null;
     },
     (x, y) => x === y || (!!x && !!y && x.at === y.at && x.ok === y.ok && x.command === y.command),
+  );
+  /** What the lead's last turn actually ran (written by the daemon after a turn that changed files). */
+  const leadEvidence = useAgent(
+    lead ?? "",
+    (a) => readEvidence(a.metadata as Record<string, unknown> | null | undefined),
+    (x, y) => x === y || (!!x && !!y && x.at === y.at && x.verdict === y.verdict),
   );
   const cwd = ws?.directory ?? "";
   const busy = useAgents({ where: (a) => a.workspaceId === workspaceId && a.status === "running" }).length > 0;
@@ -424,6 +469,27 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     queryFn: () => readTurn({ cwd, agentId: lead!.id }),
     enabled: !!cwd && hasCheckpoint,
     refetchInterval: busy ? 6_000 : 30_000,
+    retry: false,
+  });
+  // You opened Changes: what you saw when you last left it is what "Since I looked" compares with.
+  useEffect(() => {
+    if (tab !== "changes" || !cwd || !summary.data?.isRepo) return;
+    let live = true;
+    void lookRpc({ cwd, phase: "enter" })
+      .then((r) => live && setLookedAt(r.at))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      void lookRpc({ cwd, phase: "leave" }).catch(() => undefined);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, cwd, summary.data?.isRepo]);
+  const reviewQ = useReview(host.id, cwd, tab === "changes" && !!summary.data?.isRepo);
+  const sinceQ = useQuery({
+    queryKey: ["faro-since", host.id, cwd, lookedAt ?? ""],
+    queryFn: () => sinceRpc({ cwd }),
+    enabled: !!cwd && tab === "changes" && !!lookedAt,
+    refetchInterval: busy ? 8_000 : 30_000,
     retry: false,
   });
   // The repo's .faro files: what the trust card would trust, and whether there is a config at all.
@@ -594,8 +660,13 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     }
     setOpenFile({ path, view: from, diff: null, cut: false });
     try {
-      const { diff, cut } = from === "turn" && lead ? await readTurnDiff({ cwd, agentId: lead.id, path }) : await readDiff({ cwd, path });
+      const { diff, cut } =
+        from === "turn" && lead ? await readTurnDiff({ cwd, agentId: lead.id, path }) : from === "since" ? await sinceDiffRpc({ cwd, path }) : await readDiff({ cwd, path });
       setOpenFile((cur) => (cur?.path === path && cur.view === from ? { path, view: from, diff, cut } : cur));
+      // Opening the diff is what makes "viewed" mean something: it is noted, tied to this content.
+      void markRpc({ cwd, path, what: "open" })
+        .then(() => marksQ.refetch())
+        .catch(() => undefined);
     } catch (e) {
       setOpenFile(null);
       toast.error(errText(e));
@@ -647,10 +718,42 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
 
   const data = summary.data;
   const turnView = view === "turn" && hasCheckpoint;
-  const listed: GitFile[] = turnView ? turn.data?.files ?? [] : data?.files ?? [];
-  // The first rows always; the rest fold open under them with "Show all".
-  const files = useMemo(() => listed.slice(0, FILES_SHOWN), [listed]);
-  const moreFiles = useMemo(() => listed.slice(FILES_SHOWN), [listed]);
+  const sinceView = view === "since" && !!lookedAt;
+  const listed: GitFile[] = turnView ? turn.data?.files ?? [] : sinceView ? sinceQ.data?.files ?? [] : data?.files ?? [];
+  const scope: ChangeView = turnView ? "turn" : sinceView ? "since" : "branch";
+  const markPaths = listed.slice(0, 120).map((f) => f.path);
+  const marksQ = useQuery({
+    queryKey: ["faro-marks", host.id, cwd, markPaths.join("\n")],
+    queryFn: () => marksRpc({ cwd, paths: markPaths }),
+    enabled: !!cwd && tab === "changes" && markPaths.length > 0,
+    refetchInterval: busy ? 10_000 : 60_000,
+    retry: false,
+  });
+  const marks: Record<string, ViewMark | undefined> = { ...(marksQ.data?.marks ?? {}), ...markDraft };
+  /** Marks a file viewed (as it is now) or takes the mark back; the checkbox answers at once. */
+  const setViewed = async (path: string, viewed: boolean) => {
+    setMarkDraft((cur) => ({ ...cur, [path]: { viewed, changed: false, opened: marks[path]?.opened ?? false } }));
+    try {
+      await markRpc({ cwd, path, what: viewed ? "view" : "unview" });
+      await marksQ.refetch();
+    } catch (e) {
+      toast.error(errText(e));
+    } finally {
+      setMarkDraft((cur) => {
+        const next = { ...cur };
+        delete next[path];
+        return next;
+      });
+    }
+  };
+  /** Keep: the change is decided, and any Undo note it had comes out of the review. */
+  const keepHunk = (h: ChangeHunk, path: string) => {
+    setNotes((cur) => cur.filter((n) => !(n.path === path && n.note === undoText(h.first))));
+    setDecisions((cur) => ({ ...cur, [h.key]: "keep" }));
+  };
+  /** Undo: a note that travels with your next review message. Nothing is reverted on the host. */
+  const undoHunk = (note: ReviewNote, h: ChangeHunk) =>
+    setNotes((cur) => (cur.some((n) => n.path === note.path && n.note === note.note) ? cur : [...cur, { ...note, hk: h.key } as ReviewNote].slice(0, 50)));
   // Nothing to commit, and nothing to push either: Commit and Open PR have nothing to work on.
   const clean = !!data?.isRepo && data.files.length === 0;
   const nothingToShip = clean && (data?.ahead ?? 0) === 0;
@@ -674,7 +777,13 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   const ship = shipStep({ isRepo: !!data?.isRepo, files: data?.files.length ?? 0, ahead: data?.ahead ?? 0, lead: !!lead, commitWithLead: commitWith === "lead" });
   // The newer of the lead's recorded Verify and a run from this panel.
   const localCheck = checkRun?.command ? { ok: checkRun.ok, command: checkRun.command, at: checkRun.at } : null;
-  const trust = trustState(localCheck && localCheck.at > (typeof leadCheck?.at === "string" ? leadCheck.at : "") ? localCheck : leadCheck, checkpointAt ?? null);
+  const hostTrust = trustState(localCheck && localCheck.at > (typeof leadCheck?.at === "string" ? leadCheck.at : "") ? localCheck : leadCheck, checkpointAt ?? null);
+  // "Verified" needs evidence: a check Verify ran here, or one the agent ran after its last edit.
+  const trust = trustView(hostTrust, leadEvidence);
+  const trustAge = when(trust.at);
+  const unprovenWords = verdictWords({ verdict: trust.verdict ?? "none", ran: trust.ran });
+  const unprovenTitle = unprovenWords.title === "{n} commands ran, none was a check" ? t("{n} commands ran, none was a check", { n: trust.ran }) : t(unprovenWords.title);
+  const notCovered = trust.notCovered ? ` ${t("Not covered: {what}", { what: trust.notCovered })}` : "";
   const canVerify = !busyAction && !checking && (!!lead || !!data?.check);
 
   if (!ws) {
@@ -685,90 +794,81 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
     );
   }
 
-  const fileRows = (list: readonly GitFile[], from: ChangeView) =>
-    list.map((f) => {
-      const tone = STATUS_TONE[f.status] ?? "muted";
-      const color = tone === "success" ? c.statusSuccess : tone === "danger" ? c.statusDanger : tone === "warning" ? c.statusWarning : c.foregroundMuted;
-      const slash = f.path.lastIndexOf("/");
-      const isOpen = openFile?.path === f.path && openFile.view === from;
-      return (
-        <View key={`${from}:${f.path}`}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: isOpen }}
-            accessibilityLabel={isOpen ? t("Hide the diff of {path}", { path: f.path }) : t("Show the diff of {path}", { path: f.path })}
-            onPress={() => void toggleDiff(f.path, from)}
-            style={(st) => [{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 8,
-              paddingVertical: 4,
-              paddingHorizontal: 8,
-              borderRadius: 9,
-              backgroundColor: isOpen ? k.sel : (st as Hover).hovered ? k.hover : "transparent",
-              transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
-            } as ViewStyle, press]}
-          >
-            {(st) => {
-              const ask = touch || isOpen || !!(st as Hover).hovered;
-              return (
-                <>
-                  <Text style={{ color, fontSize: 11, fontWeight: "700", width: 12, fontFamily: MONO }}>{f.status}</Text>
-                  <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, fontFamily: MONO }}>
-                    <Text style={{ color: c.foregroundMuted, fontFamily: MONO }}>{slash >= 0 ? f.path.slice(0, slash + 1) : ""}</Text>
-                    <Text style={{ color: c.foreground, fontFamily: MONO }}>{slash >= 0 ? f.path.slice(slash + 1) : f.path}</Text>
-                  </Text>
-                  {/* Asking the agent spends a turn, so it is its own small button, never the whole row. It is
-                      always laid out (the negative margin keeps the row's height) and fades in on hover. */}
-                  {lead ? (
-                    <View pointerEvents={ask ? "auto" : "none"} style={[{ marginVertical: -4, opacity: ask ? 1 : 0 }, fade]}>
-                      <IconButton
-                        c={c}
-                        icon="MessageCircleQuestion"
-                        label={t("Ask the agent about {path}", { path: f.path })}
-                        size={22}
-                        onPress={() =>
-                          void guarded(`file:${f.path}`, () =>
-                            send(`Explain the changes in \`${f.path}\` and review them: what changed, why, and anything risky.`, t("Asked about {file}", { file: f.path.slice(slash + 1) })),
-                          )
-                        }
-                      />
-                    </View>
-                  ) : null}
-                  <DiffStat c={c} add={f.additions} del={f.deletions} size={11} />
-                </>
-              );
-            }}
-          </Pressable>
-          <Collapse open={isOpen}>
-            <Held value={isOpen ? openFile : null}>
-              {(open) => (
-                <View style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 6 }}>
-                  <View style={{ padding: 8, borderRadius: 10, backgroundColor: k.code, ...ring(k.line2) }}>
-                    {open.diff === null ? (
-                      <Loading c={c} />
-                    ) : (
-                      // Tap a line number to leave a note; the notes go to the agent together.
-                      <ReviewDiff
-                        c={c}
-                        path={open.path}
-                        diff={open.diff}
-                        cut={open.cut}
-                        notes={notes}
-                        canReview={!!lead}
-                        onAdd={(n) => setNotes((cur) => [...cur, n].slice(0, 50))}
-                        onRemove={(n) => setNotes((cur) => cur.filter((x) => x !== n))}
-                        onEdit={(n, next) => setNotes((cur) => cur.map((x) => (x === n ? next : x)))}
-                      />
-                    )}
-                  </View>
-                </View>
-              )}
-            </Held>
-          </Collapse>
+  /** The guided review's order and per-file risk, when one exists, for the reading-order list. */
+  const reviewForList = useMemo(() => {
+    const r = reviewQ.data;
+    if (!r || r.status === "none" || r.status === "running" || (!r.order.length && !r.stops.length)) return null;
+    const risk = new Map<string, 0 | 1 | 2>();
+    for (const stop of r.stops) risk.set(stop.file, Math.max(risk.get(stop.file) ?? 0, stop.risk) as 0 | 1 | 2);
+    return { order: r.order, risk };
+  }, [reviewQ.data]);
+  /** A tour stop's "Open the file": its diff opens and the line is tinted. */
+  const openStop = (file: string, line: number) => {
+    setFocus({ path: file, line });
+    if (!listed.some((f) => f.path === file)) {
+      setView("branch");
+      return;
+    }
+    if (!(openFile?.path === file && openFile.view === scope)) void toggleDiff(file, scope);
+  };
+  /** A file's diff, with a note per line and Keep or Undo per change. */
+  const renderDiff = (path: string) => (
+    <Held value={openFile?.path === path ? openFile : null}>
+      {(open) => (
+        <View style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 6 }}>
+          <View style={{ padding: 8, borderRadius: 10, backgroundColor: k.code, ...ring(k.line2) }}>
+            {open.diff === null ? (
+              <Loading c={c} />
+            ) : (
+              // Tap a line number to leave a note; the notes go to the agent together.
+              <ReviewDiff
+                c={c}
+                path={open.path}
+                diff={open.diff}
+                cut={open.cut}
+                notes={notes}
+                canReview={!!lead}
+                focusLine={focus?.path === open.path ? focus.line : null}
+                onAdd={(n) => setNotes((cur) => [...cur, n].slice(0, 50))}
+                onRemove={(n) => setNotes((cur) => cur.filter((x) => x !== n))}
+                onEdit={(n, next) => setNotes((cur) => cur.map((x) => (x === n ? next : x)))}
+                hunks={{
+                  decisions,
+                  onKeep: (h) => keepHunk(h, open.path),
+                  onUnkeep: (h) => keepHunk(h, open.path),
+                  onUndo: undoHunk,
+                  // Every change decided: the file counts as viewed.
+                  onAllDecided: () => {
+                    if (!marks[open.path]?.viewed) void setViewed(open.path, true);
+                  },
+                }}
+              />
+            )}
+          </View>
         </View>
-      );
-    });
+      )}
+    </Held>
+  );
+  const fileList = (
+    <FileList
+      c={c}
+      files={listed}
+      scope={scope}
+      review={reviewForList}
+      highlight={tour && tour.stop >= 0 ? reviewQ.data?.stops[tour.stop]?.file ?? null : null}
+      marks={marks}
+      onView={(path, viewed) => void setViewed(path, viewed)}
+      isOpen={(path) => openFile?.path === path && openFile.view === scope}
+      onToggle={(path) => void toggleDiff(path, scope)}
+      renderDiff={renderDiff}
+      canAsk={!!lead}
+      onAsk={(path) =>
+        void guarded(`file:${path}`, () =>
+          send(`Explain the changes in \`${path}\` and review them: what changed, why, and anything risky.`, t("Asked about {file}", { file: path.slice(path.lastIndexOf("/") + 1) })),
+        )
+      }
+    />
+  );
 
   const muted = { color: c.foregroundMuted, fontSize: 12, fontFamily: SANS } as const;
   const openPr = () =>
@@ -791,6 +891,20 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       disabled={!canVerify}
       onPress={() => void guarded("verify", verify)}
       accessibilityLabel={data?.check ? t("Verify: run {command} here; only a failure goes to the agent", { command: data.check }) : t("Verify")}
+    />
+  );
+
+  const verifyNowButton = (
+    <Button
+      c={c}
+      size="xs"
+      variant="secondary"
+      icon="FlaskConical"
+      label={t("Verify now")}
+      busy={busyAction === "verify"}
+      disabled={!canVerify}
+      onPress={() => void guarded("verify", verify)}
+      accessibilityLabel={data?.check ? t("Verify now: run {command} here; only a failure goes to the agent", { command: data.check }) : t("Verify now")}
     />
   );
 
@@ -954,13 +1068,58 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
 
       {cwd && data?.isRepo && (lead || data.check) ? (
         trust.kind === "ok" ? (
-          <TrustCard c={c} kind="ok" title={t("Verified")} age={when(trust.at)} body={trust.command ? t("{command} passed on the latest changes.", { command: trust.command }) : t("The check passed on the latest changes.")} />
+          <TrustCard
+            c={c}
+            kind="ok"
+            title={t("Verified")}
+            age={trustAge}
+            body={`${
+              trust.source === "turn"
+                ? trust.command
+                  ? t("{command} passed in the agent's last turn, after its last edit.", { command: trust.command })
+                  : t("A check passed in the agent's last turn, after its last edit.")
+                : trust.command
+                  ? t("{command} passed on the latest changes.", { command: trust.command })
+                  : t("The check passed on the latest changes.")
+            }${notCovered}`}
+          />
+        ) : trust.kind === "unproven" ? (
+          // The agent changed files and nothing ran that proves it: never "Verified", and one tap runs the check here.
+          <TrustCard
+            c={c}
+            kind="stale"
+            title={unprovenTitle}
+            age={trustAge}
+            body={`${
+              trust.verdict === "stale"
+                ? t("A check passed, but the agent changed files after it.")
+                : trust.verdict === "commands"
+                  ? t("Commands ran, but none of them checks the work.")
+                  : t("The agent changed files, and nothing ran that proves it works.")
+            }${notCovered}`}
+          >
+            {verifyNowButton}
+          </TrustCard>
         ) : trust.kind === "stale" ? (
-          <TrustCard c={c} kind="stale" title={t("Not verified")} age={when(trust.at)} body={t("The check passed, but the agent has changed files since.")}>
+          <TrustCard c={c} kind="stale" title={t("Not verified")} age={trustAge} body={`${t("The check passed, but the agent has changed files since.")}${notCovered}`}>
             {verifyButton}
           </TrustCard>
         ) : trust.kind === "failed" ? (
-          <TrustCard c={c} kind="failed" title={t("Not verified")} age={when(trust.at)} body={trust.command ? t("{command} failed.", { command: trust.command }) : t("The check failed.")}>
+          <TrustCard
+            c={c}
+            kind="failed"
+            title={t("Not verified")}
+            age={trustAge}
+            body={`${
+              trust.source === "turn"
+                ? trust.command
+                  ? t("{command} failed in the agent's last turn.", { command: trust.command })
+                  : t("A check the agent ran failed.")
+                : trust.command
+                  ? t("{command} failed.", { command: trust.command })
+                  : t("The check failed.")
+            }${notCovered}`}
+          >
             {verifyButton}
             {checkRun && !checkRun.ok ? <Button c={c} size="xs" variant="ghost" icon="TerminalSquare" label={t("Output")} onPress={() => setTab("checks")} /> : null}
           </TrustCard>
@@ -1032,7 +1191,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
       ) : null}
 
       {cwd ? <WorktreeCard c={c} cwd={cwd} hostId={host.id} /> : null}
-      {cwd && data?.isRepo ? <PrSection c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} editor={editor} /> : null}
+      {cwd && data?.isRepo ? <PrPanel c={c} cwd={cwd} hostId={host.id} leadId={lead?.id ?? null} ahead={data.ahead ?? 0} editor={editor} onOpenChanges={() => setTab("changes")} /> : null}
       {cwd && data?.isRepo ? <AutoRunSection c={c} cwd={cwd} hostId={host.id} workspaceId={workspaceId} /> : null}
 
       <View style={{ gap: 2 }}>
@@ -1086,6 +1245,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         </View>
       </View>
 
+      {lead ? <ApproveRow c={c} agentId={lead.id} /> : null}
+
       {cwd ? <HandoverRow c={c} cwd={cwd} leadId={lead?.id ?? null} editor={editor} file={openFile?.path ?? null} leadRunning={leadRunning} /> : null}
     </>
   );
@@ -1093,20 +1254,29 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
   // ── Changes: on the branch, or since the lead's last turn began; Rewind lives here. ──
   const changes = (
     <>
-      {hasCheckpoint && data?.isRepo ? (
+      {data?.isRepo && (hasCheckpoint || lookedAt) ? (
         <Segmented
           c={c}
           label={t("Which changes")}
-          value={turnView ? "turn" : "branch"}
-          onChange={(key) => {
-            setView(key);
-            setAllFiles(false);
-          }}
+          value={scope}
+          onChange={(key) => setView(key)}
           options={[
-            { key: "branch", label: t("Branch") },
-            { key: "turn", label: t("Last turn") },
+            ...(lookedAt ? [{ key: "since" as const, label: t("Since I looked") }] : []),
+            ...(hasCheckpoint ? [{ key: "turn" as const, label: t("Last turn") }] : []),
+            { key: "branch" as const, label: t("Branch") },
           ]}
         />
+      ) : null}
+      {sinceView ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 2 }}>
+          <Icon name="History" size={13} color={c.foregroundMuted} />
+          <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>
+            {t("You looked {age} ago. This is what's new since.", { age: when(lookedAt).replace(/ ago$/, "") })}
+          </Text>
+          <Pressable accessibilityRole="button" onPress={() => setView("branch")} style={(st) => ({ opacity: (st as Hover).hovered ? 0.7 : 1 })}>
+            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{t("Older changes are in Branch")}</Text>
+          </Pressable>
+        </View>
       ) : null}
       {checkpointAt && !leadRunning ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -1127,8 +1297,47 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
         </View>
       ) : null}
 
+      {/* The guided review: a tour of the places that matter, and what the reviewer found. */}
+      {cwd && data?.isRepo && scope === "branch" ? (
+        <>
+          <TourCard
+            c={c}
+            review={reviewQ.data}
+            cwd={cwd}
+            workspaceId={workspaceId}
+            leadId={lead?.id ?? null}
+            tour={tour}
+            onTour={setTour}
+            onOpenFile={openStop}
+            onAsk={(text) => {
+              const composer = composers[0];
+              if (composer) {
+                composer.setPrompt(text);
+                void composer.focus().catch(() => undefined);
+              } else void copy(text);
+            }}
+            onStarted={() => void reviewQ.refetch()}
+          />
+          {reviewQ.data ? <FindingsSection c={c} review={reviewQ.data} cwd={cwd} workspaceId={workspaceId} leadId={lead?.id ?? null} onChanged={() => void reviewQ.refetch()} /> : null}
+        </>
+      ) : null}
+
+      {/* Hard checks: read from the diff with no model; a skipped test holds the merge. */}
+      {cwd && data?.isRepo && !turnView ? (
+        <HardChecksSection
+          c={c}
+          cwd={cwd}
+          hostId={host.id}
+          leadId={lead?.id ?? null}
+          onAsk={send}
+          onShowSteps={() => {
+            if (lead) navigation?.openAgent({ agentId: lead.id, serverId: host.id });
+          }}
+        />
+      ) : null}
+
       <View style={{ gap: 2 }}>
-        <Label c={c} small count={turnView ? turnCount : data?.files.length} trailing={data && !turnView ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} /> : undefined}>
+        <Label c={c} small count={turnView ? turnCount : sinceView ? sinceQ.data?.files.length : data?.files.length} trailing={data && scope === "branch" ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} /> : sinceView && sinceQ.data ? <DiffStat c={c} add={sinceQ.data.additions} del={sinceQ.data.deletions} size={11} /> : undefined}>
           {t("Changes")}
         </Label>
         <ReviewBar
@@ -1144,6 +1353,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
                 return;
               }
               await send(reviewMessage(notes), t("Review sent ({n})", { n: notes.length }));
+              const queued = notes.map((n) => (n as { hk?: unknown }).hk).filter((x): x is string => typeof x === "string");
+              if (queued.length) setDecisions((cur) => afterSend(cur, queued));
               setNotes([]);
             })
           }
@@ -1153,45 +1364,37 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
             <Loading c={c} />
           ) : !turn.data?.base ? (
             <Text style={muted}>{t("No checkpoint for the last turn yet.")}</Text>
-          ) : files.length === 0 ? (
+          ) : listed.length === 0 ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Icon name="CircleCheck" size={13} color={c.statusSuccess} />
               <Text style={muted}>{t("Nothing changed since the last turn began.")}</Text>
             </View>
           ) : (
-            <>
-              {fileRows(files, "turn")}
-              {moreFiles.length ? (
-                <Fold open={allFiles} gap={4}>
-                  {fileRows(moreFiles, "turn")}
-                </Fold>
-              ) : null}
-            </>
+            fileList
+          )
+        ) : sinceView ? (
+          sinceQ.isLoading ? (
+            <Loading c={c} />
+          ) : listed.length === 0 ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Icon name="CircleCheck" size={13} color={c.statusSuccess} />
+              <Text style={muted}>{t("Nothing changed since you looked.")}</Text>
+            </View>
+          ) : (
+            fileList
           )
         ) : summary.isLoading ? (
           <Loading c={c} />
         ) : !data?.isRepo ? (
           <Text style={muted}>{t("Not a git repo.")}</Text>
-        ) : files.length === 0 ? (
+        ) : listed.length === 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Icon name="CircleCheck" size={13} color={c.statusSuccess} />
             <Text style={muted}>{t("Clean.")}</Text>
           </View>
         ) : (
-          <>
-            {fileRows(files, "branch")}
-            {moreFiles.length ? (
-              <Fold open={allFiles} gap={4}>
-                {fileRows(moreFiles, "branch")}
-              </Fold>
-            ) : null}
-          </>
+          fileList
         )}
-        {listed.length > FILES_SHOWN ? (
-          <Pressable accessibilityRole="button" accessibilityState={{ expanded: allFiles }} onPress={() => setAllFiles((v) => !v)} style={{ paddingLeft: 8, paddingVertical: 4 }}>
-            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{allFiles ? t("Show fewer") : t("Show all ({n})", { n: listed.length })}</Text>
-          </Pressable>
-        ) : null}
         {turnView && turn.data?.base ? (
           <Text style={{ color: c.foregroundMuted, fontSize: T.micro, lineHeight: 15, paddingHorizontal: 8, paddingTop: 4, fontFamily: SANS }}>
             {t("Since the last turn began ({age}): what Rewind would undo. New untracked files aren't listed; Rewind leaves them.", { age: when(turn.data.at) })}
@@ -1343,6 +1546,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host }: PluginWo
           ]}
         />
         <View style={{ flex: 1 }} />
+        {leadWait && !leadRunning ? (
+          <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
+            <Tag c={c} tone={leadWait.what === "you" ? c.statusWarning : leadWait.what === "ready" ? c.statusSuccess : undefined} icon={leadWait.what === "you" ? "CircleAlert" : leadWait.what === "ready" ? "CircleCheck" : "Hourglass"} label={waitTitle(leadWait.what, leadWait.pr, t)} />
+          </View>
+        ) : null}
         {leadPill ? (
           <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
             <StatusPill c={c} kind={leadPill} label={t(PILL_LABEL[leadPill])} />

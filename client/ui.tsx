@@ -5,6 +5,8 @@ import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
 import { CREW, MONO, R, SANS, T, alpha, channels, inkOn, isLight, isStepped, markFor, neutral, seedHash, type Colors, type Hover } from "./tokens";
 import { SPRING, useTooltip } from "./motion";
+import { holdsStill } from "./glyph-state";
+import { getMotionSetting, subscribeMotionSetting } from "./motion-mode";
 import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
@@ -147,19 +149,27 @@ export function dataMark(name: string, on: boolean) {
 
 /**
  * One subscription to the OS setting for the whole app. Every Dot, Chip and Row reads it; each
- * used to register its own query and listener, a hundred of them on a busy screen.
+ * used to register its own query and listener, a hundred of them on a busy screen. Faro's Motion
+ * setting joins it: Reduced holds everything still, as the system's reduce-motion does.
  */
 const motion = (() => {
-  let reduce = false;
+  let system = false;
+  let still = false;
   const listeners = new Set<() => void>();
   let sub: { remove(): void } | undefined;
+  let setting: (() => void) | undefined;
+  const update = () => {
+    const next = holdsStill(getMotionSetting(), system);
+    if (next === still) return;
+    still = next;
+    for (const l of Array.from(listeners)) l();
+  };
   const set = (value: boolean) => {
-    if (value === reduce) return;
-    reduce = value;
-    for (const l of listeners) l();
+    system = value;
+    update();
   };
   return {
-    get: () => reduce,
+    get: () => still,
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (listeners.size === 1) {
@@ -167,12 +177,16 @@ const motion = (() => {
           .then(set)
           .catch(() => undefined);
         sub = AccessibilityInfo.addEventListener?.("reduceMotionChanged", set);
+        setting = subscribeMotionSetting(update);
+        update();
       }
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0) {
           sub?.remove();
           sub = undefined;
+          setting?.();
+          setting = undefined;
         }
       };
     },
@@ -181,6 +195,16 @@ const motion = (() => {
 
 export function useReducedMotion(): boolean {
   return useSyncExternalStore(motion.subscribe, motion.get, motion.get);
+}
+
+/**
+ * True when loops (breathing dots, pixel loaders, spinners) hold still: reduced motion, or Faro's
+ * Motion setting on Calm, which keeps slides and springs but drops what repeats.
+ */
+export function useStillLoops(): boolean {
+  const reduce = useReducedMotion();
+  const setting = useSyncExternalStore(subscribeMotionSetting, getMotionSetting, getMotionSetting);
+  return reduce || setting !== "full";
 }
 
 /** Fades and lifts children in once on mount. */
@@ -203,7 +227,7 @@ export function Enter({ children, delay = 0, style }: { children: ReactNode; del
 
 /** A status dot. Working agents breathe. */
 export function Dot({ color, live = false, size = 7 }: { color: string; live?: boolean; size?: number }) {
-  const reduce = useReducedMotion();
+  const reduce = useStillLoops();
   const v = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     if (WEB) {
@@ -435,7 +459,7 @@ export function DiffPill({ c, add, del, label, onPress, accessibilityLabel }: { 
 
 /** A small dot that breathes: the step a plan is on. Web runs it in CSS, native on the native driver. */
 export function PulseDot({ color, size = 5 }: { color: string; size?: number }) {
-  const reduce = useReducedMotion();
+  const reduce = useStillLoops();
   const v = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     if (WEB) {
@@ -1460,7 +1484,7 @@ export function Sigil({ seed, size = 20, role, dim = false }: { seed: string; si
 
 /** Working: a 3×2 grid of pixels lighting up in turn. */
 export function PixelLoader({ color, size = 3 }: { color: string; size?: number }) {
-  const reduce = useReducedMotion();
+  const reduce = useStillLoops();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (WEB) {

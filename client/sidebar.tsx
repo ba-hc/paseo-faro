@@ -18,6 +18,9 @@ import { Animated, Easing, LayoutAnimation, Platform, Pressable, ScrollView, Tex
 import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, reportPresence, routeTask, wallpaperKey, type RoutePickOut } from "../shared/contracts";
 import { EASE, MONO, R, SANS, agentBucket, alpha, byActivity, hairline, isLight, isListed, isStepped, markFor, neutral, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap, waitsOnAnswer } from "../shared/recap";
+import { DRIFT_LABEL, readDrift } from "../shared/contract";
+import { openCount, readSet } from "../shared/contract-ask";
+import { SoftBadge } from "./contract-ask";
 import { readFailed, readSnooze, readWaiting } from "../shared/waiting";
 import { Enter, PixelLoader, Segmented, StatusSquare, edge, useArm, useEase, useNow, useReducedMotion } from "./ui";
 import { FleetDock } from "./fleet";
@@ -61,6 +64,17 @@ import { usePendingArchives } from "./pending";
 import { EmptyState, FaroLogo, VendorMark } from "./art";
 import { Braille } from "./braille";
 import { Popover } from "./popover";
+import { faroAttention } from "../shared/attention";
+import { isSettled } from "./attention";
+import { StateGlyph, glyphFor, useMotionLook } from "./glyphs";
+import type { MotionLook } from "./glyph-state";
+import { setHere } from "./here";
+import { LEAVE_MS, RELEASE_MS, holdView, holdsNow, shapeOf } from "./hold-list";
+import { PeekOverlay, useNudge, usePeeks, type PeekApi, type PeekTarget } from "./peek";
+import { peekKind } from "./peek-state";
+import { usePulse } from "./pulse";
+import { isRovingKey, rovingMove, tabStop, type RovingKey } from "./roving";
+import { mmss, stallOf } from "./stall";
 
 const WEB = Platform.OS === "web";
 const byRecency = (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => lastActive(b).localeCompare(lastActive(a));
@@ -328,7 +342,7 @@ export function useNeedsYou(): {
   // waiting threads are all one or the other doesn't need you now.
   const needGroups = useAgents({
     where: (a) => isListed(a) && !a.parentAgent && (agentBucket(a) === "needs" || waitsOnAnswer(a)),
-    groupBy: (a) => `${a.workspace.key}\u0000${readSnooze(a.metadata) ? "z" : "o"}`,
+    groupBy: (a) => `${a.workspace.key}\u0000${readSnooze(a.metadata) ? "z" : isSettled(a) ? "i" : "o"}`,
   });
   const { resting, snoozed } = useMemo(() => {
     const open = new Set<string>();
@@ -337,8 +351,10 @@ export function useNeedsYou(): {
     for (const g of needGroups) {
       const cut = g.key.lastIndexOf("\u0000");
       const ws = g.key.slice(0, cut);
-      const asleep = g.key.slice(cut + 1) === "z";
-      const live = !asleep && g.items.some((ref) => !pendingIds.has(ref.id));
+      const tag = g.key.slice(cut + 1);
+      const asleep = tag === "z";
+      // Settled or ignored: it waits on nothing new, so it rests in the list, not under Snoozed.
+      const live = tag === "o" && g.items.some((ref) => !pendingIds.has(ref.id));
       if (asleep) dozing.add(ws);
       if (live) open.add(ws);
       else rest.add(ws);
@@ -365,6 +381,8 @@ export function InboxItem({ currentScreen, openScreen, theme }: PluginSidebarIte
   const count = open.length;
   const loud = open.some((i) => levelRank(i.level) >= 2);
   useEffect(() => setTitleBadge(count), [count]);
+  const screen = currentScreen?.screenId ?? null;
+  useEffect(() => setHere({ screen }), [screen]);
   const c = theme.colors;
   return (
     <SidebarRow
@@ -395,7 +413,11 @@ export function InboxItem({ currentScreen, openScreen, theme }: PluginSidebarIte
  */
 export function MissionItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
   const t = useT();
-  const lite = useLite();
+  const liteEffectsOn = useLite();
+  const looping = useMotionLook().loops;
+  const lite = liteEffectsOn || !looping;
+  const screen = currentScreen?.screenId ?? null;
+  useEffect(() => setHere({ screen }), [screen]);
   const running = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
   // A snoozed card rests in its lane; only one still waiting lights the square.
   const waits = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "needs" && !readSnooze(a.metadata) }).length > 0;
@@ -638,8 +660,15 @@ type Lead = {
   preview: string | null;
   /** When a snoozed lead wakes, for a timed snooze. */
   wakeAt: string | null;
+  /** Shells and monitors it left running: a turn waiting on them isn't stuck. */
+  bg: number;
+  /** When its last activity was, for "it just finished". */
+  lastAt: string | null;
+  /** Questions it asked and goes on with the defaults meanwhile (contract-ask), and whether it waits on them. */
+  soft: number;
+  softWaits: boolean;
 };
-const NO_LEAD: Lead = { id: null, title: null, reason: null, asks: false, provider: null, model: null, preview: null, wakeAt: null };
+const NO_LEAD: Lead = { id: null, title: null, reason: null, asks: false, provider: null, model: null, preview: null, wakeAt: null, bg: 0, lastAt: null, soft: 0, softWaits: false };
 const sameLead = (a: Lead | null, b: Lead | null) =>
   a === b ||
   (!!a &&
@@ -651,7 +680,11 @@ const sameLead = (a: Lead | null, b: Lead | null) =>
     a.provider === b.provider &&
     a.model === b.model &&
     a.preview === b.preview &&
-    a.wakeAt === b.wakeAt);
+    a.wakeAt === b.wakeAt &&
+    a.bg === b.bg &&
+    a.lastAt === b.lastAt &&
+    a.soft === b.soft &&
+    a.softWaits === b.softWaits);
 
 type RouteFn = (input: { text: string }) => Promise<{ kind: string; picks: RoutePickOut[]; blocked: string[] }>;
 
@@ -679,6 +712,12 @@ type Roster = {
   openWhenReady: (workspaceId: string) => void;
   /** Faro's router, for a thread started from the sidebar. */
   route: RouteFn;
+  /** How much of the state glyphs' motion plays: Full, Calm or Reduced. */
+  look: MotionLook;
+  /** The list holds while the pointer rests on it (1.16). */
+  hold: { enter(): void; leave(): void; pressed(): void };
+  /** The peek cards (1.12): stable, so a card opening redraws no row. */
+  peeks: PeekApi;
 };
 const RosterContext = createContext<Roster>({
   leads: new Map(),
@@ -692,24 +731,61 @@ const RosterContext = createContext<Roster>({
   touch: false,
   openWhenReady: () => undefined,
   route: () => Promise.reject(new Error("No router.")),
+  look: { mode: "full", loops: true, moves: true },
+  hold: { enter: () => undefined, leave: () => undefined, pressed: () => undefined },
+  peeks: {
+    hoverRow: () => undefined,
+    leaveRow: () => undefined,
+    hoverCard: () => undefined,
+    leaveCard: () => undefined,
+    openFor: () => undefined,
+    engage: () => undefined,
+    close: () => undefined,
+  },
 });
 
-/** The 14px lead mark: a spinner, an amber or red square, a dot when unread, else its maker's mark. */
-function LeadMark({ glyph, lead, c, lite }: { glyph: RowGlyph; lead: Lead; c: Colors; lite: boolean }) {
-  switch (glyph) {
-    case "working":
-      return <Braille color={c.accent} size={13} still={lite} />;
-    case "needs":
-      return <StatusSquare color={c.statusWarning} size={8} />;
-    case "failed":
-      return <StatusSquare color={c.statusDanger} size={8} />;
-    case "snoozed":
-      return <StatusSquare color={alpha(c.statusWarning, 0.4)} size={8} />;
-    case "unread":
-      return <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: c.foreground }} />;
-    default:
-      return lead.provider ? <VendorMark vendor={lead.provider} model={lead.model} size={14} color={c.foreground} /> : null;
-  }
+// ── Roving focus (4.15): the list is one Tab stop ─────────────────────────────────────────────
+
+type Rove = {
+  /** The stop Tab lands on; every other stop is tabIndex -1. */
+  stop: string | null;
+  /** A stop took focus (Tab, a click or an arrow). */
+  focused(key: string): void;
+  register(key: string, node: unknown): void;
+  /** A section says which rows it shows now (null when it goes). */
+  publish(id: string, keys: readonly string[] | null): void;
+};
+const RovingContext = createContext<Rove>({ stop: null, focused: () => undefined, register: () => undefined, publish: () => undefined });
+
+/** What a row or a header spreads on its Pressable to be a stop: web only (a phone has no Tab). */
+function useStop(key: string): Record<string, unknown> {
+  const rove = useContext(RovingContext);
+  const ref = useCallback((node: unknown) => rove.register(key, node), [rove, key]);
+  if (!WEB) return {};
+  return { ref, tabIndex: rove.stop === key ? 0 : -1, onFocus: () => rove.focused(key) };
+}
+
+/** Tells the list which rows a section shows (folded: none), so the arrows know their way. */
+function usePublishKeys(id: string, keys: readonly string[]): void {
+  const { publish } = useContext(RovingContext);
+  const joined = keys.join("");
+  useEffect(() => {
+    publish(id, keys);
+    return () => publish(id, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, joined, publish]);
+}
+
+/**
+ * The 14px lead mark: one glyph per state on one clock (thinking, running, waiting, compacting,
+ * to review, snoozed, failed), each starting at its own phase; a thread that has said nothing for
+ * a minute shows an amber hourglass; a resting thread shows its maker's mark.
+ */
+function LeadMark({ glyph, lead, c, look, phase, stuck, fresh, seed }: { glyph: RowGlyph; lead: Lead; c: Colors; look: MotionLook; phase: "think" | "run" | "compact" | "idle" | null; stuck: boolean; fresh: boolean; seed: string }) {
+  if (glyph === "mark") return lead.provider ? <VendorMark vendor={lead.provider} model={lead.model} size={14} color={c.foreground} /> : null;
+  if (glyph === "working" && stuck) return <Icon name="Hourglass" size={12} color={c.statusWarning} />;
+  const kind = glyphFor(glyph, phase);
+  return kind ? <StateGlyph kind={kind} c={c} seed={seed} look={look} fresh={fresh} /> : null;
 }
 
 const ageText = (t: Translate, age: Age): string => (age.unit === "now" ? t("now") : age.unit === "w" ? t("{n}w", { n: age.n }) : `${age.n}${age.unit}`);
@@ -721,6 +797,11 @@ function RowClock({ since, c }: { since: string; c: Colors }) {
   const age = shortAge(since, now);
   if (!age) return null;
   return <Text style={{ color: faint(c), fontSize: 11.5, lineHeight: 18, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{ageText(t, age)}</Text>;
+}
+
+/** A stuck row's right edge: how long it has been silent, ticking, in amber. */
+function StuckClock({ secs, c }: { secs: number; c: Colors }) {
+  return <Text style={{ color: c.statusWarning, fontSize: 11.5, lineHeight: 18, fontWeight: "500", fontVariant: ["tabular-nums"], fontFamily: SANS }}>{mmss(secs)}</Text>;
 }
 
 /** A snoozed row's right edge: a moon, and when it wakes if it is a time ("16:00", "3/12"). */
@@ -761,8 +842,8 @@ function MetaLine({ meta, gap, c, glide }: { meta: RowMeta; gap: number; c: Colo
   );
 }
 
-/** On hover (or the selected row on touch): pin, a new worktree off this checkout, archive (two taps). */
-function RowActions({ ws, c }: { ws: PluginWorkspaceSnapshot; c: Colors }) {
+/** On hover (or the selected row on touch): Nudge when it went quiet, pin, a new worktree off this checkout, archive (two taps). */
+function RowActions({ ws, c, nudge }: { ws: PluginWorkspaceSnapshot; c: Colors; nudge?: () => void }) {
   const t = useT();
   const paseo = usePaseo();
   const toast = useToast();
@@ -780,6 +861,7 @@ function RowActions({ ws, c }: { ws: PluginWorkspaceSnapshot; c: Colors }) {
   const ink = faint(c);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 0, marginVertical: -3, marginRight: -4 }}>
+      {nudge ? <RowButton c={c} tone={c.statusWarning} icon="Hand" label={t("Nudge")} onPress={nudge} /> : null}
       <RowButton c={c} ink={ink} icon={pinned ? "PinOff" : "Pin"} label={pinned ? t("Unpin") : t("Pin")} busy={busy === "pin"} onPress={() => run("pin", () => paseo.workspaces.ref(ws.ref).setPinned(!pinned))} />
       {ws.projectKind === "git" ? (
         <RowButton
@@ -832,6 +914,7 @@ const WorkspaceRow = memo(function WorkspaceRow(props: RowProps) {
 
 /** One subscription per row; it redraws only when one of these fields changes. */
 function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
+  const t = useT();
   const lead =
     useAgent(
       agent,
@@ -839,6 +922,10 @@ function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
         const recap = readRecap(a.metadata);
         const waiting = readWaiting(a.metadata);
         const wake = readSnooze(a.metadata)?.wake;
+        // Off the plan: what it did instead, in place of the question it would have asked.
+        const drift = readDrift(a.metadata);
+        const off = drift && drift.state === "open" ? `${t(DRIFT_LABEL)}: ${drift.did}` : null;
+        const asked = readSet(a.metadata);
         return {
           id: a.id,
           title: a.title?.trim() || null,
@@ -846,27 +933,42 @@ function LeadRow({ agent, ...props }: RowProps & { agent: AgentRef }) {
           asks: waitsOnAnswer(a),
           provider: a.provider || null,
           model: a.model,
-          preview: rowPreview({ failed: readFailed(a.metadata)?.message, question: recap?.question, gist: recap?.gist, waiting: waiting?.title }),
+          preview: rowPreview({ failed: readFailed(a.metadata)?.message, question: off ?? recap?.question, gist: recap?.gist, waiting: waiting?.title }),
           wakeAt: wake?.kind === "time" ? wake.at : null,
+          bg: a.backgroundWork?.count ?? 0,
+          lastAt: a.lastActivityAt,
+          soft: openCount(a.metadata),
+          softWaits: !!asked?.waits,
         };
       },
       sameLead,
     ) ?? NO_LEAD;
-  return <RowView {...props} lead={lead} />;
+  return <RowView {...props} lead={lead} leadRef={agent} />;
 }
 
 /**
  * A thread: its mark, title and time on the first line; with previews on, two lines of what it
- * last said; then what it waits on and its project. Dense folds the preview away.
+ * last said; then what it waits on and its project. Dense folds the preview away. Resting on one
+ * that needs you, works or finished opens its peek; the list holds still while the pointer is on it.
  */
-function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, inProject = false, lead }: RowProps & { lead: Lead }) {
+function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, inProject = false, lead, leadRef = null }: RowProps & { lead: Lead; leadRef?: AgentRef | null }) {
   const t = useT();
   const ws = useWorkspace(reference);
   const roster = useContext(RosterContext);
+  const stop = useStop(reference.key);
+  const anchor = useRef<View>(null);
+  const pulse = usePulse(lead.id);
+  const nudge = useNudge(leadRef);
   const children = roster.children.get(reference.key) ?? [];
   const ease = useEase("background-color", 140);
   // The meta line follows the preview as it folds, as the prototype's .45s collapse.
   const glide = useEase("margin-top", 450);
+  const bucket = ws ? rowBucket(ws, lead.asks) : "rest";
+  const working = bucket === "running";
+  // Only a thread Faro watches, thinking or waiting with nothing running, can go quiet: the clock
+  // ticks each second for those alone.
+  const watched = working && !!pulse && !pulse.tool && lead.bg === 0;
+  const now = useNow(1_000, watched);
   if (!ws) return null;
   // Top-level rows are filtered by the view. A child shows when it matches or its parent does, so
   // a matching worktree keeps its parent row (as context) without dragging in its siblings.
@@ -875,15 +977,21 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
   const kids = roster.hits && !roster.hits.has(reference.key) ? children.filter((k) => roster.hits!.has(k.key)) : children;
   const selected = active?.key === reference.key;
   const title = rowTitle(ws, lead.title);
-  const bucket = rowBucket(ws, lead.asks);
   const unread = workspaceUnread(ws);
   const failed = ws.indicator === "failed" || lead.reason === "error";
   const glyph = rowGlyph({ bucket, failed, unread, snoozed: roster.snoozed.has(reference.key) });
   const meta = rowMeta({ glyph, reason: lead.reason, asks: lead.asks, project: ws.projectDisplayName, inProject: inProject || depth > 0 });
   const lines = rowLines(roster.dense, lead.preview);
+  const stall = stallOf({ working, known: !!pulse, lastOutputAt: pulse?.lastOutputAt ?? null, tool: pulse?.tool ?? null, toolSince: pulse?.toolSince ?? null, backgroundWork: lead.bg, now });
+  const stuck = stall?.kind === "stuck";
+  const fresh = glyph === "unread" && !!lead.lastAt && Date.now() - Date.parse(lead.lastAt) < 3_000;
+  const kind = peekKind({ glyph });
+  const target: PeekTarget | null = kind && leadRef ? { key: reference.key, ref: leadRef, kind, anchor } : null;
   const state =
     glyph === "working"
-      ? t("working")
+      ? stuck
+        ? t("no output for a minute")
+        : t("working")
       : glyph === "failed"
         ? t("failed")
         : glyph === "needs"
@@ -895,11 +1003,26 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
               : t("idle");
   return (
     <View>
+      {/* The peek sits by this line alone, not by the worktrees under it. */}
+      <View ref={anchor} collapsable={false}>
       <Pressable
+        {...stop}
         accessibilityRole="button"
         accessibilityLabel={`${title}, ${state}`}
         accessibilityState={{ selected }}
-        onPress={outer(() => open(reference))}
+        onPress={outer(() => {
+          roster.hold.pressed();
+          roster.peeks.close();
+          open(reference);
+        })}
+        onHoverIn={() => {
+          roster.hold.enter();
+          roster.peeks.hoverRow(target, reference.key);
+        }}
+        onHoverOut={() => {
+          roster.hold.leave();
+          roster.peeks.leaveRow();
+        }}
         style={(s) => [
           {
             paddingTop: 7,
@@ -920,7 +1043,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
             <>
               <View style={{ flexDirection: "row", alignItems: "center", height: 18, gap: 9 }}>
                 <View style={{ width: 14, height: 18, alignItems: "center", justifyContent: "center" }}>
-                  <LeadMark glyph={glyph} lead={lead} c={c} lite={roster.lite} />
+                  <LeadMark glyph={glyph} lead={lead} c={c} look={roster.look} phase={pulse?.phase ?? null} stuck={stuck} fresh={fresh} seed={lead.id ?? reference.key} />
                 </View>
                 <Text
                   numberOfLines={1}
@@ -937,7 +1060,20 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
                 >
                   {title}
                 </Text>
-                {actions ? <RowActions ws={ws} c={c} /> : glyph === "snoozed" ? <WakeTime at={lead.wakeAt} c={c} /> : <RowClock since={rowSince(ws)} c={c} />}
+                {actions ? (
+                  <RowActions ws={ws} c={c} nudge={stuck ? nudge : undefined} />
+                ) : glyph === "snoozed" ? (
+                  <WakeTime at={lead.wakeAt} c={c} />
+                ) : stall?.kind === "stuck" ? (
+                  <StuckClock secs={stall.secs} c={c} />
+                ) : (
+                  <>
+                    {lead.soft ? <SoftBadge c={c} n={lead.soft} waits={lead.softWaits} /> : null}
+                    <RowClock since={rowSince(ws)} c={c} />
+                  </>
+                )}
+                {/* A phone has no hover: the same peek opens from a button, present from the first frame. */}
+                {roster.touch && target ? <RowButton c={c} size={22} ink={faint(c)} icon="Eye" label={t("Peek")} onPress={() => roster.peeks.openFor(target)} /> : null}
               </View>
               {lead.preview ? (
                 <Collapse open={lines.preview} duration={450}>
@@ -951,6 +1087,7 @@ function RowView({ reference, c, fills, active, open, depth = 0, inbox = false, 
           );
         }}
       </Pressable>
+      </View>
       {inbox ? null : kids.map((child) => <WorkspaceRow key={child.key} reference={child} c={c} fills={fills} active={active} open={open} depth={depth + 1} />)}
     </View>
   );
@@ -1029,16 +1166,22 @@ function Group({
   const t = useT();
   const fade = useEase("opacity", 120);
   const ease = useEase("background-color", 140);
-  const { touch, lite } = useContext(RosterContext);
+  const { touch, lite: liteEffectsOn, look, hold } = useContext(RosterContext);
+  // Light effects and Calm both hold the spinner still.
+  const lite = liteEffectsOn || !look.loops;
+  const stop = useStop(`s:${id}`);
   const ink = faint(c);
   const label = `${title}, ${count}. ${collapsed ? t("Expand") : t("Collapse")}`;
   const spinner = busy && collapsed ? <Braille color={c.accent} size={11} still={lite} /> : null;
   const header = project ? (
     <Pressable
+      {...stop}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ expanded: !collapsed }}
       onPress={outer(() => toggle(id))}
+      onHoverIn={hold.enter}
+      onHoverOut={hold.leave}
       style={(s) => [
         {
           flexDirection: "row" as const,
@@ -1080,10 +1223,13 @@ function Group({
     </Pressable>
   ) : (
     <Pressable
+      {...stop}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ expanded: !collapsed }}
       onPress={outer(() => toggle(id))}
+      onHoverIn={hold.enter}
+      onHoverOut={hold.leave}
       style={{ flexDirection: "row", alignItems: "flex-end", gap: 4, height: 34, marginHorizontal: 8, paddingLeft: 8, paddingRight: 4, paddingBottom: 7 }}
     >
       <View style={{ height: 16, justifyContent: "center" }}>
@@ -1211,7 +1357,8 @@ function ProjectGroup({
   const t = useT();
   const [all, setAll] = useState(false);
   const [composing, setComposing] = useState(false);
-  const { filter, busy: busyGroups } = useContext(RosterContext);
+  const roster = useContext(RosterContext);
+  const { filter, busy: busyGroups } = roster;
   const id = `p:${group.key}`;
   // Two checkouts of one repo share a group; "+" starts in the most recent one's project. A plain
   // folder with no project record still has a root to start in.
@@ -1223,6 +1370,7 @@ function ProjectGroup({
   // The open workspace always shows, even past the fold; a filter searches the whole project.
   const { shown, hidden } = cutRows(group.items, PROJECT_LIMIT, { all: all || !!filter, keyOf: (r) => r.key, active: active?.key ?? null });
   const title = group.title ?? t("No project");
+  usePublishKeys(id, collapsed && !filter ? [] : shown.flatMap((ref) => [ref.key, ...(roster.children.get(ref.key) ?? []).map((k) => k.key)]));
   return (
     <Group
       id={id}
@@ -1273,11 +1421,13 @@ function TimeGroup({
 }) {
   const t = useT();
   const [all, setAll] = useState(false);
-  const { filter, busy: busyGroups } = useContext(RosterContext);
+  const roster = useContext(RosterContext);
+  const { filter, busy: busyGroups } = roster;
   const id = `t:${group.key}`;
   const limit = group.key === "week" || group.key === "earlier" ? TIME_LIMIT : Infinity;
   const { shown, hidden } = cutRows(group.items, limit, { all: all || !!filter, keyOf: (r) => r.key, active: active?.key ?? null });
   const title = TIME_SECTIONS.find((s) => s.key === group.key)?.title ?? "Earlier";
+  usePublishKeys(id, collapsed && !filter ? [] : shown.flatMap((ref) => [ref.key, ...(roster.children.get(ref.key) ?? []).map((k) => k.key)]));
   return (
     <Group id={id} title={t(title)} count={group.items.length} c={c} fills={fills} collapsed={collapsed} toggle={toggle} busy={busyGroups.has(id)}>
       {shown.map((ref) => (
@@ -1446,13 +1596,70 @@ function ListBar({
   );
 }
 
+/** What the list draws: the structure the hold keeps still while the pointer rests on it. */
+type ListSnapshot = {
+  listBy: "time" | "project";
+  filter: string;
+  show: ShowFilter;
+  needs: readonly WorkspaceRef[];
+  dozing: readonly WorkspaceRef[];
+  pinned: readonly WorkspaceRef[];
+  groups: readonly ListGroup[];
+};
+
+const shapeOfList = (v: ListSnapshot): string =>
+  shapeOf([
+    ["needs", v.needs.map((r) => r.key)],
+    ["snoozed", v.dozing.map((r) => r.key)],
+    ["pinned", v.pinned.map((r) => r.key)],
+    ...v.groups.map((g): [string, string[]] => [g.key, g.items.map((r) => r.key)]),
+  ]);
+
+/** "New order waits while you read": floats under the filter, so the list never moves to fit it. */
+function OrderPill({ c, onShow }: { c: Colors; onShow: () => void }) {
+  const t = useT();
+  return (
+    <Enter style={{ position: "absolute", top: 42, left: 12, right: 12, zIndex: 5 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("Show the new order")}
+        onPress={onShow}
+        style={(s) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 7,
+          height: 28,
+          paddingHorizontal: 10,
+          borderRadius: 14,
+          backgroundColor: alpha(c.accent, (s as Hover).hovered ? 0.2 : 0.14),
+        })}
+      >
+        <Icon name="ArrowDownUp" size={13} color={c.accent} />
+        <Text numberOfLines={1} style={{ flex: 1, color: c.accent, fontSize: 11.5, fontFamily: SANS }}>
+          {t("New order waits while you read")}
+        </Text>
+        <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{t("Show")}</Text>
+      </Pressable>
+    </Enter>
+  );
+}
+
 export function FaroSidebarView({ theme, active, navigation, layout }: PluginSidebarViewProps) {
   const t = useT();
   const c = theme.colors;
   const touch = useCoarsePointer();
   const reduce = useReducedMotion();
+  const motionLook = useMotionLook();
+  const attention = useSettings(faroAttention);
   const fills = fillsFor(c);
   useEffect(() => setRefOpener(navigation.openAgent), [navigation.openAgent]);
+  // Where you are, for the quiet sounds and the island: the workspace and thread open here.
+  const openWorkspaceKey = active.workspace?.key ?? null;
+  const openAgentId = active.agent?.id ?? null;
+  useEffect(() => {
+    setHere({ workspaceKey: openWorkspaceKey, agentId: openAgentId });
+    return () => setHere({ workspaceKey: null, agentId: null });
+  }, [openWorkspaceKey, openAgentId]);
   const dockHost = useThisHost();
   const device = useSettings(faroDevice);
   const look = useSettings(faroSettings);
@@ -1497,15 +1704,58 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   const shows = (ws: PluginWorkspaceSnapshot) => (!hits || hits.has(ws.ref.key) || parentKeys.has(ws.ref.key)) && showsRow(show, ws);
   const listed = (ws: PluginWorkspaceSnapshot) => topLevel(ws) && !waiting(ws) && !snoozed.has(ws.ref.key) && shows(ws);
 
-  const needs = useWorkspaces({ where: (ws) => !ws.background && waiting(ws) && shows(ws), orderBy: byRecency });
-  const dozing = useWorkspaces({ where: (ws) => !ws.background && snoozed.has(ws.ref.key) && !waiting(ws) && shows(ws), orderBy: byRecency });
-  const pinned = useWorkspaces({ where: (ws) => listed(ws) && !!ws.pinnedAt, orderBy: byRecency });
+  const liveNeeds = useWorkspaces({ where: (ws) => !ws.background && waiting(ws) && shows(ws), orderBy: byRecency });
+  const liveDozing = useWorkspaces({ where: (ws) => !ws.background && snoozed.has(ws.ref.key) && !waiting(ws) && shows(ws), orderBy: byRecency });
+  const livePinned = useWorkspaces({ where: (ws) => listed(ws) && !!ws.pinnedAt, orderBy: byRecency });
   // Two checkouts of one repo read as one project.
   const projectOf = (ws: PluginWorkspaceSnapshot) => ({ key: `${ws.hostId}:${ws.projectDisplayName.trim().toLowerCase()}`, title: ws.projectDisplayName });
   // Both groupings are asked for every render (hooks can't be skipped); the one not shown matches nothing.
   const byTime = useWorkspaces({ where: (ws) => listBy === "time" && listed(ws) && !ws.pinnedAt, orderBy: byRecency, groupBy: (ws) => timeSection(lastActive(ws), now) });
-  const projects = useWorkspaces({ where: (ws) => listBy === "project" && listed(ws) && !ws.pinnedAt, orderBy: byRecency, groupBy: projectOf });
+  const liveProjects = useWorkspaces({ where: (ws) => listBy === "project" && listed(ws) && !ws.pinnedAt, orderBy: byRecency, groupBy: projectOf });
   const timeGroups = useMemo(() => inTimeOrder(byTime), [byTime]);
+
+  // ── Hold the list while you read (1.16) ──
+  // While the pointer rests on the list, the order it had on arrival stays on screen and a pill says
+  // the new one waits; a press, or leaving, lets it in. Rows still update their own content.
+  const holdOn = (attention.status === "ready" ? attention.values.holdList : true) && !touch;
+  const [hovering, setHovering] = useState(false);
+  const pressedAt = useRef(0);
+  const [, redraw] = useState(0);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heldList = useRef<ListSnapshot | null>(null);
+  const listHold = useMemo(
+    () => ({
+      enter() {
+        if (leaveTimer.current) clearTimeout(leaveTimer.current);
+        leaveTimer.current = null;
+        setHovering(true);
+      },
+      leave() {
+        if (leaveTimer.current) clearTimeout(leaveTimer.current);
+        leaveTimer.current = setTimeout(() => setHovering(false), LEAVE_MS);
+      },
+      pressed() {
+        pressedAt.current = Date.now();
+        heldList.current = null;
+        redraw((n) => n + 1);
+        setTimeout(() => redraw((n) => n + 1), RELEASE_MS + 30);
+      },
+    }),
+    [],
+  );
+  useEffect(
+    () => () => {
+      if (leaveTimer.current) clearTimeout(leaveTimer.current);
+    },
+    [],
+  );
+  const liveList: ListSnapshot = { listBy, filter, show, needs: liveNeeds, dozing: liveDozing, pinned: livePinned, groups: listBy === "time" ? timeGroups : liveProjects };
+  // A change you made yourself (grouping, the filter) applies at once.
+  const hs = heldList.current;
+  if (hs && (hs.listBy !== listBy || hs.filter !== filter || hs.show !== show)) heldList.current = null;
+  const heldView = holdView({ holding: holdsNow({ enabled: holdOn, hovering, pressedAt: pressedAt.current, now: Date.now() }), held: heldList.current, live: liveList, shape: shapeOfList });
+  heldList.current = heldView.held;
+  const { needs, dozing, pinned, groups } = heldView.view;
   // One subscription for every group's "working" spinner, keyed by group id, not one per group.
   const busyGroups = useWorkspaces({
     where: (ws) => topLevel(ws) && !ws.pinnedAt && !waiting(ws) && workspaceBucket(ws) === "running",
@@ -1534,6 +1784,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   // Read once here, handed to every row through context.
   const leadGroups = useAgents({ where: (a) => !a.background && !a.parentAgent, orderBy: byActivity, groupBy: (a) => a.workspace.key });
   const childGroups = useWorkspaces({ where: (w) => !w.background && !!w.parentWorkspace, orderBy: byRecency, groupBy: (w) => w.parentWorkspace!.key });
+  const peek = usePeeks(!touch);
   const roster = useMemo<Roster>(
     () => ({
       leads: new Map(leadGroups.filter((g) => g.items[0]).map((g) => [g.key, g.items[0]!])),
@@ -1547,10 +1798,12 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
       touch,
       openWhenReady,
       route,
+      look: motionLook,
+      hold: listHold,
+      peeks: peek.api,
     }),
-    [leadGroups, childGroups, filter, hits, busy, snoozed, dense, lite, touch, openWhenReady, route],
+    [leadGroups, childGroups, filter, hits, busy, snoozed, dense, lite, touch, openWhenReady, route, motionLook, listHold, peek.api],
   );
-  const groups: readonly ListGroup[] = listBy === "time" ? timeGroups : projects;
   const total = needs.length + dozing.length + pinned.length + groups.reduce((n, g) => n + g.items.length, 0);
   // While filtering, folded groups open so their matches show; the fold itself isn't changed.
   const folded = (id: string) => !filter && collapsedList.includes(id);
@@ -1594,6 +1847,56 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
     if (!WEB && !reduce && !booting) LayoutAnimation.configureNext(REORDER);
   }
 
+  // ── Roving focus (4.15): one Tab stop, arrows move, Home and End jump (web) ──
+  const stopNodes = useRef(new Map<string, { focus?: () => void }>());
+  const sectionKeys = useRef(new Map<string, string>());
+  const [lastStop, setLastStop] = useState<string | null>(null);
+  const [, bumpStops] = useState(0);
+  const kidKeys = (ref: WorkspaceRef) => [ref.key, ...(roster.children.get(ref.key) ?? []).map((k) => k.key)];
+  const stopOrder = (): string[] => {
+    const out: string[] = [];
+    const section = (id: string, rows: readonly string[]) => {
+      out.push(`s:${id}`);
+      if (!folded(id)) out.push(...rows);
+    };
+    if (needs.length) section("needs", needs.map((r) => r.key));
+    if (dozing.length) section("snoozed", dozing.map((r) => r.key));
+    if (pinned.length) section("pinned", pinned.flatMap(kidKeys));
+    for (const g of groups) {
+      const id = listBy === "time" ? `t:${g.key}` : `p:${g.key}`;
+      section(id, (sectionKeys.current.get(id) ?? "").split("\u0001").filter(Boolean));
+    }
+    return out;
+  };
+  // The callbacks never change, so a row isn't re-registered on every arrow key; only `stop` moves.
+  const register = useCallback((key: string, node: unknown) => {
+    if (node) stopNodes.current.set(key, node as { focus?: () => void });
+    else stopNodes.current.delete(key);
+  }, []);
+  const publish = useCallback((id: string, keys: readonly string[] | null) => {
+    const joined = keys ? keys.join("") : null;
+    if (joined === null) {
+      if (sectionKeys.current.delete(id)) bumpStops((n) => n + 1);
+    } else if (sectionKeys.current.get(id) !== joined) {
+      sectionKeys.current.set(id, joined);
+      bumpStops((n) => n + 1);
+    }
+  }, []);
+  const stopKey = WEB ? tabStop(stopOrder(), lastStop, openWorkspaceKey) : null;
+  const rove = useMemo<Rove>(() => ({ stop: stopKey, focused: setLastStop, register, publish }), [stopKey, register, publish]);
+  const onKeys = (e: { key: string; target?: unknown; preventDefault?: () => void }) => {
+    if (!isRovingKey(e.key)) return;
+    // Only from a row or a header: an arrow in the filter or a project's composer is its own.
+    const from = [...stopNodes.current].find(([, node]) => node === e.target)?.[0];
+    if (from === undefined) return;
+    e.preventDefault?.();
+    const next = rovingMove(stopOrder(), from, e.key as RovingKey);
+    if (!next) return;
+    setLastStop(next);
+    stopNodes.current.get(next)?.focus?.();
+  };
+  const rootRef = useRef<View>(null);
+
   const clearAll = () => {
     setQuery("");
     setShow("all");
@@ -1605,7 +1908,8 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   return (
     <RosterContext.Provider value={roster}>
       <BootContext.Provider value={order}>
-        <View style={{ flex: 1 }}>
+        <RovingContext.Provider value={rove}>
+        <View ref={rootRef} collapsable={false} style={{ flex: 1 }}>
           <ListBar
             c={c}
             query={query}
@@ -1624,7 +1928,17 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
               />
             }
           />
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 22 }} showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingBottom: 22 }}
+            showsVerticalScrollIndicator={false}
+            scrollEventThrottle={100}
+            onScroll={() => {
+              if (peek.target && !peek.engaged) peek.api.close();
+            }}
+          >
+            {/* The keys are read here, on a plain View: it passes them through on web. */}
+            <View {...(WEB ? ({ onKeyDown: onKeys } as object) : null)}>
             {(filter || show !== "all") && total === 0 ? (
               <EmptyState c={c} art="compass" compact title={t("No matching threads")} action={{ label: t("Clear filter"), icon: "X", onPress: clearAll }} />
             ) : null}
@@ -1676,16 +1990,21 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
               </Group>
             ) : null}
             {listBy === "time"
-              ? timeGroups.map((group) => (
+              ? groups.map((group) => (
                   <TimeGroup key={group.key} group={group} c={c} fills={fills} active={active.workspace} open={open} collapsed={folded(`t:${group.key}`)} toggle={toggle} />
                 ))
-              : projects.map((group) => (
+              : groups.map((group) => (
                   <ProjectGroup key={group.key} group={group} c={c} fills={fills} active={active.workspace} open={open} collapsed={folded(`p:${group.key}`)} toggle={toggle} />
                 ))}
+            </View>
           </ScrollView>
+          {/* The new order waits behind a pill that floats over the list: nothing moves to make room. */}
+          {heldView.waits ? <OrderPill c={c} onShow={listHold.pressed} /> : null}
+          <PeekOverlay peeks={peek} c={c} rootRef={rootRef} touch={touch} compact={layout.compact} onOpen={(a) => navigation.openAgent(a.ref)} />
           {/* The sidebar spans hosts and has no host of its own; its RPCs go to the one it was loaded from. */}
           {dockHost ? <FleetDock c={c} hostId={dockHost} /> : null}
         </View>
+        </RovingContext.Provider>
       </BootContext.Provider>
     </RosterContext.Provider>
   );

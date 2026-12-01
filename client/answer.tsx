@@ -6,22 +6,26 @@
  * tap there turns your correction into a rule.
  */
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
-import { useAgent, usePaseo, useRpc, useWorkspace, type AgentRef } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspace, type AgentRef } from "@getpaseo/plugin/client";
 import { copyText, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import { answerWait, readPr, snoozeAgent } from "../shared/contracts";
+import { answerWait, faroSettings, readPr, snoozeAgent, steerSend } from "../shared/contracts";
 import { ALERT_TYPE_LABEL, LEVEL_LABEL, levelFor, type AlertType, type Label, type Level, type RiskNote, type Wake } from "../shared/interrupt";
 import { readRecap, type Choice } from "../shared/recap";
+import { nextAfter } from "../shared/nextwait";
 import { readAuto, readFailed, readWaiting } from "../shared/waiting";
 import { itemSince, itemType } from "./attention";
-import { ChoiceChips, useAnswer } from "./choices";
+import { ChoiceChips, YourCall, useAnswer } from "./choices";
+import { DriftActions, DriftFacts } from "./contract";
+import { readDrift } from "../shared/contract";
 import { HoldButton } from "./hold";
 import { useT, type Translate } from "./i18n";
 import { useRules } from "./rules";
 import { AlwaysSheet, LEVEL_ICON, LevelSheet, SnoozeSheet, levelTone, say } from "./sheets";
-import { MONO, R, SANS, T, ago, alpha, folderName, hairline, isLight, type Colors, type Hover } from "./tokens";
-import { offerUndo } from "./undo";
+import { openAgent, openAgentRef } from "./nav";
+import { MONO, R, SANS, T, agentBucket, ago, alpha, folderName, hairline, isLight, isListed, type Colors, type Hover } from "./tokens";
+import { offerUndo, useAnswered } from "./undo";
 import { accentFill, haloGlass, Sheen } from "./ui";
 import { installKeys } from "./web";
 
@@ -244,9 +248,20 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const rules = useRules();
   const answerRpc = useRpc(answerWait);
   const snoozeRpc = useRpc(snoozeAgent);
+  const steerRpc = useRpc(steerSend);
   const prRpc = useRpc(readPr);
   const answer = useAnswer(agentRef.id, readRecap(agent?.metadata)?.at);
+  // After you answer, the next agent that waits on you can open on its own (off by default), with a
+  // few seconds to stay. Process mode moves on in place, so it opens nothing.
+  const settings = useSettings(faroSettings);
+  const opensNext = settings.status === "ready" && settings.values.openNext && !onAnswered;
+  const queue = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "needs", orderBy: ["lastActivityAt", "asc"] });
+  const answeredNow = useAnswered();
+  const nextRef = opensNext ? nextAfter(queue, agentRef.id, answeredNow) : null;
+  const nextTitle = useAgent(nextRef?.id ?? "", (a) => a.title);
   const [picked, setPicked] = useState<string | null>(null);
+  // A taste call hides the agent's lean until you ask for it (choices.tsx YourCall).
+  const [revealed, setRevealed] = useState(false);
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState("");
   const [sheet, setSheet] = useState<"snooze" | "level" | "always" | null>(null);
@@ -272,6 +287,10 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const type: AlertType = agent ? itemType(agent, waiting) : "question";
   const pick = levelFor(type, project?.id, rules.levelRules, rules.levelDefaults, project?.name);
   const recap = agent ? readRecap(agent.metadata) : null;
+  const taste = !!recap?.taste;
+  // Off the plan (contract.tsx): what the contract says, what it did, and the three answers.
+  const drift = agent ? readDrift(agent.metadata) : null;
+  const off = drift?.state === "open" ? drift : null;
   const auto = agent ? readAuto(agent.metadata) : null;
   const failed = agent ? readFailed(agent.metadata) : null;
   const answerable = !!waiting?.id && (type === "permission" || type === "destructive");
@@ -280,6 +299,21 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const short = title.length > 48 ? `${title.slice(0, 47)}…` : title;
 
   const err = (e: unknown) => toast.error(e instanceof Error ? e.message : String(e));
+
+  /** "Opening the next one", for the length of an undo window; "Stay here" cancels it. */
+  const goNext = () => {
+    if (!nextRef) return;
+    const ref = nextRef;
+    offerUndo({
+      label: "Opening the next one",
+      detail: nextTitle?.trim() || null,
+      icon: "ArrowRight",
+      run: async () => {
+        if (!openAgentRef(ref)) openAgent(ref.id, ref.hostId);
+      },
+      onError: (m) => toast.error(m),
+    });
+  };
 
   const send = (action: "allow" | "deny" | "instead", opts: { held?: boolean; always?: string } = {}) => {
     if (!agent || !waiting?.id) return;
@@ -299,6 +333,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           ...(opts.always ? { always: opts.always } : {}),
         });
         if (r.rule) await rules.addAllow(r.rule);
+        goNext();
       },
       onError: (m) => toast.error(m),
     });
@@ -318,6 +353,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           onError: (m) => toast.error(m),
         });
         onAnswered?.();
+        goNext();
       })
       .catch(err);
   };
@@ -350,7 +386,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
       detail: text.length > 40 ? `${text.slice(0, 39)}…` : text,
       icon: "CornerDownLeft",
       hide: [agent.id],
-      run: () => paseo.agents.ref(ref).send(text, { activeTurnBehavior: "steer" }),
+      // Through the daemon, so a reply to a working agent leaves its "Steered" line in the chat.
+      run: () => steerRpc({ agentId: ref.id, text, mode: "steer", hold: false }).then(goNext),
       onError: (m) => toast.error(m),
     });
     onAnswered?.();
@@ -364,7 +401,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
       detail: short,
       icon: "RotateCw",
       hide: [agent.id],
-      run: () => paseo.agents.ref(ref).send(RETRY),
+      run: () => paseo.agents.ref(ref).send(RETRY).then(goNext),
       onError: (m) => toast.error(m),
     });
     onAnswered?.();
@@ -372,7 +409,10 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
 
   const pickChoice = (x: Choice) => {
     setPicked(x.letter);
-    void answer.pick(x).then(() => onAnswered?.());
+    void answer.pick(x, taste ? !revealed : undefined).then(() => {
+      onAnswered?.();
+      goNext();
+    });
   };
 
   // Keys: only while this card has them and nothing else is being typed or shown over it.
@@ -581,6 +621,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
         </Text>
       ) : null}
 
+      {off ? <DriftFacts c={c} drift={off} /> : null}
+
       {answerable || waiting?.command ? <Runs c={c} t={t} command={waiting?.command} file={waiting?.file} notes={waiting?.notes} touch={touch} /> : null}
 
       {auto && answerable ? (
@@ -603,10 +645,12 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
         </Text>
       ) : null}
 
+      {choices?.length && taste ? <YourCall c={c} recap={recap} revealed={revealed} onReveal={() => setRevealed(true)} /> : null}
       {choices?.length ? (
         <ChoiceChips
           c={c}
           choices={choices}
+          taste={taste}
           compact={!focus}
           keys={keyHint}
           onPick={pickChoice}
@@ -615,6 +659,12 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           pending={answer.sending ? picked : null}
           answered={answer.done ? picked : null}
         />
+      ) : null}
+
+      {off && agent ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <DriftActions c={c} agentId={agent.id} drift={off} compact={!focus} />
+        </View>
       ) : null}
 
       {/* The verbs get a row of their own; Reply, Snooze and Open sit on the level line below,

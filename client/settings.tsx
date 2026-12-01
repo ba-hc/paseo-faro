@@ -26,7 +26,11 @@ import { FARO_FAMILIES, themeByKey } from "./themes";
 import { Segmented } from "./ui";
 import { applyFaroLayout, currentThemeKey, hasLayoutBackup, probeEffects, restoreLayout, switchTheme, type EffectsReason, type EffectsSetting } from "./web";
 import { BackupSettings, DomBridgeSettings, ScheduleSettings, SpendRows, WorkbenchSettings } from "./settings-extra";
+import { ComposerSettings } from "./settings-composer";
 import { InterruptSettings } from "./settings-interrupt";
+import { ReviewSettings } from "./settings-review";
+import { ContractSettings } from "./settings-contract";
+import { AttentionSettings } from "./settings-attention";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
@@ -731,7 +735,11 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       </SettingsSection>
 
       <InterruptSettings values={values} patch={patch} />
+      <ContractSettings values={values} patch={patch} />
+      <AttentionSettings c={theme.colors} />
+      <ComposerSettings values={values} patch={patch} />
       <WorkbenchSettings values={values} patch={patch} />
+      <ReviewSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 

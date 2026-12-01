@@ -101,14 +101,23 @@ export async function stageTask(cwd: string): Promise<{ staged: number; held: st
   return { staged: names.length - held.length, held };
 }
 
+/** Asked before the first step: may the run go ahead? (The critic, when "Critic before Auto-Run" is on.) */
+export type AutoRunGate = (paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string) => Promise<{ proceed: boolean; message: string | null }>;
+
 export class AutoRun {
   private stops = new Set<string>();
   private live = new Set<string>();
+  private gate: AutoRunGate | null = null;
 
   private readonly notify: (note: AutoRunNotice) => Promise<void>;
 
   constructor(notify: (note: AutoRunNotice) => Promise<void>) {
     this.notify = notify;
+  }
+
+  /** The check that runs once before the first step. Set once at start-up, so the constructor stays as it was. */
+  setGate(gate: AutoRunGate | null): void {
+    this.gate = gate;
   }
 
   status(cwd: string): AutoRunState | null {
@@ -122,8 +131,11 @@ export class AutoRun {
     return true;
   }
 
-  /** Starts the run in the background; throws when it can't start. */
-  async start(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, retries: number): Promise<AutoRunState> {
+  /**
+   * Starts the run in the background; throws when it can't start. `skipGate`: you already answered
+   * the critic ("Apply and run", "Run as is"), so it isn't asked again.
+   */
+  async start(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, retries: number, opts: { skipGate?: boolean } = {}): Promise<AutoRunState> {
     const key = norm(cwd);
     if (this.live.has(key)) throw new Error("Auto-Run is already running here.");
     const found = await checkCommand(cwd);
@@ -140,7 +152,7 @@ export class AutoRun {
     this.put(key, state);
     this.live.add(key);
     this.stops.delete(key);
-    void this.loop(paseo, values, cwd, workspaceId, check.command, Math.max(0, Math.min(5, retries)))
+    void this.loop(paseo, values, cwd, workspaceId, check.command, Math.max(0, Math.min(5, retries)), !opts.skipGate && !!values?.criticBeforeAutorun)
       .catch((error) => {
         this.update(cwd, { state: "failed", message: error instanceof Error ? error.message : String(error) });
         void this.notify({ title: "Auto-Run stopped", body: error instanceof Error ? error.message : String(error), key: `autorun:${key}:error`, agentId: null });
@@ -152,9 +164,20 @@ export class AutoRun {
     return state;
   }
 
-  private async loop(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, check: string, retries: number): Promise<void> {
+  private async loop(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, check: string, retries: number, gated = false): Promise<void> {
     const key = norm(cwd);
     const planPath = join(cwd, ".faro", "plan.md");
+    // A critic of another vendor reads the plan first; an open risk holds the run until you answer.
+    if (gated && this.gate) {
+      this.update(cwd, { message: "A critic is reading the plan first." });
+      const verdict = await this.gate(paseo, values, cwd, workspaceId);
+      if (!verdict.proceed) {
+        this.update(cwd, { state: "paused", agentId: null, message: verdict.message ?? "Auto-Run waits on the critic." });
+        await this.notify({ title: "Auto-Run waits on the critic", body: verdict.message ?? "A risk in the plan is still open.", key: `autorun:${key}:critic`, agentId: null });
+        return;
+      }
+      if (verdict.message) this.log(cwd, verdict.message);
+    }
     for (;;) {
       if (this.stops.has(key)) {
         this.update(cwd, { state: "stopped", agentId: null, message: "Stopped." });
