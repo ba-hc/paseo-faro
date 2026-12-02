@@ -10,6 +10,7 @@ const R = await load("/shared/radar.ts");
 const S = await load("/server/radar.ts");
 const W = await load("/server/radar-wire.ts");
 const C = await load("/shared/contracts.ts");
+const RC = await load("/shared/radar-contracts.ts");
 
 // ── Reading git's answer: clean ──
 const T1 = "1b0c0fbbc4109ea90536915145c854b8550188e7";
@@ -234,8 +235,8 @@ else {
   const git = (cwd, ...args) => execFileSync("git", ["-c", "core.autocrlf=false", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const BASE = ["one", "two", "three", "four", "five", "six", "seven"].join("\n") + "\n";
 
-  /** A repo on main with a.txt, b.txt and c.txt, and two worktrees (branches w1 and w2) cut from it. */
-  async function makeRepo() {
+  /** A repo on main with a.txt, b.txt and c.txt (and `extra` files), and two worktrees (branches w1 and w2) cut from it. */
+  async function makeRepo(extra = {}) {
     const top = await mkdtemp(join(tmpdir(), "faro-radar-"));
     dirs.push(top);
     const repo = join(top, "repo");
@@ -246,6 +247,7 @@ else {
     await writeFile(join(repo, "b.txt"), BASE);
     await writeFile(join(repo, "c.txt"), BASE);
     await writeFile(join(repo, ".gitignore"), "ignored.log\n");
+    for (const [name, body] of Object.entries(extra)) await writeFile(join(repo, name), body);
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "base");
     const a = join(top, "wt-a");
@@ -556,6 +558,227 @@ else {
         const off = await read();
         assert.equal(off.enabled, false);
         assert.deepEqual(off.collisions, []);
+      } finally {
+        wire.dispose();
+      }
+    }
+    // ── See the conflict (1.15): two regions, read only when a file is opened ──
+    {
+      const { a, b } = await makeRepo();
+      // Lines 1 and 7 of a.txt: far enough apart that git keeps two conflicts.
+      await edit(a, "a.txt", 0, "ONE from 1");
+      await edit(a, "a.txt", 6, "SEVEN from 1");
+      await edit(b, "a.txt", 0, "ONE from 2");
+      await edit(b, "a.txt", 6, "SEVEN from 2");
+      git(b, "commit", "-q", "-am", "w2 edits both ends");
+      const radar = new S.Radar();
+      const state = await radar.check([ws("w1", a), ws("w2", b)]);
+      assert.equal(state.collisions.length, 1);
+      const c = state.collisions[0];
+      assert.deepEqual(c.size, { regions: 2, lines: 4, other: 0 }, "the size comes from the markers, with nothing read in full");
+      assert.equal(typeof c.tree, "string");
+      const view = S.viewOf(radar, true, false);
+      assert.deepEqual(view.collisions[0].size, { regions: 2, lines: 4, other: 0 });
+      assert.equal(view.collisions[0].rev, S.revOf(c));
+      assert.equal(view.collisions[0].updated, false);
+      assert.doesNotThrow(() => RC.radarRead.output.parse(view), "the view is what the contract says");
+
+      const h = await radar.hunks(c, "a.txt");
+      assert.equal(h.status, "regions");
+      assert.equal(h.total, 2);
+      assert.equal(h.lines, 4);
+      assert.equal(h.more, 0);
+      assert.equal(h.hasBase, false);
+      const [r1, r2] = h.regions;
+      // `a` is the collision's first side (w1, whatever order git was asked in), `b` the second.
+      assert.deepEqual(r1.a.map((l) => l.text), ["ONE from 1"]);
+      assert.deepEqual(r1.b.map((l) => l.text), ["ONE from 2"]);
+      assert.deepEqual(r1.a.map((l) => l.diff), [true]);
+      assert.deepEqual(r2.a.map((l) => l.text), ["SEVEN from 1"]);
+      assert.deepEqual(r2.b.map((l) => l.text), ["SEVEN from 2"]);
+      assert.deepEqual(r1.after.map((l) => l.text), ["two", "three", "four"], "context after the first region");
+      assert.deepEqual(r2.before.map((l) => l.text), ["four", "five", "six"]);
+      assert.equal(r1.start, 1);
+      assert.equal(r1.end, 5);
+      assert.equal(r2.start, 11, "line numbers are the merged file's");
+      assert.equal(JSON.stringify(h).includes(c.aSha), false, "the labels git wrote are not shown");
+      assert.equal(await radar.hunks(c, "a.txt"), h, "an opened file is kept");
+      await assert.rejects(() => radar.hunks(c, "b.txt"), /doesn't conflict any more/);
+
+      // The tree git wrote can be the one for the other order of the two commits: the sides come out the same.
+      // (merge-tree exits 1 when there are conflicts, which execFileSync reports as an error that carries the output.)
+      const reversed = await new Promise((done) => {
+        try {
+          done(git(c.dir, "merge-tree", "--write-tree", c.bSha, c.aSha));
+        } catch (e) {
+          done(String(e.stdout));
+        }
+      }).then((out) => out.split("\n")[0].trim());
+      const flipped = await new S.Radar().hunks({ ...c, tree: reversed, treeSwapped: true }, "a.txt");
+      assert.deepEqual(flipped, h);
+      // And when git no longer has it, the merge is made again.
+      const lost = { ...c, tree: "0".repeat(40), treeSwapped: !c.treeSwapped };
+      assert.deepEqual(await new S.Radar().hunks(lost, "a.txt"), h);
+      assert.notEqual(lost.tree, "0".repeat(40), "and kept for the next open");
+      // The two commits gone too (gc): a clear refusal, not a guess.
+      const gone = { ...c, tree: "0".repeat(40), aSha: "1".repeat(40) };
+      await assert.rejects(() => new S.Radar().hunks(gone, "a.txt"), /couldn't read that merge again/);
+    }
+
+    // See the conflict: one side deleted the file, the other edited it, in both directions.
+    {
+      const { a, b } = await makeRepo();
+      await rm(join(a, "b.txt"));
+      await edit(b, "b.txt", 2, "THREE edited");
+      const radar = new S.Radar();
+      const c = (await radar.check([ws("w1", a), ws("w2", b)])).collisions[0];
+      assert.deepEqual(await radar.hunks(c, "b.txt"), { status: "deleted", deletedBy: "a" }, "w1 is the first side and deleted it");
+      assert.deepEqual(c.size, { regions: 0, lines: 0, other: 1 }, "a file with no markers is counted apart");
+      const again = await makeRepo();
+      await edit(again.a, "b.txt", 2, "THREE edited");
+      await rm(join(again.b, "b.txt"));
+      const radar2 = new S.Radar();
+      const c2 = (await radar2.check([ws("w1", again.a), ws("w2", again.b)])).collisions[0];
+      assert.deepEqual(await radar2.hunks(c2, "b.txt"), { status: "deleted", deletedBy: "b" });
+    }
+
+    // See the conflict: a binary file says so; CRLF files read the same as LF ones.
+    {
+      const { a, b } = await makeRepo({ "bin.dat": Buffer.from([0, 1, 2, 3, 0, 255]), "win.txt": "one\r\ntwo\r\nthree\r\n" });
+      await writeFile(join(a, "bin.dat"), Buffer.from([0, 9, 9, 9, 0, 255]));
+      await writeFile(join(b, "bin.dat"), Buffer.from([0, 7, 7, 7, 0, 255]));
+      await writeFile(join(a, "win.txt"), "one\r\nTWO a\r\nthree\r\n");
+      await writeFile(join(b, "win.txt"), "one\r\nTWO b\r\nthree\r\n");
+      const radar = new S.Radar();
+      const c = (await radar.check([ws("w1", a), ws("w2", b)])).collisions[0];
+      assert.deepEqual(c.conflicts.map((f) => f.path).sort(), ["bin.dat", "win.txt"]);
+      assert.deepEqual(await radar.hunks(c, "bin.dat"), { status: "binary" }, "binary file: can't show");
+      const win = await radar.hunks(c, "win.txt");
+      assert.equal(win.status, "regions");
+      assert.deepEqual(win.regions[0].a.map((l) => l.text), ["TWO a"], "no carriage returns");
+      assert.deepEqual(win.regions[0].b.map((l) => l.text), ["TWO b"]);
+      assert.deepEqual(win.regions[0].before.map((l) => l.text), ["one"]);
+      assert.deepEqual(win.regions[0].after.map((l) => l.text), ["three"]);
+      assert.deepEqual(c.size, { regions: 1, lines: 2, other: 1 }, "the binary file is not counted in lines");
+    }
+
+    // See the conflict, and Update from main, through the wire.
+    {
+      const { repo, a, b } = await makeRepo();
+      await edit(repo, "a.txt", 0, "ONE on main");
+      await edit(repo, "a.txt", 6, "SEVEN on main");
+      git(repo, "commit", "-q", "-am", "main moves");
+      await edit(a, "a.txt", 0, "ONE from 1 sk-" + "abcdefghijklmnopqrstuvwxyz0123");
+      await edit(a, "a.txt", 6, "SEVEN from 1");
+      await edit(b, "a.txt", 3, "FOUR from 2");
+      await writeFile(join(a, "credentials.json"), '{"password": "hunter2hunter2"}\n');
+      await writeFile(join(b, "credentials.json"), '{"password": "other0other0"}\n');
+      await writeFile(join(repo, "credentials.json"), '{"password": "main0main0"}\n');
+      git(repo, "add", "credentials.json");
+      git(repo, "commit", "-q", "-m", "main adds credentials");
+
+      const meta = new Map([["agent-m1", {}], ["agent-m2", {}]]);
+      const status = new Map([["agent-m1", "idle"], ["agent-m2", "idle"]]);
+      const sent = [];
+      const agentRow = (id, wsId, title) => ({ agent: { id, title, cwd: wsId === "w1" ? a : b, workspaceId: wsId, status: status.get(id), parentAgentId: null, background: false, labels: {}, metadata: meta.get(id), lastActivityAt: "2026-12-01T10:00:00.000Z" } });
+      const paseo = {
+        workspaces: {
+          list: async () => ({
+            entries: [
+              { id: "w1", workspaceDirectory: a, title: "Add cache", activityAt: "2026-12-01T10:00:00.000Z" },
+              { id: "w2", workspaceDirectory: b, title: "Fix session", activityAt: "2026-12-01T09:00:00.000Z" },
+            ],
+            pageInfo: { hasMore: false },
+          }),
+        },
+        agents: {
+          list: async (opts) => ({ entries: [agentRow("agent-m1", "w1", "Add cache"), agentRow("agent-m2", "w2", "Fix session")].filter((e) => !opts?.filter?.statuses || opts.filter.statuses.includes(e.agent.status)), pageInfo: { hasMore: false } }),
+          ref: (id) => ({
+            refresh: async () => undefined,
+            current: () => ({ id, status: status.get(id), metadata: meta.get(id) }),
+            send: async (text) => void sent.push([id, text]),
+            setMetadata: async (patch) => void Object.assign(meta.get(id), patch),
+          }),
+        },
+      };
+      const handlers = new Map();
+      const server = { handle: (contract, fn) => void handlers.set(contract.name, fn) };
+      const wire = W.registerRadar(server, { values: async () => ({ radar: true, radarTell: "off" }), paseo: () => paseo });
+      try {
+        const read = () => handlers.get("faro.radar.read")({}, { paseo });
+        let view = await read();
+        for (let i = 0; i < 80 && (view.computing || !view.at); i++) {
+          await new Promise((done) => setTimeout(done, 250));
+          view = await read();
+        }
+        const withMain = view.collisions.find((c) => c.b.main && c.a.workspaceId === "w1");
+        const pair = view.collisions.find((c) => !c.b.main);
+        const w2Main = view.collisions.find((c) => c.b.main && c.a.workspaceId === "w2");
+        assert.ok(withMain && pair && w2Main, "w1 with main, w1 with w2, and w2 with main");
+        assert.deepEqual(withMain.size, { regions: 2, lines: 4, other: 1 }, "two regions, and the credentials file has no lines to count");
+        assert.equal(withMain.updated, false);
+        assert.equal(sent.length, 0, "nothing is sent until you tap");
+
+        const hunks = handlers.get("faro.radar.hunks");
+        const opened = await hunks({ id: withMain.id, path: "a.txt", rev: withMain.rev }, { paseo });
+        assert.doesNotThrow(() => RC.radarHunks.output.parse(opened), "the answer is what the contract says");
+        assert.equal(opened.status, "regions");
+        assert.equal(opened.regions.length, 2);
+        assert.deepEqual(opened.regions[0].b.map((l) => l.text), ["ONE on main"], "main is the second side");
+        assert.doesNotMatch(JSON.stringify(opened), /abcdefghijklmnopqrstuvwxyz0123/, "secrets are masked");
+        assert.match(JSON.stringify(opened), /\[key\]/);
+        assert.equal((await hunks({ id: withMain.id, path: "credentials.json" }, { paseo })).status, "secret", "a secrets file is named but never read");
+        assert.equal(sent.length, 0, "opening a file sends nothing");
+        await assert.rejects(() => hunks({ id: withMain.id, path: "b.txt" }, { paseo }), /That file doesn't conflict any more/);
+        await assert.rejects(() => hunks({ id: withMain.id, path: "a.txt", rev: "0".repeat(24) }, { paseo }), /changed since you opened this/);
+
+        const update = handlers.get("faro.radar.update");
+        await assert.rejects(() => update({ id: pair.id }, { paseo }), /Only a branch that conflicts with main/, "two branches have no Update: the one that merges second waits");
+        assert.equal(sent.length, 0);
+        const r = await update({ id: withMain.id, rev: withMain.rev }, { paseo });
+        assert.doesNotThrow(() => RC.radarUpdate.output.parse(r));
+        assert.deepEqual(r, { message: "Asked it to bring main in.", queued: 0 }, "the agent was idle: it got it now");
+        assert.equal(sent.length, 1);
+        const [toId, text] = sent[0];
+        assert.equal(toId, "agent-m1", "the branch is asked, never main, and not the other branch");
+        assert.match(text, /main moved, and your branch will conflict with it/);
+        assert.match(text, /- a\.txt \(both edit\)/);
+        assert.match(text, /- credentials\.json \(both add it, differently\)/);
+        assert.match(text, /<<<<<<< your branch\nONE from 1 \[key\]\n=======\nONE on main\n>>>>>>> main/, "the regions, with the branch on top and main below");
+        assert.match(text, /<<<<<<< your branch\nSEVEN from 1\n=======\nSEVEN on main\n>>>>>>> main/);
+        assert.match(text, /credentials\.json: it looks like it holds secrets/);
+        assert.match(text, /the way this repo usually does it \(a merge or a rebase\)/);
+        assert.match(text, /keeping both intents/);
+        assert.match(text, /Run the project's check/);
+        assert.match(text, /Never push/);
+        assert.doesNotMatch(text, /abcdefghijklmnopqrstuvwxyz0123|hunter2|other0other0|main0main0/, "secrets never go in the note");
+        assert.match(JSON.stringify(meta.get("agent-m1")), /update:/, "what was asked is kept on the thread");
+        view = await read();
+        assert.equal(view.collisions.find((c) => c.id === withMain.id).updated, true);
+        assert.equal(view.collisions.find((c) => c.id === pair.id).updated, false);
+        assert.equal(sent.some(([id]) => id === "agent-m2"), false, "the other branch is not told");
+
+        // Mid-turn: the note waits for the end of the turn, like Tell both.
+        status.set("agent-m1", "running");
+        const later = await update({ id: withMain.id }, { paseo });
+        assert.deepEqual(later, { message: "Asked it to bring main in. It will read it when its turn ends.", queued: 1 });
+        assert.equal(sent.length, 1, "nothing more sent now");
+        assert.match(JSON.stringify(meta.get("agent-m1")), /Never push/, "it is in the queue");
+
+        // A file that changed under an open card: the answer about the old files is refused.
+        await edit(b, "a.txt", 5, "SIX from 2");
+        await wire.radar.check(await W.readInput(paseo), { fresh: new Set(["w2"]) });
+        assert.ok(wire.radar.state.collisions.find((c) => c.a.workspaceId === "w2" && c.b.main));
+        await assert.rejects(() => hunks({ id: w2Main.id, path: "a.txt", rev: w2Main.rev }, { paseo }), /changed since you opened this/);
+        assert.equal((await hunks({ id: w2Main.id, path: "a.txt" }, { paseo })).status, "regions", "asked again as it stands now");
+
+        // Fixed (w1 put its files back): the collision is gone, and both calls say so.
+        git(a, "checkout", "--", "a.txt");
+        await rm(join(a, "credentials.json"));
+        await wire.radar.check(await W.readInput(paseo), { fresh: new Set(["w1"]) });
+        await assert.rejects(() => hunks({ id: withMain.id, path: "a.txt" }, { paseo }), /Those two don't conflict any more/);
+        await assert.rejects(() => update({ id: withMain.id }, { paseo }), /Those two don't conflict any more/);
+        await assert.rejects(() => hunks({ id: "nope", path: "a.txt" }, { paseo }), /don't conflict any more/);
       } finally {
         wire.dispose();
       }

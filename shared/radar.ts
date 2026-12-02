@@ -2,7 +2,11 @@
  * Collision radar's logic without git or the daemon (1.13): reading what `git merge-tree` says,
  * choosing which branches to compare, who should merge first, and the note two agents get. Pure,
  * so the daemon, the screens and the tests share one answer. `server/radar.ts` asks git.
+ *
+ * 1.15: "Update from main" asks a branch's agent to bring main in, with the regions that clash
+ * (`updateText`); `shared/conflicts.ts` reads those regions out of the merged files.
  */
+import { regionText, type FileHunks } from "./conflicts";
 
 // ── What git says: `git merge-tree --write-tree` ──────────────────────────────────────────────
 
@@ -248,7 +252,7 @@ export function trimDiff(diff: string, max = TELL_DIFF_LINES): string {
 export type TellSide = { title: string; branch: string | null; main: boolean };
 
 /** What a file's clash says, for the list in the note. */
-const KIND_LINE: Readonly<Record<ConflictKind, string>> = {
+export const KIND_LINE: Readonly<Record<ConflictKind, string>> = {
   content: "both edit",
   "modify-delete": "one deletes it, the other edits it",
   "add-add": "both add it, differently",
@@ -294,5 +298,67 @@ export function tellText(input: { other: TellSide; files: readonly Conflict[]; d
     ...(diff.trim() ? ["", `${what} (cut to ${TELL_DIFF_LINES} lines):`, "```diff", diff.replace(/```/g, "ʼʼʼ"), "```"] : []),
     "",
     ask,
+  ].join("\n");
+}
+
+// ── "Update from main" (1.15) ─────────────────────────────────────────────────────────────────
+
+/** The regions in an "Update from main" note: 120 lines at most, headings and markers included. */
+export const UPDATE_LINES = 120;
+
+/** One conflicting file as the update note sees it: `a` is the branch that is asked, `b` is main. */
+export type UpdateItem = { path: string; kind: ConflictKind; hunks: FileHunks };
+
+/** Why a file has no lines in the note, in the words an agent reads. `a` is its own branch. */
+function noLines(h: FileHunks): string {
+  switch (h.status) {
+    case "binary":
+      return "binary file, no lines to show.";
+    case "deleted":
+      return h.deletedBy === "a" ? "your branch deleted it and main changed it." : "main deleted it and your branch changed it.";
+    case "secret":
+      return "it looks like it holds secrets, so no lines are shown.";
+    case "large":
+      return "too big to show here.";
+    case "unclear":
+      return "its conflict markers are too tangled to show here.";
+    default:
+      return "the clash is in names or folders, not in lines.";
+  }
+}
+
+/**
+ * The message a branch's agent gets from "Update from main" (a tap, never on its own): its branch will
+ * conflict with main, the regions where they clash as git's own merge leaves them (masked, cut to 120
+ * lines), and what to do about it: bring main in the way the repo usually does, resolve keeping both
+ * intents, run the project's check, and never push. `items` are oriented so `a` is the branch and `b`
+ * is main; `total` is how many files clash, the ones not in `items` included.
+ */
+export function updateText(input: { items: readonly UpdateItem[]; total: number }): string {
+  const { items, total } = input;
+  const list = items.slice(0, TELL_FILES).map((f) => `- ${f.path} (${KIND_LINE[f.kind]})`);
+  const more = total > list.length ? [`- … and ${total - list.length} more`] : [];
+  const body: string[] = [];
+  for (const f of items) {
+    const h = f.hunks;
+    if (h.status === "regions") {
+      for (const r of h.regions) body.push(`${f.path}, lines ${r.start}-${r.end}`, ...regionText(r, { a: "your branch", b: "main" }));
+      if (h.more) body.push(`${f.path}: … ${h.more} more ${h.more === 1 ? "region" : "regions"} not shown.`);
+    } else body.push(`${f.path}: ${noLines(h)}`);
+  }
+  const text = trimDiff(body.join("\n"), UPDATE_LINES);
+  return [
+    "Faro's collision radar: main moved, and your branch will conflict with it when you merge. This is a request to deal with it now, while the conflict is small.",
+    "",
+    "Files that clash:",
+    ...list,
+    ...more,
+    ...(text ? ["", `Where they clash, as git's own merge of your branch and main leaves them (cut to ${UPDATE_LINES} lines):`, "```text", text.replace(/```/g, "ʼʼʼ"), "```"] : []),
+    "",
+    "Please:",
+    "- Bring main into your branch the way this repo usually does it (a merge or a rebase).",
+    "- Resolve these regions keeping both intents: what your change does and what main's does.",
+    "- Run the project's check on the result.",
+    "Never push, whatever the check says.",
   ].join("\n");
 }

@@ -348,8 +348,21 @@ export const faroSettings = defineSettings({
     // 1.15 A settings (diff coverage)
     // end 1.15 A settings
     // 1.15 B settings (turn profile)
+    /**
+     * "Where the time went": after each turn over 30 s, Faro splits its time into running checks, other commands, reading,
+     * editing, the web, subagents, waiting for you and thinking, and names what cost the most. The summary is written on the
+     * agent and added to a per-project record on this computer (`faro-profile.json`, the last 200 turns per project). Read from
+     * the timeline; no model is called and nothing is sent. Off records nothing more and hides the card; what is stored stays.
+     */
+    profile: z.boolean().default(true),
     // end 1.15 B settings
     // 1.15 C settings (ripple)
+    /**
+     * `faro_ripple`: an agent that works in a project can ask which uses of a public function it renamed, removed or gave
+     * other parameters were not updated. Read from git by name (`git grep`) on this computer; no model, nothing is sent.
+     * The Changes tab's "Callers not updated" card reads the same and doesn't depend on this. Off gives new agents no tool.
+     */
+    rippleTool: z.boolean().default(true),
     // end 1.15 C settings
     // 1.15 D settings (conflict preview)
     // end 1.15 D settings

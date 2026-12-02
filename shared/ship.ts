@@ -11,7 +11,8 @@
 import { ago } from "./cochange";
 import type { Evidence } from "./evidence";
 import type { HardChecks } from "./hardchecks";
-import { flakes, type ProofRecord, type RunRecord } from "./lab";
+import { flakes, type MutateRecord, type ProofRecord, type RunRecord } from "./lab";
+import type { CoverageResult } from "./coverage-contracts";
 import { redactSecrets } from "./redact";
 
 // ── Words that are safe inside the block ───────────────────────────────────────────────────────
@@ -106,6 +107,10 @@ export type ShipFacts = {
   evidence: Evidence | null;
   /** The lab's proof on the lead: null when it never ran, undefined when no agent was given to read it from. */
   proof?: (Pick<ProofRecord, "at" | "verdict" | "why" | "command"> & Partial<Pick<ProofRecord, "scope">>) | null;
+  /** "Do the tests bite?" on the lead (1.15): absent when it never ran or no agent was given. */
+  bite?: Pick<MutateRecord, "at" | "verdict" | "scope" | "caught" | "slipped" | "untried"> | null;
+  /** "Lines no test ran" for the folder (1.15): its last result, with the id of the files it ran on. */
+  cover?: Pick<CoverageResult, "at" | "verdict" | "scope" | "lines" | "ran" | "never" | "unmeasured" | "tree" | "failed"> | null;
   /** Null when git couldn't be read or nothing changed. */
   hard: ShipHard | null;
   /** Null when the radar is off or hasn't looked. */
@@ -303,13 +308,52 @@ export function workedLine(w: ShipWho | null): Line | null {
   return { known: true, text: `Worked on by: ${text}` };
 }
 
+// ── Do the tests bite? ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * What the probe found, when it ran. A probe keeps no fingerprint of the files it broke, so the line
+ * says when it ran and for what, and a reviewer judges whether the branch moved on since.
+ */
+export function biteLine(i: Pick<ShipFacts, "bite" | "now">): Line | null {
+  const b = i.bite;
+  if (!b) return null;
+  const counted = b.caught + b.slipped;
+  const when = ` (${agoWords(atOf(b.at), i.now)}${b.scope === "turn" ? ", for the agent's last turn only" : ""})`;
+  const notTried = b.untried ? `, ${b.untried} not tried` : "";
+  switch (b.verdict) {
+    case "bites":
+    case "some":
+    case "none":
+      return { known: true, text: `Tests bite: they caught ${b.caught} of ${counted} small breaks Faro made in the new code${notTried}${when}` };
+    case "flaky":
+      return { known: true, text: `Tests bite: flaky (the check gave different answers on the same files)${when}` };
+    default:
+      return null;
+  }
+}
+
+/**
+ * "Lines no test ran", only when it was measured on the files as they are now: a coverage number on
+ * other files says nothing about these, so it is left out rather than shown as old news.
+ */
+export function coverLine(i: Pick<ShipFacts, "cover" | "tree" | "now">): Line | null {
+  const v = i.cover;
+  if (!v || !i.tree || v.tree !== i.tree || v.lines <= 0) return null;
+  if (v.verdict !== "covered" && v.verdict !== "gaps") return null;
+  const when = ` (${agoWords(atOf(v.at), i.now)}${v.scope === "turn" ? ", for the agent's last turn only" : ""}${v.failed ? ", the tests failed" : ""})`;
+  const unmeasured = v.unmeasured ? `, ${v.unmeasured} not measured` : "";
+  return v.never
+    ? { known: true, text: `New lines run by a test: ${v.ran} of ${v.lines}, ${v.never} never ran${unmeasured}, on these exact files${when}` }
+    : { known: true, text: `New lines run by a test: all ${v.ran}${unmeasured}, on these exact files${when}` };
+}
+
 // ── The block ──────────────────────────────────────────────────────────────────────────────────
 
 export const SHIP_TITLE = "Checked by Faro";
 
 /** The lines, in the order a reviewer reads them. Lines Faro can't speak to are not here. */
 export function shipLines(f: ShipFacts): Line[] {
-  return [checkLine(f), proofLine(f), hardLine(f.hard), safetyLine(f.hard), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
+  return [checkLine(f), proofLine(f), biteLine(f), coverLine(f), hardLine(f.hard), safetyLine(f.hard), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
 }
 
 /**

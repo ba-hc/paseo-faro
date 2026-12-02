@@ -29,12 +29,14 @@ Faro makes Paseo a calm place to start work and hear back from every agent witho
 - **Checked subagents.** Subagents end with a typed result; Faro checks it against git and the check, and claims files so parallel agents don't collide.
 - **Worktrees ready to run.** Copied `.env` files, ten ports of their own, setup and teardown, from the repo's `.faro/config.json`.
 - **Agent tree, schedules, hooks.** A live tree in Mission Control with subtree actions; recurring agents that report through the digest; commands and a webhook on Faro's events; GitHub issue intake, dictation and before/after screenshots.
-- **Proof lab.** Prove the tests an agent wrote: they must fail on the old code and pass with the change, run in throwaway copies. Find the turn that broke the check, the checks that flake, and whether the tests would catch the change broken in a few small ways.
-- **Collision radar.** Branches that will conflict when merged, measured with `git merge-tree` while they're still being written, with who should merge first and Tell both; and, on a tap, pairs that merge cleanly but fail the check together.
+- **Proof lab.** Prove the tests an agent wrote: they must fail on the old code and pass with the change, run in throwaway copies. Find the turn that broke the check, the checks that flake, whether the tests would catch the change broken in a few small ways, and which new lines no test runs.
+- **Collision radar.** Branches that will conflict when merged, measured with `git merge-tree` while they're still being written, with who should merge first and Tell both; and, on a tap, pairs that merge cleanly but fail the check together. See the conflict region by region, and ask an agent to update from main.
 - **Safety checks.** Secrets, hidden characters, lookalike or never-installed packages and changes to agent instruction files in the branch's diff; the first three hold the merge until you decide.
 - **Rule of Two.** An agent that read a stranger's words and touched a secret never gets a way to send data out answered for it: that request comes critical and takes a hold.
 - **Project memory.** What earlier threads asked, found and decided, searchable by agents (`faro_recall`, `faro_note`) and by you (Recall), on the machine, with no model.
 - **Why is this line here?** Which thread made each commit, with its model and what it was asked, for `faro_why`, `/why` and the Overview's commits.
+- **Callers not updated.** A public function renamed or given different parameters, and the uses of its old shape still in the repo, from git alone; agents can ask with `faro_ripple`.
+- **Where the time went.** Each long turn split into checks, commands, reading, editing, waiting for you and thinking, with its time sinks; per project, one suggestion when the numbers support it.
 - **Checked by Faro.** Open PR ends the description with what Faro itself ran and saw on these exact files; working cards say how long turns like it usually take.
 - **What worked for you.** Auto nudges each model by how its turns went for you: verified, failed or undone.
 - **Someday.** Small tasks for spare capacity; with its setting on, quota about to expire unused runs them in a worktree, never pushing.

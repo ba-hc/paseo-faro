@@ -39,6 +39,12 @@ export const radarCollision = z.object({
   why: z.enum(["main", "finished", "smaller", "tie"]),
   /** Both sides were told about this state of the pair (by a tap, or by the setting). */
   told: z.boolean(),
+  /** How big the clash is, read from the markers of the merged files: "2 regions, 14 lines" (1.15). Null when git couldn't say. */
+  size: z.object({ regions: z.number(), lines: z.number(), /** Files with no lines to count: deleted on one side, binary, a rename. */ other: z.number() }).nullable().optional(),
+  /** Which state of the two this is: `faro.radar.hunks` refuses an answer about older files when it is given back (1.15). */
+  rev: z.string().max(80).optional(),
+  /** The branch was asked to bring main in (`faro.radar.update`) for these files (1.15). */
+  updated: z.boolean().optional(),
 });
 
 /**
@@ -135,3 +141,65 @@ export type RadarCollision = z.output<typeof radarCollision>;
 export type RadarSide = z.output<typeof radarSide>;
 export type RadarTogether = z.output<typeof radarTogether>;
 export type TogetherResultView = z.output<typeof togetherResult>;
+
+// ── See the conflict, and Update from main (1.15) ──────────────────────────────────────────────
+
+/** One line of a merged file: its number there, its text (masked), and whether the other side lacks it. */
+const hunkLine = z.object({ n: z.number(), text: z.string().max(400), diff: z.boolean() });
+
+/** One conflict in a file: the two sides, the common ancestor when the markers carry one, and a few lines of context. */
+export const hunkRegion = z.object({
+  start: z.number(),
+  end: z.number(),
+  before: z.array(hunkLine).max(3),
+  after: z.array(hunkLine).max(3),
+  a: z.array(hunkLine).max(60),
+  aMore: z.number(),
+  base: z.array(hunkLine).max(60).nullable(),
+  baseMore: z.number(),
+  b: z.array(hunkLine).max(60),
+  bMore: z.number(),
+});
+
+/**
+ * "See the conflict": one conflicting file of a collision, opened. The daemon reads the tree git wrote
+ * for the merge of the two states (kept from the look, or made again) and parses its conflict markers;
+ * nothing is read for a file until it is asked for. `a` and `b` are the collision's sides. Give the
+ * collision's `rev` to have an answer about older files refused ("changed since"); a collision that is
+ * gone, or a file that no longer clashes, is refused too. At most 6 regions, 60 lines a side, secrets
+ * masked; a binary file, a deleted one or one with no markers comes back with its status and no lines.
+ */
+export const radarHunks = defineRpc({
+  name: "faro.radar.hunks",
+  input: z.object({ id: z.string().max(600), path: z.string().max(1000), rev: z.string().max(80).optional() }),
+  output: z.object({
+    status: z.enum(["regions", "deleted", "binary", "none", "secret", "large", "unclear"]),
+    /** `deleted`: the side that deleted the file (the other changed it). */
+    deletedBy: z.enum(["a", "b"]).nullable(),
+    regions: z.array(hunkRegion).max(6),
+    /** Regions in the file, the ones past the cap included. */
+    total: z.number(),
+    /** Lines in all the regions, both sides. */
+    lines: z.number(),
+    /** Regions past the cap, not sent. */
+    more: z.number(),
+    /** The markers carry the common ancestor (diff3 style). */
+    hasBase: z.boolean(),
+  }),
+});
+
+/**
+ * "Update from main": when one side of a collision is the default branch, one message to the other
+ * side's lead agent (queued behind a working turn, like "Tell both"): its branch will conflict with
+ * main in these files, the regions that clash (masked, 120 lines at most), and to bring main into its
+ * branch the way the repo usually does, resolve them keeping both intents, run the project's check and
+ * never push. Sent only from your tap.
+ */
+export const radarUpdate = defineRpc({
+  name: "faro.radar.update",
+  input: z.object({ id: z.string().max(600), rev: z.string().max(80).optional() }),
+  output: z.object({ message: z.string(), /** 1 when the agent is mid-turn and reads it at the end of the turn. */ queued: z.number() }),
+});
+
+export type RadarHunks = z.output<typeof radarHunks.output>;
+export type HunkRegion = z.output<typeof hunkRegion>;

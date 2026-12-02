@@ -41,6 +41,8 @@ import { LabSettings } from "./settings-lab";
 import { MemorySettings } from "./settings-memory";
 import { WhySettings } from "./settings-why";
 import { ShipSettings } from "./settings-ship";
+import { ProjectProfile } from "./profile";
+import { RippleSettings } from "./settings-ripple";
 import { HarvestSettings } from "./settings-harvest";
 import { TaintSettings } from "./settings-taint";
 
@@ -764,6 +766,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <ShipSettings values={values} patch={patch} />
       <MemorySettings values={values} patch={patch} hostId={host.id} />
       <WhySettings values={values} patch={patch} />
+      <RippleSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 
@@ -927,6 +930,8 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           <RecentLogs c={theme.colors} />
         </SettingsCard>
       </SettingsSection>
+
+      <ProjectProfile c={theme.colors} values={values} patch={patch} hostId={host.id} />
 
       <SettingsSection title={t("Cleanup")}>
         <SettingsCard>

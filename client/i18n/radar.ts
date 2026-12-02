@@ -124,4 +124,52 @@ export const ES_RADAR: Readonly<Record<string, string>> = {
   "Check clean merges together after turns": "Comprobar juntas las fusiones limpias tras los turnos",
   "After a turn, builds the merge of two branches that git merges cleanly and runs the project's check on it in a throwaway copy, one pair at a time. Only in a repository whose check Faro may run by itself. It uses your computer, not a model. Off by default.":
     "Tras un turno, construye la fusión de dos ramas que git fusiona sin conflicto y ejecuta en ella la comprobación del proyecto, en una copia desechable y de un par en un par. Solo en un repositorio cuya comprobación Faro puede ejecutar por su cuenta. Usa tu equipo, no un modelo. Desactivado por defecto.",
+
+  // See the conflict (1.15): the regions where two branches clash, read when a file is opened
+  "See the conflict": "Ver el conflicto",
+  "Hide the conflict": "Ocultar el conflicto",
+  "Opens each clashing file with the lines of both sides, read from git when you open it. Nothing is changed or sent.":
+    "Abre cada archivo que choca con las líneas de ambos lados, leídas de git al abrirlo. No se cambia ni se envía nada.",
+  "Reading the conflict…": "Leyendo el conflicto…",
+  "Region {n} of {total}, lines {from}–{to}": "Región {n} de {total}, líneas {from}–{to}",
+  "Lines {from}–{to}": "Líneas {from}–{to}",
+  "Before either changed it": "Antes de que cualquiera lo cambiara",
+  "No lines on this side": "Sin líneas en este lado",
+  "Show 1 more region": "Mostrar 1 región más",
+  "Show {n} more regions": "Mostrar {n} regiones más",
+  "1 more region in this file isn't shown.": "1 región más de este archivo no se muestra.",
+  "{n} more regions in this file aren't shown.": "{n} regiones más de este archivo no se muestran.",
+  // "{n} lines", "and {n} more", "Show fewer" and "Try again" are in common.ts, lab.ts and timeline.ts.
+
+  // When a file has no lines to show
+  "Binary file: can't show.": "Archivo binario: no se puede mostrar.",
+  "{name} deleted this file and {other} changed it.": "{name} borró este archivo y {other} lo cambió.",
+  "This file looks like it holds secrets: its lines aren't shown.": "Este archivo parece contener secretos: no se muestran sus líneas.",
+  "This file is too big to show here.": "Este archivo es demasiado grande para mostrarlo aquí.",
+  "The conflict markers in this file are too tangled to show here.": "Las marcas de conflicto de este archivo están demasiado enredadas para mostrarlas aquí.",
+  "This clash is about names or folders, not lines.": "Este choque es de nombres o carpetas, no de líneas.",
+
+  // How big a clash is: "2 regions, 14 lines"
+  "1 region": "1 región",
+  "{n} regions": "{n} regiones",
+  "1 line": "1 línea",
+  "1 file without lines": "1 archivo sin líneas",
+  "{n} files without lines": "{n} archivos sin líneas",
+
+  // Update from main, and who waits for whom
+  "Update from main": "Actualizar desde main",
+  "Sends this branch's agent one message: its branch will conflict with main in these files, the clashing lines, and to bring main in, resolve them keeping both intents, run the check and never push. It waits for the end of the turn if the agent is working. Nothing is sent until you tap.":
+    "Envía al agente de esta rama un mensaje: su rama va a chocar con main en estos archivos, las líneas que chocan, y que traiga main, las resuelva conservando ambas intenciones, ejecute la comprobación y nunca haga push. Si el agente está trabajando, espera al final del turno. No se envía nada hasta que toques.",
+  "There is no thread here to ask.": "Aquí no hay ningún hilo al que pedírselo.",
+  "Asked to update": "Pedido: actualizar",
+  "Resolve after “{name}” merges": "Resuélvelo cuando se fusione “{name}”",
+  "“{name}” resolves after this one merges": "“{name}” lo resuelve cuando se fusione esta",
+
+  // What the daemon answers to a tap (shown as written when a sentence is missing here)
+  "Asked it to bring main in.": "Le pediste que traiga main.",
+  "Asked it to bring main in. It will read it when its turn ends.": "Le pediste que traiga main. Lo leerá cuando termine su turno.",
+  "That file doesn't conflict any more.": "Ese archivo ya no choca.",
+  "One of them changed since you opened this. Open it again.": "Una de ellas cambió desde que abriste esto. Ábrelo de nuevo.",
+  "Faro couldn't read that merge again. It will on the next look.": "Faro no pudo volver a leer esa fusión. Lo hará en la próxima revisión.",
+  "Only a branch that conflicts with main can be brought up to date from main.": "Solo una rama que choca con main se puede actualizar desde main.",
 };

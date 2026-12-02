@@ -15,6 +15,7 @@ import { isAbsolute, join } from "node:path";
 import { inBatches } from "./batch";
 import { run } from "./faro";
 import { git } from "./git";
+import { BLOB_MAX, looksBinary, markOf, parseConflicts, sizeOfMarks, swapHunks, type FileHunks, type Mark, type Size } from "../shared/conflicts";
 import { normPath } from "../shared/path";
 import { isSecretPath, redactSecrets } from "../shared/redact";
 import {
@@ -34,6 +35,7 @@ import {
   type ConflictKind,
   type Merge,
   type Order,
+  type UpdateItem,
 } from "../shared/radar";
 import type { RadarView } from "../shared/radar-contracts";
 
@@ -167,7 +169,7 @@ const LOCKS = [":(exclude)package-lock.json", ":(exclude)pnpm-lock.yaml", ":(exc
 type PairResult =
   | { kind: "skip" }
   | { kind: "error" }
-  | { kind: "ok"; base: string; merge: Merge; linesA: number; linesB: number };
+  | { kind: "ok"; base: string; merge: Merge; linesA: number; linesB: number; /** How big the clash is, from the merged files' markers (1.15). Null for a clean merge or when git couldn't say. */ size: Size | null };
 
 /** Asks git whether `a` and `b` (commits in one repository) merge, and how big each side's change is. */
 export async function compare(dir: string, a: string, b: string): Promise<PairResult> {
@@ -183,10 +185,64 @@ export async function compare(dir: string, a: string, b: string): Promise<PairRe
   const merged = await gitx(dir, ["merge-tree", "--write-tree", "--name-only", "-z", a, b], { timeout: 30_000 });
   const merge = parseMergeTree(merged.stdout, merged.code);
   if (merge.error) return { kind: "error" };
-  if (merge.clean) return { kind: "ok", base: baseSha, merge, linesA: 0, linesB: 0 };
+  if (merge.clean) return { kind: "ok", base: baseSha, merge, linesA: 0, linesB: 0, size: null };
   const lines = (sha: string) => git(dir, ["diff", "--numstat", baseSha, sha, "--", ".", ...LOCKS], { timeout: 15_000 }).then(numstatLines, () => 0);
-  const [linesA, linesB] = await Promise.all([lines(a), lines(b)]);
-  return { kind: "ok", base: baseSha, merge, linesA, linesB };
+  const [linesA, linesB, size] = await Promise.all([lines(a), lines(b), merge.tree ? sizeOf(dir, merge.tree, merge.conflicts) : Promise.resolve(null)]);
+  return { kind: "ok", base: baseSha, merge, linesA, linesB, size };
+}
+
+// ── How big a clash is (1.15) ─────────────────────────────────────────────────────────────────
+
+/** Files whose markers are counted for one collision's size. */
+const SIZE_FILES = 100;
+/** git's marker lines (any of the four, seven or more): `markOf` then keeps the real ones. */
+const MARKERS = "^(<{7,}|[|]{7,}|={7,}|>{7,})([[:space:]]|$)";
+
+/**
+ * The size of a clash from the merged tree: regions and lines, which is what tells a one-minute fix
+ * from an afternoon. One `git grep` over the conflicted files finds the marker lines and their
+ * numbers, so no file is read in full and nothing is shown: "See the conflict" reads a file only when
+ * it is opened. `other`: files with no lines to count (deleted on one side, binary, a rename, secrets).
+ * Null when git could not say.
+ */
+export async function sizeOf(dir: string, tree: string, files: readonly Conflict[]): Promise<Size | null> {
+  const readable = files.filter((f) => !isSecretPath(f.path)).slice(0, SIZE_FILES).map((f) => f.path);
+  if (!readable.length) return { regions: 0, lines: 0, other: files.length };
+  // -I leaves binary files out; -z keeps a path with a colon or an accent in one piece.
+  const out = await gitx(dir, ["--literal-pathspecs", "grep", "-I", "-n", "-z", "-E", MARKERS, tree, "--", ...readable], { timeout: 15_000 });
+  // 1 is "no match": a tree with no markers at all (every file deleted or binary).
+  if (out.code !== 0 && out.code !== 1) return null;
+  const prefix = `${tree}:`;
+  const byPath = new Map<string, Mark[]>();
+  for (const record of out.stdout.split("\n")) {
+    const [head, num, ...rest] = record.split("\0");
+    if (!head || !head.startsWith(prefix) || !num) continue;
+    const mark = markOf(rest.join("\0"));
+    const n = Number(num);
+    if (!mark || !Number.isInteger(n) || n < 1) continue;
+    const path = head.slice(prefix.length);
+    byPath.set(path, [...(byPath.get(path) ?? []), { i: n - 1, ...mark }]);
+  }
+  let regions = 0;
+  let lines = 0;
+  let withRegions = 0;
+  for (const marks of byPath.values()) {
+    const one = sizeOfMarks(marks);
+    if (!one.ok || !one.regions) continue;
+    regions += one.regions;
+    lines += one.lines;
+    withRegions++;
+  }
+  return { regions, lines, other: files.length - withRegions };
+}
+
+/** One file's contents at a revision, or why there is none to read. */
+async function readBlob(dir: string, spec: string): Promise<{ kind: "missing" } | { kind: "large" } | { kind: "text"; text: string }> {
+  const size = await gitx(dir, ["cat-file", "-s", spec], { timeout: 8000 });
+  if (size.code !== 0) return { kind: "missing" };
+  if (Number(size.stdout.trim()) > BLOB_MAX) return { kind: "large" };
+  const body = await gitx(dir, ["cat-file", "blob", spec], { timeout: 15_000 });
+  return body.code === 0 ? { kind: "text", text: body.stdout } : { kind: "missing" };
 }
 
 // ── The radar ─────────────────────────────────────────────────────────────────────────────────
@@ -220,6 +276,12 @@ export type Collision = {
   kind: ConflictKind | "mixed";
   since: number;
   order: Order;
+  /** The tree `merge-tree` wrote, with each conflicted file's markers in it (1.15). Null when it was not kept. */
+  tree: string | null;
+  /** True when the tree's first side (`<<<<<<<`) is `b`: git was asked with the two commits in sorted order. */
+  treeSwapped: boolean;
+  /** How big the clash is, for "2 regions, 14 lines". */
+  size: Size | null;
 };
 
 /** Two sides that merge cleanly and both changed something: what "Check together" can build and check (server/together.ts). */
@@ -259,6 +321,9 @@ type Part = { key: string; repo: string; sha: string | null; main: boolean; ws: 
 
 const MAX_TOTAL = 40;
 const PAIR_CACHE = 500;
+/** Files opened with "See the conflict" that are kept, and the lines an "Update from main" note reads before it stops. */
+const SHOWN_CACHE = 80;
+const UPDATE_READ_LINES = 160;
 
 export class Radar {
   private readonly now: () => number;
@@ -272,6 +337,9 @@ export class Radar {
   private readonly pairs = new Map<string, PairResult>();
   private readonly since = new Map<string, { at: number; a: string; b: string }>();
   private readonly tells = new Map<string, Set<string>>();
+  // ── 1.15 D conflict preview ──
+  private readonly updates = new Map<string, Set<string>>();
+  private readonly shown = new Map<string, FileHunks>();
   private gitInfo: { ok: boolean; version: string; at: number } | null = null;
   private last: RadarState | null = null;
   private swept = false;
@@ -455,6 +523,10 @@ export class Radar {
         kind: pairKind(result.merge.conflicts),
         since: first.at,
         order: mergeOrder(a, b),
+        tree: result.merge.tree,
+        // The pair is merged with its commits in sorted order (see `pair`): the first marker side is the smaller one.
+        treeSwapped: x.sha! > y.sha!,
+        size: result.size,
       });
     }
 
@@ -465,6 +537,7 @@ export class Radar {
     }
     const live = new Set(collisions.map((c) => c.id));
     for (const id of this.tells.keys()) if (!live.has(id)) this.tells.delete(id);
+    for (const id of this.updates.keys()) if (!live.has(id)) this.updates.delete(id);
 
     collisions.sort((p, q) => q.since - p.since || p.id.localeCompare(q.id));
     cleans.sort((p, q) => Math.max(q.aAt, q.bAt) - Math.max(p.aAt, p.bAt) || p.id.localeCompare(q.id));
@@ -503,12 +576,106 @@ export class Radar {
     return !!told && c.conflicts.every((f) => told.has(f.path));
   }
 
+  /** The branch was asked to bring main in for these files (a tap). A new clashing file makes the ask fresh again. */
+  markUpdated(id: string, paths: readonly string[]): void {
+    this.updates.set(id, new Set([...(this.updates.get(id) ?? []), ...paths]));
+  }
+
+  isUpdated(c: Collision): boolean {
+    const asked = this.updates.get(c.id);
+    return !!asked && c.conflicts.every((f) => asked.has(f.path));
+  }
+
+  // ── 1.15 D conflict preview ──
+
+  /** Does `side` have this path? A modify/delete conflict is the one side that doesn't. */
+  private async has(c: Collision, side: "a" | "b", path: string): Promise<boolean> {
+    const sha = side === "a" ? c.aSha : c.bSha;
+    return (await gitx(c.dir, ["cat-file", "-e", `${sha}:${path}`], { timeout: 6000 })).code === 0;
+  }
+
+  /**
+   * The tree with the markers: the one the look kept, or the merge made again when git has dropped it
+   * (a `gc --prune=now` clears what nothing points at). Null when the merge can't be made any more.
+   */
+  private async treeOf(c: Collision): Promise<{ tree: string; swapped: boolean } | null> {
+    if (c.tree && (await gitx(c.dir, ["cat-file", "-e", c.tree], { timeout: 6000 })).code === 0) return { tree: c.tree, swapped: c.treeSwapped };
+    const out = await gitx(c.dir, ["merge-tree", "--write-tree", "--name-only", "-z", c.aSha, c.bSha], { timeout: 30_000 });
+    const merge = parseMergeTree(out.stdout, out.code);
+    if (merge.error || merge.clean || !merge.tree) {
+      // The throwaway commits are gone too: the next look makes them again.
+      for (const key of this.pairs.keys()) if (key.includes(c.aSha) || key.includes(c.bSha)) this.pairs.delete(key);
+      for (const [dir, s] of this.snaps) if (s.ok && (s.sha === c.aSha || s.sha === c.bSha)) this.snaps.delete(dir);
+      return null;
+    }
+    c.tree = merge.tree;
+    c.treeSwapped = false;
+    return { tree: merge.tree, swapped: false };
+  }
+
+  private async open(c: Collision, file: Conflict): Promise<FileHunks> {
+    const { path, kind } = file;
+    if (kind === "modify-delete") {
+      const [inA, inB] = await Promise.all([this.has(c, "a", path), this.has(c, "b", path)]);
+      if (inA !== inB) return { status: "deleted", deletedBy: inA ? "b" : "a" };
+    }
+    const at = await this.treeOf(c);
+    if (!at) throw new Error("Faro couldn't read that merge again. It will on the next look.");
+    const blob = await readBlob(c.dir, `${at.tree}:${path}`);
+    if (blob.kind === "missing") return { status: "none" };
+    if (blob.kind === "large") return { status: "large" };
+    if (looksBinary(blob.text)) return { status: "binary" };
+    const parsed = parseConflicts(blob.text);
+    if (!parsed.ok) return { status: "unclear" };
+    if (!parsed.regions.length) return { status: "none" };
+    const found: FileHunks = { status: "regions", regions: parsed.regions, total: parsed.total, lines: parsed.lines, more: parsed.more, hasBase: parsed.hasBase };
+    return at.swapped ? swapHunks(found) : found;
+  }
+
+  /**
+   * One conflicting file's regions, read only now that it is opened: from the tree `merge-tree` wrote
+   * for the two throwaway commits (made again when git no longer has it). `a` and `b` follow the
+   * collision's sides. A file that is not (or no longer) among the collision's files is refused.
+   */
+  async hunks(c: Collision, path: string): Promise<FileHunks> {
+    const file = c.conflicts.find((f) => f.path === path);
+    if (!file) throw new Error("That file doesn't conflict any more.");
+    // A secrets file is named in the list but its lines are never read, as in the note.
+    if (isSecretPath(path)) return { status: "secret" };
+    const key = `${c.aSha}:${c.bSha}:${path}`;
+    const hit = this.shown.get(key);
+    if (hit) return hit;
+    const found = await this.open(c, file);
+    this.shown.set(key, found);
+    if (this.shown.size > SHOWN_CACHE) this.shown.delete(this.shown.keys().next().value as string);
+    return found;
+  }
+
+  /**
+   * The clashing files for "Update from main", each with its regions, oriented so `a` is `mine`, the
+   * branch that is asked, and `b` is main. Stops reading once there are more lines than the note holds.
+   */
+  async updateItems(c: Collision, mine: "a" | "b"): Promise<UpdateItem[]> {
+    const items: UpdateItem[] = [];
+    let budget = UPDATE_READ_LINES;
+    for (const f of c.conflicts.slice(0, 12)) {
+      const h = await this.hunks(c, f.path);
+      items.push({ path: f.path, kind: f.kind, hunks: mine === "a" ? h : swapHunks(h) });
+      budget -= h.status === "regions" ? h.lines + h.total * 3 : 1;
+      if (budget <= 0) break;
+    }
+    return items;
+  }
+
   /** Forgets a workspace's snapshot (it was archived). */
   forget(dir: string): void {
     this.snaps.delete(normPath(dir));
     this.backoff.delete(normPath(dir));
   }
 }
+
+/** Which state of the two a screen is looking at: it changes when either side's files do, so an answer about older files can be refused. */
+export const revOf = (c: Pick<Collision, "aSha" | "bSha">): string => `${c.aSha.slice(0, 12)}${c.bSha.slice(0, 12)}`;
 
 /** A side as the wire carries it: its title and branch masked. */
 export const wireSide = (x: Side) => ({ ...x, title: redactSecrets(x.title).slice(0, 120), branch: x.branch ? redactSecrets(x.branch).slice(0, 120) : null });
@@ -538,6 +705,9 @@ export function viewOf(radar: Radar, enabled: boolean, computing: boolean, toget
       first: c.order.first,
       why: c.order.why,
       told: radar.isTold(c),
+      size: c.size,
+      rev: revOf(c),
+      updated: radar.isUpdated(c),
     })),
     at: new Date(s.at).toISOString(),
     computing,

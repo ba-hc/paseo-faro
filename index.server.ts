@@ -123,12 +123,14 @@ import { registerSafety } from "./server/safety-wire";
 import { CONTEXT_NOTE, contextTool } from "./server/context-tool";
 import { registerProvenance, provenance } from "./server/provenance";
 import { WHY_NOTE } from "./server/why-tool";
+import { RIPPLE_NOTE, registerRipple } from "./server/ripple-tool";
 import { readFile } from "node:fs/promises";
 import { normPath } from "./shared/path";
 import { registerComposer } from "./server/composer-wire";
 import { registerContract } from "./server/contract-wire";
 import { registerTurns } from "./server/turns-wire";
 import { registerLab } from "./server/lab-wire";
+import { registerCoverage } from "./server/coverage";
 import { registerMission } from "./server/mission-wire";
 import { registerRadar } from "./server/radar-wire";
 import { eventLog } from "./server/crew";
@@ -142,6 +144,7 @@ import { taintReset } from "./shared/taint-contracts";
 import { LEAKED_TITLE, LEAK_TITLE, completedBody, sentenceOf } from "./shared/taint";
 import { registerShip, radarHitsOf, type ShipWire } from "./server/ship";
 import { registerEta } from "./server/eta";
+import { registerProfile } from "./server/profile";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -764,6 +767,11 @@ export default function contribute(host: PluginServerContext) {
       }
       // end 1.14 tools
       // 1.15 tools
+      // 1.15 C: `faro_ripple` for agents that work in a project, while its setting is on.
+      if (current?.rippleTool && current.routeTools && !plainChat) {
+        more.push(...rippleWire.tools());
+        extra.push(RIPPLE_NOTE);
+      }
       // end 1.15 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
@@ -1263,12 +1271,24 @@ export default function contribute(host: PluginServerContext) {
   // end 1.14 D
 
   // ── 1.15 A diff coverage ──
+  // "Lines no test ran": your coverage command (`coverage` in the trusted .faro/config.json, or a setup found in the repo's own files)
+  // run once in a throwaway copy, only on your tap; which of the lines the change added no test ran. Nothing is pushed or sent.
+  const coverageWire = registerCoverage(server, { gate: lab.gate });
+  removers.push(() => coverageWire.dispose());
   // end 1.15 A
 
   // ── 1.15 B turn profile ──
+  // "Where the time went": a completed turn's time split into checks, commands, reading, editing, web, subagents, waiting for
+  // you and thinking, with what cost the most. On the agent as `faro.profile` and, per project, the last 200 turns in
+  // `faro-profile.json` (on this computer; no model). Its own turn hooks; the `profile` setting off records nothing new.
+  const profileWire = registerProfile(server, { values: valuesOrNull, plainChat: (cwd, current) => inChatsFolder(cwd, current), file: join(faroHome, "faro-profile.json") });
   // end 1.15 B
 
   // ── 1.15 C ripple ──
+  // "Callers not updated": the public functions the branch renamed, removed or gave other parameters, and the uses
+  // still written for the old shape, found by name with `git grep` (no model, nothing sent). `faro_ripple` for agents,
+  // the Changes tab's card for you; "Tell the agent" queues the list to the lead, on your tap only.
+  const rippleWire = registerRipple(server, { values: valuesOrNull });
   // end 1.15 C
 
   // ── 1.15 D conflict preview ──
@@ -1288,6 +1308,8 @@ export default function contribute(host: PluginServerContext) {
     provenanceWire.dispose();
     // end 1.14 dispose
     // 1.15 dispose
+    rippleWire.dispose();
+    profileWire.dispose();
     // end 1.15 dispose
     turnsWire.dispose();
     peeks.dispose();

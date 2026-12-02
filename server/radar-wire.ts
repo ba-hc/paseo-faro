@@ -9,21 +9,26 @@
  * 1.14: the same wire carries "Breaks together" (server/together.ts): a tap on "Check together" builds
  * the merge of two branches that git merges cleanly and runs the project's check on it in a throwaway
  * copy, and the `radarTogether` setting (off by default) does it by itself after a turn.
+ *
+ * 1.15: the same wire opens a conflicting file (`faro.radar.hunks`: its regions, read only when it is
+ * asked for) and carries "Update from main" (`faro.radar.update`): on a tap, one message to the
+ * branch's lead agent with the regions that clash and what to do, queued behind a working turn.
  */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
 import { DELEGATED_BY, LABEL_ROLE, type FaroValues } from "../shared/contracts";
-import { radarCheckTogether, radarRead, radarTell } from "../shared/radar-contracts";
+import type { FileHunks } from "../shared/conflicts";
+import { radarCheckTogether, radarHunks, radarRead, radarTell, radarUpdate, type RadarHunks } from "../shared/radar-contracts";
 import { FARO } from "../shared/mission";
 import { redactSecrets } from "../shared/redact";
 import { normPath } from "../shared/path";
-import { tellText } from "../shared/radar";
+import { tellText, updateText } from "../shared/radar";
 import { pickFor, togetherTell, type TogetherResult } from "../shared/together";
 import { checkCommand, runnableCheck } from "./check";
 import { eventLog } from "./crew";
 import { LabGate } from "./lab";
 import { queueAct } from "./queue";
-import { Radar, viewOf, type CleanPair, type Collision, type RadarState, type WorkspaceIn } from "./radar";
+import { Radar, revOf, viewOf, type CleanPair, type Collision, type RadarState, type WorkspaceIn } from "./radar";
 import { faroState } from "./state";
 import { Together } from "./together";
 
@@ -50,7 +55,10 @@ export type RadarWire = {
   dispose(): void;
 };
 
-/** What was told, kept on the lead agent so a restart does not tell the same thing twice: pair id to ISO time. */
+/**
+ * What was told, kept on the lead agent so a restart does not tell the same thing twice: pair id to ISO
+ * time. "Update from main" keeps `update:<pair id>` here, and a break `together:<pair id>`.
+ */
 export const TOLD_META = "faro.radar.told";
 const TOLD_KEEP = 12;
 const TOLD_FOR_MS = 12 * 3600_000;
@@ -267,6 +275,14 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
       if (!leads.length || leads.some((l) => !l || !l.told?.[c.id] || now - stamp(l.told[c.id]) > TOLD_FOR_MS)) continue;
       radar.markTold(c.id, c.conflicts.map((f) => f.path));
     }
+    // "Update from main" is remembered the same way, on the branch's lead agent.
+    for (const c of state.collisions) {
+      if (radar.isUpdated(c) || (!c.a.main && !c.b.main)) continue;
+      const branch = c.a.main ? c.b : c.a;
+      const lead = branch.workspaceId ? byId.get(branch.workspaceId)?.lead : null;
+      const at = lead?.told?.[`update:${c.id}`];
+      if (at && now - stamp(at) <= TOLD_FOR_MS) radar.markUpdated(c.id, c.conflicts.map((f) => f.path));
+    }
   };
 
   /** The same for a break: the lead agents remember (12 hours) that they were told about it. */
@@ -397,6 +413,65 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
     const waits = r.queued ? " It will read it when its turn ends." : "";
     const who = r.told > 1 ? "Told both." : c.a.main || c.b.main ? "Told it that main moved." : "Told it.";
     return { message: [who + waits, ...r.notes].join(" "), told: r.told, queued: r.queued };
+  });
+
+  /**
+   * The collision as it stands now, for a tap that reads or sends from its files (1.15). A pair that no
+   * longer conflicts is refused. A look older than a minute is made again for these two first, so the
+   * lines are the ones in the files now; and a screen that gives back the `rev` it was showing is
+   * refused when the files have moved since ("Open it again").
+   */
+  const liveCollision = async (paseo: PaseoApi, id: string, rev: string | undefined): Promise<Collision> => {
+    const find = () => radar.state?.collisions.find((x) => x.id === id);
+    let c = find();
+    if (!c) throw new Error("Those two don't conflict any more.");
+    if (!radar.state || Date.now() - radar.state.at > STALE_MS) {
+      await scan(paseo, { ids: [c.a.workspaceId, c.b.workspaceId].filter((x): x is string => !!x) });
+      c = find();
+      if (!c) throw new Error("Those two don't conflict any more.");
+    }
+    if (rev && rev !== revOf(c)) throw new Error("One of them changed since you opened this. Open it again.");
+    return c;
+  };
+
+  const wireHunks = (h: FileHunks): RadarHunks =>
+    h.status === "regions"
+      ? { status: "regions", deletedBy: null, regions: h.regions, total: h.total, lines: h.lines, more: h.more, hasBase: h.hasBase }
+      : { status: h.status, deletedBy: h.status === "deleted" ? h.deletedBy : null, regions: [], total: 0, lines: 0, more: 0, hasBase: false };
+
+  server.handle(radarHunks, async ({ id, path, rev }, { paseo }) => {
+    lastPaseo = paseo;
+    if (!(await enabled())) throw new Error("The collision radar is off.");
+    const c = await liveCollision(paseo, id, rev);
+    return wireHunks(await radar.hunks(c, path));
+  });
+
+  /** "Update from main": the branch's lead agent is asked, once per tap, to bring main in and resolve the regions. */
+  server.handle(radarUpdate, async ({ id, rev }, { paseo }) => {
+    lastPaseo = paseo;
+    if (!(await enabled())) throw new Error("The collision radar is off.");
+    const c = await liveCollision(paseo, id, rev);
+    if (!c.a.main && !c.b.main) throw new Error("Only a branch that conflicts with main can be brought up to date from main.");
+    // Main is the second side of a collision, but the question is asked of the sides, not of their order.
+    const mine = c.a.main ? "b" : "a";
+    const side = c[mine];
+    if (!side.agentId) throw new Error(`“${side.title}” has no thread to ask.`);
+    const items = await radar.updateItems(c, mine);
+    const text = redactSecrets(updateText({ items, total: c.conflicts.length }));
+    let how: "sent" | "queued";
+    try {
+      how = await deliver(paseo, side.agentId, text);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new Error(/queue holds/i.test(why) ? `“${side.title}” has a full queue.` : `Couldn't ask “${side.title}”: ${why}`);
+    }
+    radar.markUpdated(c.id, c.conflicts.map((f) => f.path));
+    await remember(paseo, side.agentId, `update:${c.id}`).catch(() => undefined);
+    const files = c.conflicts.slice(0, 3).map((f) => f.path).join(", ");
+    eventLog.add({ kind: "coordinate", from: FARO, to: side.agentId, text: `Asked it to bring main into its branch and resolve the conflict in ${files}.`, tn: side.title });
+    return how === "queued"
+      ? { message: "Asked it to bring main in. It will read it when its turn ends.", queued: 1 }
+      : { message: "Asked it to bring main in.", queued: 0 };
   });
 
   server.handle(radarCheckTogether, async ({ id, workspaceId }) => {

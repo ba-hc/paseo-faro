@@ -169,6 +169,7 @@ export function configCommands(config: ProjectConfig | null): string[] {
   if (config.worktree?.teardown) out.push(`worktree.teardown: ${config.worktree.teardown}`);
   if (config.worktree?.copyFiles.length) out.push(`worktree.copyFiles: ${config.worktree.copyFiles.join(", ")}`);
   if (config.preview?.capture) out.push(`preview.capture: ${config.preview.capture}`);
+  if (config.coverage) out.push(`coverage: ${config.coverage.command} (reads ${config.coverage.report})`);
   return out;
 }
 

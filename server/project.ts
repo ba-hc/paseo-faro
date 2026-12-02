@@ -9,7 +9,8 @@
  *     "snippets": [{ "label": "Release notes", "text": "Write release notes for…", "steer": false }],
  *     "worktree": { "copyFiles": [".env.local"], "setup": "pnpm install --prefer-offline", "teardown": "docker compose down", "ports": true },
  *     "hooks": { "onTurnAfter": "pnpm gen:types", "onVerifyFail": "…", "onCouncilDone": "…", "onArenaDone": "…", "onLimit": "…", "webhook": "https://…" },
- *     "preview": { "url": "http://localhost:$FARO_PORT", "capture": "npx playwright screenshot --full-page $FARO_URL $FARO_OUT" }
+ *     "preview": { "url": "http://localhost:$FARO_PORT", "capture": "npx playwright screenshot --full-page $FARO_URL $FARO_OUT" },
+ *     "coverage": { "command": "npx --no-install vitest run --coverage --coverage.reporter=lcov", "report": "coverage/lcov.info" }
  *   }
  *
  * Every field is optional and anything malformed is dropped, never thrown: a typo in a repo file
@@ -28,6 +29,11 @@ export type HookEvent = (typeof HOOK_EVENTS)[number];
 export type ProjectHooks = Partial<Record<HookEvent, string>> & { webhook?: string };
 /** How to look at a UI change: the dev server's address and a command that saves a screenshot. */
 export type PreviewConfig = { url: string; capture: string };
+/**
+ * The command "Lines no test ran" runs in a throwaway copy, and the report it leaves (LCOV or Go's
+ * cover profile), relative to the folder it runs in.
+ */
+export type CoverageConfig = { command: string; report: string };
 export type ProjectConfig = {
   check: string | null;
   fullCheck: string | null;
@@ -37,6 +43,7 @@ export type ProjectConfig = {
   worktree: WorktreeSetup | null;
   hooks: ProjectHooks;
   preview: PreviewConfig | null;
+  coverage: CoverageConfig | null;
   /** Commands left out because they aren't one safe line (`worktree.setup`, `hooks.onLimit`…). */
   refused: string[];
 };
@@ -54,6 +61,8 @@ function url(v: unknown): string | null {
 }
 
 export const CONFIG_FILE = ".faro/config.json";
+/** Where a coverage command's report is when the config names none: where vitest, jest and c8 put theirs. */
+const DEFAULT_COVERAGE_REPORT = "coverage/lcov.info";
 const MAX_BYTES = 64 * 1024;
 const cache = new Map<string, { mtimeMs: number; size: number; value: ProjectConfig | null }>();
 
@@ -127,10 +136,17 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
   const pv = d.preview && typeof d.preview === "object" ? (d.preview as Record<string, unknown>) : null;
   const previewUrl = pv ? str(pv.url, 300) : null;
   const capture = pv ? command(pv.capture, "preview.capture", refused) : null;
+  const cov = d.coverage && typeof d.coverage === "object" && !Array.isArray(d.coverage) ? (d.coverage as Record<string, unknown>) : null;
+  const covCommand = cov ? command(cov.command, "coverage.command", refused) : null;
+  // A report path that leaves the folder, or is cut short, is refused, not mended: it would read something the file didn't name.
+  const named = cov && cov.report !== undefined ? (typeof cov.report === "string" ? cov.report.trim().replace(/\\/g, "/") : "") : DEFAULT_COVERAGE_REPORT;
+  const covReport = named.length > 0 && named.length <= 200 && insideRepo(named) ? named : null;
+  if (covCommand && !covReport) refused.push("coverage.report");
   return {
     worktree: worktree && (worktree.copyFiles.length || worktree.setup || worktree.teardown || worktree.ports) ? worktree : null,
     hooks,
     preview: previewUrl && capture ? { url: previewUrl, capture } : null,
+    coverage: covCommand && covReport ? { command: covCommand, report: covReport } : null,
     check: command(d.check, "check", refused),
     fullCheck: command(d.fullCheck, "fullCheck", refused),
     rules,

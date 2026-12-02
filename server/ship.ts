@@ -12,11 +12,12 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
 import { DELEGATED_BY, type FaroValues } from "../shared/contracts";
 import { readEvidence } from "../shared/evidence";
-import { PROOF_META, type RunRecord } from "../shared/lab";
-import { proofRecord } from "../shared/lab-contracts";
+import { MUTATE_META, PROOF_META, type RunRecord } from "../shared/lab";
+import { mutateRecord, proofRecord } from "../shared/lab-contracts";
 import { readRing } from "../shared/turns";
 import { shipEvidence } from "../shared/ship-contracts";
 import { shipBlock, shipLines, type ShipFacts, type ShipHard, type ShipRadar, type ShipWorker } from "../shared/ship";
+import { latestCoverage } from "./coverage";
 import { readHardChecks } from "./hardchecks";
 import { runsOf, treeOf } from "./lab";
 import type { RadarState } from "./radar";
@@ -33,6 +34,8 @@ export type ShipIo = {
   /** The threads the lead delegated to, archived ones included: they worked on it too. */
   threads: (leadId: string) => Promise<ShipWorker[]>;
   radar: (who: { cwd: string; workspaceId: string | null }) => Promise<ShipRadar | null>;
+  /** "Lines no test ran": the folder's last result (1.15). */
+  coverage?: (cwd: string) => ShipFacts["cover"];
 };
 
 /** A read that takes longer than `ms`, or fails, is `none`: the block says less, never waits. */
@@ -65,6 +68,7 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     within(io.radar({ cwd, workspaceId: agent?.workspaceId ?? null }), 3_000, null),
   ]);
   const proof = agent ? proofRecord.safeParse(agent.metadata[PROOF_META]) : null;
+  const bite = agent ? mutateRecord.safeParse(agent.metadata[MUTATE_META]) : null;
   return {
     now: io.now(),
     tree,
@@ -72,6 +76,8 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     evidence: agent ? readEvidence(agent.metadata) : null,
     // Reading the proof needs the agent: without one it is unknown, which is not the same as "not run".
     proof: agent ? (proof?.success ? proof.data : null) : undefined,
+    bite: bite?.success ? bite.data : null,
+    cover: io.coverage?.(cwd) ?? null,
     hard,
     radar,
     who: agent ? { lead: { provider: agent.provider, model: agent.model, turns: readRing(agent.metadata).at(-1)?.n ?? null }, threads } : null,
@@ -141,6 +147,7 @@ export function daemonIo(paseo: PaseoApi, deps: { radarFor?: ShipIo["radar"] } =
       return out;
     },
     radar: deps.radarFor ?? (async () => null),
+    coverage: (cwd) => latestCoverage(cwd),
   };
 }
 

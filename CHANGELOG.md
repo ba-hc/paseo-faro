@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.15.0 — 2026-12-02
+
+Faro now answers the questions that come after "did the check pass": did any test even run the new lines, where did the twelve minutes of that turn go, which callers did the rename leave behind, and what exactly will clash when these two branches merge. All of it on the host, from git, the timeline and the repo's own tools, with no model.
+
+### Proof lab
+- **Lines no test ran.** On your tap, the Checks tab runs the repo's coverage command once in a throwaway copy (`coverage` in the trusted `.faro/config.json`, or vitest, jest, c8, pytest-cov, Go or `cargo llvm-cov` found in the repo's own files, never installed), reads the LCOV or Go profile it writes and keeps only the lines the change added in source files: "9 of 40 new lines never ran", the ranges per file, **Tell the agent**. Lines the report doesn't list are "not measured", never "never ran". Stop is immediate and the copy is removed.
+- **Checked by Faro says whether the tests bite** and, when coverage was measured on these exact files, how many new lines a test ran.
+
+### Where the time went
+- **A turn's time, by kind.** For a turn of 30 seconds or more, the Overview shows a bar and the minutes spent running checks, other commands, reading, editing, on the web, in subagents, waiting for you and thinking, read from the timeline's own timestamps (calls side by side count once), with at most three time sinks ("Ran the tests 6 times (4 min of 12)").
+- **Per project**, Settings → Insights & Cleanup shows the shares over the last 200 turns and at most one suggestion, such as a quicker `check` for agents with the slow one as `fullCheck`. Kept in `~/.paseo/faro-profile.json`; **Forget** clears a project. Setting `profile` (on).
+
+### Review
+- **Callers not updated.** When the branch removes, renames or changes the required parameters of a public function (TypeScript and JavaScript, Python, Go, Rust), the Changes tab lists the uses of its old shape still in tracked files, from `git grep`, each as `path:line`, with **Tell the agent**. It never holds a merge. Agents get **`faro_ripple`** to ask before they finish (setting `rippleTool`, on).
+
+### Collision radar
+- **See the conflict.** Each collision says its size ("2 regions, 14 lines") and opens one file's clashing regions read from the merge git already wrote, each side named by its branch.
+- **Update from main.** Against the default branch, one tap asks the branch's lead agent to bring main in the way the repo usually does, resolve those regions keeping both intents, run the check and never push. Between two branches the card says which resolves after the other merges.
+
+### Fixes
+- A fake private key in a test is written in halves, so Faro's own safety checks don't hold this repo's merge.
+
 ## 1.14.0 — 2026-12-01
 
 Faro now checks the checks. It breaks an agent's change on purpose to see whether its tests notice, runs the project check on the merge of two branches that git merges without a conflict, remembers which thread wrote each commit and why, and puts what it verified itself into the pull request. Like 1.13, all of it runs on your machine with git and no model; nothing new pushes, merges or starts a model.

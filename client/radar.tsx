@@ -5,6 +5,12 @@
  * did, since when, and who should merge first, and offer "Tell both": one note to each agent, sent
  * only from your tap (or by the `radarTell` setting, which is off by default).
  *
+ * 1.15: each conflicting file can be opened (See the conflict): the regions where the two sides
+ * clash, one under the other, read by the daemon from the merged tree only when you open the file.
+ * A collision with main also gets Update from main (a tap): one message to the branch's agent with
+ * those regions and what to do. For two branches there is no Update: the one that merges second waits.
+ * Each collision says how big it is ("2 regions, 14 lines").
+ *
  * 1.14: a merge can be clean and still fail. A pair that git merges without a conflict can be checked
  * together (a tap: the daemon builds the merge in a throwaway copy and runs the project's check on
  * it). "Breaks together" shows beside the conflicts, in the warning tone but in its own words: the
@@ -19,8 +25,9 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { KIND_WORDS, ageWords, minutesSince } from "../shared/radar";
-import { radarCheckTogether, radarRead, radarTell, type RadarCollision, type RadarSide, type RadarTogether, type RadarView, type TogetherResultView } from "../shared/radar-contracts";
+import { radarCheckTogether, radarHunks, radarRead, radarTell, radarUpdate, type HunkRegion, type RadarCollision, type RadarHunks, type RadarSide, type RadarTogether, type RadarView, type TogetherResultView } from "../shared/radar-contracts";
 import { NOT_CHECKED, lastLines, needsCheck, pickFor, type NotChecked } from "../shared/together";
+import { Skeleton } from "./flair";
 import { useT, type Translate } from "./i18n";
 import { useTooltip } from "./motion";
 import { openAgent } from "./nav";
@@ -87,6 +94,33 @@ function useTell(hostId: string): { busy: string | null; tell: (col: Tellable) =
     [busy, client, hostId, t, toast, tellRpc],
   );
   return { busy, tell };
+}
+
+/** "Update from main": one message to the branch's lead agent, one collision at a time, with the toast. */
+function useUpdate(hostId: string): { busy: string | null; update: (col: RadarCollision) => void } {
+  const t = useT();
+  const toast = useToast();
+  const rpc = useRpc(radarUpdate);
+  const client = useQueryClient();
+  const [busy, setBusy] = useState(null as string | null);
+  const update = useCallback(
+    (col: RadarCollision) => {
+      if (busy) return;
+      setBusy(col.id);
+      rpc({ id: col.id, ...(col.rev ? { rev: col.rev } : {}) })
+        .then((r) => {
+          toast.show(t(r.message));
+          void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
+        })
+        .catch((e) => {
+          toast.error(t(errText(e)));
+          void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
+        })
+        .finally(() => setBusy(null));
+    },
+    [busy, client, hostId, t, toast, rpc],
+  );
+  return { busy, update };
 }
 
 /** "Check together": the daemon builds the merge and runs the check in the background; the screen polls the answer. */
@@ -169,6 +203,243 @@ function sentence(col: RadarCollision, other: RadarSide, t: Translate): string {
 
 const canTell = (col: Tellable) => [col.a, col.b].some((s) => !s.main && !!s.agentId);
 
+// ── See the conflict, and Update from main (1.15) ─────────────────────────────────────────────
+
+/** How big the clash is, read from the markers: "2 regions, 14 lines". Null when the daemon couldn't say or there is nothing to count. */
+function sizeWords(size: RadarCollision["size"], t: Translate): string | null {
+  if (!size) return null;
+  const parts: string[] = [];
+  if (size.regions > 0) {
+    parts.push(size.regions === 1 ? t("1 region") : t("{n} regions", { n: size.regions }));
+    parts.push(size.lines === 1 ? t("1 line") : t("{n} lines", { n: size.lines }));
+  }
+  if (size.other > 0) parts.push(size.other === 1 ? t("1 file without lines") : t("{n} files without lines", { n: size.other }));
+  return parts.length ? parts.join(", ") : null;
+}
+
+/** A side above its lines: its branch ("main" for the default branch), else its title. */
+const sideLabel = (s: RadarSide, t: Translate): string => (s.main ? "main" : s.branch || s.title || t("Untitled"));
+
+/** Why a file shows no lines, in words. */
+function noLinesWords(h: RadarHunks, col: RadarCollision, t: Translate): string {
+  switch (h.status) {
+    case "binary":
+      return t("Binary file: can't show.");
+    case "deleted": {
+      const gone = h.deletedBy === "a" ? col.a : col.b;
+      const kept = h.deletedBy === "a" ? col.b : col.a;
+      return t("{name} deleted this file and {other} changed it.", { name: named(gone, t), other: named(kept, t) });
+    }
+    case "secret":
+      return t("This file looks like it holds secrets: its lines aren't shown.");
+    case "large":
+      return t("This file is too big to show here.");
+    case "unclear":
+      return t("The conflict markers in this file are too tangled to show here.");
+    default:
+      return t("This clash is about names or folders, not lines.");
+  }
+}
+
+type HunkLine = HunkRegion["a"][number];
+
+/** Lines of a file, numbered as the merged file; the ones the other side lacks wear their side's colour. */
+function CodeLines({ c, lines, ink, quiet = false }: { c: Colors; lines: readonly HunkLine[]; ink?: string; quiet?: boolean }) {
+  return (
+    <View>
+      {lines.map((l, i) => (
+        <View key={i} style={{ flexDirection: "row", alignItems: "flex-start", borderRadius: 3, backgroundColor: ink && l.diff ? alpha(ink, 0.15) : "transparent" }}>
+          <Text style={{ width: 32, paddingRight: 8, textAlign: "right", color: c.foregroundMuted, opacity: 0.7, fontSize: 10.5, lineHeight: 16, fontVariant: ["tabular-nums"], fontFamily: MONO }}>{l.n}</Text>
+          <Text selectable style={{ flex: 1, minWidth: 0, color: quiet ? c.foregroundMuted : c.foreground, fontSize: 11, lineHeight: 16, fontFamily: MONO }}>
+            {l.text === "" ? " " : l.text}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** One side of a region: its label, its lines, and how many more were left out. */
+function SideBlock({ c, label, ink, lines, more, quiet = false }: { c: Colors; label: string; ink: string; lines: readonly HunkLine[]; more: number; quiet?: boolean }) {
+  const t = useT();
+  return (
+    <View style={{ gap: 2, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: alpha(ink, quiet ? 0.4 : 0.9) }}>
+      <Text numberOfLines={1} style={{ color: ink, fontSize: 11, fontWeight: "600", fontFamily: MONO }}>
+        {label}
+      </Text>
+      {lines.length ? <CodeLines c={c} lines={lines} ink={quiet ? undefined : ink} quiet={quiet} /> : <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{t("No lines on this side")}</Text>}
+      {more > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11, paddingLeft: 32, fontFamily: SANS }}>{t("and {n} more", { n: more })}</Text> : null}
+    </View>
+  );
+}
+
+/** One conflict: a little context, this side, the common ancestor when there is one, the other side, a little context. */
+function RegionView({ c, region, index, total, names }: { c: Colors; region: HunkRegion; index: number; total: number; names: { a: string; b: string } }) {
+  const t = useT();
+  const head = total > 1 ? t("Region {n} of {total}, lines {from}–{to}", { n: index + 1, total, from: region.start, to: region.end }) : t("Lines {from}–{to}", { from: region.start, to: region.end });
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{head}</Text>
+      {region.before.length ? <CodeLines c={c} lines={region.before} quiet /> : null}
+      <SideBlock c={c} label={names.a} ink={c.accent} lines={region.a} more={region.aMore} />
+      {region.base ? <SideBlock c={c} label={t("Before either changed it")} ink={c.foregroundMuted} lines={region.base} more={region.baseMore} quiet /> : null}
+      <SideBlock c={c} label={names.b} ink={c.statusWarning} lines={region.b} more={region.bMore} />
+      {region.after.length ? <CodeLines c={c} lines={region.after} quiet /> : null}
+    </View>
+  );
+}
+
+/** Regions shown before the rest fold away. */
+const FOLD_AT = 3;
+
+/** A file's answer, asked for only now that it is open: the regions one under the other, folded past three. */
+function HunkBody({ c, hostId, col, path }: { c: Colors; hostId: string; col: RadarCollision; path: string }) {
+  const t = useT();
+  const rpc = useRpc(radarHunks);
+  const q = useQuery({
+    // The state of the two is part of the key: files that moved since are asked for again.
+    queryKey: ["faro-radar-hunks", hostId, col.id, col.rev ?? "", path],
+    queryFn: () => rpc({ id: col.id, path, ...(col.rev ? { rev: col.rev } : {}) }),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const [all, setAll] = useState(false);
+  if (q.isLoading) return <Skeleton c={c} kind="lines" rows={3} label={t("Reading the conflict…")} />;
+  if (q.error || !q.data) {
+    return (
+      <View style={{ gap: 4, alignItems: "flex-start" }}>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{t(errText(q.error))}</Text>
+        <Button c={c} size="xs" variant="ghost" icon="RefreshCw" label={t("Try again")} onPress={() => void q.refetch()} />
+      </View>
+    );
+  }
+  const h = q.data;
+  if (h.status !== "regions") return <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{noLinesWords(h, col, t)}</Text>;
+  const names = { a: sideLabel(col.a, t), b: sideLabel(col.b, t) };
+  const shown = all ? h.regions : h.regions.slice(0, FOLD_AT);
+  const hidden = h.regions.length - shown.length;
+  return (
+    <View style={{ gap: 12 }}>
+      {shown.map((r, i) => (
+        <RegionView key={r.start} c={c} region={r} index={i} total={h.total} names={names} />
+      ))}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        {hidden > 0 ? <Button c={c} size="xs" variant="ghost" icon="ChevronDown" label={hidden === 1 ? t("Show 1 more region") : t("Show {n} more regions", { n: hidden })} onPress={() => setAll(true)} /> : null}
+        {all && h.regions.length > FOLD_AT ? <Button c={c} size="xs" variant="ghost" icon="ChevronUp" label={t("Show fewer")} onPress={() => setAll(false)} /> : null}
+        {h.more > 0 ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{h.more === 1 ? t("1 more region in this file isn't shown.") : t("{n} more regions in this file aren't shown.", { n: h.more })}</Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+/** One clashing file: its name and what the two did, and under it, once opened, where they clash. */
+function FileRow({ c, hostId, col, path, kind, startOpen }: { c: Colors; hostId: string; col: RadarCollision; path: string; kind: RadarCollision["files"][number]["kind"]; startOpen: boolean }) {
+  const t = useT();
+  const [open, setOpen] = useState(startOpen);
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={path}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28, opacity: (st as Hover).hovered ? 0.75 : 1 }) as ViewStyle}
+      >
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={13} color={c.foregroundMuted} />
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 12, fontFamily: MONO }}>
+          {path}
+        </Text>
+        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+          {t(KIND_WORDS[kind])}
+        </Text>
+      </Pressable>
+      {open ? (
+        <View style={{ paddingLeft: 19, paddingBottom: 4 }}>
+          <HunkBody c={c} hostId={hostId} col={col} path={path} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const PANEL_FILES = 20;
+
+/** What "See the conflict" opens: the clashing files, each one a tap away from its regions. A lone file opens at once. */
+function ConflictPanel({ c, hostId, col }: { c: Colors; hostId: string; col: RadarCollision }) {
+  const t = useT();
+  const k = neutral(isLight(c.surface0));
+  const files = col.files.slice(0, PANEL_FILES);
+  return (
+    <View style={{ gap: 2, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 12, backgroundColor: k.code, ...ring(k.line2) }}>
+      {files.map((f) => (
+        <FileRow key={f.path} c={c} hostId={hostId} col={col} path={f.path} kind={f.kind} startOpen={col.files.length === 1} />
+      ))}
+      {col.total > files.length ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingBottom: 4, fontFamily: SANS }}>{t("and {n} more", { n: col.total - files.length })}</Text> : null}
+    </View>
+  );
+}
+
+/** "See the conflict": opens and closes the panel under a collision. */
+function SeeButton({ c, open, onPress }: { c: Colors; open: boolean; onPress: () => void }) {
+  const t = useT();
+  return (
+    <Button
+      c={c}
+      size="xs"
+      variant={open ? "secondary" : "ghost"}
+      icon="FileDiff"
+      label={open ? t("Hide the conflict") : t("See the conflict")}
+      tip={t("Opens each clashing file with the lines of both sides, read from git when you open it. Nothing is changed or sent.")}
+      onPress={onPress}
+    />
+  );
+}
+
+/**
+ * "Update from main" on a collision with main: the branch's agent is asked, once per tap, to bring
+ * main in and resolve the clashing regions. Nothing for two branches: the one that merges second waits.
+ */
+function UpdateButton({ c, col, busy, onUpdate }: { c: Colors; col: RadarCollision; busy: boolean; onUpdate: () => void }) {
+  const t = useT();
+  if (!col.a.main && !col.b.main) return null;
+  const mine = col.a.main ? col.b : col.a;
+  if (col.updated) {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <Icon name="CircleCheck" size={13} color={c.statusSuccess} />
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("Asked to update")}</Text>
+      </View>
+    );
+  }
+  return (
+    <Button
+      c={c}
+      size="xs"
+      variant="secondary"
+      icon="RefreshCw"
+      label={t("Update from main")}
+      tip={
+        mine.agentId
+          ? t("Sends this branch's agent one message: its branch will conflict with main in these files, the clashing lines, and to bring main in, resolve them keeping both intents, run the check and never push. It waits for the end of the turn if the agent is working. Nothing is sent until you tap.")
+          : t("There is no thread here to ask.")
+      }
+      busy={busy}
+      disabled={busy || !mine.agentId}
+      onPress={onUpdate}
+    />
+  );
+}
+
+/** Two branches: who resolves after whom. The one that merges second waits for the first. Null against main (that one has Update from main). */
+function waitsWords(col: RadarCollision, workspaceId: string, t: Translate): string | null {
+  if (col.a.main || col.b.main) return null;
+  const first = col[col.first];
+  const second = col.first === "a" ? col.b : col.a;
+  return second.workspaceId === workspaceId ? t("Resolve after “{name}” merges", { name: first.title || t("Untitled") }) : t("“{name}” resolves after this one merges", { name: second.title || t("Untitled") });
+}
+
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 
 /** A file, as a small chip: its name, with the whole path in the tooltip. */
@@ -243,13 +514,18 @@ function TellButton({ c, col, busy, onTell, breaks = false }: { c: Colors; col: 
   );
 }
 
-/** One collision in the strip: the two threads, what they did, the files, since when, who merges first. */
-function StripRow({ c, col, hostId, busy, onTell }: { c: Colors; col: RadarCollision; hostId: string; busy: boolean; onTell: () => void }) {
+/**
+ * One collision in the strip: the two threads, what they did, the files, since when, how big, who
+ * merges first; the taps to tell, to update from main (against main) and to see the conflict.
+ */
+function StripRow({ c, col, hostId, busy, onTell, busyUpdate, onUpdate }: { c: Colors; col: RadarCollision; hostId: string; busy: boolean; onTell: () => void; busyUpdate: boolean; onUpdate: () => void }) {
   const t = useT();
   const now = useNow(30_000);
   const hint = mergeHint(col, t);
   const hintTip = useTooltip(c, hint.why);
   const words = t(KIND_WORDS[col.kind]);
+  const size = sizeWords(col.size, t);
+  const [seeing, setSeeing] = useState(false);
   return (
     <View
       accessible
@@ -275,12 +551,20 @@ function StripRow({ c, col, hostId, busy, onTell }: { c: Colors; col: RadarColli
           {col.total > 3 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, alignSelf: "center", fontFamily: SANS }}>{`+${col.total - 3}`}</Text> : null}
         </View>
         <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{sinceWords(col.since, now, t)}</Text>
+        {size ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{size}</Text> : null}
         <Pressable {...hintTip} accessible accessibilityRole="text" accessibilityLabel={`${hint.text}. ${hint.why}`} focusable={false}>
           <Text style={{ color: c.foreground, fontSize: 11.5, fontFamily: SANS }}>{hint.text}</Text>
         </Pressable>
         <View style={{ flex: 1 }} />
         <TellButton c={c} col={col} busy={busy} onTell={onTell} />
+        <UpdateButton c={c} col={col} busy={busyUpdate} onUpdate={onUpdate} />
+        <SeeButton c={c} open={seeing} onPress={() => setSeeing(!seeing)} />
       </View>
+      {seeing ? (
+        <View style={{ paddingLeft: 22, paddingTop: 2 }}>
+          <ConflictPanel c={c} hostId={hostId} col={col} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -577,6 +861,7 @@ export function RadarStrip({ c, hostId }: { c: Colors; hostId: string }) {
   const t = useT();
   const radar = useRadar(hostId);
   const { busy, tell } = useTell(hostId);
+  const { busy: updating, update } = useUpdate(hostId);
   const { busy: checking, check } = useCheck(hostId);
   const n = radar.collisions.length;
   const breaks = radar.together.filter(isBreak);
@@ -596,7 +881,7 @@ export function RadarStrip({ c, hostId }: { c: Colors; hostId: string }) {
         ) : n || breaks.length ? (
           <>
             {radar.collisions.map((col) => (
-              <StripRow key={col.id} c={c} col={col} hostId={hostId} busy={busy === col.id} onTell={() => tell(col)} />
+              <StripRow key={col.id} c={c} col={col} hostId={hostId} busy={busy === col.id} onTell={() => tell(col)} busyUpdate={updating === col.id} onUpdate={() => update(col)} />
             ))}
             {breaks.map((item) => (
               <BreakStripRow key={item.id} c={c} item={item} hostId={hostId} busyTell={busy === item.id} busyCheck={checking === item.id} onTell={() => tell(item)} onCheck={() => check(item.id, { id: item.id })} />
@@ -621,12 +906,14 @@ export function RadarStrip({ c, hostId }: { c: Colors; hostId: string }) {
 
 // ── A workspace's Overview ────────────────────────────────────────────────────────────────────
 
-function CardRow({ c, col, workspaceId, hostId, busy, onTell }: { c: Colors; col: RadarCollision; workspaceId: string; hostId: string; busy: boolean; onTell: () => void }) {
+function CardRow({ c, col, workspaceId, hostId, busy, onTell, busyUpdate, onUpdate }: { c: Colors; col: RadarCollision; workspaceId: string; hostId: string; busy: boolean; onTell: () => void; busyUpdate: boolean; onUpdate: () => void }) {
   const t = useT();
   const now = useNow(30_000);
   const other = otherOf(col, workspaceId);
   const hint = mergeHint(col, t);
   const open = other.agentId ? () => openAgent(other.agentId!, hostId) : null;
+  const [seeing, setSeeing] = useState(false);
+  const waits = waitsWords(col, workspaceId, t);
   return (
     <Card c={c} tone={c.statusWarning} padded={false} glow={false}>
       <View style={{ gap: 6, paddingVertical: 11, paddingHorizontal: 14 }}>
@@ -638,11 +925,19 @@ function CardRow({ c, col, workspaceId, hostId, busy, onTell }: { c: Colors; col
             {sentence(col, other, t)}
           </Text>
         </View>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, paddingLeft: 23, fontFamily: SANS }}>{[t(KIND_WORDS[col.kind]), sinceWords(col.since, now, t), hint.text].join(" · ")}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, paddingLeft: 23, fontFamily: SANS }}>{[t(KIND_WORDS[col.kind]), sinceWords(col.since, now, t), sizeWords(col.size, t), hint.text].filter(Boolean).join(" · ")}</Text>
+        {waits ? <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17, paddingLeft: 23, fontFamily: SANS }}>{waits}</Text> : null}
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, paddingLeft: 23, paddingTop: 2 }}>
           <TellButton c={c} col={col} busy={busy} onTell={onTell} />
+          <UpdateButton c={c} col={col} busy={busyUpdate} onUpdate={onUpdate} />
+          <SeeButton c={c} open={seeing} onPress={() => setSeeing(!seeing)} />
           {open ? <Button c={c} size="xs" variant="ghost" icon="ArrowUpRight" label={other.main ? undefined : t("Open")} accessibilityLabel={t("Open {name}", { name: other.title })} onPress={open} /> : null}
         </View>
+        {seeing ? (
+          <View style={{ paddingLeft: 23, paddingTop: 2 }}>
+            <ConflictPanel c={c} hostId={hostId} col={col} />
+          </View>
+        ) : null}
       </View>
     </Card>
   );
@@ -657,6 +952,7 @@ function CardRow({ c, col, workspaceId, hostId, busy, onTell }: { c: Colors; col
 export function RadarCard({ c, cwd, workspaceId, hostId }: { c: Colors; cwd: string; workspaceId: string; hostId: string }) {
   const radar = useRadar(hostId, cwd);
   const { busy, tell } = useTell(hostId);
+  const { busy: updating, update } = useUpdate(hostId);
   const { busy: checking, check } = useCheck(hostId);
   const mine = radar.collisions.filter((col) => col.a.workspaceId === workspaceId || col.b.workspaceId === workspaceId);
   const picked = radar.enabled ? pickFor(radar.together, workspaceId) : [];
@@ -666,7 +962,7 @@ export function RadarCard({ c, cwd, workspaceId, hostId }: { c: Colors; cwd: str
   return (
     <View style={{ gap: 8 }}>
       {mine.map((col) => (
-        <CardRow key={col.id} c={c} col={col} workspaceId={workspaceId} hostId={hostId} busy={busy === col.id} onTell={() => tell(col)} />
+        <CardRow key={col.id} c={c} col={col} workspaceId={workspaceId} hostId={hostId} busy={busy === col.id} onTell={() => tell(col)} busyUpdate={updating === col.id} onUpdate={() => update(col)} />
       ))}
       {breaks.map((item) => (
         <BreakCard key={item.id} c={c} item={item} workspaceId={workspaceId} hostId={hostId} busyTell={busy === item.id} busyCheck={checking === item.id} onTell={() => tell(item)} onCheck={() => check(item.id, { id: item.id })} />

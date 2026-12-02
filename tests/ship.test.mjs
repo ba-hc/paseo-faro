@@ -113,6 +113,38 @@ const run = (tree, ok, m, extra = {}) => ({ tree, command: "npm test", ok, at: m
   assert.equal(S.proofFresh(proof("proven", 10, { at: "nope" }), [green], "T1"), false);
 }
 
+// ── Do the tests bite? (1.15) ──
+{
+  const at = new Date(NOW - 2 * 3_600_000).toISOString();
+  const bite = (verdict, o = {}) => ({ at, verdict, scope: "branch", caught: 5, slipped: 1, untried: 0, ...o });
+  const line = (b) => S.biteLine({ bite: b, now: NOW });
+  assert.equal(line(undefined), null, "never ran: no line");
+  assert.equal(line(null), null);
+  const some = line(bite("some"));
+  assert.equal(some.known, true);
+  assert.match(some.text, /^Tests bite: they caught 5 of 6 small breaks Faro made in the new code \(/);
+  assert.match(line(bite("bites", { caught: 6, slipped: 0, untried: 2, scope: "turn" })).text, /caught 6 of 6 .*, 2 not tried \(.*for the agent's last turn only\)$/);
+  assert.match(line(bite("flaky")).text, /^Tests bite: flaky/);
+  // Nothing to probe, no check, inconclusive: no line rather than a line that looks like a check.
+  for (const v of ["fails-first", "no-mutants", "inconclusive", "no-check"]) assert.equal(line(bite(v)), null, v);
+}
+
+// ── Lines no test ran (1.15) ──
+{
+  const at = new Date(NOW - 3_600_000).toISOString();
+  const cover = (o = {}) => ({ at, verdict: "gaps", scope: "branch", lines: 40, ran: 31, never: 9, unmeasured: 0, tree: "T1", failed: false, ...o });
+  const line = (c, tree = "T1") => S.coverLine({ cover: c, tree, now: NOW });
+  assert.equal(line(undefined), null);
+  assert.equal(line(null), null);
+  assert.match(line(cover()).text, /^New lines run by a test: 31 of 40, 9 never ran, on these exact files \(/);
+  assert.equal(line(cover(), "T2"), null, "measured on other files: says nothing about these");
+  assert.equal(line(cover(), null), null, "the files now unknown: no line");
+  assert.match(line(cover({ verdict: "covered", ran: 12, never: 0, lines: 14, unmeasured: 2, scope: "turn", failed: true })).text, /^New lines run by a test: all 12, 2 not measured, on these exact files \(.*last turn only, the tests failed\)$/);
+  for (const v of ["not-measured", "no-lines", "no-command", "inconclusive"]) assert.equal(line(cover({ verdict: v })), null, v);
+  const block = S.shipBlock({ now: NOW, tree: "T1", runs: [], evidence: null, cover: cover(), hard: null, radar: null, who: null });
+  assert.match(block, /New lines run by a test: 31 of 40/);
+}
+
 // ── Hard checks ──
 const baseHard = () => ({
   files: 3,
