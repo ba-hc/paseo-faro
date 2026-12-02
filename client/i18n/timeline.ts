@@ -79,6 +79,16 @@ export const ES_TIMELINE: Readonly<Record<string, string>> = {
   "Kept {model}. Archived {n}.": "Te quedaste con {model}. Se archivaron {n}.",
   "Kept {model}. {n} couldn't be archived.": "Te quedaste con {model}. {n} no se pudieron archivar.",
   "Copy the arena result as Markdown": "Copiar el resultado de la arena en Markdown",
+  // ── 1.20 arena pick ──
+  "Only this one passes the check: picked without a judge.": "Solo esta pasa la comprobación: elegida sin juez.",
+  "None passes the check: this one came closest (fewest failed tests, then the smaller diff).": "Ninguna pasa la comprobación: esta quedó más cerca (menos tests fallidos y, luego, el diff más pequeño).",
+  "The ones that pass made the same change: either will do.": "Las que pasan hicieron el mismo cambio: cualquiera sirve.",
+  "Judge anyway": "Juzgar igualmente",
+  "Start a judge to compare the candidates anyway": "Iniciar un juez que compare los candidatos igualmente",
+  "A judge is already comparing them.": "Ya hay un juez comparándolos.",
+  "This arena's candidates are gone.": "Los candidatos de esta arena ya no están.",
+  "No candidate is left to compare.": "No queda ningún candidato que comparar.",
+  "The judge is comparing them.": "El juez los está comparando.",
   Judge: "Juez",
 
   // Effort and summaries.

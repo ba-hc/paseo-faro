@@ -90,9 +90,9 @@ async function untrackedDiffs(cwd: string, run: typeof git): Promise<FileDiff[]>
   return out;
 }
 
-/** The changes a PR from this branch would carry, as parsed diffs. */
-export async function branchDiffs(cwd: string, run: typeof git = git): Promise<{ files: FileDiff[]; base: string | null }> {
-  const base = await baseRef(cwd, run);
+/** The changes a PR from this branch would carry, as parsed diffs. `from`: compare with this commit instead of the fork from the default branch (a swarm step's own fork). */
+export async function branchDiffs(cwd: string, run: typeof git = git, from: string | null = null): Promise<{ files: FileDiff[]; base: string | null }> {
+  const base = from && /^[0-9a-f]{40,64}$/i.test(from) ? from : await baseRef(cwd, run);
   const target = base ?? (await run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((s) => s.trim() || null, () => null));
   // A repo with no commit yet has no diff to read; its new files still count.
   // The prefixes are named so a git set to `diff.mnemonicPrefix` (c/ w/ i/) or `diff.noprefix` reads the same as any other.
@@ -210,15 +210,16 @@ async function coNotes(cwd: string, files: readonly FileDiff[], nowMs: number, r
  * Every hard check of the folder's branch. Read at most every 8 s per folder (the panel polls),
  * and dropped when a decision is kept or let go. `blind` comes from the agent's own record.
  * `holdsOnly` reads just what can hold a merge (skips, secrets, hidden characters, lookalike
- * packages, data at risk) and doesn't touch the cache: it is what a merge asks for.
+ * packages, data at risk) and doesn't touch the cache: it is what a merge asks for. `base` reads the
+ * changes since that commit instead (a swarm step since its fork); it never touches the cache either.
  */
-export async function readHardChecks(cwd: string, opts: { blind?: readonly string[]; run?: typeof git; now?: number; fresh?: boolean; holdsOnly?: boolean } = {}): Promise<HardChecks> {
+export async function readHardChecks(cwd: string, opts: { blind?: readonly string[]; run?: typeof git; now?: number; fresh?: boolean; holdsOnly?: boolean; base?: string | null } = {}): Promise<HardChecks> {
   const run = opts.run ?? git;
   const now = opts.now ?? Date.now();
   const key = normPath(cwd);
   const blind = [...(opts.blind ?? [])].slice(0, 40);
   const hit = cache.get(key);
-  if (!opts.fresh && hit && now - hit.at < CACHE_MS && hit.blind === blind.join("\n")) return hit.value;
+  if (!opts.fresh && !opts.base && hit && now - hit.at < CACHE_MS && hit.blind === blind.join("\n")) return hit.value;
   const empty: HardChecks = {
     base: null,
     files: 0,
@@ -232,7 +233,7 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
   if (!isAbsolute(cwd)) return empty;
   let diffs: { files: FileDiff[]; base: string | null };
   try {
-    diffs = await branchDiffs(cwd, run);
+    diffs = await branchDiffs(cwd, run, opts.base ?? null);
   } catch {
     return empty;
   }
@@ -281,7 +282,7 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
     dataHolds: holdFlags.data,
     data,
   };
-  if (opts.holdsOnly) return value;
+  if (opts.holdsOnly || opts.base) return value;
   cache.set(key, { at: now, value, blind: blind.join("\n") });
   if (cache.size > 50) cache.delete(cache.keys().next().value as string);
   return value;

@@ -413,6 +413,8 @@ function hiveMessage(h: HiveView, t: ReturnType<typeof useT>): string {
   const saved = [fixed ? t("{count} fixed after the check", { count: fixed }) : "", up ? t("{count} by a stronger model", { count: up }) : ""].filter(Boolean).join(", ");
   const ladder = (text: string) => (saved ? `${text.replace(/\.$/, "")} (${saved}).` : text);
   if (h.state === "failed" || h.state === "stopped" || h.message.startsWith("Stopping")) return t(h.message);
+  if (h.state === "planning" && h.message.startsWith("Faro's lint")) return t(h.message);
+  if (h.state === "planning" && h.planner.state === "ok" && h.check) return t("Checking your branch before the workers start: {command}", { command: h.check });
   if (h.state === "planning") return t("The planner is splitting the task.");
   if (h.state === "checking") return h.check ? t("Checking the merged work: {command}", { command: h.check }) : t("Checking the merged work.");
   if (h.state === "done") return ladder(t(h.check ? "All {total} steps merged and the check passes." : "All {total} steps merged. The repo has no check Faro may run: review it.", { total: line.total }));
@@ -425,7 +427,30 @@ function hiveMessage(h: HiveView, t: ReturnType<typeof useT>): string {
   }
   return line.running
     ? t(line.running === 1 ? "1 cheap model at work, in its own worktree." : "{count} cheap models at work, each in its own worktree.", { count: line.running })
-    : t("Merging, then the next batch.");
+    : t("Merging each step as it passes.");
+}
+
+/**
+ * What Faro's gates found before and around the steps (1.20): the plan's lint, a check that
+ * already fails or flakes on your branch, a plan with nothing to run side by side.
+ */
+function gateLine(g: HiveView["gates"][number], t: ReturnType<typeof useT>): string {
+  switch (g.k) {
+    case "lint-fixed":
+      return g.n === 1 ? t("The planner fixed a gap Faro's lint found.") : t("The planner fixed {count} gaps Faro's lint found.", { count: g.n });
+    case "unscoped":
+      return g.n === 1 ? t("1 step names no files: it runs alone.") : t("{count} steps name no files: each runs alone.", { count: g.n });
+    case "cycle":
+      return t("Some steps wait for each other in a circle: they run in plan order.");
+    case "unknown":
+      return g.n === 1 ? t("1 path in the plan isn't in the repo.") : t("{count} paths in the plan aren't in the repo.", { count: g.n });
+    case "serial":
+      return t("The steps touch the same files: one runs at a time, so a swarm saves little here.");
+    case "base-flaky":
+      return t("The check failed once on your branch, then passed: it may be flaky.");
+    case "base-red":
+      return t("The check fails on your branch, before any step.");
+  }
 }
 
 // ── The card ──────────────────────────────────────────────────────────────────────────────────
@@ -512,6 +537,7 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
     : null;
   const plannerName = named(hive.planner.model);
   const plannerTime = hive.planner.secs != null ? clockOf(hive.planner.secs * 1000) : null;
+  const baseRed = hive.gates.some((g) => g.k === "base-red");
 
   return (
     <Card c={c} padded={false} glow={false}>
@@ -546,19 +572,31 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
             {message}
           </Text>
         </SwapIn>
+        {hive.gates.filter((g) => g.k !== "base-red").length ? (
+          <View style={{ gap: 3 }}>
+            {hive.gates
+              .filter((g) => g.k !== "base-red")
+              .map((g) => (
+                <View key={g.k} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+                  <Icon name={g.k === "lint-fixed" ? "Wrench" : g.k === "serial" ? "ListOrdered" : "TriangleAlert"} size={12} color={g.k === "lint-fixed" ? c.foregroundMuted : c.statusWarning} />
+                  <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{gateLine(g, t)}</Text>
+                </View>
+              ))}
+          </View>
+        ) : null}
         <Shake k={hive.final ? (hive.final.ok ? "ok" : "fail") : "none"} on={!!hive.final && !hive.final.ok}>
         {hive.final ? (
           <View style={{ gap: 6 }}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={hive.final.ok ? t("The check passes on the whole") : t("The check fails on the whole. Show its output")}
+              accessibilityLabel={hive.final.ok ? t("The check passes on the whole") : baseRed ? t("The check fails on your branch. Show its output") : t("The check fails on the whole. Show its output")}
               disabled={hive.final.ok || !hive.final.output}
               onPress={() => setOutput((v) => !v)}
               style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 34, paddingHorizontal: 10, borderRadius: 10, backgroundColor: alpha(hive.final.ok ? c.statusSuccess : c.statusDanger, 0.12) }}
             >
               <Icon name={hive.final.ok ? "CircleCheck" : "CircleX"} size={14} color={hive.final.ok ? c.statusSuccess : c.statusDanger} />
               <Text numberOfLines={1} style={{ flex: 1, color: hive.final.ok ? c.statusSuccess : c.statusDanger, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>
-                {hive.final.ok ? t("The check passes on the whole") : t("The check fails on the whole")}
+                {hive.final.ok ? t("The check passes on the whole") : baseRed ? t("The check fails on your branch") : t("The check fails on the whole")}
               </Text>
               {!hive.final.ok && hive.final.output ? <Icon name="ChevronDown" size={13} color={c.statusDanger} /> : null}
             </Pressable>
@@ -626,7 +664,7 @@ ${hive.final.output}` : hive.final.output}
             icon="Square"
             label={t("Stop")}
             busy={stopping}
-            accessibilityLabel={t("Stop the swarm after the models at work finish")}
+            accessibilityLabel={t("Stop the swarm now: the models at work are archived")}
             onPress={() => {
               setStopping(true);
               void stop({ id: hive.id })

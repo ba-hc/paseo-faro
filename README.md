@@ -366,18 +366,18 @@ The card in the chair's chat tracks the stages live. The decision lands below it
 
 ### Arena
 
-The same task goes to 2–4 models, each in its own worktree. When the last one finishes and at least two succeeded, Faro runs the project check in each worktree and a judge (**Auto-judge**, on by default), steered away from the candidates' vendors and started in a mode that asks before edits, compares the diffs and scores them. **Keep** archives the other candidates' agents; their worktrees and branches stay.
+The same task goes to 2–4 models, each in its own worktree. When the last one finishes and at least two succeeded, Faro runs the project check in each worktree (**Auto-judge**, on by default). Often the check already decides, and no judge starts: when exactly one candidate that changed something passes, Faro picks it; when every one fails, the closest (fewest failed tests, then the smaller diff); when the ones that pass made the same change, either. The arena card then sits in the picked candidate's chat and says why, and **Judge anyway** starts a judge if you want one. Otherwise a judge, steered away from the candidates' vendors and started in a mode that asks before edits, compares the diffs and scores them. It starts on a mid-tier model and ends with how sure it is: only `CONFIDENCE: low` hands the arena to a max-tier judge for a second look. **Keep** archives the other candidates' agents; their worktrees and branches stay.
 
 ### Swarm
 
 For a task too big for one turn but made of parts: an endpoint, the screen that calls it, its tests, its docs. Home's **Swarm** tab (also the Command Center and `/swarm <task>`) takes the task in a git project and how many models build at once: 3, 4 (the default), 6 or 8.
 
-1. **Plan.** Faro makes a worktree for the swarm, branched off the project, and starts a planner one tier down from a planning model. It writes `.faro/swarm.md`: 2 to 16 steps, each with the files it touches and the steps it waits for.
-2. **Build.** The steps run in batches as wide as the swarm. Each is built by a cheap model in its own worktree, branched off the swarm's. Routing keeps a swarm's first pass on the fast tier (Haiku, Luna, DeepSeek Flash and their kind), even when a mid-tier model such as Sonnet is one of your workhorses, and spreads it across your subscriptions, so no single quota pays for all of it.
-3. **Check.** Each finished step runs the project check in its worktree; Faro commits it and merges it into the swarm's worktree. A step that fails its check or changes nothing goes up a ladder first. Its model gets one more turn with what the check said; its context is still warm, so that costs little. If it still fails, a model one tier up takes over the same worktree, with what the first one left. At most 30% of a swarm's steps are handed up; past that, the plan or the lane is the problem. Every worker is told never to skip, weaken or delete a test to make it pass. A step that still fails, stops for a permission or an error, or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on. The end says how many were fixed after the check and how many by a stronger model.
+1. **Plan.** Faro makes a worktree for the swarm, branched off the project, and starts a planner one tier down from a planning model. It writes `.faro/swarm.md`: 2 to 16 steps, each with the files it touches and the steps it waits for. Before any worker starts, Faro lints the plan: a step with no `files:`, steps that wait for each other in a circle, a path that isn't in the repo and whose folder isn't either. The planner, still warm, gets one turn to fix them, and its fix is kept only if fewer are left. Meanwhile the project check runs on the swarm's branch. If it fails there twice, the swarm stops before spending a step on it; if it fails once and then passes, the card says the check may be flaky. A plan where no two steps can run side by side says so: one agent would do it for less.
+2. **Build.** Steps roll. Each starts as soon as the steps it waits for are merged and no step at work touches its files, up to the swarm's width; a step with no files runs alone. A step never jumps an earlier one it shares files with, and a free slot goes to an earlier batch's step first, so the swarm never ends later than it would batch by batch. In simulation it ends 20–29% sooner on the usual plan shapes. Each step is routed as it starts and built by a cheap model in its own worktree, branched off the swarm's. Routing keeps a swarm's first pass on the fast tier (Haiku, Luna, DeepSeek Flash and their kind), even when a mid-tier model such as Sonnet is one of your workhorses, and spreads it across your subscriptions, so no single quota pays for all of it. Each step has a time budget: three times the median of the steps already finished, 10 minutes at least (45 before any has finished). Past it, Faro stops the turn and the gates below read what it left.
+3. **Check.** Each finished step goes through three gates in its worktree, cheapest first. **Scope:** what it changed against the files it named; a test beside a named file, a lockfile beside its manifest and new files in a named folder are fine. **Hard checks** on the step's own diff: a removed, skipped or loosened test, or something secret, stops the merge. Then **the project check**. A step that passes all three is committed and merged into the swarm's worktree at once, one merge at a time. A step that misses a gate or changes nothing goes up a ladder first. Its model gets one more turn with what the gate said; its context is still warm, so that costs little. If it still misses, a model one tier up takes over the same worktree, with what the first one left. At most 30% of a swarm's steps are handed up; past that, the plan or the lane is the problem. Every worker is told never to skip, weaken or delete a test to make it pass. A step that still fails, stops for a permission or an error, or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on. The end says how many were fixed after the check and how many by a stronger model.
 4. **Land.** The merged whole gets a last check and one notification: done, with gaps, or failed. Your branch is untouched and nothing is pushed. Review the swarm's worktree like any other: its Overview has the changes, Verify and Open a pull request.
 
-The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, Models) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends the swarm after the models at work finish. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
+The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, Models) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a line for each gate that fired (the plan's lint, a check that fails or flakes on your branch, a plan that runs one step at a time); a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which archives the models at work and ends the swarm now. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
 
 ### Contracts and questions
 
@@ -1087,14 +1087,21 @@ flowchart TD
     C1 & C2 & C3 --> D{"Every candidate finished, failed or archived?"}
     D -->|"yes, Auto-judge on, 2+ succeeded"| CK["Run the check in each worktree, two at a time<br/>trusted or allowed checks only"]:::faro
     D -->|"yes, otherwise"| P1["Push: Arena finished"]:::push
-    CK --> J["Judge routed as review, away from the candidates' vendors,<br/>in a mode that asks before edits, in a new workspace"]:::agent
-    J --> JR["Rubric of 4-6 criteria, Scores, Base, Grafts, Risks, Next<br/>a candidate whose check fails is out"]
-    JR --> P2["Push: Arena finished"]:::push
-    P2 --> K["Keep, two taps within 5 s"]:::you
+    CK --> PP{"Does the check decide?"}:::faro
+    PP -->|"one passes, all fail and one is closest,<br/>or the ones that pass made the same change"| PK["Faro picks it: the card in its chat says why"]:::faro
+    PK --> P3["Push: Arena finished, which one and why"]:::push
+    P3 -.-> JA["Judge anyway, on the card"]:::you
+    JA --> J
+    PP -->|"no"| J["Judge routed as review on a mid-tier model, away from<br/>the candidates' vendors, in a mode that asks before edits"]:::agent
+    J --> JR["Rubric of 4-6 criteria, Scores, Base, Grafts, Risks, Next,<br/>then CONFIDENCE high, medium or low"]
+    JR -->|"low, once"| J2["A max-tier judge takes a second look"]:::agent
+    J2 --> P4["Push: a second judge"]:::push
+    JR -->|"high or medium"| P2["Push: Arena finished"]:::push
+    P2 & P4 & P3 --> K["Keep, two taps within 5 s"]:::you
     K --> KA["The other candidates' agents are archived;<br/>their worktrees and branches stay"]
 ```
 
-Arena pushes are held at night. Arenas are rebuilt after a daemon restart, so a judge still starts.
+Arena pushes are held at night. Arenas are rebuilt after a daemon restart, so a judge still starts, and **Judge anyway** still finds the candidates.
 
 #### Swarm, plan to land
 
@@ -1105,36 +1112,47 @@ flowchart TD
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef push fill:#fecaca,stroke:#b91c1c,color:#111
 
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
     T["Swarm on Home: a task in a git project,<br/>3, 4, 6 or 8 at once"]:::you --> WT["A worktree for the swarm, branched off the project"]:::faro
     WT --> PL["Planner, one tier down from a planning model"]:::agent
+    WT --> BASE["Meanwhile: the project check on the swarm's branch"]:::quiet
     PL --> PF{"Steps in .faro/swarm.md?"}
     PF -->|"none, or it waits for a permission"| F1["Failed: the card says why"]:::push
-    PF -->|"2 to 16 steps, files and needs"| B["Next batch, as wide as the swarm"]:::faro
-    B --> SK{"Every step it needs merged?"}
-    SK -->|"no"| SKIP["Skipped: step n didn't make it"]
-    SK -->|"yes"| R["Router with cheap on:<br/>the fast tier only, across subscriptions"]:::faro
+    PF -->|"2 to 16 steps, files and needs"| LINT{"Lint: a step with no files, a circle,<br/>a path not in the repo?"}:::faro
+    LINT -->|"yes"| FIX["The warm planner fixes the plan, once;<br/>kept only if fewer are left"]:::agent
+    LINT -->|"no"| BR{"The check on your branch?"}:::faro
+    FIX --> BR
+    BASE --> BR
+    BR -->|"fails twice"| F2["Failed: fix your branch first"]:::push
+    BR -->|"passes, flaky, or no check"| S["Rolling start: its needs merged, no step at work<br/>on its files, a slot free, earlier batches first"]:::faro
+    S --> R["Router with cheap on, per start:<br/>the fast tier only, across subscriptions"]:::faro
     R --> W1["Cheap model in its own worktree"]:::agent
     R --> W2["Cheap model in its own worktree"]:::agent
-    W1 & W2 --> CK["The project check in the step's worktree"]:::faro
-    CK -->|"passes, or no check Faro may run"| M["Commit, merge into the swarm's worktree"]:::faro
-    CK -->|"fails, or no change"| RP["Same model, one more turn,<br/>with what the check said"]:::agent
-    RP --> CK2{"Check again"}
-    CK2 -->|"passes"| M
-    CK2 -->|"still fails, under 30% handed up"| UP["A model one tier up takes the worktree"]:::agent
-    UP --> CK3{"Check again"}
-    CK3 -->|"passes"| M
-    CK3 -->|"fails"| SF["Step failed, with why"]
-    CK2 -->|"still fails, share used"| SF
+    W1 & W2 -->|"past 3x the median, 10 min at least"| CUT["Faro stops the turn"]:::quiet
+    W1 & W2 --> G["Gates: scope, hard checks on its diff,<br/>then the project check"]:::faro
+    CUT --> G
+    G -->|"all pass"| M["Commit and merge now, one merge at a time"]:::faro
+    G -->|"a miss, or no change"| RP["Same model, one more turn,<br/>with what the gate said"]:::agent
+    RP --> G2{"Gates again"}
+    G2 -->|"pass"| M
+    G2 -->|"a miss, under 30% handed up"| UP["A model one tier up takes the worktree"]:::agent
+    UP --> G3{"Gates again"}
+    G3 -->|"pass"| M
+    G3 -->|"a miss"| SF["Step failed, with why"]
+    G2 -->|"a miss, share used"| SF
     W1 & W2 -->|"a permission, an error"| SF
     M -->|"conflict"| SF
-    M & SF & SKIP --> MORE{"Batches left and not stopped?"}
-    MORE -->|"yes"| B
+    SF --> SKIP["Steps that wait on it: skipped"]:::quiet
+    M & SF & SKIP --> MORE{"Steps left and not stopped?"}
+    MORE -->|"yes"| S
     MORE -->|"no"| FC["Last check on the merged whole"]:::faro
     FC --> P["One push: done, with gaps, or failed"]:::push
     P --> U["Review the swarm's worktree, open a PR"]:::you
+    ST["Stop"]:::you --> AR["The models at work and the planner are archived;<br/>the swarm ends Stopped"]:::faro
 ```
 
-Nothing touches your branch and nothing is pushed. **Stop** ends the swarm before the next batch; a daemon restart marks a running swarm Stopped.
+Nothing touches your branch and nothing is pushed. **Stop** archives the models at work and ends the swarm at once; a daemon restart marks a running swarm Stopped.
 
 #### The Captain
 
@@ -3119,7 +3137,7 @@ paseo-faro/
 │  ├─ digest.ts           the digest
 │  ├─ council.ts          council rounds
 │  ├─ arena.ts            arena tracking and the judge
-│  ├─ hive.ts             the swarm: planner, batches of cheap models, check, merge, one push
+│  ├─ hive.ts             the swarm: planner, plan lint, rolling cheap models, gates, merge as each passes, one push
 │  ├─ decider.ts          the decision model for unclear tasks
 │  ├─ limits.ts           quota-limit detection, auto-resume, hand-offs
 │  ├─ accounts.ts         other accounts and paid credits on the limit card
@@ -3196,8 +3214,8 @@ paseo-faro/
 │  ├─ recap.ts            reads an answer: gist, Next, choices, unverified
 │  ├─ redact.ts           masks secrets before text leaves the machine
 │  ├─ council.ts          council state shape
-│  ├─ plan.ts             .faro/plan.md as a checklist, steps, waves, the critic
-│  ├─ hive.ts             the swarm's record, prompts and counts
+│  ├─ plan.ts             .faro/plan.md as a checklist, steps, waves, the rolling scheduler, the critic
+│  ├─ hive.ts             the swarm's record, prompts, counts, plan lint, scope and hold gates, step budget
 │  ├─ worker.ts           subagent result blocks and their verification
 │  ├─ queue.ts            the follow-up queue's shape
 │  ├─ interrupt.ts        levels, delivery, what a command really runs, rules, snooze times
