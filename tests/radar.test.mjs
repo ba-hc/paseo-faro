@@ -442,6 +442,9 @@ else {
       assert.equal(await S.repoOf(a), await S.repoOf(join(top, "wt-b")), "worktrees of one clone are one repository");
       // A tree too slow to read is left out, not waited for.
       await writeFile(join(a, "z.txt"), "z2\n");
+      // Enough new files that no machine reads them in the millisecond given (a tiny tree could finish first).
+      await mkdir(join(a, "bulk"));
+      await Promise.all(Array.from({ length: 2000 }, (_, i) => writeFile(join(a, "bulk", `${i}.txt`), `${i}\n`)));
       const slow = await S.snapshot(a, { addTimeoutMs: 1 });
       assert.equal(slow.ok, false);
       assert.equal(slow.timedOut, true);
