@@ -4,7 +4,15 @@
  * helper that may duplicate one the repo already has, and files edited without being read first.
  * They are always listed, green when clean, and a skipped test holds the merge until you decide.
  * Pure parsing here; the daemon runs git and feeds it (server/hardchecks.ts).
+ *
+ * Faro 1.13 adds the safety checks next to them (secrets, hidden characters, new dependencies,
+ * agent instruction files, "usually changes with"). Their parsing is in safety.ts, deps.ts and
+ * cochange.ts; the three that can be a mistake with a cost hold the merge here, the same way an
+ * undecided skipped test does.
  */
+import type { AgentFile, HiddenFinding, SecretFinding } from "./safety";
+import type { DepFinding } from "./deps";
+import type { CoNote } from "./cochange";
 
 export const HARD_META = "faro.hardfacts";
 
@@ -316,14 +324,71 @@ export type HardChecks = {
   duplicates: Array<{ name: string; path: string; other: string }>;
   blind: string[];
   at: string;
+  // 1.13. All optional: an answer from an older daemon has none of them.
+  /** False when the setting turned the safety holds off: the findings are listed and nothing holds the merge. */
+  safetyHolds?: boolean;
+  secrets?: Array<SecretFinding & { kept: Kept | null }>;
+  hidden?: Array<HiddenFinding & { kept: Kept | null }>;
+  deps?: Array<DepFinding & { kept: Kept | null }>;
+  agentFiles?: AgentFile[];
+  coChange?: CoNote[];
 };
 
 /** Skipped tests nobody decided about: they hold the merge. */
 export const heldSkips = (h: Pick<HardChecks, "skipped">): number => h.skipped.filter((s) => !s.kept).length;
 
-/** The line a held merge shows in place of "Merges when ready". */
-export function heldWords(n: number): string {
-  return n === 1 ? "Held: 1 skipped test" : `Held: ${n} skipped tests`;
+/** What is holding the merge, by kind. */
+export type HeldCounts = { secrets: number; hidden: number; deps: number; skipped: number };
+
+type HeldInput = Pick<HardChecks, "skipped"> & Partial<Pick<HardChecks, "secrets" | "hidden" | "deps" | "safetyHolds">>;
+
+/**
+ * Undecided skipped tests, and, unless the setting turned them off, secrets, hidden characters
+ * and lookalike packages nobody kept. A new dependency that is merely odd (not in the lockfile, an
+ * install script, a git source) is shown but never holds.
+ */
+export function heldCounts(h: HeldInput): HeldCounts {
+  const safety = h.safetyHolds !== false;
+  return {
+    skipped: heldSkips(h),
+    secrets: safety ? (h.secrets ?? []).filter((s) => !s.kept).length : 0,
+    hidden: safety ? (h.hidden ?? []).filter((s) => !s.kept).length : 0,
+    deps: safety ? (h.deps ?? []).filter((d) => d.lookalike && !d.kept).length : 0,
+  };
+}
+
+export const heldTotal = (c: Partial<HeldCounts>): number => (c.secrets ?? 0) + (c.hidden ?? 0) + (c.deps ?? 0) + (c.skipped ?? 0);
+
+/** Where each hold is, for the refusal's message: `path:line`, or the package for a dependency. Secrets first, as in heldPhrase. */
+export function heldItems(h: HeldInput): string[] {
+  const safety = h.safetyHolds !== false;
+  return [
+    ...(safety ? (h.secrets ?? []).filter((s) => !s.kept).map((s) => `${s.path}:${s.line}`) : []),
+    ...(safety ? (h.hidden ?? []).filter((s) => !s.kept).map((s) => `${s.path}:${s.line}`) : []),
+    ...(safety ? (h.deps ?? []).filter((d) => d.lookalike && !d.kept).map((d) => `${d.name} (looks like ${d.lookalike})`) : []),
+    ...h.skipped.filter((s) => !s.kept).map((s) => `${s.path}:${s.line}`),
+  ];
+}
+
+const count = (n: number, one: string, many: string): string => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+
+/** "1 secret · 1 skipped test": what holds, without the "Held:" in front. */
+export function heldPhrase(c: Partial<HeldCounts>): string {
+  const parts = [
+    c.secrets ? count(c.secrets, "secret", "secrets") : "",
+    c.hidden ? count(c.hidden, "line with hidden characters", "lines with hidden characters") : "",
+    c.deps ? count(c.deps, "lookalike package", "lookalike packages") : "",
+    c.skipped ? count(c.skipped, "skipped test", "skipped tests") : "",
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "0 skipped tests";
+}
+
+/**
+ * The line a held merge shows in place of "Merges when ready". A number counts skipped tests, as
+ * in 1.12; pass `heldCounts(...)` to say secrets and the rest too ("Held: 1 secret · 1 skipped test").
+ */
+export function heldWords(n: number | Partial<HeldCounts>): string {
+  return `${HELD_PREFIX} ${heldPhrase(typeof n === "number" ? { skipped: n } : n)}`;
 }
 export const HELD_PREFIX = "Held:";
 

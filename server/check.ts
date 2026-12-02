@@ -374,6 +374,19 @@ export function lastCheckRun(cwd: string): (CheckRun & { at: string }) | null {
 }
 
 /**
+ * Whoever wants to know that a check ran: `start` is called as it begins (its answer, which may be
+ * a promise, comes back to `done`), `done` when it ends. Faro's "flaky here" log uses it to note
+ * which files each run saw. An observer that throws is ignored; it never changes the run.
+ */
+export type CheckObserver = { start?: (cwd: string) => unknown; done: (cwd: string, run: CheckRun, started: unknown) => void };
+const observers = new Set<CheckObserver>();
+
+export function observeChecks(observer: CheckObserver): () => void {
+  observers.add(observer);
+  return () => void observers.delete(observer);
+}
+
+/**
  * Runs the project's check right here, without a model. The command is detected again on the
  * daemon, never taken from the client, and one run per folder at a time. `asked`: you pressed
  * Run check or Verify with the command in view. Anything Faro starts on its own runs only a check
@@ -391,9 +404,25 @@ export function runCheck(cwd: string, opts: { asked?: boolean } = {}): Promise<C
       return { command: null, ok: false, code: null, output: `Faro found \`${found.command}\` (${found.source}) but won't run it on its own until you allow it on the repo's card in Faro's panel.`, ms: 0, timedOut: false };
     }
     if (!check) return { command: null, ok: false, code: null, output: "No check found. Add one line with the command to .faro/check.", ms: 0, timedOut: false };
+    const watching = [...observers];
+    const started = watching.map((o) => {
+      try {
+        return o.start?.(cwd);
+      } catch {
+        return undefined;
+      }
+    });
     // runShell: its own process tree, stopped whole on timeout, only the cleaned tail kept.
     const run = await runShell(cwd, check.command, { timeoutMs: RUN_TIMEOUT_MS, keep: KEEP, tail: OUTPUT_TAIL });
-    return { ...run, command: check.command };
+    const result = { ...run, command: check.command };
+    watching.forEach((o, i) => {
+      try {
+        o.done(cwd, result, started[i]);
+      } catch {
+        // An observer never changes what a run says.
+      }
+    });
+    return result;
   })()
     .then((result) => {
       if (result.command) {

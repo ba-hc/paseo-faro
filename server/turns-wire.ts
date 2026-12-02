@@ -5,6 +5,7 @@
  * Every handler lives in its own module; nothing here calls a model or starts an agent on its own.
  */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { track } from "./track";
 import type { PaseoApi } from "./paseo";
 import { LABEL_ROLE, ROUTE_META, type FaroValues } from "../shared/contracts";
 import { laneLabel, vendorOf } from "../shared/router";
@@ -113,7 +114,15 @@ export function registerTurns(server: PluginServerContext, deps: TurnsWireDeps):
   // ── RPCs ──
   server.handle(budgetAct, async ({ agentId, action }, { paseo }) => budgets.act(paseo, agentId, action));
   server.handle(turnsList, async ({ agentId }, { paseo }) => rewinds.list(paseo, agentId));
-  server.handle(turnRestore, async ({ agentId, turnId, action, force }, { paseo }) => rewinds.restore(paseo, agentId, turnId, action, !!force));
+  server.handle(turnRestore, async ({ agentId, turnId, action, force }, { paseo }) => {
+    const result = await rewinds.restore(paseo, agentId, turnId, action, !!force);
+    // 1.13: putting a turn's files back says it went wrong, for "What worked for you"; Undo takes that back.
+    if (result.ok) {
+      if (action === "restore") track.mark(agentId, "restored");
+      else track.unmark(agentId, "restored");
+    }
+    return result;
+  });
   server.handle(turnBranch, async ({ agentId, turnId }, { paseo }) => rewinds.branch(paseo, agentId, turnId));
   server.handle(handoffPrepare, async ({ agentId }, { paseo }) => handoffs.prepare(paseo, agentId));
   server.handle(handoffStart, async (input, { paseo }) => handoffs.start(paseo, input));

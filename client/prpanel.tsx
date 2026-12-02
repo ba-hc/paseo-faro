@@ -11,6 +11,7 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { prAction } from "../shared/contracts";
 import { careAction, fixPr, mergePrHeld, readPrFull } from "../shared/review-contracts";
+import { heldLabel as heldText } from "./review";
 import { TIMER_CHOICES, readWait, type CareModes, type Mode, type WaitWhat } from "../shared/prcare";
 import { queuedFixKeys } from "../shared/prfix";
 import { readQueue } from "../shared/queue";
@@ -275,7 +276,7 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
   );
 
   // Merge: held by a skipped test, and a second tap to go past the hold.
-  const heldLabel = hold.n === 1 ? t("Held: 1 skipped test") : t("Held: {n} skipped tests", { n: hold.n });
+  const heldLabel = hold.counts ? heldText(t, hold.counts) : hold.n === 1 ? t("Held: 1 skipped test") : t("Held: {n} skipped tests", { n: hold.n });
   const mergeControl = (() => {
     if (!open) return null;
     if (hold.n > 0 && !blocked) {

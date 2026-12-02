@@ -64,8 +64,8 @@ export function quietFinish(agent: DoneAgent): boolean {
   if (typeof agent.metadata[DELEGATED_BY] === "string") return true;
   if (typeof agent.metadata[COUNCIL_META.id] === "string" || typeof agent.metadata[SWARM_META.id] === "string") return true;
   if (agent.metadata[RESTART_META]) return true;
-  // Auto-Run pushes once for the whole plan; scheduled jobs report through the digest.
-  if (agent.metadata["faro.autorun"] || agent.metadata["faro.schedule"]) return true;
+  // Auto-Run pushes once for the whole plan; scheduled jobs and Someday runs (quota harvest) report through the digest.
+  if (agent.metadata["faro.autorun"] || agent.metadata["faro.schedule"] || agent.metadata["faro.harvest"]) return true;
   // A swarm pushes once, when the whole of it is merged.
   if (agent.metadata["faro.hive"]) return true;
   const role = agent.metadata["faro.role"];

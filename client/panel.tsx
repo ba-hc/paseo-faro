@@ -68,6 +68,8 @@ import { reviewLook, reviewMark, reviewMarks, reviewSince, reviewSinceDiff } fro
 import type { Mark as ViewMark } from "../shared/reviewfiles";
 import type { ReviewNote } from "./logic";
 import { readDraft, writeDraft } from "./draft";
+import { RadarCard } from "./radar";
+import { LabSection } from "./lab";
 
 /** How many changed files show before "Show all". */
 const FILES_SHOWN = 40;
@@ -1049,6 +1051,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
     <>
       {/* A swarm's own worktree: its honeycomb first (nothing for any other workspace). */}
       <SwarmCard c={c} workspaceId={workspaceId} hostId={host.id} navigation={navigation} onChanges={() => setTab("changes")} />
+      {/* 1.13: this branch will conflict with another workspace's, or with main, when merged. */}
+      {cwd && data?.isRepo ? <RadarCard c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} /> : null}
       {/* The prototype's facts: branch, worktree and model, one quiet row each. */}
       <View style={{ gap: 2 }}>
         {data?.branch ? (
@@ -1700,6 +1704,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
           ) : null}
         </View>
       ) : null}
+      {/* 1.13: prove the tests red then green, find the turn that broke it, and the flaky ones. */}
+      {cwd && data?.isRepo ? <LabSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
     </>
   );
 

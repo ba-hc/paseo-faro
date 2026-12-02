@@ -63,6 +63,8 @@ const TITLES = compile([
   ["{name} ran out of quota", "{name} se quedó sin cuota"],
   ["{name} has a question", "{name} tiene una pregunta"],
   ["{name} wants to run something that can't be undone", "{name} quiere ejecutar algo que no se puede deshacer"],
+  ["{name} could leak data", "{name} podría filtrar datos"],
+  ["{name} may have leaked data", "{name} puede haber filtrado datos"],
   ["{name} is back", "{name} vuelve"],
   ["{name} wants plan approval", "{name} pide aprobar un plan"],
   ["{name} needs permission", "{name} necesita permiso"],

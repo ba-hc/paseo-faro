@@ -35,6 +35,7 @@ import { redactSecrets } from "../shared/redact";
 import { AUTO_META, SNOOZE_META, readAuto, readFailed, readSnooze, readWaiting, type WaitingDetail } from "../shared/waiting";
 import type { Request, WaitContext } from "./waiting";
 import type { Decision } from "../shared/mission";
+import type { Verdict } from "../shared/taint";
 
 /** The settings this module reads (a slice of FaroValues). */
 export type InterruptValues = {
@@ -170,6 +171,11 @@ export class Interrupts {
   private readonly onWake: (wake: Woke) => Promise<void>;
   /** Faro allowed a request for you (an Always rule, or the thread's own files): Mission's "Resolved without you". */
   onAuto: ((decision: Decision) => void) | null = null;
+  /**
+   * Rule of Two (server/taint.ts): does this request complete untrusted content, a secret and a way
+   * to send data out? `fresh` reads the turn so far first. Unset, no request is held back.
+   */
+  leak: ((paseo: PaseoApi, agentId: string, request: Pending, cwd: string | null, fresh: boolean) => Promise<Verdict | null>) | null = null;
 
   constructor(onWake: (wake: Woke) => Promise<void>, now: () => number = Date.now) {
     this.onWake = onWake;
@@ -270,7 +276,10 @@ export class Interrupts {
   /** What a card needs to answer the request in place. Waits calls it for the request it shows. */
   async enrich(paseo: PaseoApi, agentId: string, request: Pending, context: WaitContext): Promise<WaitingDetail | null> {
     const cwd = context.cwd ?? null;
-    const out: WaitingDetail = { id: request.id, type: alertTypeOf(request, cwd) };
+    // The third leg of the Rule of Two is as loud as a command that can't be undone, and no rule covers it.
+    const leak = this.leak ? await this.leak(paseo, agentId, request, cwd, false).catch(() => null) : null;
+    const out: WaitingDetail = { id: request.id, type: leak ? "destructive" : alertTypeOf(request, cwd) };
+    if (leak) out.taint = leak;
     if (request.name) out.tool = request.name.slice(0, 80);
     const shell = shellOf(request);
     if (shell) {
@@ -279,7 +288,7 @@ export class Interrupts {
       out.risk = risk.risk;
       if (risk.notes.length) out.notes = risk.notes.slice(0, 6);
       const exact = rulePattern(shell.command);
-      if (risk.risk !== "destructive" && exact.length <= RULE_MAX && !spansLines(shell.command)) {
+      if (risk.risk !== "destructive" && !leak && exact.length <= RULE_MAX && !spansLines(shell.command)) {
         const project = await this.project(paseo, context);
         const past = project ? this.past(project.id) : [];
         out.exact = exact;
@@ -373,9 +382,12 @@ export class Interrupts {
     const risk = shell ? classifyCommand(shell.command, shell.cwd ?? cwd).risk : "write";
     if (input.action === "allow") {
       if (risk === "destructive" && !input.held) throw new Error("Press and hold to run a command that can't be undone.");
+      // The third leg of the Rule of Two: asked fresh, so the turn so far counts, and never a rule.
+      const leak = this.leak ? await this.leak(paseo, input.agentId, request, cwd, true).catch(() => null) : null;
+      if (leak && !input.held) throw new Error("Press and hold to allow a request that completes all three risks.");
       let rule: { project: string; name: string; pattern: string } | null = null;
       if (input.always) {
-        if (!shell || risk === "destructive" || spansLines(shell.command)) throw new Error("This one can't become a rule.");
+        if (!shell || risk === "destructive" || leak || spansLines(shell.command)) throw new Error("This one can't become a rule.");
         const offered = [rulePattern(shell.command), broadPattern(shell.command)].filter((p): p is string => !!p && p.length <= RULE_MAX);
         if (!offered.includes(input.always)) throw new Error("The rule changed since it was shown. Look at it again.");
         const project = await this.project(paseo, { workspaceId: handle.workspaceId, cwd });

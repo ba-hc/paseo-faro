@@ -22,6 +22,7 @@ import { readDrift } from "../shared/contract";
 import { unsureNote } from "../shared/approve";
 import { HoldButton } from "./hold";
 import { useT, type Translate } from "./i18n";
+import { TaintBanner } from "./taint";
 import { useRules } from "./rules";
 import { AlwaysSheet, LEVEL_ICON, LevelSheet, SnoozeSheet, levelTone, say } from "./sheets";
 import { openAgent, openAgentRef } from "./nav";
@@ -287,6 +288,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const waiting = agent ? readWaiting(agent.metadata) : null;
   const type: AlertType = agent ? itemType(agent, waiting) : "question";
   const pick = levelFor(type, project?.id, rules.levelRules, rules.levelDefaults, project?.name);
+  // Rule of Two: this would be the third leg. It comes critical like a command that can't be undone, and holds the same way.
+  const leak = waiting?.taint ?? null;
   const recap = agent ? readRecap(agent.metadata) : null;
   const taste = !!recap?.taste;
   // Off the plan (contract.tsx): what the contract says, what it did, and the three answers.
@@ -504,11 +507,13 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
     // A phone: the hold gets the full width, the safe ways out share the row under it.
     verbs = (
       <View style={{ width: "100%", gap: 8 }}>
-        <HoldButton c={c} label={t("Hold to run")} onConfirm={() => send("allow", { held: true })} height={44} />
+        <HoldButton c={c} label={leak ? t("Hold to allow") : t("Hold to run")} icon={leak ? "ShieldAlert" : undefined} onConfirm={() => send("allow", { held: true })} height={44} />
         <View style={{ flexDirection: "row", gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <Btn c={c} touch={touch} label={t("Archive")} icon="Archive" onPress={() => send("instead")} />
-          </View>
+          {leak ? null : (
+            <View style={{ flex: 1 }}>
+              <Btn c={c} touch={touch} label={t("Archive")} icon="Archive" onPress={() => send("instead")} />
+            </View>
+          )}
           <View style={{ flex: 1 }}>
             <Btn c={c} touch={touch} label={t("Deny")} onPress={() => send("deny")} />
           </View>
@@ -518,8 +523,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   } else if (answerable && type === "destructive") {
     verbs = (
       <>
-        <HoldButton c={c} label={t("Hold to run")} onConfirm={() => send("allow", { held: true })} height={touch ? 44 : 32} />
-        <Btn c={c} touch={touch} label={t("Archive instead")} icon="Archive" onPress={() => send("instead")} />
+        <HoldButton c={c} label={leak ? t("Hold to allow") : t("Hold to run")} icon={leak ? "ShieldAlert" : undefined} onConfirm={() => send("allow", { held: true })} height={touch ? 44 : 32} />
+        {leak ? null : <Btn c={c} touch={touch} label={t("Archive instead")} icon="Archive" onPress={() => send("instead")} />}
         <Btn c={c} touch={touch} label={t("Deny")} kbd={keyHint ? "D" : null} onPress={() => send("deny")} />
       </>
     );
@@ -588,7 +593,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
             backgroundColor: alpha(tone, 0.13),
           }}
         >
-          <Icon name={TYPE_ICON[type]} size={15} color={tone} />
+          <Icon name={leak ? "ShieldAlert" : TYPE_ICON[type]} size={15} color={tone} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text
@@ -604,7 +609,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
             {title}
           </Text>
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
-            {[project?.name ?? folderName(agent.cwd), t(TYPE_CHIP[type]), t("waiting {time}", { time: t(ago(since)) })].join(" · ")}
+            {[project?.name ?? folderName(agent.cwd), leak ? t("Third leg") : t(TYPE_CHIP[type]), t("waiting {time}", { time: t(ago(since)) })].join(" · ")}
           </Text>
         </View>
       </View>
@@ -637,6 +642,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           </Text>
         </View>
       ) : null}
+
+      {leak ? <TaintBanner c={c} taint={leak} agentId={agent.id} touch={touch} /> : null}
 
       {answerable || waiting?.command ? <Runs c={c} t={t} command={waiting?.command} file={waiting?.file} notes={waiting?.notes} touch={touch} /> : null}
 
@@ -743,7 +750,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           accessibilityRole="button"
           accessibilityLabel={t("{level}: {reason}. Change how loud this is", {
             level: t(LEVEL_LABEL[pick.level]),
-            reason: t(pick.reason, pick.vars),
+            reason: leak ? t("Third leg: all three risks at once") : t(pick.reason, pick.vars),
           })}
           disabled={type === "destructive" || !project}
           onPress={() => setSheet("level")}
@@ -769,7 +776,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
             }}
           >
             <Text style={{ color: levelTone(c, pick.level), fontWeight: "600" }}>{t(LEVEL_LABEL[pick.level])}</Text>
-            {` · ${t(pick.reason, pick.vars)}`}
+            {` · ${leak ? t("Third leg: all three risks at once") : t(pick.reason, pick.vars)}`}
           </Text>
           {type === "destructive" || !project || compact ? null : <Icon name="ChevronDown" size={13} color={c.foregroundMuted} />}
         </Pressable>

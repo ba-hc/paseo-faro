@@ -257,7 +257,8 @@ for (const p of ["src/contest.ts", "src/latest.ts", "README.md", "src/testing-ut
   assert.equal(after.skipped[1].kept, null);
   assert.equal(H.heldSkips(after), 1);
   const hold = await S.mergeHold(dir, run);
-  assert.deepEqual(hold, { n: 1, items: [`new.test.ts:1`] });
+  // 1.13: the hold also says which kind it is (`counts`), for "Held: 1 secret · 1 skipped test".
+  assert.deepEqual(hold, { n: 1, items: [`new.test.ts:1`], counts: { skipped: 1, secrets: 0, hidden: 0, deps: 0 } });
   // The skip moves to another line: still kept (its key is the text).
   S.unkeepSkip(dir, H.skipKey(first));
   assert.equal(H.heldSkips(await S.readHardChecks(dir, { run, blind: ["src/x.ts"], now: 4000, fresh: true })), 2);
@@ -272,6 +273,6 @@ for (const p of ["src/contest.ts", "src/latest.ts", "README.md", "src/testing-ut
   assert.equal(noBase.files > 0, true);
   const broken = await S.readHardChecks(dir, { run: async () => { throw new Error("not a repo"); }, now: 6000, fresh: true });
   assert.equal(broken.files, 0, "a git that fails is an empty result");
-  assert.deepEqual(await S.mergeHold("relative/path", async () => { throw new Error("x"); }), { n: 0, items: [] });
+  assert.deepEqual(await S.mergeHold("relative/path", async () => { throw new Error("x"); }), { n: 0, items: [], counts: { skipped: 0, secrets: 0, hidden: 0, deps: 0 } });
 }
 console.log("hardchecks: all passed");

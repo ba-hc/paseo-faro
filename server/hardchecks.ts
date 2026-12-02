@@ -2,16 +2,24 @@
  * Hard checks on a branch, read with git on the daemon and nothing else: no model, no network.
  * `shared/hardchecks.ts` does the parsing; this file asks git for the diff (the branch since it
  * forked, plus the working tree and new files), looks for helpers that may already exist, and keeps
- * the skips you decided to leave, with your reason.
+ * the skips you decided to leave, with your reason. Faro 1.13 adds the safety checks (secrets,
+ * hidden characters, new dependencies, agent instruction files, "usually changes with") to the same
+ * read, and lets you keep any of the three that hold the merge, with a reason, the same way.
  */
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { git } from "./git";
 import { faroState } from "./state";
 import { normPath } from "../shared/path";
+import { redactSecrets } from "../shared/redact";
+import { readAgentFiles, readDeps } from "./safety";
+import { readCoHistory, stillThere } from "./cochange";
+import { coChange } from "../shared/cochange";
+import { findHidden, findSecrets } from "../shared/safety";
 import {
   ciChecks,
-  heldSkips,
+  heldCounts,
+  heldItems,
   newHelpers,
   normalName,
   parseDiff,
@@ -20,8 +28,10 @@ import {
   testsWeakened,
   type FileDiff,
   type HardChecks,
+  type HeldCounts,
   type Kept,
 } from "../shared/hardchecks";
+import type { FaroValues } from "../shared/contracts";
 
 /** Where the branch forked from the default branch, or null (a plain folder, or no default branch to compare with). */
 export async function baseRef(cwd: string, run: typeof git = git): Promise<string | null> {
@@ -64,7 +74,8 @@ export async function branchDiffs(cwd: string, run: typeof git = git): Promise<{
   const base = await baseRef(cwd, run);
   const target = base ?? (await run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((s) => s.trim() || null, () => null));
   // A repo with no commit yet has no diff to read; its new files still count.
-  const text = target ? await run(cwd, ["diff", "--no-color", "--unified=0", "-M", target, "--", ".", ...LOCKS], { timeout: 20_000 }).catch(() => "") : "";
+  // The prefixes are named so a git set to `diff.mnemonicPrefix` (c/ w/ i/) or `diff.noprefix` reads the same as any other.
+  const text = target ? await run(cwd, ["diff", "--no-color", "--unified=0", "-M", target, "--src-prefix=a/", "--dst-prefix=b/", "--", ".", ...LOCKS], { timeout: 20_000 }).catch(() => "") : "";
   const files = parseDiff(text);
   const seen = new Set(files.map((f) => f.path));
   const fresh = (await untrackedDiffs(cwd, run)).filter((f) => !seen.has(f.path));
@@ -90,7 +101,7 @@ export async function findDuplicate(cwd: string, name: string, skip: readonly st
 // ── Skips you decided to keep ──────────────────────────────────────────────────────────────────
 
 const KEPT_KEY = "hardKept";
-const KEPT_MAX = 50;
+const KEPT_MAX = 80;
 type KeptStore = Record<string, Record<string, Kept>>;
 const stored = (): KeptStore => ({ ...((faroState.get(KEPT_KEY) as unknown as KeptStore | undefined) ?? {}) });
 
@@ -98,10 +109,14 @@ export function keptSkips(cwd: string): Record<string, Kept> {
   return { ...(stored()[normPath(cwd)] ?? {}) };
 }
 
-/** Keeps a skip, with why. The reason is yours: trimmed and capped, never empty. */
-export function keepSkip(cwd: string, key: string, reason: string, now = new Date().toISOString()): void {
-  const why = reason.replace(/\s+/g, " ").trim().slice(0, 300);
-  if (!why) throw new Error("Say why it stays skipped: it goes in the pull request.");
+/**
+ * Keeps a decision, with why: a skipped test (its key is `path\0text`) or one of the 1.13
+ * findings (`secret:`, `hidden:`, `dep:`). The reason is yours: trimmed and capped, never empty.
+ */
+export function keepDecision(cwd: string, key: string, reason: string, now = new Date().toISOString(), empty = "Say why you are keeping it: it goes in the pull request."): void {
+  // The reason is stored and goes to the PR: a key pasted into it is masked first.
+  const why = redactSecrets(reason.replace(/\s+/g, " ")).trim().slice(0, 300);
+  if (!why) throw new Error(empty);
   const all = stored();
   const mine = { ...(all[normPath(cwd)] ?? {}), [key]: { reason: why, at: now } };
   const keys = Object.keys(mine);
@@ -111,6 +126,12 @@ export function keepSkip(cwd: string, key: string, reason: string, now = new Dat
   cache.delete(normPath(cwd));
 }
 
+/** Keeps a skip, with why. */
+export function keepSkip(cwd: string, key: string, reason: string, now = new Date().toISOString()): void {
+  keepDecision(cwd, key, reason, now, "Say why it stays skipped: it goes in the pull request.");
+}
+
+/** Lets the hold back on: for a skip or any other kept finding, by its key. */
 export function unkeepSkip(cwd: string, key: string): void {
   const all = stored();
   const mine = { ...(all[normPath(cwd)] ?? {}) };
@@ -126,10 +147,49 @@ const CACHE_MS = 8_000;
 const cache = new Map<string, { at: number; value: HardChecks; blind: string }>();
 
 /**
- * Every hard check of the folder's branch. Read at most every 8 s per folder (the panel polls),
- * and dropped when a skip is kept or let go. `blind` comes from the agent's own record.
+ * Faro's settings, for the one thing this file needs from them: whether secrets, hidden characters
+ * and lookalike packages hold the merge (Settings → Safety). The daemon hands them over once; a
+ * merge path that has no settings in hand still reads them here. Without them the holds are on.
  */
-export async function readHardChecks(cwd: string, opts: { blind?: readonly string[]; run?: typeof git; now?: number; fresh?: boolean } = {}): Promise<HardChecks> {
+let readSettings: (() => Promise<FaroValues | null>) | null = null;
+export function setSafetySettings(read: (() => Promise<FaroValues | null>) | null): void {
+  readSettings = read;
+}
+async function holdsOn(): Promise<boolean> {
+  try {
+    return (await readSettings?.())?.safetyHolds !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** What changed with the changed files in the history, as notes: the files that existed before the branch, and partners still there. */
+async function coNotes(cwd: string, files: readonly FileDiff[], nowMs: number, run: typeof git) {
+  const changed = files.filter((f) => f.status === "M").map((f) => f.path);
+  if (!changed.length) return [];
+  const history = await readCoHistory(cwd, run);
+  if (!history) return [];
+  const tracked = history.tracked ? new Set(history.tracked) : null;
+  const notes = coChange(history.index, changed, {
+    skip: new Set(files.map((f) => f.path)),
+    exists: tracked ? (p) => tracked.has(p) : undefined,
+    halfLifeDays: 180,
+    now: Math.floor(nowMs / 1000),
+    // Without a file list, ask the disk about a few more than will be shown.
+    max: tracked ? 6 : 20,
+  });
+  if (tracked) return notes;
+  const there = await stillThere(cwd, notes.map((n) => n.partner));
+  return notes.filter((n) => there.has(n.partner)).slice(0, 6);
+}
+
+/**
+ * Every hard check of the folder's branch. Read at most every 8 s per folder (the panel polls),
+ * and dropped when a decision is kept or let go. `blind` comes from the agent's own record.
+ * `holdsOnly` reads just what can hold a merge (skips, secrets, hidden characters, lookalike
+ * packages) and doesn't touch the cache: it is what a merge asks for.
+ */
+export async function readHardChecks(cwd: string, opts: { blind?: readonly string[]; run?: typeof git; now?: number; fresh?: boolean; holdsOnly?: boolean } = {}): Promise<HardChecks> {
   const run = opts.run ?? git;
   const now = opts.now ?? Date.now();
   const key = normPath(cwd);
@@ -156,10 +216,24 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
   const kept = keptSkips(cwd);
   const skipped = skippedTests(diffs.files).map((s) => ({ ...s, kept: kept[skipKey(s)] ?? null }));
   const touched = diffs.files.map((f) => f.path);
+  // Each finding carries the decision kept for it, by its key.
+  const decided = <T extends { key: string }>(list: T[]) => list.map((x) => ({ ...x, kept: kept[x.key] ?? null }));
+  const secrets = decided(findSecrets(diffs.files));
+  const hidden = decided(findHidden(diffs.files));
+  const hiddenPaths = new Set(hidden.map((h) => h.path));
+  const safe = <T>(job: Promise<T>, none: T): Promise<T> => job.catch(() => none);
+  const [deps, agentFiles, coNote, safetyHolds] = await Promise.all([
+    safe(readDeps(cwd, diffs.files, diffs.base, run, { light: opts.holdsOnly }), []),
+    opts.holdsOnly ? Promise.resolve([]) : safe(readAgentFiles(cwd, diffs.files, diffs.base, hiddenPaths, run), []),
+    opts.holdsOnly ? Promise.resolve([]) : safe(coNotes(cwd, diffs.files, now, run), []),
+    holdsOn(),
+  ]);
   const duplicates: HardChecks["duplicates"] = [];
-  for (const h of newHelpers(diffs.files, 6)) {
-    const other = await findDuplicate(cwd, h.name, touched, run);
-    if (other && normalName(h.name).length >= 6) duplicates.push({ name: h.name, path: `${h.path}:${h.line}`, other });
+  if (!opts.holdsOnly) {
+    for (const h of newHelpers(diffs.files, 6)) {
+      const other = await findDuplicate(cwd, h.name, touched, run);
+      if (other && normalName(h.name).length >= 6) duplicates.push({ name: h.name, path: `${h.path}:${h.line}`, other });
+    }
   }
   const value: HardChecks = {
     base: diffs.base,
@@ -170,20 +244,33 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
     duplicates,
     blind,
     at: new Date(now).toISOString(),
+    safetyHolds,
+    secrets,
+    hidden,
+    deps: decided(deps),
+    agentFiles,
+    coChange: coNote,
   };
+  if (opts.holdsOnly) return value;
   cache.set(key, { at: now, value, blind: blind.join("\n") });
   if (cache.size > 50) cache.delete(cache.keys().next().value as string);
   return value;
 }
 
-/** Skipped tests nobody decided about, for a merge to refuse on. Never throws: no git, no hold. */
-export async function mergeHold(cwd: string, run: typeof git = git): Promise<{ n: number; items: string[] }> {
+const NO_HOLD: HeldCounts = { secrets: 0, hidden: 0, deps: 0, skipped: 0 };
+
+/**
+ * What nobody decided about and holds a merge: skipped tests, and (unless Settings → Safety turned
+ * them off) secrets, hidden characters and lookalike packages. `n` is all of them, `items` says where,
+ * and `counts` says which kind, for `heldWords`. Never throws: no git, no hold.
+ */
+export async function mergeHold(cwd: string, run: typeof git = git): Promise<{ n: number; items: string[]; counts: HeldCounts }> {
   try {
-    const h = await readHardChecks(cwd, { run, fresh: true });
-    const open = h.skipped.filter((s) => !s.kept);
-    return { n: heldSkips(h), items: open.map((s) => `${s.path}:${s.line}`) };
+    const h = await readHardChecks(cwd, { run, fresh: true, holdsOnly: true });
+    const counts = heldCounts(h);
+    return { n: counts.secrets + counts.hidden + counts.deps + counts.skipped, items: heldItems(h), counts };
   } catch {
-    return { n: 0, items: [] };
+    return { n: 0, items: [], counts: NO_HOLD };
   }
 }
 

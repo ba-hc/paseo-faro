@@ -6,6 +6,7 @@ import { HomeScreen } from "./client/home";
 import { MissionScreen } from "./client/mission";
 import { NextScreen, installUnreadShortcut } from "./client/next";
 import { InboxScreen } from "./client/inbox";
+import { RecallScreen } from "./client/recall";
 import { getThisHost, setOpenScreen, setOpenSettings } from "./client/nav";
 import { setAudioPlayer } from "./client/chime";
 import { setIslandHost } from "./client/island";
@@ -19,6 +20,9 @@ import { addReviewTimeline } from "./client/evidence";
 import { addPinsTimeline } from "./client/pins";
 import { addContract } from "./client/contract-wire";
 import { addTurns } from "./client/turns-wire";
+import { addLabTimeline } from "./client/lab";
+import { addTaintTimeline } from "./client/taint";
+import { somedayAdd } from "./shared/harvest-contracts";
 import { applyFontOnce, installNextShortcut, installShortcuts, releaseLook, switchTheme, toggledTheme } from "./client/web";
 
 /** The middle of the window on web, where a theme switched from the keyboard grows from. */
@@ -48,13 +52,52 @@ export default function contribute(client: PluginClientContext) {
     // ── 1.12 E turns ── cost under answers, the mission budget, restore and branch, the handoff sheet, a vendor that is down, the transcript
     ...addTurns(client),
     ...addComposerItems(client),
-    // ── 1.13 P ──
+    // ── 1.13 P ── the proof lab's two cards: "Prove the tests" and "Which turn broke it"
+    ...addLabTimeline(client),
     // ── 1.13 R ──
     // ── 1.13 S ──
-    // ── 1.13 M ──
+    // ── 1.13 M ── Recall: what earlier threads of a project asked and found, found by words (no model)
+    client.addScreen({ id: "recall", title: "Recall", Component: guarded("Recall", RecallScreen) }),
+    client.addCommandCenterItem({
+      id: "recall",
+      title: "Recall",
+      icon: "History",
+      keywords: ["recall", "memory", "history", "search", "earlier", "notes", "decisions", "recordar", "memoria", "historial", "buscar"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "recall", params: { n: String(Date.now()) } }),
+    }),
+    client.addSlashCommand({
+      name: "recall",
+      description: "Search what earlier threads of this project found",
+      argumentHint: "<words>",
+      context: "workspace",
+      onSubmit: ({ args, workspace, openScreen }) => openScreen({ screenId: "recall", params: { q: args.trim(), cwd: workspace.directory, n: String(Date.now()) } }),
+    }),
     // ── 1.13 L ──
-    // ── 1.13 H ──
-    // ── 1.13 T ──
+    // ── 1.13 H ── /someday keeps a task for when there's spare quota (it starts no agent) and opens Mission Control's list
+    client.addSlashCommand({
+      name: "someday",
+      description: "Keep a task for when there's spare quota",
+      argumentHint: "<task>",
+      context: "workspace",
+      onSubmit: async ({ args, workspace, rpc, openScreen }) => {
+        const text = args.trim();
+        const n = String(Date.now());
+        if (!text) {
+          openScreen({ screenId: "mission", params: { someday: "1", n } });
+          return;
+        }
+        // Added without starting anything; if the daemon refuses (no such folder), the words wait in the list's box.
+        try {
+          await rpc(somedayAdd, { text, cwd: workspace.directory });
+          openScreen({ screenId: "mission", params: { someday: "1", n } });
+        } catch {
+          openScreen({ screenId: "mission", params: { someday: "1", draft: text, cwd: workspace.directory, n } });
+        }
+      },
+    }),
+    // ── 1.13 T ── the card a full-access agent leaves after a turn that had all three of the Rule of Two
+    ...addTaintTimeline(client),
 
     // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses
     setAudioPlayer((source) => client.playAudio(source)),

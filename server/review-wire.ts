@@ -9,7 +9,7 @@ import type { PaseoApi } from "./paseo";
 import type { FaroValues } from "../shared/contracts";
 import type { TurnEntry } from "./turns";
 import { recordEvidence } from "./evidence";
-import { HARD_META, blindEdits, readHardFacts, relPath, skipKey } from "../shared/hardchecks";
+import { HARD_META, blindEdits, heldPhrase, readHardFacts, relPath, skipKey } from "../shared/hardchecks";
 import { PR_EVENT_KIND, careAction, fixPr, hardChecksRpc, keepSkipped, mergePrHeld, readPrFull, approveResume, approveSet, assumptionNo, reviewFindingAction, reviewLook, reviewMark, reviewMarks, reviewRead, reviewSince, reviewSinceDiff, reviewStart } from "../shared/review-contracts";
 import { Reviewer, type ReviewMaterial } from "./reviewer";
 import { ApproveForMe, approveDeps, httpJudge } from "./approve";
@@ -338,7 +338,7 @@ export function registerReview(server: PluginServerContext, deps: ReviewDeps): R
     const r = await mergePrDetailed(cwd, { anyway: anyway === true });
     if (r.merged && r.anyway) {
       await line(paseo, agentId, "merged-anyway", "warn", { n: r.number ?? 0, k: r.held }, null);
-      await commentPr(cwd, `Merged with ${r.held} skipped test${r.held === 1 ? "" : "s"} left as ${r.held === 1 ? "it was" : "they were"}, on purpose.`).catch(() => false);
+      await commentPr(cwd, `Merged with ${heldPhrase(r.counts ?? { skipped: r.held })} left as ${r.held === 1 ? "it was" : "they were"}, on purpose.`).catch(() => false);
     }
     // The watch (if any) sees it merged at its next look.
     if (r.merged) void care.tick(paseo, { cwd, force: true }).catch((error) => console.error("Faro: PR care:", error));

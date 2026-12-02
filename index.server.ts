@@ -76,7 +76,7 @@ import * as actions from "./server/actions";
 import { insights } from "./server/insights";
 import { doctor } from "./server/doctor";
 import { archiveWorktrees as archiveWorktreeSpaces, listWorktrees as listWorktreeSpaces } from "./server/worktrees";
-import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, routeNow, routingTools } from "./server/fleet";
+import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, routeNow, routingTools, setTrackSource } from "./server/fleet";
 import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "./shared/router";
 import { DISCIPLINE, DISCIPLINE_LITE, LITE_KINDS, ROLE_PROMPTS } from "./server/roles";
 import { projectConfig, rulesNote } from "./server/project";
@@ -119,13 +119,25 @@ import { configureRepo as writeRepoConfig, trustPreview as readTrustPreview } fr
 import { turnChanges as readTurnChanges, turnFileDiff as readTurnFileDiff } from "./server/lastturn";
 import { registerReview } from "./server/review-wire";
 import { registerPeek } from "./server/peek";
+import { registerSafety } from "./server/safety-wire";
+import { CONTEXT_NOTE, contextTool } from "./server/context-tool";
 import { readFile } from "node:fs/promises";
 import { normPath } from "./shared/path";
 import { registerComposer } from "./server/composer-wire";
 import { registerContract } from "./server/contract-wire";
 import { registerTurns } from "./server/turns-wire";
+import { registerLab } from "./server/lab-wire";
 import { registerMission } from "./server/mission-wire";
+import { registerRadar } from "./server/radar-wire";
 import { eventLog } from "./server/crew";
+import { registerMemory } from "./server/memory-wire";
+import { MEMORY_NOTE, memory } from "./server/memory";
+import { track } from "./server/track";
+import { trackForget, trackTableRpc } from "./shared/track-contracts";
+import { registerHarvest } from "./server/harvest-wire";
+import { Taint } from "./server/taint";
+import { taintReset } from "./shared/taint-contracts";
+import { LEAKED_TITLE, LEAK_TITLE, completedBody, sentenceOf } from "./shared/taint";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -454,6 +466,8 @@ export default function contribute(host: PluginServerContext) {
       if (done.adr) return { message: `Already saved as ${rel(done.adr)}.`, agentId: null, path: done.adr };
       const path = await saveAdr(chair.cwd, state, text);
       await record({ adr: path });
+      // 1.13 M: the decision's record in project memory gets the ADR file it was saved to.
+      void memoryWire.adrSaved({ id: chairId, cwd: chair.cwd }, state.question, text, path);
       return { message: `Saved ${rel(path)}.`, agentId: null, path };
     }
     if (action === "implement" && done.built) return { message: "Already building this decision.", agentId: done.built, path: null };
@@ -606,7 +620,12 @@ export default function contribute(host: PluginServerContext) {
 
   const visual = new Visual();
   server.handle(readShot, async ({ cwd, file }) => ({ dataUrl: await loadShot(cwd, file) }));
-  server.handle(visualAction, async ({ agentId, id, verdict, note }, { paseo }) => ({ message: await visualVerdict(paseo, agentId, id, verdict, note) }));
+  server.handle(visualAction, async ({ agentId, id, verdict, note }, { paseo }) => {
+    const message = await visualVerdict(paseo, agentId, id, verdict, note);
+    // A rejected before/after says the turn missed: it counts against that model for this kind of task.
+    if (verdict === "reject") track.mark(agentId, "rejected");
+    return { message };
+  });
 
   const spend = new Spend();
   server.handle(readSpend, async ({ days }) => {
@@ -640,6 +659,8 @@ export default function contribute(host: PluginServerContext) {
     void valuesOrNull()
       .then((current) => schedules.tick(paseo, current))
       .catch((error) => console.error("Faro: schedules:", error));
+    // 1.13 H: with Use quota that would expire on, a plan about to reset with plenty left takes the oldest Someday task.
+    void valuesOrNull().then((current) => harvestWire.tick(paseo, current)).catch((error) => console.error("Faro: harvest:", error));
     if (minute % 2 === 0) void prWatch.tick(paseo).catch((error) => console.error("Faro: PR watch:", error));
     // Snoozes "after the checks" and "when #N merges".
     void interrupts.tickPrs(paseo).catch((error) => console.error("Faro: snooze PR:", error));
@@ -720,6 +741,16 @@ export default function contribute(host: PluginServerContext) {
       // pushes into `more` (tools) and `extra` (static instructions, after everything above).
       const more: AgentToolDefinition[] = [];
       // 1.13 tools
+      // 1.13 S: `faro_context` for agents that work in a project, while its setting is on.
+      if (current?.contextTool && current.routeTools && !plainChat) {
+        more.push(contextTool);
+        extra.push(CONTEXT_NOTE);
+      }
+      // 1.13 M: `faro_recall` and `faro_note`, for the lead and for delegated threads, while Project memory is on.
+      if (withClaims && current?.memory) {
+        more.push(...memoryWire.tools());
+        extra.push(MEMORY_NOTE);
+      }
       // end 1.13 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
@@ -877,6 +908,15 @@ export default function contribute(host: PluginServerContext) {
             mission.afterTurn(agent, entries);
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
             // 1.13 turn: features that read a finished turn (entries and recap are already read).
+            if (current?.learnRouting !== false) void track.turn(paseo, agent, entries).catch((error) => console.error("Faro: track:", error));
+            // 1.13 R: the workspace whose agent just finished is read again for collisions (about 20 s later).
+            radarWire.afterTurn(paseo, agent, current);
+            // 1.13 P: with "Prove after turns" on, a turn that changed tests and code is proven in the background.
+            lab.afterTurn(paseo, agent, turnId, current);
+            // 1.13 M: what this turn asked and found goes into the project's memory (nothing waits on it).
+            void memoryWire.afterTurn(agent, turnId, entries, recap, current).catch((error) => console.error("Faro: memory:", error));
+            // 1.13 T: the legs this turn's calls added; a turn that completed all three without asking tells you once.
+            void taint.turn(paseo, agent, entries, current).catch((error) => console.error("Faro: rule of two:", error));
             // end 1.13 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
@@ -886,6 +926,8 @@ export default function contribute(host: PluginServerContext) {
               if (!quietFinish(agent)) fire({ event: "onTurnAfter", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} finished`, detail: recap?.gist ?? undefined, agentId: agent.id, ok: true });
             }
             if (agent.metadata?.[SCHEDULE_META]) void schedules.settle(paseo, agent).catch((error) => console.error("Faro: schedule:", error));
+            // 1.13 H: a Someday run is archived when it changed nothing, checked when it did.
+            if (agent.metadata?.["faro.harvest"]) void harvestWire.settle(paseo, agent).catch((error) => console.error("Faro: harvest:", error));
             if (!current || quietFinish(agent) || snoozedBefore) return;
             // A question needs you now; a plain finish can wait for the morning digest.
             const asks = asksUser(recap);
@@ -989,14 +1031,17 @@ export default function contribute(host: PluginServerContext) {
       if (await contractWire.enforce(paseo, agent, request as never)) return;
       const current = await valuesOrNull();
       await interrupts.note(paseo, agent, request).catch((error) => console.error("Faro: request:", error));
+      // 1.13 T: a request that would complete untrusted content, a secret and a way to send data out is answered for nobody.
+      const leak = await taint.gate(paseo, agent, request as never, current).catch((error) => (console.error("Faro: rule of two:", error), null));
       // Covered by an Always rule of yours, or only the thread's own files: answered before you see it.
-      if (await interrupts.autoAllow(paseo, agent, request, current)) return;
+      if (!leak && (await interrupts.autoAllow(paseo, agent, request, current))) return;
       // 1.12 F: Approve for me (only with its setting and this thread's switch on).
-      if (await review.approve(paseo, agent, request as never, current).catch((error) => (console.error("Faro: approve:", error), false))) return;
+      if (!leak && (await review.approve(paseo, agent, request as never, current).catch((error) => (console.error("Faro: approve:", error), false)))) return;
       // A snoozed agent asking again wakes early; this notice speaks for it.
       interrupts.event(paseo, agent.id, "asked");
       void waits.request(paseo, agent.id, request, { cwd: agent.cwd, workspaceId: agent.workspaceId }).catch((error) => console.error("Faro: waiting mark:", error));
-      const type = alertTypeOf(request, agent.cwd);
+      // The third leg is as loud as a command that can't be undone: critical, whatever your levels say.
+      const type = leak ? "destructive" : alertTypeOf(request, agent.cwd);
       if (!(await interrupts.needsYou(paseo, type, agent, current, presenceNow()))) return;
       const kind = (request as { kind?: string }).kind;
       const what =
@@ -1005,8 +1050,12 @@ export default function contribute(host: PluginServerContext) {
       const shell = shellOf(request);
       try {
         await notify({
-          title: `${agent.title ?? "An agent"} ${what}`,
-          body: shell ? redactSecrets(shell.command) : ((request as { title?: string; description?: string }).title ?? "Open it to answer."),
+          title: leak ? LEAK_TITLE.replace("{name}", agent.title ?? "An agent") : `${agent.title ?? "An agent"} ${what}`,
+          body: leak
+            ? [sentenceOf(leak), shell ? redactSecrets(shell.command) : ""].filter(Boolean).join("\n")
+            : shell
+              ? redactSecrets(shell.command)
+              : ((request as { title?: string; description?: string }).title ?? "Open it to answer."),
           // One key per request: Paseo drops a repeated key for 60 s, and a second request is news.
           key: `needs:${agent.id}:${(request as { id?: string }).id ?? Date.now()}`.slice(0, 128),
           open: { type: "agent", agentId: agent.id },
@@ -1106,28 +1155,78 @@ export default function contribute(host: PluginServerContext) {
   });
 
   // ── 1.13 P proof lab ──
+  // Prove the tests (red, then green, in throwaway copies), which turn broke it, and a log of check runs.
+  const lab = registerLab(server, { values: valuesOrNull });
   // end 1.13 P
 
   // ── 1.13 R collision radar ──
+  // Which branches will conflict when merged, measured with local git; "Tell both" goes only on your tap
+  // (or with the radarTell setting, off by default).
+  const radarWire = registerRadar(server, { values: valuesOrNull, paseo: () => lastPaseo });
+  removers.push(() => radarWire.dispose());
   // end 1.13 R
 
   // ── 1.13 S safety and context ──
+  // Keep a secret, hidden characters or a lookalike package with a reason; Check the registry; Scan the agent files.
+  // The findings themselves ride in `faro.review.hard-checks`, and the merge paths read the safety setting through this.
+  const safetyWire = registerSafety(server, { values: valuesOrNull });
   // end 1.13 S
 
   // ── 1.13 M project memory ──
+  // What each finished turn asked and found, on this machine and found by BM25 (no model): `faro_recall`
+  // and `faro_note` for agents, Recall for you, and a correction you made in two threads offered for CREW.md.
+  memory.enable(join(faroHome, "faro-memory.jsonl"));
+  const memoryWire = registerMemory(server, { values: valuesOrNull, plainChat: (cwd, current) => inChatsFolder(cwd, current) });
+  memoryWire.watchCouncils(councils, () => lastPaseo);
   // end 1.13 M
 
   // ── 1.13 L learned routing ──
+  // What worked for you: an outcome per turn that changed files, read from its own evidence, and a
+  // bad one when you restore, reject or the guard catches a loop. Auto reads it as a small nudge.
+  void track.enable(join(faroHome, "faro-track.json"));
+  setTrackSource(() => track.nudges());
+  server.handle(trackTableRpc, async () => ({ rows: track.rows(), outcomes: track.count() }));
+  server.handle(trackForget, async () => {
+    track.forget();
+    return { ok: true };
+  });
   // end 1.13 L
 
   // ── 1.13 H quota harvest ──
+  // Someday: small tasks that wait for spare quota. With "Use quota that would expire" on (off by default),
+  // a plan about to reset with plenty left starts the oldest one in its own worktree; it never pushes.
+  const harvestWire = registerHarvest(server, { values: valuesOrNull, file: join(faroHome, "faro-someday.json") });
   // end 1.13 H
 
   // ── 1.13 T rule of two ──
+  // What each agent did: read a stranger's words, touched a secret, sent data out. The request that would make
+  // all three is answered for nobody, comes critical, and is allowed only with a hold. "Rule of Two: Off" runs none of it.
+  const taint = new Taint();
+  interrupts.leak = async (paseo, agentId, request, cwd, fresh) => taint.gate(paseo, { id: agentId, cwd }, request, await valuesOrNull(), fresh);
+  // No request ever reached Faro (full access): a turn that completed the three tells you once.
+  taint.onComplete = async (paseo, agent, state) => {
+    const current = await valuesOrNull();
+    if (current?.chatCards !== false) await taint.card(paseo, agent.id, state).catch((error) => console.error("Faro: rule of two card:", error));
+    if (!(await interrupts.needsYou(paseo, "destructive", agent, current, presenceNow()))) return;
+    await notify({ title: LEAKED_TITLE.replace("{name}", agent.title ?? "An agent"), body: completedBody(state.legs), key: `leaked:${agent.id}:${state.warned}`.slice(0, 128), open: { type: "agent", agentId: agent.id } });
+  };
+  server.handle(taintReset, async ({ agentId }, { paseo }) => {
+    await taint.reset(paseo, agentId);
+    // An open request's card drops its banner at once.
+    await waits.refresh(paseo, agentId).catch(() => undefined);
+    return { ok: true };
+  });
+  removers.push(server.addHook("agent.archive.after", async ({ agent }, { paseo }) => taint.forget(paseo, agent.id)));
   // end 1.13 T
 
   return () => {
     // 1.13 dispose
+    safetyWire.dispose();
+    memoryWire.dispose();
+    setTrackSource(null);
+    track.dispose();
+    lab.dispose();
+    interrupts.leak = null;
     // end 1.13 dispose
     turnsWire.dispose();
     peeks.dispose();

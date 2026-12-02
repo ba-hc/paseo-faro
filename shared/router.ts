@@ -3,6 +3,7 @@
  * host can run, the quota left on each subscription and a kind of task, it ranks every
  * provider/model/effort lane and explains the pick.
  */
+import { statKey, trackLane } from "./track";
 
 // ── Shapes ────────────────────────────────────────────────────────────────────────────────────
 
@@ -102,6 +103,11 @@ export type RouteRequest = {
   prefer?: string;
   /** A swarm: one tier down from the kind's own, and the premium lanes only as a last resort. */
   cheap?: boolean;
+  /**
+   * What worked for you (shared/track.ts): a nudge of at most two points per "provider/model|kind",
+   * earned from your own verified and undone turns. Absent, routing is as before.
+   */
+  track?: ReadonlyMap<string, { nudge: number; reason: string | null }>;
   now?: number;
 };
 
@@ -661,6 +667,12 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     } else if (avoid.size) {
       score += 1;
       reasons.push("different vendor from the author");
+    }
+    // Your own record with this model for this kind of task, when there is enough of it.
+    const learned = req.track?.get(statKey(trackLane(lane.provider, lane.model), req.kind));
+    if (learned && learned.nudge) {
+      score += Math.max(-2, Math.min(2, learned.nudge));
+      if (learned.reason) reasons.push(learned.reason);
     }
 
     const base = health.get(subscriptionOf(lane.provider)) ?? null;

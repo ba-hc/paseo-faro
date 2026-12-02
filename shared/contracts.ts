@@ -258,18 +258,55 @@ export const faroSettings = defineSettings({
       .max(40)
       .default([]),
     // 1.13 P settings (proof lab)
+    /** Prove the tests after a turn that changed both tests and code: off, or in the background (it runs the check twice, in throwaway copies). */
+    labProve: z.enum(["off", "auto"]).default("off"),
     // end 1.13 P settings
     // 1.13 R settings (collision radar)
+    /** Collision radar: which branches will conflict when merged, measured with local git only (no model, no network). */
+    radar: z.boolean().default(true),
+    /** What the radar does about a collision: nothing (the "Tell both" button is yours) or tell both agents when it appears. A note wakes an agent, so off by default. */
+    radarTell: z.enum(["off", "tell"]).default("off"),
     // end 1.13 R settings
     // 1.13 S settings (safety and context)
+    /** Agents that work in a project get `faro_context`: which files usually change with a file, which tests cover it, and its recent history. */
+    contextTool: z.boolean().default(true),
+    /** A secret, hidden characters or a lookalike package in the branch's diff hold Merge when ready until you keep them with a reason, like a skipped test. They are listed either way. */
+    safetyHolds: z.boolean().default(true),
     // end 1.13 S settings
     // 1.13 M settings (project memory)
+    /**
+     * Project memory: what each finished turn asked and found, kept on this machine (`~/.paseo/faro-memory.jsonl`)
+     * and searchable by Recall and, as `faro_recall`, by the agents of the same project. No model reads it. Off
+     * records nothing more and gives new agents no memory tools; what is already stored stays until you forget it.
+     */
+    memory: z.boolean().default(true),
     // end 1.13 M settings
     // 1.13 L settings (learned routing)
+    /** Auto nudges each model up or down (two points at most) by how its turns went for you: verified, failed, undone. */
+    learnRouting: z.boolean().default(true),
     // end 1.13 L settings
     // 1.13 H settings (quota harvest)
+    /**
+     * Use quota that would expire: when a plan's window is about to reset with plenty left and its longer windows can spare it,
+     * Faro starts the oldest Someday task in its own worktree on that plan, unattended. It starts a model on its own, so it is
+     * off by default. Only models your plan includes; it never pushes.
+     */
+    harvest: z.boolean().default(false),
+    /** A window is used only with at least this share left (percent). */
+    harvestMinLeft: z.number().int().min(10).max(90).default(30),
+    /** ...and when it resets within this many minutes. */
+    harvestMinutes: z.number().int().min(15).max(240).default(90),
+    /** The most runs Faro starts by itself in a day. */
+    harvestDaily: z.number().int().min(1).max(20).default(6),
     // end 1.13 H settings
     // 1.13 T settings (rule of two)
+    /**
+     * Rule of Two: an agent that read untrusted content, touched a secret and can send data out has all three
+     * ways of leaking a key. Guard tracks the three from what each agent did; the request that would complete
+     * them is never answered for you (no Always rule, no own-files allowance, no Approve for me) and is allowed
+     * only with a hold. Off changes nothing from Faro 1.12.
+     */
+    ruleOfTwo: z.enum(["guard", "off"]).default("guard"),
     // end 1.13 T settings
   }),
 });

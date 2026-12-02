@@ -9,7 +9,7 @@ import { failureExcerpt } from "../shared/clean";
 import { GH_MISSING, gh } from "./shell";
 import { faroState } from "./state";
 import { normPath } from "../shared/path";
-import { heldWords, isHold } from "../shared/hardchecks";
+import { heldPhrase, heldWords, isHold, type HeldCounts } from "../shared/hardchecks";
 import { mergeHold } from "./hardchecks";
 import { PRFIX_META, combineFix, mergeFix, queuedFixKeys, readPendingFix, type FixPart, type PendingFix } from "../shared/prfix";
 
@@ -312,12 +312,12 @@ export class PrWatch {
 
 export type MergeDeps = {
   status: (cwd: string) => Promise<PrStatus>;
-  /** Skipped tests nobody decided about (8.5c). */
-  hold: (cwd: string) => Promise<{ n: number; items: string[] }>;
+  /** What holds the merge: skipped tests nobody decided about (8.5c), and since 1.13 secrets, hidden characters and lookalike packages nobody kept. */
+  hold: (cwd: string) => Promise<{ n: number; items: string[]; counts?: HeldCounts }>;
   gh: typeof gh;
 };
 
-export type MergeResult = { message: string; merged: boolean; anyway: boolean; held: number; number: number | null };
+export type MergeResult = { message: string; merged: boolean; anyway: boolean; held: number; number: number | null; counts?: HeldCounts | null };
 
 /**
  * Squash-merges the PR, only as it was shown: open, not a draft, no conflicts, no check failing
@@ -338,15 +338,18 @@ export async function mergePrDetailed(cwd: string, opts: { anyway?: boolean } = 
   if (s.checks.failing) throw new Error(`${s.checks.failing} check${s.checks.failing === 1 ? " is" : "s are"} failing.`);
   if (s.checks.pending) throw new Error(`${s.checks.pending} check${s.checks.pending === 1 ? " is" : "s are"} still running.`);
   const hold = await (deps.hold ?? mergeHold)(cwd);
+  // Skipped tests only read as in 1.12; a secret, hidden characters or a lookalike package say what they are.
+  const counts: HeldCounts = hold.counts ?? { secrets: 0, hidden: 0, deps: 0, skipped: hold.n };
   if (hold.n > 0 && !opts.anyway) {
     const where = hold.items.slice(0, 3).join(", ");
-    throw new Error(`${heldWords(hold.n)}${where ? `: ${where}` : ""}. Unskip and fix it, or keep it skipped with a reason.`);
+    const ask = counts.skipped === hold.n ? "Unskip and fix it, or keep it skipped with a reason." : "Fix it, or keep it with a reason in the Overview's hard checks.";
+    throw new Error(`${heldWords(counts)}${where ? `: ${where}` : ""}. ${ask}`);
   }
   const pinned = /^[0-9a-f]{40}$/i.test(s.pr.head) ? ["--match-head-commit", s.pr.head] : [];
   const res = await run(cwd, ["pr", "merge", String(s.pr.number), "--squash", ...pinned], 60_000);
   if (!res.ok) throw new Error(res.stderr.split("\n")[0]?.slice(0, 300) || "gh couldn't merge it.");
   const anyway = hold.n > 0;
-  return { message: anyway ? `Merged PR #${s.pr.number} anyway: ${heldWords(hold.n).slice("Held: ".length)} left as it was.` : `Merged PR #${s.pr.number}.`, merged: true, anyway, held: hold.n, number: s.pr.number };
+  return { message: anyway ? `Merged PR #${s.pr.number} anyway: ${heldPhrase(counts)} left as it was.` : `Merged PR #${s.pr.number}.`, merged: true, anyway, held: hold.n, number: s.pr.number, counts: anyway ? counts : null };
 }
 
 /** The merge as the Merge button and the older RPC use it: the message only. */

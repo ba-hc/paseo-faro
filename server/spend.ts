@@ -41,6 +41,7 @@ export function flowOf(agent: { parentAgentId?: string | null; labels?: Readonly
   // Present means part of it: Auto-Run stores a folder, a schedule stores an object.
   if (m["faro.autorun"] != null) return "auto-run";
   if (m["faro.schedule"] != null) return "schedule";
+  if (m["faro.harvest"] != null) return "someday";
   if (typeof m["faro.council.id"] === "string" || role === "council" || role === "council-chair") return "council";
   if (typeof m["faro.swarm.id"] === "string" || role === "swarm" || role === "judge") return "arena";
   if (role === "critic") return "critic";

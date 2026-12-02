@@ -55,6 +55,11 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `routeWorkhorses` | `["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"]` | Globs over lane keys for the models that take build, explore and quick jobs. `@effort` makes that workhorse always run at that effort, when the model offers it. |
 | `routeOpencode` | `"deepseek-go"` | OpenCode lanes the router may use: DeepSeek on Go only, all of Go (`go`), or Zen too (`all`, billed per use). |
 | `routeDecider` | `"off"` | Who settles the task kind when the keyword rules are unsure: rules only (`off`), or Gemini Decision 1 through OpenCode Go (`go`) or Google (`gemini`), which receive the task text. |
+| `harvest` | `false` | Use quota that would expire: start the oldest Someday task when a plan's window is about to reset with plenty left. |
+| `harvestMinLeft` | `30` | Least share (%) left in that window. 10–90. |
+| `harvestMinutes` | `90` | How close to its reset the window must be, in minutes. 15–240. |
+| `harvestDaily` | `6` | Runs Faro starts by itself in 24 hours. 1–20. Run now isn't counted. |
+| `learnRouting` | `true` | Learn from outcomes: Auto nudges a model up or down (±2 points at most) by how its turns of a kind went for you. Needs six turns of that kind. |
 | `autoResume` | `false` | When an agent hits a quota limit, send "continue" once the window resets. |
 
 ### Agents
@@ -68,6 +73,11 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `claudeReadCap` | `10` | Largest single Read for Claude Code, in thousands of tokens. `0` keeps its default (25). |
 | `verifyResults` | `true` | Check a subagent's `faro-result` block against git and the project check before the parent reads it. |
 | `turnBudget` | `0` | One push when an agent passes this many turns (`0` = off). |
+| `ruleOfTwo` | `"guard"` | Rule of Two: the request that would complete untrusted content, a secret and a way to send data out is answered for nobody and needs a hold; in full access, a turn that completed them sends a critical notice. `off` tracks nothing. |
+| `contextTool` | `true` | Agents that work in a project get `faro_context` (with `routeTools` on). |
+| `memory` | `true` | Project memory: keep what each finished turn asked and found in `~/.paseo/faro-memory.jsonl`, and give the lead and its threads `faro_recall` and `faro_note`. Off records nothing more; what's stored stays until you forget it. |
+| `radar` | `true` | Collision radar: compare the workspaces of a repo, and the default branch, with `git merge-tree` (git 2.38+), locally. |
+| `radarTell` | `"off"` | When two branches will conflict: `off` (the Tell both button is yours) or `tell` (each lead agent gets one note when the conflict appears; it wakes the agent). |
 
 ### Workbench
 
@@ -78,6 +88,8 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `editor` | `"vscode"` | Open in editor: `vscode`, `cursor`, `windsurf`, `zed` or `none`. |
 | `visualChecks` | `true` | Before/after screenshots of UI turns when the repo has a `preview` config. |
 | `webhookUrl` | `""` | POSTed a JSON note on finishes, failed checks, council and arena results and quota limits; a repo's own `hooks.webhook` wins. |
+| `labProve` | `"off"` | `auto`: after a turn that changed tests and code, prove them in throwaway copies, when the repo's check may run on its own. |
+| `safetyHolds` | `true` | A secret, hidden characters or a lookalike package in the branch's diff hold the merge until kept with a reason. Off: listed, never held. |
 | `schedules` | `[]` | Up to 20 `{ id, name, cwd, prompt, days (0 = Sunday), time "HH:MM", kind, enabled }`. |
 
 ### Workspaces
@@ -129,6 +141,9 @@ Given to every interactive, top-level agent when `routeTools` is on. Subagents, 
 | `faro_council` | `question`, `members?` (2–4, default 3), `wait?`, `wait_seconds?` (30–1800, default 900) | The chair's id, or with `wait` the decision. |
 | `faro_claim` | `files` (1–50 paths; a folder ends in `/`), `release?` | What was claimed, and who holds the rest. Advisory; released when a subagent's turn ends, on archive, or after 2 h. |
 | `faro_board` | — | Every claim in the folder, with its holder and age. |
+| `faro_context` | `paths` (1–8, relative to the project) | Per file: the files that usually change with it (with how often), the tests that likely cover it, its last 3 commits and its commits in 90 days. Git only, at most 2,500 characters. With `contextTool`. |
+| `faro_recall` | `query`, `limit?` (1–8, default 5), `everywhere?` | Earlier threads' asks, findings, notes and decisions in this project (or every project), BM25. With `memory`; lead agents and delegated threads. |
+| `faro_note` | `text` (3–500), `files?` | Leaves a finding for the next agent in the project; ten per thread. |
 
 Delegated agents are asked to end with a `faro-result` block: `{"status", "files", "check", "checkPassed", "blockers"}`. With `verifyResults` on, `faro_delegate` (with `wait`) and `faro_result` prepend `Faro verified: <status> (it said …)` and notes: `UNVERIFIED` when there is no block, or DONE with no change for writing kinds (build, debug, ui, quick); `DONE_WITH_CONCERNS` when Faro's own run of the check fails; files listed but unchanged, or changed but unlisted. `structuredContent.verified` carries the status.
 
@@ -204,6 +219,13 @@ Client → daemon, all under `faro.*`.
 | `faro.wallpaper-key`, `faro.wallpaper` | The custom wallpaper, as a cache key and a data URL. |
 | `faro.fleet` | Providers the host can run and the quota left on each subscription. |
 | `faro.route` | Faro's pick for a task, with reasons and runners-up. |
+| `faro.taint.reset` | Rule of Two: start tracking an agent's legs over (its card's Reset tracking). |
+| `faro.someday.list`, `.add`, `.remove`, `.run`, `faro.harvest.status` | The Someday list (waiting and done, with runs), add a task with its folder, remove one, run one now; and the quota right now in words, with today's runs. |
+| `faro.lab.state`, `faro.lab.prove`, `faro.lab.bisect`, `faro.lab.stop`, `faro.lab.tell` | The proof lab for a folder (the latest proof and search, runs going, flaky files); prove the tests of the last turn or the branch; find the turn that broke the check; stop between runs; send a verdict's note to the agent. |
+| `faro.safety.keep`, `faro.safety.registry`, `faro.safety.agent-files` | Keep a secret, hidden characters or a dependency with a reason (or let it hold again); ask npm's registry about one package (your tap); scan the agent instruction files at HEAD. |
+| `faro.memory.search`, `.note`, `.forget`, `.forget-project`, `.stats`, `.suggestions`, `.dismiss-suggestion` | Recall: search, add a note, forget one record or a project, counts and size, and corrections said in two threads, offered for CREW.md. |
+| `faro.radar.read`, `faro.radar.tell` | The collision radar's state (pairs that will conflict, their files, kind, age and merge order; `cwd` asks for that workspace to be read again when its state is a minute old), and Tell both for one collision. |
+| `faro.track.table`, `faro.track.forget` | What worked for you: the scoreboard per model and kind (turns, good, bad, nudge, reason) and the number of outcomes; forget clears them. |
 | `faro.limit-action` | Act on a limit card: hand off to another vendor, resume now, or stop the auto-resume. |
 | `faro.council` | Convene a council in a workspace; returns the chair. Takes optional `seats` (a lane key per seat), `debate`, `quick` (one round) and `pack` (`general`, `security`, `architecture`, `product`). |
 | `faro.council-action` | On a council: `force` (decide without members still thinking), then `implement`, `captain` or `adr`. Each follow-up is recorded on the council (`followUps`), so its button stays done after a reload and a second tap answers "Already …". On a failed council, `retry` convenes it again (same question, lenses and models where still available) and returns the new chair; it runs once. |
@@ -306,6 +328,10 @@ Plugin timeline items Faro appends and draws.
 | `faro.autorun` | Auto-Run agents | The folder of the run. |
 | `faro.schedule`, `faro.schedule.result` | Scheduled agents | The schedule, its base commit and workspace; then commits, dirty files and the check verdict. |
 | `faro.visual` | Agents with before/after cards | The verdict per card. |
+| `faro.taint` | Agents that read untrusted content, touched a secret or sent data out | Rule of Two: each leg with when and what (`why`, secrets masked), and the completion already warned about. |
+| `faro.harvest`, `faro.harvest.result` | Someday runs | The task, its base commit, workspace and window; then commits, dirty files and the check verdict, for the digest. |
+| `faro.lab.proof`, `faro.lab.bisect` | Agents the lab ran for | The latest proof (verdict, tests, base, red and green results) and search (outcome, the turn, runs), for their chat cards. |
+| `faro.radar.told` | Lead agents told about a collision | Collision id → when, the newest 12, so a daemon restart doesn't tell the same thing again within 12 hours. |
 | `faro.checkpoint` | Top-level agents in a git repo | `{ at, head, stash, cwd }`: the tree before the latest turn, for Rewind turn. `stash` is a dangling `git stash create` commit, or null when the tree was clean. |
 
 ---

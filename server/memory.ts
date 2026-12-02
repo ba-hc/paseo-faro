@@ -1,0 +1,323 @@
+/**
+ * What Faro keeps of each project's threads (1.13 M), on disk and nowhere else: one JSON line per
+ * finished turn, note, decision or correction in `~/.paseo/faro-memory.jsonl`. It is loaded the
+ * first time something asks for it, appended to as records come, and kept to the newest 5,000
+ * records or 4 MB: once the file runs a tenth past that, it is rewritten whole (atomically) from
+ * the newest. Nothing here calls a model or leaves the machine; the words are masked first.
+ */
+import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import {
+  CAPS,
+  MAX_BYTES,
+  MAX_RECORDS,
+  compactRecords,
+  lineBytes,
+  noteRecord,
+  parseRecords,
+  projectFromCommonDir,
+  projectKey,
+  projectName,
+  recallText,
+  searchMemory,
+  toLine,
+  type MemoryKind,
+  type MemoryRecord,
+} from "../shared/memory";
+import { writeFileAtomic } from "./atomic";
+import { git } from "./git";
+
+/** The file may run this far past its limits before it is rewritten, so a full store isn't rewritten on every turn. */
+const SLACK = 1.1;
+
+export type StoreStats = {
+  total: number;
+  bytes: number;
+  kinds: Record<MemoryKind, number>;
+  projects: Array<{ project: string; root: string; name: string; count: number; notes: number; last: string }>;
+};
+
+export class MemoryStore {
+  private file: string | null = null;
+  private list: MemoryRecord[] = [];
+  private byId = new Map<string, MemoryRecord>();
+  private bytes = 0;
+  private fileLines = 0;
+  private fileBytes = 0;
+  private seq = 0;
+  /** The newest record the file holds, so a queued append whose record a rewrite already wrote is skipped. */
+  private persisted = 0;
+  private loading: Promise<void> | null = null;
+  private writing: Promise<void> = Promise.resolve();
+  private readonly maxRecords: number;
+  private readonly maxBytes: number;
+
+  constructor(opts: { maxRecords?: number; maxBytes?: number } = {}) {
+    this.maxRecords = opts.maxRecords ?? MAX_RECORDS;
+    this.maxBytes = opts.maxBytes ?? MAX_BYTES;
+  }
+
+  /** Keep the records in `file`. Until this is called (tests) they are memory only. */
+  enable(file: string): void {
+    this.file = file;
+    this.loading = null;
+    this.list = [];
+    this.byId.clear();
+    this.bytes = 0;
+  }
+
+  get path(): string {
+    return this.file ?? "";
+  }
+
+  /** Loaded on first use; every call waits for the same read. */
+  ready(): Promise<void> {
+    if (!this.loading) this.loading = this.load();
+    return this.loading;
+  }
+
+  private async load(): Promise<void> {
+    if (!this.file) return;
+    let text = "";
+    try {
+      text = await readFile(this.file, "utf8");
+    } catch {
+      return;
+    }
+    const lines = text.split(/\r?\n/).filter((l) => l.trim()).length;
+    const kept = compactRecords(parseRecords(text), this.maxRecords, this.maxBytes);
+    this.list = kept.keep;
+    this.byId = new Map(kept.keep.map((r) => [r.id, r]));
+    this.bytes = kept.bytes;
+    this.fileLines = lines;
+    this.fileBytes = Buffer.byteLength(text);
+    // Over the limits, a hand-edited line, a repeated id: the file is rewritten to what was kept.
+    if (kept.keep.length !== lines) this.rewrite();
+  }
+
+  /** Every record, oldest first. */
+  async records(): Promise<readonly MemoryRecord[]> {
+    await this.ready();
+    return this.list;
+  }
+
+  /** Waits for what is queued to reach the disk. */
+  async flush(): Promise<void> {
+    // A write can queue another (an append that finds the file a tenth too long): wait for those too.
+    for (let last = null; last !== this.writing; ) {
+      last = this.writing;
+      await last;
+    }
+  }
+
+  private chain(step: () => Promise<void>): void {
+    this.writing = this.writing.then(step).catch((error) => console.error("Faro: memory:", error));
+  }
+
+  /** The whole store, written to a temp file and renamed over the old one. */
+  private rewrite(): void {
+    if (!this.file) return;
+    const file = this.file;
+    this.chain(async () => {
+      this.persisted = this.seq;
+      const snapshot = this.list;
+      await writeFileAtomic(file, snapshot.length ? `${snapshot.map(toLine).join("\n")}\n` : "");
+      this.fileLines = snapshot.length;
+      this.fileBytes = snapshot.reduce((sum, r) => sum + lineBytes(r), 0);
+    });
+  }
+
+  private append(record: MemoryRecord, seq: number): void {
+    if (!this.file) return;
+    const file = this.file;
+    this.chain(async () => {
+      if (seq <= this.persisted) return;
+      await mkdir(dirname(file), { recursive: true });
+      await appendFile(file, `${toLine(record)}\n`, "utf8");
+      this.fileLines += 1;
+      this.fileBytes += lineBytes(record);
+      if (this.fileLines > this.maxRecords * SLACK || this.fileBytes > this.maxBytes * SLACK) this.rewrite();
+    });
+  }
+
+  /**
+   * Keeps a record. One with an id already held is left as it is, unless `replace` says the new one
+   * stands in for it (a council's decision gets its ADR's file). Returns whether anything changed.
+   */
+  async add(record: MemoryRecord, opts: { replace?: boolean } = {}): Promise<boolean> {
+    await this.ready();
+    const prior = this.byId.get(record.id);
+    if (prior && !opts.replace) return false;
+    if (prior) {
+      this.list = this.list.filter((r) => r !== prior);
+      this.bytes -= lineBytes(prior);
+    }
+    this.list.push(record);
+    this.byId.set(record.id, record);
+    this.bytes += lineBytes(record);
+    while (this.list.length > this.maxRecords || (this.bytes > this.maxBytes && this.list.length > 1)) {
+      const old = this.list.shift()!;
+      this.byId.delete(old.id);
+      this.bytes -= lineBytes(old);
+    }
+    const seq = ++this.seq;
+    if (prior) this.rewrite();
+    else this.append(record, seq);
+    return true;
+  }
+
+  async forget(id: string): Promise<boolean> {
+    await this.ready();
+    const hit = this.byId.get(id);
+    if (!hit) return false;
+    this.list = this.list.filter((r) => r !== hit);
+    this.byId.delete(id);
+    this.bytes -= lineBytes(hit);
+    this.seq++;
+    this.rewrite();
+    return true;
+  }
+
+  /** Everything of one project. Returns how many records went. */
+  async forgetProject(project: string): Promise<number> {
+    await this.ready();
+    const keep = this.list.filter((r) => r.project !== project);
+    const removed = this.list.length - keep.length;
+    if (!removed) return 0;
+    this.list = keep;
+    this.byId = new Map(keep.map((r) => [r.id, r]));
+    this.bytes = keep.reduce((sum, r) => sum + lineBytes(r), 0);
+    this.seq++;
+    this.rewrite();
+    return removed;
+  }
+
+  async stats(): Promise<StoreStats> {
+    await this.ready();
+    const kinds: Record<MemoryKind, number> = { turn: 0, note: 0, decision: 0, rule: 0 };
+    const projects = new Map<string, StoreStats["projects"][number]>();
+    for (const r of this.list) {
+      kinds[r.kind]++;
+      const root = r.root ?? r.cwd;
+      const p = projects.get(r.project) ?? { project: r.project, root, name: projectName(root), count: 0, notes: 0, last: "" };
+      p.count++;
+      if (r.kind === "note" || r.kind === "decision") p.notes++;
+      if (r.at > p.last) {
+        p.last = r.at;
+        p.root = root;
+        p.name = projectName(root);
+      }
+      projects.set(r.project, p);
+    }
+    return { total: this.list.length, bytes: this.bytes, kinds, projects: [...projects.values()].sort((a, b) => b.last.localeCompare(a.last)) };
+  }
+}
+
+export const memory = new MemoryStore();
+
+// ── Which project a folder belongs to ─────────────────────────────────────────────────────────
+
+export type ProjectId = { project: string; root: string };
+
+const PROJECT_TTL_MS = 5 * 60_000;
+const projectCache = new Map<string, { id: ProjectId; at: number }>();
+
+/**
+ * The repository a folder belongs to, the same for every worktree of it: the parent of git's
+ * common directory. A folder outside git is its own project.
+ */
+export async function projectOf(cwd: string, now: () => number = Date.now): Promise<ProjectId> {
+  const key = projectKey(cwd);
+  const hit = projectCache.get(key);
+  if (hit && now() - hit.at < PROJECT_TTL_MS) return hit.id;
+  let root: string | null = null;
+  try {
+    let out: string;
+    try {
+      out = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 5000 });
+    } catch (error) {
+      // Git before 2.31 has no --path-format; its answer is relative to the folder.
+      if (!String(error).includes("path-format")) throw error;
+      out = resolve(cwd, (await git(cwd, ["rev-parse", "--git-common-dir"], { timeout: 5000 })).trim());
+    }
+    root = projectFromCommonDir(out);
+    if (!root) {
+      // A bare repository or a submodule: its work tree is the project.
+      const top = (await git(cwd, ["rev-parse", "--show-toplevel"], { timeout: 5000 })).trim();
+      root = top || null;
+    }
+  } catch {
+    root = null;
+  }
+  const id: ProjectId = { project: projectKey(root ?? cwd), root: root ?? cwd };
+  projectCache.set(key, { id, at: now() });
+  if (projectCache.size > 200) projectCache.delete(projectCache.keys().next().value as string);
+  return id;
+}
+
+/** For tests: forget what was learned about folders. */
+export function resetProjects(): void {
+  projectCache.clear();
+}
+
+// ── Agent tools ───────────────────────────────────────────────────────────────────────────────
+
+/** The one line in an agent's instructions: static, so the prompt cache stays warm. */
+export const MEMORY_NOTE = "- `faro_recall` searches what earlier threads in this project asked, found and decided; use it before re-deriving something. `faro_note` leaves a finding for the next agent.";
+
+/** One thread may leave this many notes: a runaway agent must not push the project's real history out. */
+export const NOTES_PER_THREAD = 10;
+
+export type MemoryToolDeps = {
+  store: MemoryStore;
+  /** Whether the setting is still on: an agent opened before it was turned off keeps its tools until it reopens. */
+  enabled: () => Promise<boolean>;
+  project?: (cwd: string) => Promise<ProjectId>;
+};
+
+/** `faro_recall` and `faro_note`, for the lead and for delegated threads. */
+export function memoryTools(deps: MemoryToolDeps): AgentToolDefinition[] {
+  const projectFor = deps.project ?? projectOf;
+  const notes = new Map<string, number>();
+  return [
+    defineAgentTool({
+      name: "faro_recall",
+      title: "Recall earlier threads",
+      description:
+        "Searches what earlier threads in this project asked, found and decided (and the notes they left). Use it before re-deriving something: a fix, a decision, why a file is the way it is. Words in the question are matched, not meaning, so use the names a thread would have used. What it returns is from earlier threads and may be out of date: check it against the code before relying on it.",
+      input: z.object({
+        query: z.string().min(1).max(300).describe("Words to look for: a file, a function, an error, a decision"),
+        limit: z.number().int().min(1).max(8).optional().describe("How many results, 1 to 8 (default 5)"),
+        everywhere: z.boolean().optional().describe("Search every project, not only this one"),
+      }),
+      async execute({ query, limit, everywhere }, { agent }) {
+        if (!(await deps.enabled())) return { text: "Project memory is turned off in Faro's settings." };
+        const project = everywhere ? null : (await projectFor(agent.cwd)).project;
+        const hits = searchMemory(await deps.store.records(), query, { project, limit: limit ?? 5 });
+        return { text: recallText(hits, { everywhere: !!everywhere }) };
+      },
+    }),
+    defineAgentTool({
+      name: "faro_note",
+      title: "Leave a note for the next agent",
+      description:
+        "Leaves a short finding the next agent in this project should know: a trap, a decision and why, where something lives, what you ruled out. One or two sentences, up to 500 characters; leave nothing the code or git history already says.",
+      input: z.object({
+        text: z.string().min(3).max(CAPS.note).describe("The finding"),
+        files: z.array(z.string().min(1).max(CAPS.file)).max(CAPS.files).optional().describe("Files it is about, relative to the repo"),
+      }),
+      async execute({ text, files }, { agent }) {
+        if (!(await deps.enabled())) return { text: "Project memory is turned off in Faro's settings." };
+        const left = notes.get(agent.id) ?? 0;
+        if (left >= NOTES_PER_THREAD) return { text: `This thread already left ${NOTES_PER_THREAD} notes. Keep the ones that matter.`, isError: true };
+        const project = await projectFor(agent.cwd);
+        const record = noteRecord({ text, ...(files ? { files } : {}), agent, project });
+        if (!record) return { text: "Nothing to note.", isError: true };
+        if (await deps.store.add(record)) notes.set(agent.id, left + 1);
+        return { text: "Noted for the next agent in this project." };
+      },
+    }),
+  ];
+}

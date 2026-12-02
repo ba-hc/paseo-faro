@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.13.0 — 2026-12-01
+
+Faro now checks what agents claim before you have to: it proves the tests they wrote in throwaway copies, sees two branches heading for a merge conflict while they're still being written, holds a merge on a leaked key or a package that doesn't exist, keeps for you the one request that would let an agent leak your keys, remembers what earlier threads found, learns which models work for you, and spends quota that would expire on tasks you kept for some day. All of it runs on your machine with git and no model, unless a line below says otherwise; nothing new pushes, merges or starts a model without your tap or a setting that is off by default.
+
+### Proof lab
+- **Prove the tests.** The Checks tab can run the project check twice in throwaway copies of the repo: with only the new tests on the old code (they should fail) and with the whole change (it should pass). **Proven**, **Not proven** (the tests pass without the change) or **Broken** (the change fails its own tests), for the last turn or the whole branch, with **Tell the agent**. An answer that looks wrong runs once more, and two different answers read **Flaky**. A card lands in the agent's chat.
+- **Which turn broke it.** A search over the turns Faro kept for the first one after which the check fails, with **Restore before turn N** and **Tell the agent**.
+- **Flaky here.** Every check run is logged per folder with a fingerprint of the files, so a check that passed and failed on the same files is named.
+- The copies are detached worktrees in your temp folder with git hooks off and ignored dependency folders linked in; your index, stash, branches and files are never touched, and no copy is left behind. **Prove the tests after a turn** (off by default) proves a turn that changed tests and code by itself, when the repo's check may run on its own.
+
+### Collision radar
+- **Branches that will conflict, before you merge.** Faro compares the workspaces of each repository, and the default branch, with `git merge-tree` on the host (git 2.38+), through a temporary index, so nothing of yours changes. Mission Control gets a **Conflicts** chip and a strip with each pair: the files, what the two did, since when and who should merge first. A workspace's Overview says "Will conflict with …".
+- **Tell both** sends each lead agent one note with the files and the other side's change (120 lines, secrets masked), behind its turn if it's working. A setting can send it by itself when a conflict appears (off by default).
+
+### Safety checks
+- **Secrets** and **hidden characters** (bidirectional controls, zero-width and tag characters) in the lines a branch adds.
+- **New dependencies** for npm, PyPI, Cargo and Go: a name that looks like a popular package, one that isn't in the lockfile (never installed, so it may not exist), an install script, a git, tarball or local source. **Check the registry** asks npm, only on your tap.
+- **Agent instructions**: changes to CLAUDE.md, AGENTS.md, Cursor and Copilot rules, `.claude/` and MCP configs, with a note on each added line that matters (ignore earlier instructions, run a downloaded script, a hook, a new permission or MCP server…). **Scan the agent files** reads them all at HEAD.
+- **Usually changes with**: files that went with the changed ones in most of their commits and aren't in this diff.
+- A secret, hidden characters and a lookalike package **hold the merge** like a skipped test, until you fix them or keep them with a reason (which goes on the PR). The merge line says what holds it. A setting lists them without holding.
+- Hard checks were silently empty with git's `diff.mnemonicPrefix` on; Faro now asks git for `a/` and `b/` prefixes itself.
+
+### Project memory
+- **Each finished turn is remembered** on the host: what it was asked, what it found and the files it touched, secrets masked (`~/.paseo/faro-memory.jsonl`, newest 5,000). Council decisions go in too, with their ADR.
+- **Agents recall it**: `faro_recall` searches the project's earlier threads, notes and decisions (BM25, no model), and `faro_note` leaves a finding for the next agent.
+- **You recall it**: **Recall** in the Command Center and `/recall <words>`.
+- **Said more than once**: a correction you gave in two threads is offered as a CREW.md rule, which you save.
+
+### Rule of Two
+- **The third leg is yours.** Faro tracks, per agent, whether it read a stranger's words (a web page, an issue, a third-party tool), touched a secret (a `.env`, credentials, `printenv`, a token) and can send data out (`curl -d`, `git push`, a publish, `scp`…). The request that would complete all three is never answered for you: no Always rule, no own-files allow, no Approve for me. It comes critical ("could leak data"), the answer card names the two legs already there and why, and allowing it takes the hold.
+- **In full access**, a turn that completed the three sends one critical notice ("may have leaked data") and a card with **Review the turn** and **Reset tracking**.
+- Read from the commands themselves, through chains, `bash -c`, `cmd /c`, PowerShell and `wsl`; a loopback host, `--dry-run`, `curl -I` and `.env.example` don't count. Settings → Agents & Alerts → **Rule of Two**: Guard (default) or Off.
+
+### Agents
+- **`faro_context`**: before editing a file it doesn't know, an agent can ask which files usually change with it, which tests cover it and its recent history, from git.
+
+### Someday
+- **A list for spare capacity.** Small tasks you'd like done some day, in Mission Control or with `/someday <task>`. **Run now** starts one in its own worktree on the best model your plan includes.
+- **Quota that would expire.** With **Use quota that would expire** on (Settings → Routing → Someday, off by default), when a plan's window resets within 90 minutes with at least 30 % left and its other windows can spare a run, Faro starts the oldest task by itself: unattended, in a worktree, on a model the plan includes (never per use or extra credits), never pushing. One run per plan, two at once, six a day. Like a scheduled job, a run that changed nothing is archived and one that did is checked and listed in the digest.
+
+### Routing
+- **What worked for you.** Each turn that changes files records how it went for that model and kind of task: verified, failed, restored, rejected, a loop the guard caught, a thread that needed Escalate. After six turns of a kind, Auto moves the model up or down by two points at most, against how every model did on that kind, with recent weeks counting more, and says why in the picker. Settings → Routing shows the table and can forget it.
+
+### Tests
+- 287 test files pass (from 253), with new ones for each area: real temporary git repositories for the proof lab, the radar, co-change and Someday, and about 190 classification rows for the Rule of Two.
+
 ## 1.12.0 — 2026-12-01
 
 A new look, and a lot more to do with it: hand a bigger task to a swarm of cheap models, steer an agent while it works, agree a contract before long work, see what an answer really proved, undo a turn, and follow a mission from one screen. Everything that costs a model turn, spends money or changes a repo starts from your tap or from a setting you turned on.

@@ -34,6 +34,13 @@ import { ContractSettings } from "./settings-contract";
 import { AttentionSettings } from "./settings-attention";
 import { MissionSettings } from "./settings-mission";
 import { OutageSettings, TranscriptSettings } from "./settings-turns";
+import { TrackSettings } from "./settings-track";
+import { RadarSettings } from "./settings-radar";
+import { SafetySettings } from "./settings-safety";
+import { LabSettings } from "./settings-lab";
+import { MemorySettings } from "./settings-memory";
+import { HarvestSettings } from "./settings-harvest";
+import { TaintSettings } from "./settings-taint";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
@@ -748,6 +755,11 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <TranscriptSettings values={values} patch={patch} />
       <WorkbenchSettings values={values} patch={patch} />
       <ReviewSettings values={values} patch={patch} />
+      <SafetySettings values={values} patch={patch} />
+      <TaintSettings values={values} patch={patch} />
+      <LabSettings values={values} patch={patch} />
+      <RadarSettings values={values} patch={patch} />
+      <MemorySettings values={values} patch={patch} hostId={host.id} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 
@@ -855,6 +867,8 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
 
       <AccountsSettings values={values} patch={patch} hostId={host.id} />
       <OutageSettings values={values} patch={patch} />
+      <TrackSettings values={values} patch={patch} hostId={host.id} />
+      <HarvestSettings values={values} patch={patch} hostId={host.id} />
 
       <SettingsSection title={t("Pinned models")}>
         <SettingsCard>

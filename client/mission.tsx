@@ -67,6 +67,8 @@ import { LinkPopover, QueuedCard } from "./mission-link";
 import { MissionCtx, MissionPeekOverlay, useMission, type MissionCtxValue } from "./mission-peek";
 import { byNeedRank, kbAct, kbMove, kbStarts, peekKindOf, resolvedToday, statusLine } from "./mission-state";
 import { usePeeks, type PeekTarget } from "./peek";
+import { RadarChip, RadarStrip } from "./radar";
+import { SomedaySection } from "./someday";
 import { pulseOf } from "./pulse";
 import { stallOf } from "./stall";
 
@@ -1882,6 +1884,8 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
       <ToggleChip c={c} icon="ArrowUpNarrowWide" label={t("Blocked first")} on={prefs.blockedFirst} onPress={() => setPrefs({ blockedFirst: !prefs.blockedFirst })} accessibilityLabel={t("Blocked first: failures and stopped threads go to the top")} />
       {livePairs.length ? <ToggleChip c={c} icon="Files" label={t("Same files")} count={livePairs.length} on={prefs.sameFiles} onPress={() => setPrefs({ sameFiles: !prefs.sameFiles })} accessibilityLabel={t("Same files: threads that edit the same files")} /> : null}
+      {/* 1.13: branches that will conflict when merged, measured with git on the host. */}
+      <RadarChip c={c} hostId={host.id} />
     </View>
   );
   // A lane too narrow for its tools gets them on a line of their own.
@@ -2039,6 +2043,9 @@ export function MissionScreen({ theme, layout, navigation, params, host }: Plugi
                 <PairsStrip c={c} pairs={livePairs} nameOf={nameOf} busy={pairBusy} onCoordinate={(p) => void coordinate(p)} />
               </Enter>
             ) : null}
+            {/* 1.13: tasks for spare capacity, run when a plan's quota would expire unused (or now, from a tap). */}
+            <SomedaySection c={c} hostId={host.id} touch={touch} open={params.someday === "1"} draft={params.draft} cwd={params.cwd} />
+            {layoutPref === "board" ? <RadarStrip c={c} hostId={host.id} /> : null}
             {layoutPref === "tree" ? (
               <Enter delay={120}>
                 <AgentTree c={c} q={q} count={total} touch={touch} onOpen={(agentId, serverId) => navigation?.openAgent({ agentId, serverId })} />

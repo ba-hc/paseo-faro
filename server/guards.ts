@@ -1,4 +1,5 @@
 import type { PaseoApi } from "./paseo";
+import { track } from "./track";
 import { CHECKPOINT_META, DELEGATED_BY, GUARD_DONE_META, GUARD_KIND, readGuardDone, type FaroValues } from "../shared/contracts";
 import { vendorOf } from "../shared/router";
 import { firstRequest, latestExchange } from "./timeline";
@@ -163,6 +164,9 @@ export class Guards {
   }
 
   private async card(paseo: PaseoApi, agentId: string, data: { at: string; variant: "thrash" | "escalate" | "overlap"; title: string; body: string; files: string[]; otherId: string | null }): Promise<void> {
+    // 1.13: what the guard caught counts against that model for this kind of task ("What worked for you").
+    if (data.variant === "thrash") track.mark(agentId, "loop");
+    else if (data.variant === "escalate" && data.otherId) track.mark(data.otherId, "escalated");
     await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: `guard-${data.variant}-${data.at}`, kind: GUARD_KIND, version: 1, data });
   }
 

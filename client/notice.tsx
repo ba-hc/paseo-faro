@@ -32,6 +32,9 @@ export const NOTICE: Record<AlertType, string> = {
   finished: "{name} finished",
 };
 
+/** A request that would complete the Rule of Two (it is held like a destructive one, but says why). */
+export const LEAK_NOTICE = "{name} could leak data";
+
 /** The store filling in after mount, absorbed silently. */
 const SETTLE_MS = 2_500;
 const keyOf = (i: InboxItem) => `${i.id}:${i.since}`;
@@ -126,7 +129,7 @@ export function AttentionWatcher(): null {
     if (!now.length) return;
     const loud = now.some((i) => levelRank(i.level) >= 2);
     const first = now[0]!;
-    if (now.length === 1) say(`ask:${keyOf(first)}`, NOTICE[first.type], { name: first.title?.trim() || t("An agent") }, loud, first.id);
+    if (now.length === 1) say(`ask:${keyOf(first)}`, first.leak ? LEAK_NOTICE : NOTICE[first.type], { name: first.title?.trim() || t("An agent") }, loud, first.id);
     else say(`ask:${now.map(keyOf).join("+")}`, "{n} need you", { n: now.length }, loud, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, values, t, toast]);

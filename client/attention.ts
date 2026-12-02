@@ -41,11 +41,13 @@ export function itemSince(agent: AgentLike, waiting: Waiting | null = readWaitin
  * What the list keeps per agent, packed into a group key: the host's queries hand back refs, and
  * a key per agent is how one query carries what sorting and grouping need.
  */
-export type Packed = { id: string; t: AlertType; s: string; w: string; z: Wake | null; n: string | null; x?: boolean };
+/** `l`: the request would complete the Rule of Two (1.13), so its notice says it could leak data. */
+export type Packed = { id: string; t: AlertType; s: string; w: string; z: Wake | null; n: string | null; x?: boolean; l?: boolean };
 
 export function pack(agent: AgentLike, workspaceKey: string): string {
   const waiting = readWaiting(agent.metadata);
   const p: Packed = { id: agent.id, t: itemType(agent, waiting), s: itemSince(agent, waiting), w: workspaceKey, z: readSnooze(agent.metadata)?.wake ?? null, n: agent.title };
+  if (waiting?.taint) p.l = true;
   // Settled or ignored, and nothing has changed since: it isn't on the list.
   if (isSettled(agent)) p.x = true;
   return JSON.stringify(p);
@@ -55,7 +57,7 @@ export function unpack(key: string): Packed | null {
   try {
     const p = JSON.parse(key) as Partial<Packed>;
     if (typeof p.id !== "string" || typeof p.t !== "string" || typeof p.s !== "string" || typeof p.w !== "string") return null;
-    return { id: p.id, t: p.t as AlertType, s: p.s, w: p.w, z: p.z ? readWake(p.z) : null, n: typeof p.n === "string" ? p.n : null, ...(p.x === true ? { x: true } : {}) };
+    return { id: p.id, t: p.t as AlertType, s: p.s, w: p.w, z: p.z ? readWake(p.z) : null, n: typeof p.n === "string" ? p.n : null, ...(p.x === true ? { x: true } : {}), ...(p.l === true ? { l: true } : {}) };
   } catch {
     return null;
   }
@@ -77,6 +79,8 @@ export type InboxItem = {
   workspaceKey: string;
   project: Project | null;
   snooze: Wake | null;
+  /** The request would complete the Rule of Two: untrusted content, a secret and a way out. */
+  leak?: boolean;
 };
 
 export function toItems(
@@ -101,6 +105,7 @@ export function toItems(
       workspaceKey: p.w,
       project,
       snooze: p.z,
+      ...(p.l ? { leak: true } : {}),
     };
   });
   const open = inboxOrder(all.filter((i) => !i.snooze));
