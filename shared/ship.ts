@@ -16,6 +16,7 @@ import type { CoverageResult } from "./coverage-contracts";
 import { bootSummary, type BootSummaryInput } from "./boot";
 import { problemsSummaryText, type ProblemsVerdict } from "./problems";
 import { sizeSummary, type SizeSummaryInput } from "./size";
+import { benchSummary, type BenchSummaryInput } from "./bench";
 import { dataLine } from "./data";
 import { redactSecrets } from "./redact";
 
@@ -118,12 +119,18 @@ export type ShipFacts = {
   problems?: { at: string; verdict: ProblemsVerdict; freshTotal: number; fixedTotal: number; kept: number; scope: "turn" | "branch"; tree: string | null } | null;
   /** "Build size" (1.17): the folder's last comparison of the old build and this one. */
   size?: (SizeSummaryInput & { at: string; tree: string | null }) | null;
+  /** "Faster or slower" (1.18): the folder's last benchmark comparison, with the id of the files it ran on. */
+  bench?: (BenchSummaryInput & { at: string; tree: string | null }) | null;
   /** "Does it start?" (1.16): the folder's last start, with the id of the files it ran on. */
   boot?: (BootSummaryInput & { at: string; tree: string | null }) | null;
   /** "Breaking for clients" (1.17): the line for the API contracts the change touches, or null. */
   breaking?: string | null;
   /** "House checks" (1.17): the line for the repo's own rules found on the change, or null. */
   house?: string | null;
+  /** "Written twice" (1.18): new code that repeats code already in the repo, or null. */
+  twice?: string | null;
+  /** "Settings the change needs" (1.18): the environment variables it starts or stops reading, by name only, or null. */
+  envs?: string | null;
   /** "Handle with care" (1.16): the line naming the changed files this repo's history says break often, or null. */
   fragile?: string | null;
   cover?: Pick<CoverageResult, "at" | "verdict" | "scope" | "lines" | "ran" | "never" | "unmeasured" | "tree" | "failed"> | null;
@@ -385,6 +392,14 @@ export function sizeLine(i: Pick<ShipFacts, "size" | "tree" | "now">): Line | nu
   return { known: true, text: `${sizeSummary(z).replace(/\.$/, "")} (${agoWords(atOf(z.at), i.now)}, on these exact files)` };
 }
 
+/** "Faster or slower", only when it ran on the files as they are now; noisy, failed or stopped says nothing. */
+export function benchLine(i: Pick<ShipFacts, "bench" | "tree" | "now">): Line | null {
+  const b = i.bench;
+  if (!b || !i.tree || b.tree !== i.tree) return null;
+  const text = benchSummary(b);
+  return text ? { known: true, text: `${text} (${agoWords(atOf(b.at), i.now)}, on these exact files)` } : null;
+}
+
 /** "Does it start?", only when it ran on the files as they are now; "couldn't tell" says nothing. */
 export function bootLine(i: Pick<ShipFacts, "boot" | "tree" | "now">): Line | null {
   const b = i.boot;
@@ -404,6 +419,18 @@ export function houseShipLine(i: Pick<ShipFacts, "house">): Line | null {
   return text ? { known: true, text: text.slice(0, 400) } : null;
 }
 
+/** New code that repeats code already in the repo, or that the branch writes twice; tests repeating tests left out. */
+export function twiceShipLine(i: Pick<ShipFacts, "twice">): Line | null {
+  const text = i.twice?.trim();
+  return text ? { known: true, text: text.slice(0, 400) } : null;
+}
+
+/** The environment variables the change starts or stops reading and where they are missing; names only, never a value. */
+export function envsShipLine(i: Pick<ShipFacts, "envs">): Line | null {
+  const text = i.envs?.trim();
+  return text ? { known: true, text: text.slice(0, 400) } : null;
+}
+
 /** The fragile files the change touches, as the history read them; nothing when none is fragile. */
 export function fragileLine(i: Pick<ShipFacts, "fragile">): Line | null {
   const text = i.fragile?.trim();
@@ -416,7 +443,7 @@ export const SHIP_TITLE = "Checked by Faro";
 
 /** The lines, in the order a reviewer reads them. Lines Faro can't speak to are not here. */
 export function shipLines(f: ShipFacts): Line[] {
-  return [checkLine(f), proofLine(f), biteLine(f), coverLine(f), problemsLine(f), bootLine(f), sizeLine(f), hardLine(f.hard), safetyLine(f.hard), dataRiskLine(f.hard), breakingShipLine(f), houseShipLine(f), fragileLine(f), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
+  return [checkLine(f), proofLine(f), biteLine(f), coverLine(f), problemsLine(f), bootLine(f), sizeLine(f), benchLine(f), hardLine(f.hard), safetyLine(f.hard), dataRiskLine(f.hard), breakingShipLine(f), houseShipLine(f), twiceShipLine(f), envsShipLine(f), fragileLine(f), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
 }
 
 /**

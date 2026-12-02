@@ -419,10 +419,31 @@ export const faroSettings = defineSettings({
     // 1.18 A settings (benchmarks)
     // end 1.18 A settings
     // 1.18 B settings (written twice)
+    /**
+     * `faro_similar_code`: before writing a helper, an agent that works in a git project can ask whether the repository already
+     * has code like it (up to five places as path:lines, how alike, the same code or the same shape). Read from git, the code at
+     * the commit the branch forked from and the branch's new code, on this computer; no model, nothing is sent. The Changes tab's
+     * "Written twice" card reads the same index and doesn't depend on this. Off gives new agents no tool.
+     */
+    twiceTool: z.boolean().default(true),
     // end 1.18 B settings
     // 1.18 C settings (settings the change needs)
+    /**
+     * "Settings the change needs": for a new environment variable the branch reads and the code gives no default for, the Changes tab
+     * says whether your own .env, .env.local or .env.development(.local) sets it, so a missing one is caught before the app fails.
+     * Only the names are read, up to the "=": a value is never kept, shown or sent. Read with files on this computer; no model, nothing
+     * is sent. Off reads none of those files; the card still lists the new settings and where this repository declares them.
+     */
+    envsLocalNames: z.boolean().default(true),
     // end 1.18 C settings
     // 1.18 D settings (split into a stack)
+    /**
+     * "Split into a stack": on a big branch (over 600 changed lines or over 20 files) the Changes tab proposes a stack of small branches, each one
+     * reviewable alone and each one building on the one before. The plan is read with git on this computer; no model, nothing is sent. Checking each
+     * piece runs the project's check in a throwaway copy, and making the branches creates local ones, each only on your tap: Faro never pushes, never
+     * changes your files, your index or HEAD, and never overwrites a branch. Off hides the card.
+     */
+    stackCard: z.boolean().default(true),
     // end 1.18 D settings
   }),
 });

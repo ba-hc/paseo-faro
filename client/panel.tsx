@@ -75,12 +75,16 @@ import { BootSection } from "./boot";
 import { ProblemsSection } from "./problems";
 import { AffectedSection } from "./affected";
 import { SizeSection } from "./size";
+import { BenchSection } from "./bench";
 import { CommitThread } from "./why";
 import { TurnProfileCard } from "./profile";
 import { RippleCard } from "./ripple";
 import { FragileCard } from "./fragile";
 import { BreakingCard } from "./breaking";
 import { HouseCard, useHouseNoteSender } from "./house";
+import { TwiceCard } from "./twice";
+import { EnvsCard } from "./envs";
+import { StackCard } from "./stack";
 import { withEvidence } from "./ship";
 import { shipEvidence } from "../shared/ship-contracts";
 
@@ -1547,6 +1551,12 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
       {cwd && data?.isRepo && !turnView ? <BreakingCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
       {/* 1.17: the repo's own rules, checked on the lines the change adds, and rules learned from your review notes. */}
       {cwd && data?.isRepo && !turnView ? <HouseCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.18: new code that repeats code already in the repo, or that the branch writes twice. */}
+      {cwd && data?.isRepo && !turnView ? <TwiceCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.18: the environment variables the change starts or stops reading, and where this repo declares them. */}
+      {cwd && data?.isRepo && !turnView ? <EnvsCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.18: a big branch split into a stack of small local branches, each checked in a copy, made only on your tap. */}
+      {cwd && data?.isRepo && !turnView ? <StackCard c={c} cwd={cwd} hostId={host.id} /> : null}
 
       <View style={{ gap: 2 }}>
         <Label c={c} small count={turnView ? turnCount : sinceView ? sinceQ.data?.files.length : data?.files.length} trailing={data && scope === "branch" ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} /> : sinceView && sinceQ.data ? <DiffStat c={c} add={sinceQ.data.additions} del={sinceQ.data.deletions} size={11} /> : undefined}>
@@ -1755,6 +1765,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
       {cwd && data?.isRepo ? <BootSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
       {/* 1.17: the old code and your files built in copies, and what users download, compared file by file. */}
       {cwd && data?.isRepo ? <SizeSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.18: the project's benchmarks on the old code and on these files, interleaved, compared with the noise taken into account. */}
+      {cwd && data?.isRepo ? <BenchSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
     </>
   );
 

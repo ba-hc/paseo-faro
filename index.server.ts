@@ -153,6 +153,11 @@ import { registerFragile } from "./server/fragile";
 import { BREAKING_NOTE, registerBreaking } from "./server/breaking-tool"; // 1.17 C
 import { registerHouse } from "./server/house"; // 1.17 D
 // 1.18 imports
+import { registerBench } from "./server/bench"; // 1.18 A
+import { registerEnvs } from "./server/envs"; // 1.18 C
+import { registerTwice } from "./server/twice"; // 1.18 B
+import { TWICE_NOTE } from "./server/twice-tool"; // 1.18 B
+import { registerStack } from "./server/stack"; // 1.18 D
 // end 1.18 imports
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
@@ -810,6 +815,12 @@ export default function contribute(host: PluginServerContext) {
       }
       // end 1.17 tools
       // 1.18 tools
+      // 1.18 B: `faro_similar_code` for agents in a git project (not plain chats, council seats or read-only helpers), while its
+      // setting is on.
+      if (current?.twiceTool && current.routeTools && !plainChat && (await twiceWire.wants({ cwd: request.cwd, role, kind }))) {
+        more.push(...twiceWire.tools());
+        extra.push(TWICE_NOTE);
+      }
       // end 1.18 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
@@ -1395,15 +1406,37 @@ export default function contribute(host: PluginServerContext) {
   // end 1.17 D
 
   // ── 1.18 A benchmarks ──
+  // "Faster or slower": the repo's benchmarks (`bench` in the trusted .faro/config.json, or Go, criterion, pytest-benchmark, vitest bench or a
+  // package.json bench script, found in the repo) run on the old code and on your files, each in a throwaway copy, old, new, new, old for
+  // every round, only on your tap; each benchmark's median, a 95 % bootstrap interval and a noise gate say slower, faster, the same or too
+  // noisy. Nothing is installed, pushed or sent. "Tell the agent" queues the slower ones, on your tap only.
+  const benchWire = registerBench(server, { gate: lab.gate });
   // end 1.18 A
 
   // ── 1.18 B written twice ──
+  // "Written twice": new code that repeats code the repository already had, or that the branch writes twice. The code at the commit the
+  // branch forked from is read with git (`ls-tree` and a few `cat-file --batch` calls), tokenized and fingerprinted into an index kept in
+  // memory for that commit, in chunks that give the daemon back; the branch's added lines are looked up in it and in each other. No model,
+  // nothing sent. `faro_similar_code` for agents; the Changes tab's card for you, where "Tell the agent" queues the best few repeats to the
+  // lead, once, on your tap only.
+  const twiceWire = registerTwice(server, { values: valuesOrNull });
   // end 1.18 B
 
   // ── 1.18 C settings the change needs ──
+  // "Settings the change needs": the environment variables the branch starts or stops reading, and whether each is declared where this
+  // repository declares its settings (an example .env file, compose, a Dockerfile, CI, deploy files, the docs). Read with git and files on
+  // this computer (no model, nothing sent). The Changes tab's card; "Tell the agent" queues the list to the lead, once, on your tap only.
+  // With `envsLocalNames` on, a new name with no default is also checked against the names in your own .env files: names only, never a value.
+  const envsWire = registerEnvs(server, { values: valuesOrNull });
   // end 1.18 C
 
   // ── 1.18 D split into a stack ──
+  // "Split into a stack": a big branch (over 600 changed lines or 20 files) planned as a stack of small branches, each one reviewable alone
+  // and building on the one before, from the branch's commits with git (no model, nothing sent). The Changes tab's card for you: on your tap it
+  // runs the project's own check on each piece in a throwaway copy behind the lab's gate, and on your tap, after you confirm the names, makes
+  // local branches, one commit each, with git's plumbing and a temporary index. Faro never pushes, never touches your working tree, index or
+  // HEAD, and never overwrites or deletes a branch.
+  const stackWire = registerStack(server, { values: valuesOrNull, gate: lab.gate });
   // end 1.18 D
 
   return () => {
@@ -1432,6 +1465,10 @@ export default function contribute(host: PluginServerContext) {
     houseWire.dispose();
     // end 1.17 dispose
     // 1.18 dispose
+    benchWire.dispose();
+    envsWire.dispose(); // 1.18 C
+    twiceWire.dispose(); // 1.18 B
+    stackWire.dispose(); // 1.18 D
     // end 1.18 dispose
     turnsWire.dispose();
     peeks.dispose();

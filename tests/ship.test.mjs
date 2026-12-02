@@ -180,6 +180,17 @@ const baseHardLite = () => ({ files: 2, skipped: [], tests: { deletedFiles: [], 
   assert.equal(S.houseShipLine({ house: "House checks: 2 found (No console.log in src: 2)" }).text, "House checks: 2 found (No console.log in src: 2)");
   assert.equal(S.fragileLine({ fragile: "  " }), null);
   assert.equal(S.fragileLine({ fragile: "Touches 1 fragile file: src/auth.ts (fixed 9 times this year)" }).text, "Touches 1 fragile file: src/auth.ts (fixed 9 times this year)");
+  // 1.18: benchmarks only on these exact files and only when they prove something; settings by name only.
+  const bench = (o = {}) => ({ at, verdict: "slower", minChange: 5, counts: { slower: 1, faster: 0, same: 3, noisy: 0 }, benchmarks: [{ name: "parse", verdict: "slower", change: 0.18 }], tree: "T1", ...o });
+  const bl = (b, tree = "T1") => S.benchLine({ bench: b, tree, now: NOW });
+  assert.equal(bl(null), null);
+  assert.match(bl(bench()).text, /^Benchmarks: 1 slower \(parse .*18.*\), 3 the same \(.*on these exact files\)$/);
+  assert.equal(bl(bench(), "T2"), null, "other files: says nothing");
+  assert.equal(bl(bench({ verdict: "noisy", counts: { slower: 0, faster: 0, same: 0, noisy: 4 } })), null, "too noisy proves nothing");
+  assert.equal(S.twiceShipLine({ twice: null }), null);
+  assert.match(S.twiceShipLine({ twice: "New code repeating code already in the repo: 1 block (src/a.ts:10-31 like src/util/date.ts:4-25)" }).text, /^New code repeating code already in the repo: 1 block/);
+  assert.equal(S.envsShipLine({ envs: null }), null);
+  assert.equal(S.envsShipLine({ envs: "New settings: STRIPE_KEY (not in .env.example)" }).text, "New settings: STRIPE_KEY (not in .env.example)");
 }
 
 // ── Hard checks ──

@@ -105,7 +105,7 @@ export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: s
         ok: false,
         warn: true,
         // Commands and, since 1.17, house checks: a refused entry is left out whole, whichever it is.
-        detail: `${config.refused.join(", ")} in ${CONFIG_FILE} ${config.refused.length > 1 ? "are" : "is"} left out: a command must be one line of at most 400 characters, without backticks, and a house check needs a safe pattern of at most 200 characters.`,
+        detail: `${config.refused.join(", ")} in ${CONFIG_FILE} ${config.refused.length > 1 ? "are" : "is"} left out: a command must be one line of at most 400 characters, without backticks, a house check needs a safe pattern of at most 200 characters, and bench needs 3 to 15 rounds and a minChange from 1 to 50.`,
       });
     }
   }

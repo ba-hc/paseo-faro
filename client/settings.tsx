@@ -47,6 +47,9 @@ import { RippleSettings } from "./settings-ripple";
 import { FragileSettings } from "./settings-fragile";
 import { AffectedSettings } from "./settings-affected";
 import { HouseSettings } from "./settings-house";
+import { TwiceSettings } from "./settings-twice";
+import { EnvsSettings } from "./settings-envs";
+import { StackSettings } from "./settings-stack";
 import { BreakingSettings } from "./settings-breaking";
 import { HarvestSettings } from "./settings-harvest";
 import { TaintSettings } from "./settings-taint";
@@ -777,6 +780,9 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <BreakingSettings values={values} patch={patch} />
       <AffectedSettings values={values} patch={patch} />
       <HouseSettings values={values} patch={patch} />
+      <TwiceSettings values={values} patch={patch} />
+      <EnvsSettings values={values} patch={patch} />
+      <StackSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 

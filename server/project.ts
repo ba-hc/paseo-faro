@@ -14,7 +14,8 @@
  *     "coverage": { "command": "npx --no-install vitest run --coverage --coverage.reporter=lcov", "report": "coverage/lcov.info" },
  *     "problems": ["npx --no-install tsc --noEmit --pretty false", "npx --no-install eslint -f json src"],
  *     "boot": { "command": "pnpm dev", "url": "http://localhost:$PORT/", "ready": "ready in", "seconds": 60, "paths": ["/", "/api/health"] },
- *     "size": { "command": "pnpm build", "dirs": ["dist"] }
+ *     "size": { "command": "pnpm build", "dirs": ["dist"] },
+ *     "bench": { "command": "go test -bench=. ./...", "rounds": 5, "minChange": 5 }
  *   }
  *
  * Every field is optional and anything malformed is dropped, never thrown: a typo in a repo file
@@ -26,6 +27,7 @@ import { createHash } from "node:crypto";
 import { readBoot, type BootConfig } from "../shared/boot";
 import { readChecks, type HouseCheck } from "../shared/house";
 import { readSize, type SizeConfig } from "../shared/size";
+import { readBench, type BenchConfig } from "../shared/bench";
 import { safeCommand, trustState } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
@@ -43,7 +45,7 @@ export type PreviewConfig = { url: string; capture: string };
 export type CoverageConfig = { command: string; report: string };
 /** The most commands "New problems" runs from a config, each on the old code and on yours. */
 export const MAX_PROBLEM_COMMANDS = 4;
-export type { BootConfig, SizeConfig };
+export type { BootConfig, SizeConfig, BenchConfig };
 export type ProjectConfig = {
   check: string | null;
   fullCheck: string | null;
@@ -60,6 +62,8 @@ export type ProjectConfig = {
   boot: BootConfig | null;
   /** How "Build size" builds the project in throwaway copies, and up to 4 folders inside the repo the build writes (none: Faro finds them). */
   size: SizeConfig | null;
+  /** How "Faster or slower" times the benchmarks in throwaway copies, how many rounds (3 to 15) and what counts as a change, in percent. Refused whole when a number is out of range. */
+  bench: BenchConfig | null;
   /** House checks: patterns Faro looks for in the lines a branch adds (shared/house.ts). Entries it won't run are in `refused` as `checks[1].pattern`. */
   checks: HouseCheck[];
   /** Commands left out because they aren't one safe line (`worktree.setup`, `hooks.onLimit`…). */
@@ -174,6 +178,9 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
   // The same for the build: one safe line, and folders inside the repo (at most 4) or none of it.
   const sz = d.size && typeof d.size === "object" && !Array.isArray(d.size) ? (d.size as Record<string, unknown>) : null;
   const size = sz ? readSize(sz, command(sz.command, "size.command", refused), refused) : null;
+  // The same for the benchmarks: one safe line, 3 to 15 rounds and a limit of 1 to 50 %, or none of it.
+  const bn = d.bench && typeof d.bench === "object" && !Array.isArray(d.bench) ? (d.bench as Record<string, unknown>) : null;
+  const bench = bn ? readBench(bn, command(bn.command, "bench.command", refused), refused) : null;
   return {
     worktree: worktree && (worktree.copyFiles.length || worktree.setup || worktree.teardown || worktree.ports) ? worktree : null,
     hooks,
@@ -182,6 +189,7 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
     problems,
     boot,
     size,
+    bench,
     check: command(d.check, "check", refused),
     fullCheck: command(d.fullCheck, "fullCheck", refused),
     rules,

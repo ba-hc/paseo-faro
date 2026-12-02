@@ -23,6 +23,9 @@ import { latestSize } from "./size";
 import { latestCoverage } from "./coverage";
 import { fragileEvidence } from "./fragile";
 import { houseEvidence } from "./house";
+import { twiceEvidence } from "./twice";
+import { envsEvidence } from "./envs";
+import { latestBench } from "./bench";
 import { breakingEvidence } from "./breaking";
 import { readHardChecks } from "./hardchecks";
 import { runsOf, treeOf } from "./lab";
@@ -46,6 +49,8 @@ export type ShipIo = {
   problems?: (cwd: string) => ShipFacts["problems"];
   /** "Build size": the folder's last comparison (1.17). */
   size?: (cwd: string) => ShipFacts["size"];
+  /** "Faster or slower": the folder's last benchmark comparison (1.18). */
+  bench?: (cwd: string) => ShipFacts["bench"];
   /** "Does it start?": the folder's last start (1.16). */
   boot?: (cwd: string) => ShipFacts["boot"];
   /** "Handle with care": the line for the branch's fragile files (1.16). */
@@ -54,6 +59,10 @@ export type ShipIo = {
   house?: (cwd: string) => Promise<string | null>;
   /** "Breaking for clients": the line for the API contracts the change touches (1.17). */
   breaking?: (cwd: string) => Promise<string | null>;
+  /** "Written twice": the line for new code that repeats code already in the repo (1.18). */
+  twice?: (cwd: string) => Promise<string | null>;
+  /** "Settings the change needs": the line for the environment variables the change starts or stops reading (1.18). */
+  envs?: (cwd: string) => Promise<string | null>;
 };
 
 /** A read that takes longer than `ms`, or fails, is `none`: the block says less, never waits. */
@@ -81,12 +90,15 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     within(io.hard(cwd), 25_000, null),
     agentId ? within(io.agent(agentId), 5_000, null) : Promise.resolve(null),
   ]);
-  const [threads, radar, fragile, house, breaking] = await Promise.all([
+  const [threads, radar, fragile, house, breaking, envs, twice] = await Promise.all([
     agent && agentId ? within(io.threads(agentId), 8_000, [] as ShipWorker[]) : Promise.resolve([] as ShipWorker[]),
     within(io.radar({ cwd, workspaceId: agent?.workspaceId ?? null }), 3_000, null),
     io.fragile ? within(io.fragile(cwd), 8_000, null) : Promise.resolve(null),
     io.house ? within(io.house(cwd), 8_000, null) : Promise.resolve(null),
     io.breaking ? within(io.breaking(cwd), 12_000, null) : Promise.resolve(null),
+    io.envs ? within(io.envs(cwd), 8_000, null) : Promise.resolve(null),
+    // The first read of a commit builds its index (seconds on a big repo); later reads come from the cache.
+    io.twice ? within(io.twice(cwd), 15_000, null) : Promise.resolve(null),
   ]);
   const proof = agent ? proofRecord.safeParse(agent.metadata[PROOF_META]) : null;
   const bite = agent ? mutateRecord.safeParse(agent.metadata[MUTATE_META]) : null;
@@ -102,9 +114,12 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     boot: io.boot?.(cwd) ?? null,
     problems: io.problems?.(cwd) ?? null,
     size: io.size?.(cwd) ?? null,
+    bench: io.bench?.(cwd) ?? null,
     fragile,
     house,
     breaking,
+    envs,
+    twice,
     hard,
     radar,
     who: agent ? { lead: { provider: agent.provider, model: agent.model, turns: readRing(agent.metadata).at(-1)?.n ?? null }, threads } : null,
@@ -178,9 +193,12 @@ export function daemonIo(paseo: PaseoApi, deps: { radarFor?: ShipIo["radar"] } =
     fragile: (cwd) => fragileEvidence(cwd),
     house: (cwd) => houseEvidence(cwd),
     breaking: (cwd) => breakingEvidence(cwd),
+    envs: (cwd) => envsEvidence(cwd),
+    twice: (cwd) => twiceEvidence(cwd),
     boot: (cwd) => latestBoot(cwd),
     problems: (cwd) => latestProblems(cwd),
     size: (cwd) => latestSize(cwd),
+    bench: (cwd) => latestBench(cwd),
   };
 }
 

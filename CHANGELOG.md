@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.18.0 — 2026-12-02
+
+Faro now answers four questions a reviewer asks once the checks are green: is it slower, did the agent paste code the repo already had, what does production need to know before this ships, and can a branch this big be reviewed at all. All of it runs on the host, from git and the repo's own benchmarks and check, with no model.
+
+### Checks
+- **Faster or slower.** **Compare** (Last turn or Branch) runs the repo's benchmarks on the old code and on your files, each in a copy behind the lab's gate. Commands come from `bench` in the trusted config, or Go's `-bench`, criterion, pytest-benchmark, `vitest bench` or a `bench` script found in the repo. Faro does one untimed run per side, then rounds of old, new, new, old. Each benchmark gets its medians, a 95 % bootstrap interval for the change and a noise gate. It is called slower or faster only when the whole interval is past 5 % (`bench.minChange`), and otherwise "the same" or "too noisy to say". Slower ones come first, with **Tell the agent**.
+
+### Review
+- **Written twice.** New code that repeats code already in the repo, or code the branch writes twice. The code at the fork commit is tokenized with names and values set aside, fingerprinted with winnowing and matched against every run of 6 or more lines the branch adds: "same code" or "same shape", with how alike. Moved code isn't counted, and tests repeating tests are folded. **Tell the agent** is on the card, and agents get **`faro_similar_code`** to ask before writing a helper (setting `twiceTool`, on).
+- **Settings the change needs.** The environment variables a branch starts reading, in nine languages, with whether the code gives a default. Each is looked up where the repo declares its settings: example `.env` files, compose, Dockerfiles, CI, deploy files and the docs. Names no longer read but still declared are left over. With `envsLocalNames` (on), a new name with no default is checked against your local `.env` files. Only the names are read; values are dropped as each line is read.
+- **Split into a stack.** A branch over 600 changed lines or 20 files gets a plan of small stacked branches. Files that must travel together stay together, pieces are ordered so none uses a later one, and each is about 400 lines.
+  - **Check each piece** runs the project's check per piece in copies and suggests merges.
+  - **Make the branches** makes local branches after you confirm the names: one commit per piece, made with a temporary index, refused if a name exists or the last tree isn't HEAD's. Your working tree, index and HEAD are never touched, and nothing is pushed.
+  - Setting `stackCard` (on).
+
+### Shipping
+- **Checked by Faro** adds the benchmarks (on these exact files), new code repeating old code, and the settings a change starts reading (names only, never your `.env`). Its flow now lists every line it can add.
+
 ## 1.17.0 — 2026-12-02
 
 Faro now reads the changes that hurt people outside the diff: the migration that drops a column in production, the API field a mobile app still reads, the library that doubles the download, and the rule your team keeps repeating in review. All of it on the host, from git and the repo's own build, with no model.

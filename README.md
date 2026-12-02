@@ -2,11 +2,11 @@
 
 A [Paseo](https://paseo.sh) plugin for people who run many coding agents and don't want to watch them.
 
-Agents tell you when they finish, what they found and what they need, only as loudly as it deserves. You answer from one inbox, a notification, the status button in the header or Mission Control. Faro also picks the model for each task and learns which ones work for you, lets the main agent hand work to cheaper models, runs councils and arenas, keeps long work to a contract, shows what an answer really proved, proves the tests it wrote, breaks the code to see whether they notice and finds the new lines no test runs, tells new type and lint errors from ones that were already there, starts the app from a copy to see whether it still comes up, weighs what a change adds to the download, sees two branches heading for a conflict (or a clean merge that fails) before anyone merges and shows you the clash, holds a merge on a leaked key, a package that doesn't exist or a migration that drops data, says which API changes break clients, checks the rules your team keeps and learns new ones from your review notes, remembers what earlier threads found and which one wrote each line, says where a turn's time went, which tests reach a change, which callers it left behind and which files this repo's history says break often, puts what it checked into the pull request, spends quota that would expire on your Someday list, and paints the app.
+Agents tell you when they finish, what they found and what they need, only as loudly as it deserves. You answer from one inbox, a notification, the status button in the header or Mission Control. Faro also picks the model for each task and learns which ones work for you, lets the main agent hand work to cheaper models, runs councils and arenas, keeps long work to a contract, shows what an answer really proved, proves the tests it wrote, breaks the code to see whether they notice and finds the new lines no test runs, tells new type and lint errors from ones that were already there, starts the app from a copy to see whether it still comes up, weighs what a change adds to the download, times the benchmarks old against new and only calls a change when it beats the noise, sees two branches heading for a conflict (or a clean merge that fails) before anyone merges and shows you the clash, holds a merge on a leaked key, a package that doesn't exist or a migration that drops data, says which API changes break clients, checks the rules your team keeps and learns new ones from your review notes, finds new code that repeats code the repo already has, names the settings a change starts reading and where they're missing, splits a big branch into a stack of small ones, remembers what earlier threads found and which one wrote each line, says where a turn's time went, which tests reach a change, which callers it left behind and which files this repo's history says break often, puts what it checked into the pull request, spends quota that would expire on your Someday list, and paints the app.
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.17.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.18.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents. They were taken on Faro 1.11, so Home, the sidebar and the panels look different now.*
 
@@ -77,7 +77,7 @@ flowchart TD
         PU["Notice · push · digest"]:::push
     end
     subgraph S5["5 · Ship"]
-        OV["Overview: changes, review, verify, commit<br/>proof lab · do the tests bite · lines no test ran<br/>safety checks · callers not updated · where the time went<br/>tests for this change · new problems · does it start · handle with care<br/>build size · data at risk · breaking for clients · house checks"]:::faro
+        OV["Overview: changes, review, verify, commit<br/>proof lab · do the tests bite · lines no test ran<br/>safety checks · callers not updated · where the time went<br/>tests for this change · new problems · does it start · handle with care<br/>build size · data at risk · breaking for clients · house checks<br/>faster or slower · written twice · settings the change needs · split into a stack"]:::faro
         PR["PR: Checked by Faro,<br/>look after it, merge when ready"]:::faro
     end
     H & AC & CP & SC --> RT --> AG
@@ -308,6 +308,7 @@ The main agent gets these tools:
 | `faro_context` | Before editing a file it doesn't know: the files that usually change with it in the repo's history, the tests that likely cover it, its last commits, and whether the project check is flaky here. Git only. |
 | `faro_recall` / `faro_note` | Search what earlier threads of the project asked, found and decided; leave a finding for the next agent. See [Project memory](#project-memory). |
 | `faro_affected` | The test files that import the code the agent changed, a chain each, and the command that runs just those. See [Tests for this change](#tests-for-this-change). |
+| `faro_similar_code` | Before writing a helper: whether the repo already has code like it, up to five places with how alike they are. See [Written twice](#written-twice). |
 | `faro_contract_changes` | What the change does to the OpenAPI, GraphQL and protobuf contracts it touches: what breaks clients and what's safe. See [Breaking for clients](#breaking-for-clients). |
 | `faro_ripple` | Before finishing a change to a public function: which uses of its old shape are still in the repo. Git only. See [Callers not updated](#callers-not-updated). |
 | `faro_why` | Which thread made a line (or a file's last commits): the commit, the thread, its model, what it was asked and what that turn found. See [Why is this line here?](#why-is-this-line-here). |
@@ -443,7 +444,8 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 - **Review in place**: tap any line of a file's diff to leave a note. Notes collect in a bar above the files and go to the agent as **one** message, each with `file:line`, the hunk around it and your note. Unsent notes are kept on this device;
 - **Keep** and **Undo** per change in a diff. A decision follows the change when the agent edits other parts of the file and lapses when the change itself is rewritten. An Undo goes to the agent as a note with your next review message; nothing is reverted on the host;
 - **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine: no WebAssembly and nothing fetched. They arrive just after the diff opens; on a phone the changed words are marked without colours.
-- **Callers not updated**, **Handle with care**, **Breaking for clients** and **House checks**, under the hard checks, when they have something to say. See [Callers not updated](#callers-not-updated), [Handle with care](#handle-with-care), [Breaking for clients](#breaking-for-clients) and [House checks](#house-checks);
+- **Callers not updated**, **Handle with care**, **Breaking for clients**, **House checks**, **Written twice** and **Settings the change needs**, under the hard checks, when they have something to say. See [Callers not updated](#callers-not-updated), [Handle with care](#handle-with-care), [Breaking for clients](#breaking-for-clients), [House checks](#house-checks), [Written twice](#written-twice) and [Settings the change needs](#settings-the-change-needs);
+- **Split into a stack**, on a big branch: a plan of small local branches, each checked in a copy and made only on your tap. See [Split into a stack](#split-into-a-stack);
 - latest commits, each with the thread that made it when Faro recorded one ("by Parser tests · Opus", which opens it); tap a commit to copy its hash. See [Why is this line here?](#why-is-this-line-here)
 
 **Checks**
@@ -454,7 +456,8 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 - **Lines no test ran**: the repo's coverage command, run once in a copy on your tap, and which of the lines the change added no test ran. See [Lines no test ran](#lines-no-test-ran);
 - **New problems**: the type checker and linters on the old code and on your files, each in a copy, split into new, fixed and already there. See [New problems](#new-problems);
 - **Does it start?**: the app started from a copy on a free port and asked for a page, and on a failure the same at the base. See [Does it start?](#does-it-start);
-- **Build size**: the old code and your files built in copies, and what users download compared file by file, gzipped. See [Build size](#build-size).
+- **Build size**: the old code and your files built in copies, and what users download compared file by file, gzipped. See [Build size](#build-size);
+- **Faster or slower**: the repo's benchmarks on the old code and on your files, in copies, in alternating rounds, and only a change bigger than the noise counted. See [Faster or slower](#faster-or-slower).
 
 <br clear="right">
 
@@ -478,12 +481,23 @@ What an answer claims, set against what the turn did. None of it calls a model u
 - **Callers not updated.** When the branch removes, renames or changes the parameters of a public function (TypeScript and JavaScript, Python, Go, Rust), Faro looks for the places that still use the old shape, with `git grep` and no model: "parseConfig: one parameter fewer. 7 uses in 4 files not in this change", each use as `path:line` with the line. **Tell the agent** sends the list; agents can ask themselves with `faro_ripple` before they finish. It never holds a merge. See [Callers not updated](#callers-not-updated).
 - **Breaking for clients.** Callers in the repo can be searched; the mobile app, partners and other services that read your API can't. When the branch changes an OpenAPI spec (JSON or YAML), a GraphQL schema or `.proto` files, Faro reads them at the base and now and names what breaks existing clients: an operation or field removed, a required parameter added, a type changed, a request enum value removed, a protobuf field number reused or dropped without `reserved`. "Removes GET /users/{id}: clients calling it get 404", safe additions folded, **Tell the agent** to keep the old shape working or say who must update. Agents ask the same with **`faro_contract_changes`**. A file it can't read (YAML anchors, say) is named, never guessed. See [Breaking for clients](#breaking-for-clients).
 - **House checks.** The rules a linter doesn't know ("use our logger, not console.log", "no fetch in components") as `checks` in `.faro/config.json`: a name, a pattern, the paths it covers and a message. Faro runs them on the lines the branch adds; a line can opt out with `faro-allow: <name>`. Patterns that could hang are refused. And when you've written the same review note three times, on two days or to two threads, Faro offers to make it a rule for agents here, with a check when the notes quote the code to avoid: **Add as a rule** writes `.faro/config.json` and trusts it in the same tap. See [House checks](#house-checks).
+- **Written twice.** Assistants make it easy to paste a new copy instead of reusing the old code: GitClear counted 8 times more duplicated blocks in 2024. Faro fingerprints the code the branch forked from, with names and values set aside as the MOSS plagiarism detector does, and looks up every run of 6 or more lines the branch adds: "src/a.ts:10-31 → src/util/date.ts:4-25 · same shape · 92 %". Code that moved isn't counted, and tests repeating tests are folded. **Tell the agent** asks it to reuse the old code or say why both are needed. Agents get **`faro_similar_code`** to ask before they write a helper (setting `twiceTool`, on). The hard checks' duplicate helper goes by name; this reads the code itself. See [Written twice](#written-twice).
+- **Settings the change needs.** An agent adds `process.env.STRIPE_KEY` and the app fails only after deploy. Faro reads which environment variables the branch starts reading, and whether the code gives each a default. It reads JavaScript and TypeScript, Python, Go, Rust, Ruby, Java, C#, PHP and Elixir. It then looks for each name where this repo declares its settings: an example `.env`, compose, Dockerfiles, CI, deploy files and the docs. The card says, for example, "2 new settings, 1 missing from .env.example", with the missing places marked. Names no longer read but still declared show as left over. With **Look in your local .env for the names** on, a new name with no default is checked against your local `.env` files. Only the names are read: values are dropped as each line is read. See [Settings the change needs](#settings-the-change-needs).
+- **Split into a stack.** A 3,000-line branch gets skimmed. On a branch over 600 changed lines or 20 files, Faro plans a stack of small branches from its commits:
+  - Files that must travel together stay together: a rename, a manifest and its lockfile, a test and its code, an import cycle.
+  - Pieces are ordered so none uses code from a later one, and each is about 400 lines.
+  - **Check each piece** runs the project check on each piece in a throwaway copy, and says which piece doesn't build alone.
+  - **Make the branches** lists the names, asks you to confirm, and makes local branches with git's plumbing and a temporary index. Your working tree, index and HEAD are untouched, no branch is overwritten, and nothing is pushed.
+  - When your commits already split the branch cleanly, Faro says so and uses them.
+
+  See [Split into a stack](#split-into-a-stack).
 - **Handle with care.** Some files break more than others, and the repo's history says which: commits that fix things, reverts, fixes that land within a week of a change. Faro reads it with one `git log` per commit (no model) and, when the change touches such a file, the Changes tab says "Fixed 9 times this year, 4 of them within a week of a change" with the last fixes and **Tell the agent**. Agents that open in the repo get one line naming its most fragile files, so they add a test when they change one (**Tell agents which files break often**, on), and Checked by Faro names the fragile files a pull request touches. See [Handle with care](#handle-with-care).
 - **The proof lab.** **Prove the tests** runs the project check twice in throwaway copies of the repo: with only the turn's (or the branch's) new tests on the old code, where they should fail, and with the whole change, where they should pass. **Proven** means both happened; **Not proven** (the tests pass without the change) and **Broken** (the change fails its own tests) come with **Tell the agent**. **Which turn broke it** looks through the turns Faro kept for the first one after which the check fails, with **Restore before turn N**. **Flaky here** lists files whose check both passed and failed with nothing changed. **Do the tests bite?** breaks the change in a few small ways (a `<` made `<=`, an `&&` made `||`, a condition turned around, `true` made `false`), one line at a time, and runs the check on each in a copy: a test that still passes missed it. It reads "Caught 5 of 6", lists each change that slipped through as `path:line` with before and after, and **Tell the agent** asks for tests that would fail on exactly those. **Stop** ends a lab run at once. See [Proof lab](#proof-lab) and [Do the tests bite?](#do-the-tests-bite).
 - **Lines no test ran.** The third question after "do they fail without it" and "do they notice it broken": did any test even run this code? **Measure** (Last turn or Branch) runs the repo's coverage command once in a throwaway copy, reads the LCOV or Go cover profile it writes, and keeps only the lines the change added in source files (not tests, docs, configs, generated files, comments or blank lines). It reads "9 of 40 new lines never ran", then, per file, the ranges that never ran (`src/parse.ts 12–15, 40`), and **Tell the agent** asks for tests that run them without changing the code under test. The command is `coverage` in the trusted `.faro/config.json`, or one Faro finds in the repo's own files (vitest or jest with a coverage provider, c8 around the check, pytest-cov, Go, `cargo llvm-cov` where the repo mentions it), shown before you tap and never installed. When it was measured on the files as they are, Checked by Faro says it too. See [Lines no test ran](#lines-no-test-ran).
 - **New problems.** "Those errors were already there" is easy to say. **Compare** (Last turn or Branch) runs the repo's type checker and linters on the old code and on your files, each in a throwaway copy, carries the old line numbers through the diff and splits what they report: "3 new problems · 2 fixed · 41 already there", the new ones by file as `path:line` with the message, and **Tell the agent**. The tools are the trusted `problems` commands in `.faro/config.json`, or what the repo sets up: `tsc` for a `tsconfig.json`, ESLint on the changed files, ruff, mypy, pyright, `go vet`, `cargo check`. A tool that can't run on one side claims nothing ("Couldn't compare"). See [New problems](#new-problems).
 - **Does it start?** Tests can pass while the app no longer comes up. **Start it** runs the app's start command (`boot` in the trusted `.faro/config.json`, else the `dev` or `start` script, or Django's `runserver`) from a throwaway copy on a free port, with the files `worktree.copyFiles` lists, waits for its address, asks it for up to three pages on this computer, and stops it with everything it started. "Starts", "Starts, but the page fails" or "Doesn't start", with the lines that look like errors; when it doesn't, the same at the branch's base says "It started before this change" or "It didn't start before either". See [Does it start?](#does-it-start).
 - **Build size.** Agents add a library for one function and the app gets heavier without anyone deciding it. **Compare builds** builds the old code and your files, each in a throwaway copy (`size` in the trusted `.faro/config.json`, else the `build` script and the folders its framework writes: `dist`, `.next/static`, `build/static`…), pairs the files across hashed names (`app.3f2a1b.js` with `app.9c0d2e.js`) and compares them gzipped, as a browser downloads them: "+42 KB gzipped (+3 %): a new chunk vendor-chart.js 61 KB, app.js +38 KB", a bar per kind, the build times, and **Tell the agent**. Source maps and server-only output don't count. See [Build size](#build-size).
+- **Faster or slower.** "It feels slower" is hard to settle when the numbers move on every run. **Compare** (Last turn or Branch) runs the repo's benchmarks (`bench` in the trusted `.faro/config.json`, else Go's `-bench`, criterion, pytest-benchmark, `vitest bench` or a `bench` script, found in the repo) on the old code and on your files, each in a throwaway copy, in rounds of old, new, new, old, so a computer that slows down mid-run slows both sides alike. Each benchmark gets its median on each side and a 95 % interval for the change, and is called slower or faster only when the whole interval is past 5 % (`bench.minChange`). Runs that vary too much say "Too noisy to say" instead of guessing. The slower ones come first, with **Tell the agent**. A command whose output Faro can't read is timed as a whole. See [Faster or slower](#faster-or-slower).
 - **Tests for this change.** Agents spend much of a turn re-running the whole suite. Faro reads the repo's imports (TypeScript and JavaScript with `tsconfig` paths and `#` imports, Python, Go; no model) and walks back from the changed files to the test files that reach them: "4 test files reach this change", each with its chain (`tests/a.test.ts → src/x.ts → src/changed.ts`), and the command that runs just those for the runner it found (vitest, jest, mocha, `node --test`, pytest, `go test`). **Run these** runs it once in a copy; **Tell the agent** sends the list. A changed config, lockfile or shared test helper says "Run everything" with the reason. Agents get **`faro_affected`** to ask the same while they work, and run the project check once before they finish. See [Tests for this change](#tests-for-this-change).
 - **Reading order.** The Changes tab lists the files to read first, then the rest, with tests and generated files folded away, and a risk dot per file. All of it comes from paths and line counts. Changes that arrive while you read wait behind a dot ("2 new changes · Show") instead of reordering the list. A viewed mark is tied to the file's content: a file that changed since you marked it counts as unviewed again. A **Not looked at closely** list names what was folded and never opened, and what you marked viewed without opening its diff.
 - **A guided review.** **Start** has a reviewer from another vendor read the branch's diff, as a read-only background helper. It answers with a tour of up to eight stops, each with a risk and "Go deeper", findings sorted by severity and confidence, and the order to read the files in. A finding is **To address**, then **Fixing** once you send it (queued for the end of the turn while the thread works), then **Fixed** with the commit it landed in, or **Not valid**, which stays out of the next review of that branch. It costs a turn on that vendor's subscription and only you start it.
@@ -664,7 +678,7 @@ Every path Faro takes, as the code runs it. Numbers are the defaults; the settin
 | **Turns and cost** | [Mission budget](#mission-budget) · [Restore and Branch](#restore-and-branch) · [Handoff sheet](#handoff-sheet) · [Time per turn](#time-per-turn) |
 | **Getting your attention** | [What needs you](#what-needs-you) · [How loud a notice is](#how-loud-a-notice-is) · [Who gets pinged](#who-gets-pinged) · [Hold while busy](#hold-while-busy) · [Where a push goes](#where-a-push-goes) · [The digest](#the-digest) · [Peek](#peek) · [The status button](#the-status-button) · [Review load](#review-load) |
 | **Answering** | [Answering a permission](#answering-a-permission) · [The third leg](#the-third-leg) · [What it runs](#what-it-runs) · [Always rules](#always-rules) · [Files a thread made](#files-a-thread-made) · [Snooze](#snooze-and-wake) |
-| **Shipping** | [Repo trust](#repo-trust) · [The project check](#the-project-check) · [Tests for this change](#tests-for-this-change) · [Verify and Commit](#verify-and-commit) · [Evidence under an answer](#evidence-under-an-answer) · [Proof lab](#proof-lab) · [Do the tests bite?](#do-the-tests-bite) · [Lines no test ran](#lines-no-test-ran) · [New problems](#new-problems) · [Does it start?](#does-it-start) · [Build size](#build-size) · [Safety checks](#safety-checks) · [Data at risk](#data-at-risk) · [Callers not updated](#callers-not-updated) · [Handle with care](#handle-with-care) · [Breaking for clients](#breaking-for-clients) · [House checks](#house-checks) · [Guided review](#guided-review) · [Approve for me](#approve-for-me) · [Turn guard and Rewind](#turn-guard-and-rewind) · [Restart fresh](#restart-fresh) · [Look after this PR](#look-after-this-pr) · [Checked by Faro](#checked-by-faro) · [Pins](#pins) · [Worktree setup](#worktree-setup) · [Scheduled agents](#scheduled-agents) · [Someday and spare quota](#someday-and-spare-quota) · [Hand back](#hand-back) |
+| **Shipping** | [Repo trust](#repo-trust) · [The project check](#the-project-check) · [Tests for this change](#tests-for-this-change) · [Verify and Commit](#verify-and-commit) · [Evidence under an answer](#evidence-under-an-answer) · [Proof lab](#proof-lab) · [Do the tests bite?](#do-the-tests-bite) · [Lines no test ran](#lines-no-test-ran) · [New problems](#new-problems) · [Does it start?](#does-it-start) · [Build size](#build-size) · [Faster or slower](#faster-or-slower) · [Safety checks](#safety-checks) · [Data at risk](#data-at-risk) · [Callers not updated](#callers-not-updated) · [Handle with care](#handle-with-care) · [Breaking for clients](#breaking-for-clients) · [House checks](#house-checks) · [Written twice](#written-twice) · [Settings the change needs](#settings-the-change-needs) · [Split into a stack](#split-into-a-stack) · [Guided review](#guided-review) · [Approve for me](#approve-for-me) · [Turn guard and Rewind](#turn-guard-and-rewind) · [Restart fresh](#restart-fresh) · [Look after this PR](#look-after-this-pr) · [Checked by Faro](#checked-by-faro) · [Pins](#pins) · [Worktree setup](#worktree-setup) · [Scheduled agents](#scheduled-agents) · [Someday and spare quota](#someday-and-spare-quota) · [Hand back](#hand-back) |
 | **Look** | [Effects on Auto](#effects-on-auto) |
 
 ### Starting work
@@ -719,7 +733,7 @@ flowchart TD
     E --> F["5 · A delegated subagent: the worker note<br/>do it yourself, claim files first, end with a faro-result block"]:::faro
     F --> G["6 · A main agent: faro_route, faro_delegate, faro_result, faro_council<br/>with Delegation tools on, not in plain chats"]:::faro
     G --> H["7 · Main agents and subagents: faro_claim and faro_board"]:::faro
-    H --> H2["7b · In a project: faro_context, with Context tool for agents<br/>the lead and its threads: faro_recall and faro_note, with Project memory<br/>faro_why, with Provenance · faro_ripple, faro_affected and faro_contract_changes, with their settings<br/>the files that break often here · the house checks by name, with Handle with care's note"]:::faro
+    H --> H2["7b · In a project: faro_context, with Context tool for agents<br/>the lead and its threads: faro_recall and faro_note, with Project memory<br/>faro_why, with Provenance · faro_ripple, faro_affected, faro_contract_changes and faro_similar_code, with their settings<br/>the files that break often here · the house checks by name, with Handle with care's note"]:::faro
     H2 --> I["8 · Environment: Claude's context budget,<br/>the worktree's ports"]:::faro
     I --> J["9 · Question kinds, with discipline on: your call, pick any, order, Draft<br/>with While it asks on Keep going: the default note and faro_ask"]:::faro
     J --> K["10 · A mission lead: its contract note and faro_milestone<br/>a Captain: never settle a taste call"]:::faro
@@ -2305,6 +2319,34 @@ flowchart TD
 
 Both builds share your dependency folders, so build times are rough. A monorepo whose build writes elsewhere needs `size.dirs`.
 
+#### Faster or slower
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    T["Compare: Last turn or Branch"]:::you --> C{"Benchmarks?<br/>bench in the trusted .faro/config.json,<br/>else Go, criterion, pytest-benchmark, vitest bench or a bench script"}
+    C -->|no| N["Says how to set one"]:::quiet
+    C -->|yes| O["Two throwaway copies, behind the lab's gate:<br/>the old code and your files"]:::faro
+    O --> W["One untimed run each: warms caches, shows the command works"]:::faro
+    W -->|"a side fails"| U["Couldn't compare: says which side, claims nothing"]:::quiet
+    W --> RO["Rounds of old, new, new, old: 5 (bench.rounds, 3 to 15), 15 minutes at most"]:::faro
+    RO --> S["Per benchmark: the medians, a 95 % interval of the change, the spread"]:::faro
+    S --> V{"The whole interval past 5 %?<br/>bench.minChange"}
+    V -->|past| SL["Slower or faster"]:::faro
+    V -->|inside| SA["The same"]:::faro
+    V -->|"across it, or runs too spread out"| NO["Too noisy to say"]:::quiet
+    SL --> CF["Checked by Faro says it, while the files are the same"]:::faro
+    SA --> CF
+    SL --> TA{"Tell the agent: your tap"}:::you
+    TA --> A["Is the slowdown expected? Find what made it slower"]:::agent
+```
+
+The timings come from your computer while other things run, so a busy machine says "Too noisy to say" more often than a quiet one. Stop ends the run and keeps the last result.
+
 #### Safety checks
 
 ```mermaid
@@ -2441,6 +2483,75 @@ flowchart TD
 ```
 
 A pattern that could backtrack for ever is refused, lines are cut at 2,000 characters, and matching is per line. An untrusted or invalid config is never written.
+
+#### Written twice
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    B["The branch adds 6 or more meaningful lines in a row"]:::agent --> I["An index of the code at the fork commit:<br/>tokens with names and values set aside, fingerprints, once per commit"]:::faro
+    I --> M{"The same steps as code already here,<br/>or as other new code? 50 tokens, 70 % alike"}
+    M -->|no| Q["Nothing shown"]:::quiet
+    M -->|"the old place was deleted: a move"| Q
+    M -->|yes| C["Changes tab: new place → old place,<br/>same code or same shape"]:::faro
+    C --> CF["Checked by Faro names them"]:::faro
+    C --> TA{"Tell the agent: your tap"}:::you
+    TA --> A["Reuse the old code, or say why both are needed"]:::agent
+    H["An agent about to write a helper"]:::agent --> S["faro_similar_code: up to 5 places"]:::faro
+```
+
+The index is built in small steps that give the daemon back, and kept in memory for the commit. A repo over 15,000 files or 25 MB is read in part, and the card says so.
+
+#### Settings the change needs
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    A["The branch reads process.env.STRIPE_KEY"]:::agent --> G["git grep at the fork and now, one fixed pattern"]:::faro
+    G --> N{"A name read now and not at the fork,<br/>or no longer read but still declared?"}
+    N -->|no| Q["Nothing shown"]:::quiet
+    N -->|yes| D["Where this repo declares settings:<br/>.env.example, compose, Dockerfile, CI, deploy files, the docs"]:::faro
+    D --> L{"Look in your local .env for the names (on)"}
+    L -->|on| LN["Names only, values dropped: set here, or not"]:::faro
+    D --> C["Changes tab: each name, its default, where it is missing"]:::faro
+    LN --> C
+    C --> CF["Checked by Faro: names only, nothing about your .env"]:::faro
+    C --> TA{"Tell the agent: your tap"}:::you
+    TA --> AG["Add it to .env.example and the deploy config,<br/>say in the README what it is for"]:::agent
+```
+
+Only the kinds of places a repo uses are listed: a repo with no compose file gets no compose row. Test files aren't counted, since tests set and read variables for their own sake.
+
+#### Split into a stack
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    A["A branch over 600 changed lines or 20 files"]:::agent --> P["Units: a rename, a manifest and its lockfile,<br/>a test and its code, an import cycle"]:::faro
+    P --> O["Ordered so no piece uses a later one, packed to about 400 lines"]:::faro
+    O --> C["Changes tab: the pieces, their files, sizes and reasons"]:::faro
+    C --> K{"Check each piece: your tap"}:::you
+    K --> KC["A copy per piece: the base plus pieces 1 to k,<br/>the project's check, behind the lab's gate"]:::faro
+    KC --> KR["Builds, or doesn't: merge piece k into the next"]:::faro
+    C --> M{"Make the branches: your tap, then confirm the names"}:::you
+    M --> MP["One commit per piece with a temporary index;<br/>refused if a name exists or the last tree isn't HEAD's"]:::faro
+    MP --> MB["Local branches; your working tree, index and HEAD untouched"]:::faro
+    MB --> Y["You push them and open the PRs in order"]:::you
+```
+
+The pieces are made from commits: uncommitted files are left out, and the card says how many. Each piece is one new commit, so the branch's own messages and authors aren't carried over.
 
 #### Guided review
 
@@ -2609,7 +2720,7 @@ flowchart TD
 
     A["Open PR in the Overview, or a mission's Open draft PR"]:::you --> B{"Put what Faro checked in the pull request? (on)"}
     B -->|no| O["As before"]:::quiet
-    B -->|yes| R["Read now, on the host: the check's run log, the proof lab,<br/>the probe, coverage, new problems, a start, hard and safety checks,<br/>fragile files, the radar's last look, the models"]:::faro
+    B -->|yes| R["Read now, on the host: the check's run log, the proof lab,<br/>the probe, coverage, new problems, a start, build size, benchmarks,<br/>hard and safety checks, contracts, house checks, repeats, new settings,<br/>fragile files, the radar's last look, the models"]:::faro
     R --> C{"A run on these exact files?<br/>its fingerprint is the folder's now"}
     C -->|yes| D["Check: passed (or failed) on these exact files"]:::faro
     C -->|no| E["On an earlier version, flaky, or not run"]:::quiet
@@ -2618,7 +2729,7 @@ flowchart TD
     K --> P["Open PR: the agent ends the description with it, unchanged<br/>a mission's draft: Faro puts it under the done-when list"]:::agent
 ```
 
-The lines: the check on these exact files, whether the tests are proven, whether they bite, how many new lines a test ran, the type checker's new problems and whether the app starts (each only when run on these exact files), the hard checks and what was kept with a reason, the safety findings by file and line (never their values), the fragile files it touches, conflicts with the other open branches, and which models worked on it. A line Faro can't vouch for is left out rather than guessed; a block with nothing to say isn't added. Pushes to an existing PR (its Fix actions) don't refresh it.
+The lines: the check on these exact files, whether the tests are proven, whether they bite, how many new lines a test ran, the type checker's new problems, whether the app starts, the build size and the benchmarks (each only when run on these exact files), the hard checks and what was kept with a reason, the safety findings by file and line (never their values), data at risk, the API contract changes, the house checks, new code that repeats old code, the settings it starts reading (by name, never your `.env`), the fragile files it touches, conflicts with the other open branches, and which models worked on it. A line Faro can't vouch for is left out rather than guessed; a block with nothing to say isn't added. Pushes to an existing PR (its Fix actions) don't refresh it.
 
 #### Pins
 
@@ -2762,7 +2873,7 @@ Settings → Appearance names the reason Auto chose Lite. Full and Lite, picked 
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.17.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.18.0
 ```
 
 Or from a checkout:
@@ -2836,7 +2947,7 @@ On each device, not each host: **Sounds** (Chime, Knock or Off when it needs you
 
 Under Long work, **Mission contract** decides whether Home's handshake starts on (Never, Always, or Over 30 min for a long brief), and **Check milestones with another vendor** and **Stop when it drifts** set the contract sheet's two toggles when it opens.
 
-Per repo, once you trust it in the Overview panel, `.faro/config.json` can set `check`, `fullCheck`, `rules` (added to the instructions of agents working there, up to 20), `route` (`overrides`, `workhorses`), `snippets` for Tools, since 1.7 `worktree`, `hooks` and `preview`, since 1.15 `coverage` (`{ "command": "npx --no-install vitest run --coverage", "report": "coverage/lcov.info" }`, the report relative to the folder), and since 1.16 `problems` (up to four type checker or linter commands) and `boot` (`{ "command": "pnpm dev", "url": "http://localhost:$PORT/", "ready": "ready in", "seconds": 60, "paths": ["/", "/api/health"] }`, only `command` required, loopback addresses only), and since 1.17 `size` (`{ "command": "pnpm build", "dirs": ["dist"] }`) and `checks` (up to 20 `{ "name", "pattern", "paths", "exclude", "message", "flags" }`, a safe pattern of at most 200 characters). Every field is optional; a malformed file is ignored.
+Per repo, once you trust it in the Overview panel, `.faro/config.json` can set `check`, `fullCheck`, `rules` (added to the instructions of agents working there, up to 20), `route` (`overrides`, `workhorses`), `snippets` for Tools, since 1.7 `worktree`, `hooks` and `preview`, since 1.15 `coverage` (`{ "command": "npx --no-install vitest run --coverage", "report": "coverage/lcov.info" }`, the report relative to the folder), and since 1.16 `problems` (up to four type checker or linter commands) and `boot` (`{ "command": "pnpm dev", "url": "http://localhost:$PORT/", "ready": "ready in", "seconds": 60, "paths": ["/", "/api/health"] }`, only `command` required, loopback addresses only), and since 1.17 `size` (`{ "command": "pnpm build", "dirs": ["dist"] }`) and `checks` (up to 20 `{ "name", "pattern", "paths", "exclude", "message", "flags" }`, a safe pattern of at most 200 characters), and since 1.18 `bench` (`{ "command": "pnpm bench", "rounds": 5, "minChange": 5 }`, only `command` required). Every field is optional; a malformed file is ignored.
 
 ```json
 {
@@ -3062,6 +3173,10 @@ paseo-faro/
 │  ├─ size.ts             build size: two builds in copies, files paired across hashes, gzipped
 │  ├─ breaking.ts, breaking-tool.ts   breaking for clients: contract files at the base and now, faro_contract_changes
 │  ├─ house.ts            house checks on the diff, review notes kept and clustered, a rule written on your tap
+│  ├─ bench.ts            faster or slower: benchmarks in two copies, old, new, new, old, the latest result per folder
+│  ├─ twice.ts, twice-tool.ts   written twice: the fingerprint index per commit, the branch's runs, faro_similar_code
+│  ├─ envs.ts             settings the change needs: git grep at the fork and now, declarations, your .env's names
+│  ├─ stack.ts            split into a stack: the plan, a check per piece in copies, branches made with plumbing
 │  ├─ fragile.ts          handle with care: fixes and reverts per file from git log, the note for agents
 │  ├─ ripple.ts, ripple-tool.ts   callers not updated: changed public functions, their uses, faro_ripple
 │  ├─ events.ts           event hooks and the webhook
@@ -3101,6 +3216,8 @@ paseo-faro/
 │  │                      1.16's: diagnostics parsers and matching, start verdicts, fix history, the import graph
 │  ├─ size.ts, data.ts, breaking*.ts, house.ts
 │  │                      1.17's: hashed names, destructive migrations, a YAML subset and three contract comparers, safe patterns
+│  ├─ bench.ts, twice.ts, envs.ts, stack.ts
+│  │                      1.18's: benchmark parsers and a bootstrap, tokens and winnowing, readers and declarations, the stack planner
 │  ├─ *-contracts.ts      each 1.13 and 1.14 area's RPCs
 │  └─ pins.ts, pin-contracts.ts   pins on screenshots
 ├─ scripts/gen_themes.py  generates client/themes-data.ts
@@ -3109,7 +3226,7 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 117,000 lines of TypeScript, plus 34,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
+About 126,000 lines of TypeScript, plus 37,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
 
 ---
 
@@ -3118,7 +3235,7 @@ About 117,000 lines of TypeScript, plus 34,000 lines of tests. No runtime depend
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 110 suites with node --test, against the TypeScript sources
+npm test             # 114 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:
@@ -3159,6 +3276,10 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **New problems** and **Does it start?** run in the proof lab's kind of throwaway copy and keep, per folder, only the last result (counts, paths, line numbers and messages or error lines, secrets masked) in Faro's state file. Does it start? asks for pages on this computer only; the app it starts may reach the network as it does when you run it.
 - **Tests for this change** keeps the import graph in memory and, per folder, the last Run these result (pass or fail, the files, the last lines, secrets masked) in Faro's state file.
 - **Build size** keeps, per folder, the last comparison (file names, sizes, the build's last lines with secrets masked) in Faro's state file.
+- **Faster or slower** keeps, per folder, the last comparison (benchmark names, timings, the command's last lines with secrets masked) in Faro's state file.
+- **Written twice** keeps its index of the code in memory only, per commit, gone when the daemon restarts; the snippets it shows you and gives agents have secrets masked.
+- **Settings the change needs** keeps nothing on disk. With **Look in your local .env for the names** on, it reads the names in your local `.env` files; each value is dropped as its line is read and is never kept, shown, logged or sent, and Checked by Faro says nothing about your `.env`.
+- **Split into a stack** keeps, per folder, the last piece-by-piece check (with the check's last lines, secrets masked) in Faro's state file. It writes to your repository only when you confirm **Make the branches**: new local branches, one unsigned commit each, with no hook run.
 - **House checks** keeps your review notes per repository (`~/.paseo/faro-house.jsonl`: the last 200 per repo and 4,000 in all, secrets masked) and the suggestions you answered. It writes `.faro/config.json` only on your tap.
 - **Handle with care** keeps, per repository, counts for the files that broke often (no author, no email) in Faro's state file.
 - **Check the registry**, only when you tap it on a new npm dependency, runs `npm view` and so sends that package name to npm's public registry. Nothing else in the safety checks uses the network.
@@ -3185,6 +3306,10 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **Build size** shares your dependency folders between both builds, so a changed dependency version isn't rebuilt from scratch, and build times are rough.
 - **Data at risk** reads the lines a branch adds and, for a few changed migration files, the file around them; `EXECUTE` strings in database functions aren't read, and a Prisma or Drizzle removal points at the old line.
 - **Breaking for clients** reads a YAML subset (no anchors, aliases or tags), follows only local `$ref`s, and compares a spec moved without `git add` as deleted and added.
+- **Faster or slower** times on your computer while other things run, so a busy machine says "too noisy" more often; a whole-command timing includes the process starting; `vitest bench`'s JSON is read loosely; a large Rust build can use up its 5 minutes in the untimed run.
+- **Written twice** sets names and values aside, so the same steps doing different things can match (it says "same shape"); Python indentation and Ruby heredocs aren't modelled, and a JavaScript regex right after `)` reads as a division.
+- **Settings the change needs** reads the nine languages above and only literal names; test and fixture files aren't counted; a local `.env` is looked for at the repository's top only.
+- **Split into a stack** reads imports for JavaScript and TypeScript, Python and Go; other files are ordered by folder, and Check each piece shows what breaks. A branch with a merge in its history is planned by size, and each check makes a full copy per piece, which is slow on big repos.
 - **House checks** match line by line; a worktree that reads its main checkout's `.faro` files can't add a rule from there.
 - **Handle with care** reads commit subjects: a repo whose commits don't say "fix" looks calm, and "Add revert button" counts as a fix. The first agent in a repository not read yet gets no note.
 - **Where the time went** reads the timeline's own updates (Paseo's canonical projection); a daemon that only returns folded entries gives no profile rather than a wrong one. Waits are seen only since the plugin loaded, and "thinking" includes the model's latency.
