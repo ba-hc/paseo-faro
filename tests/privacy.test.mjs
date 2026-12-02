@@ -49,7 +49,7 @@ const { webhookBody } = await load("/server/events.ts");
   try {
     await writeFile(join(dir, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }));
     await writeFile(join(dir, ".env.local"), "DATABASE_URL=postgres://admin:hunter2@db/prod\n");
-    await writeFile(join(dir, "config.ts"), 'export const key = "sk-ant-abcdefghijklmnopqrstuvwxyz012345";\n');
+    await writeFile(join(dir, "config.ts"), 'export const key = "sk-' + 'ant-abcdefghijklmnopqrstuvwxyz012345";\n');
     const snap = await repoSnapshot(dir, "Why does .env.local break config.ts?");
     assert.ok(snap, "a project with a check gets a snapshot");
     assert.doesNotMatch(snap, /hunter2/, "the env file isn't read");
@@ -68,7 +68,7 @@ const { webhookBody } = await load("/server/events.ts");
     event: "onVerifyFail",
     cwd: "/work/app",
     title: "npm test fails",
-    detail: "Error: 401 for token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    detail: "Error: 401 for token ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789",
     ok: false,
   });
   assert.doesNotMatch(JSON.stringify(body), /ghp_abcdef/);

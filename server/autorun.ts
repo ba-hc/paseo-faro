@@ -39,6 +39,21 @@ export type AutoRunNotice = { title: string; body: string; key: string; agentId:
 
 const norm = normPath;
 
+/** How a failed attempt's note starts when the agent itself stopped (quota, a crash), not the check. */
+const AGENT_ERROR = "The agent stopped with an error";
+
+/**
+ * Why a task is stuck after its last attempt, for the panel and the push: the check still fails,
+ * or the agent errored before the check could run. Exported for tests.
+ */
+export function stuckNote(task: string, failure: string | null, tries: number): { message: string; body: string } {
+  const errored = !!failure?.startsWith(AGENT_ERROR);
+  const times = `${tries} time${tries === 1 ? "" : "s"}`;
+  return errored
+    ? { message: `"${task}" didn't finish ${times}. It needs you.`, body: `${task}: the agent stopped with an error.` }
+    : { message: `"${task}" failed the check ${times}. It needs you.`, body: `${task}: the check still fails.` };
+}
+
 /** The brief one task's agent gets. Exported for tests. */
 export function autorunPrompt(plan: string, task: PlanTask, check: string, failure: string | null): string {
   return [
@@ -51,7 +66,11 @@ export function autorunPrompt(plan: string, task: PlanTask, check: string, failu
     task.text,
     "",
     `Do only this task. Don't edit the checklist, don't commit, don't push. Run the project check (\`${check}\`) before you finish and fix what fails.`,
-    ...(failure ? ["", "## The last attempt failed the check", "```", failure, "```", "Start from what is there: find why it fails before changing anything else."] : []),
+    ...(failure
+      ? failure.startsWith(AGENT_ERROR)
+        ? ["", "## The last attempt didn't finish", failure, "Start from what is there: look at what it left before changing anything else."]
+        : ["", "## The last attempt failed the check", "```", failure, "```", "Start from what is there: find why it fails before changing anything else."]
+      : []),
   ].join("\n");
 }
 
@@ -82,14 +101,23 @@ export async function stageTask(cwd: string): Promise<{ staged: number; held: st
   return { staged: names.length - held.length, held };
 }
 
+/** Asked before the first step: may the run go ahead? (The critic, when "Critic before Auto-Run" is on.) */
+export type AutoRunGate = (paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string) => Promise<{ proceed: boolean; message: string | null }>;
+
 export class AutoRun {
   private stops = new Set<string>();
   private live = new Set<string>();
+  private gate: AutoRunGate | null = null;
 
   private readonly notify: (note: AutoRunNotice) => Promise<void>;
 
   constructor(notify: (note: AutoRunNotice) => Promise<void>) {
     this.notify = notify;
+  }
+
+  /** The check that runs once before the first step. Set once at start-up, so the constructor stays as it was. */
+  setGate(gate: AutoRunGate | null): void {
+    this.gate = gate;
   }
 
   status(cwd: string): AutoRunState | null {
@@ -103,8 +131,11 @@ export class AutoRun {
     return true;
   }
 
-  /** Starts the run in the background; throws when it can't start. */
-  async start(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, retries: number): Promise<AutoRunState> {
+  /**
+   * Starts the run in the background; throws when it can't start. `skipGate`: you already answered
+   * the critic ("Apply and run", "Run as is"), so it isn't asked again.
+   */
+  async start(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, retries: number, opts: { skipGate?: boolean } = {}): Promise<AutoRunState> {
     const key = norm(cwd);
     if (this.live.has(key)) throw new Error("Auto-Run is already running here.");
     const found = await checkCommand(cwd);
@@ -121,7 +152,7 @@ export class AutoRun {
     this.put(key, state);
     this.live.add(key);
     this.stops.delete(key);
-    void this.loop(paseo, values, cwd, workspaceId, check.command, Math.max(0, Math.min(5, retries)))
+    void this.loop(paseo, values, cwd, workspaceId, check.command, Math.max(0, Math.min(5, retries)), !opts.skipGate && !!values?.criticBeforeAutorun)
       .catch((error) => {
         this.update(cwd, { state: "failed", message: error instanceof Error ? error.message : String(error) });
         void this.notify({ title: "Auto-Run stopped", body: error instanceof Error ? error.message : String(error), key: `autorun:${key}:error`, agentId: null });
@@ -133,9 +164,20 @@ export class AutoRun {
     return state;
   }
 
-  private async loop(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, check: string, retries: number): Promise<void> {
+  private async loop(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, check: string, retries: number, gated = false): Promise<void> {
     const key = norm(cwd);
     const planPath = join(cwd, ".faro", "plan.md");
+    // A critic of another vendor reads the plan first; an open risk holds the run until you answer.
+    if (gated && this.gate) {
+      this.update(cwd, { message: "A critic is reading the plan first." });
+      const verdict = await this.gate(paseo, values, cwd, workspaceId);
+      if (!verdict.proceed) {
+        this.update(cwd, { state: "paused", agentId: null, message: verdict.message ?? "Auto-Run waits on the critic." });
+        await this.notify({ title: "Auto-Run waits on the critic", body: verdict.message ?? "A risk in the plan is still open.", key: `autorun:${key}:critic`, agentId: null });
+        return;
+      }
+      if (verdict.message) this.log(cwd, verdict.message);
+    }
     for (;;) {
       if (this.stops.has(key)) {
         this.update(cwd, { state: "stopped", agentId: null, message: "Stopped." });
@@ -183,7 +225,7 @@ export class AutoRun {
         // The agent itself failed (quota, a crash): the tree may be untouched, so a passing check
         // proves nothing about this task. A failed attempt, never a tick.
         if (result.status !== "idle") {
-          failure = `The agent stopped with an error before finishing: ${(result.error ?? result.status).slice(0, 400)}`;
+          failure = `${AGENT_ERROR} before finishing: ${(result.error ?? result.status).slice(0, 400)}`;
           this.log(cwd, `${task.text}: the agent failed (attempt ${attempt}): ${(result.error ?? result.status).split("\n")[0]!.slice(0, 120)}`);
           continue;
         }
@@ -216,9 +258,10 @@ export class AutoRun {
         }
       }
       if (!passed) {
-        const why = failure?.startsWith("The agent stopped with an error") ? "didn't finish" : "failed the check";
-        this.update(cwd, { state: "paused", message: `"${task.text}" ${why} ${retries + 1} time${retries ? "s" : ""}. It needs you.` });
-        await this.notify({ title: "Auto-Run is stuck", body: `${task.text}: the check still fails.`, key: `autorun:${key}:stuck:${task.line}`, agentId: this.status(cwd)?.agentId ?? null });
+        // The last attempt decides what the push blames: the check, or an agent that errored.
+        const stuck = stuckNote(task.text, failure, retries + 1);
+        this.update(cwd, { state: "paused", message: stuck.message });
+        await this.notify({ title: "Auto-Run is stuck", body: stuck.body, key: `autorun:${key}:stuck:${task.line}`, agentId: this.status(cwd)?.agentId ?? null });
         return;
       }
     }

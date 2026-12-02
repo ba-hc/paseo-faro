@@ -25,6 +25,8 @@ export const ES_INBOX: Readonly<Record<string, string>> = {
   "Passive notices only show up here. The rest wait for your next pause, except critical ones.":
     "Lo pasivo solo aparece aquí. El resto espera a tu próxima pausa, salvo lo crítico.",
   "Passive notices only show up here.": "Lo pasivo solo aparece aquí.",
+  "Quiet is on: only urgent and critical break through.": "Silencio activo: solo atraviesa lo urgente y lo crítico.",
+  "{lines} lines to review": "{lines} líneas por revisar",
   Rules: "Reglas",
   Approvals: "Aprobaciones",
   Questions: "Preguntas",

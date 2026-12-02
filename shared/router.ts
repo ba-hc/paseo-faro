@@ -3,6 +3,7 @@
  * host can run, the quota left on each subscription and a kind of task, it ranks every
  * provider/model/effort lane and explains the pick.
  */
+import { statKey, trackLane } from "./track";
 
 // ── Shapes ────────────────────────────────────────────────────────────────────────────────────
 
@@ -53,6 +54,8 @@ export type QuotaInfo = {
     runsOutAt: string | null;
     durationSeconds?: number | null;
   }>;
+  /** Money or credits the source reports (an API balance), when it does. Faro never prices anything itself. */
+  balances?: Array<{ id: string; label: string; unit: "usd" | "credits" | "requests" | "tokens"; used: number | null; remaining: number | null; limit: number | null }>;
 };
 
 export type Lane = {
@@ -98,6 +101,13 @@ export type RouteRequest = {
   load?: Record<string, number>;
   /** A word from the caller ("sonnet", "deepseek") that pins the lanes whose key contains it. */
   prefer?: string;
+  /** A swarm: one tier down from the kind's own, and the premium lanes only as a last resort. */
+  cheap?: boolean;
+  /**
+   * What worked for you (shared/track.ts): a nudge of at most two points per "provider/model|kind",
+   * earned from your own verified and undone turns. Absent, routing is as before.
+   */
+  track?: ReadonlyMap<string, { nudge: number; reason: string | null }>;
   now?: number;
 };
 
@@ -577,7 +587,7 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
   const horses = new Set(lanes.filter((l) => isWorkhorse(l, prefs.workhorses)).map((l) => l.key));
   const prefer = req.prefer?.trim().toLowerCase() || null;
   const avoid = new Set(req.avoidVendors ?? []);
-  const wantTier = shift(WANTED_TIER[req.kind], prefs.strategy, req.escalate);
+  const wantTier = shift(WANTED_TIER[req.kind], req.cheap ? "saver" : prefs.strategy, req.escalate);
   const order = VENDOR_ORDER[req.kind];
   const reserve = prefs.reservePct / 100;
   const pinned = prefs.overrides[req.kind];
@@ -623,6 +633,15 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       score -= Math.min(6, running * 1.2);
       reasons.push(running === 1 ? "1 agent already on this plan" : `${running} agents already on this plan`);
     }
+    if (req.cheap && !pin) {
+      if (lane.tier === "max") {
+        score -= 3;
+        reasons.push("a swarm keeps to cheaper models");
+      } else if (lane.tier === "fast") {
+        score += 1;
+        reasons.push("cheap and fast");
+      }
+    }
     const gap = Math.abs(TIERS.indexOf(lane.tier) - TIERS.indexOf(wantTier));
     score += gap === 0 ? 2.5 : gap === 1 ? 1 : -0.5;
     if (lane.isDefault) score += 0.3;
@@ -648,6 +667,12 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     } else if (avoid.size) {
       score += 1;
       reasons.push("different vendor from the author");
+    }
+    // Your own record with this model for this kind of task, when there is enough of it.
+    const learned = req.track?.get(statKey(trackLane(lane.provider, lane.model), req.kind));
+    if (learned && learned.nudge) {
+      score += Math.max(-2, Math.min(2, learned.nudge));
+      if (learned.reason) reasons.push(learned.reason);
     }
 
     const base = health.get(subscriptionOf(lane.provider)) ?? null;
@@ -762,7 +787,10 @@ type RawUsage = {
     runsOutAt?: string | null;
     durationSeconds?: number;
   }>;
+  balances?: Array<{ id: string; label: string; unit?: string; used?: number | null; remaining?: number | null; limit?: number | null }>;
 };
+
+const BALANCE_UNITS = new Set(["usd", "credits", "requests", "tokens"]);
 
 export function quotasFromUsage(providers: unknown): QuotaInfo[] {
   const list = Array.isArray(providers) ? (providers as RawUsage[]) : [];
@@ -789,6 +817,13 @@ export function quotasFromUsage(providers: unknown): QuotaInfo[] {
         runsOutAt: w.runsOutAt ?? null,
         durationSeconds: w.durationSeconds ?? null,
       })),
+      ...(u.balances?.length
+        ? {
+            balances: u.balances
+              .filter((b) => b.unit && BALANCE_UNITS.has(b.unit))
+              .map((b) => ({ id: b.id, label: b.label, unit: b.unit as "usd" | "credits" | "requests" | "tokens", used: b.used ?? null, remaining: b.remaining ?? null, limit: b.limit ?? null })),
+          }
+        : {}),
     };
   });
 }

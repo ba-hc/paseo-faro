@@ -1,4 +1,5 @@
 import type { AlertType, Risk, RiskNote, Wake } from "./interrupt";
+import { LEGS, isLeg, type Verdict } from "./taint";
 
 /**
  * Set on an agent while it waits on you mid-turn: a permission, a plan approval or a question.
@@ -31,6 +32,12 @@ export type WaitingDetail = {
   broadN?: number;
   /** The tool's own name ("Bash", "Edit"). */
   tool?: string;
+  /**
+   * Rule of Two: this request would be the third leg (untrusted content, a secret, a way to send data
+   * out) after the other two. Faro answers it for nobody, and it is allowed only with the hold.
+   * Absent on a mark an older Faro wrote.
+   */
+  taint?: Verdict;
 };
 
 /** `at` is when the wait began; writing metadata moves the agent's own timestamps. `v`: schema version. */
@@ -81,6 +88,17 @@ function readNotes(v: unknown): RiskNote[] | undefined {
   return out.length ? out : undefined;
 }
 
+/** The Rule of Two verdict on a mark, or nothing for anything that isn't two legs, a third, and a line for each. */
+function readLeak(v: unknown): Verdict | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const r = v as { legs?: unknown; third?: unknown; why?: unknown };
+  if (!Array.isArray(r.legs) || !isLeg(r.third) || !Array.isArray(r.why)) return undefined;
+  const legs = r.legs.filter(isLeg);
+  if (legs.length !== 2 || legs.includes(r.third) || LEGS.some((l) => l !== r.third && !legs.includes(l))) return undefined;
+  const why = r.why.map((w) => (typeof w === "string" ? w.slice(0, 200) : ""));
+  return why.length === 3 ? { legs, third: r.third, why } : undefined;
+}
+
 export function readWaiting(metadata: Readonly<Record<string, unknown>> | null | undefined): Waiting | null {
   const raw = metadata?.[WAITING_META];
   if (!raw || typeof raw !== "object") return null;
@@ -99,6 +117,7 @@ export function readWaiting(metadata: Readonly<Record<string, unknown>> | null |
     broad: str(r.broad, 400),
     broadN: num(r.broadN),
     tool: str(r.tool, 80),
+    taint: readLeak(r.taint),
   };
   return {
     kind,

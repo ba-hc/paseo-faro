@@ -48,7 +48,7 @@ try {
   assert.equal(reloads, 1);
   const applied = settings();
   assert.equal(applied.theme, "plugin");
-  assert.equal(applied.contentMaxWidth, 680);
+  assert.equal(applied.contentMaxWidth, 700);
   assert.deepEqual(applied.sidebarFooterItems, mine.sidebarFooterItems, "the footer is not Faro's to touch");
   const nav = Object.fromEntries(applied.sidebarNavItems.map((i) => [i.key, i.visible]));
   assert.equal(nav.history, false, "hidden stays hidden");

@@ -76,14 +76,39 @@ export const faroSettings = defineSettings({
     timeZone: z.string().default(""),
     /** Draw the cards Faro adds to the chat: delegated threads, plans and compaction dividers. */
     chatCards: z.boolean().default(true),
+    /** Under each final answer that changed files: what actually ran (checks, screenshots) and whether it proves the work. */
+    evidenceCards: z.boolean().default(true),
+    /**
+     * Lets a thread turn on "Approve for me": a decision model answers its routine permission
+     * requests, blocks risky ones and leaves the rest to you. Off by default, because it sends the
+     * command text (secrets masked) to that model. Needs the decision model in Routing to be set.
+     */
+    approveForMe: z.boolean().default(false),
     /** Restyle the desktop chat, composer and chrome. */
     chromePolish: z.boolean().default(true),
     /** Colour fields painted over the window by atmospheric themes (used when backdrop is "fields"). */
     atmosphere: z.enum(["off", "soft", "vivid"]).default("vivid"),
-    /** What sits behind the app: the theme's painting under glass, soft colour fields, or nothing. */
-    backdrop: z.enum(["painting", "fields", "plain"]).default("painting"),
-    /** How much of the painting shows through the sidebar and the main pane. */
+    /**
+     * What sits behind the app: the theme's painting as a halftone of dots, the painting itself under
+     * glass, soft colour fields drawn from it, or nothing.
+     */
+    backdrop: z.enum(["dots", "painting", "fields", "plain"]).default("dots"),
+    /** How much of the painting shows through the sidebar: Clear (high), Frosted (medium), Solid (low). */
     glass: z.enum(["high", "medium", "low"]).default("medium"),
+    /** Darkens the backdrop so text stays calm, 0 to 0.8 (a third of it in light themes). */
+    dim: z.number().min(0).max(0.8).default(0.08),
+    /** A fine screen of dots over the painting and the colour fields. */
+    fineScreen: z.boolean().default(true),
+    /** Light effects drop blur, grain and looping motion; Auto picks them on a modest machine. */
+    effects: z.enum(["auto", "full", "light"]).default("auto"),
+    /** The sidebar's threads by time (Today, Yesterday, Earlier) or by project. */
+    listBy: z.enum(["time", "project"]).default("time"),
+    /** A dense sidebar: one line per thread, no preview. */
+    dense: z.boolean().default(true),
+    /** The wordmark intro when the app opens. */
+    intro: z.boolean().default(true),
+    /** Which look release last moved these settings on (1.12 brings Dots in place of the old default). */
+    lookVersion: z.number().int().default(0),
     /** Append Faro's working discipline (poteto-mode + Superpowers) to every agent. */
     discipline: z.boolean().default(true),
     /** When every model in a swarm finishes, start a read-only judge that compares them. */
@@ -111,13 +136,26 @@ export const faroSettings = defineSettings({
      * once instead of waiting for a click or the reset. "subagents": only threads Faro delegated.
      */
     autoHandoff: z.enum(["off", "subagents", "all"]).default("off"),
+    // ── 1.12 G: other accounts and paid credits. Every default keeps today's behaviour. ──
+    /** When a thread runs out and another login of the same plan has quota: offer it on the card (ask), move on its own, or never. */
+    otherAccounts: z.enum(["ask", "own", "never"]).default("ask"),
+    /** Paid credits (an API login): confirm on the card first, never offer them, or allow an unattended hand-off to use them as a last resort. */
+    paidCredits: z.enum(["ask", "never", "allowed"]).default("ask"),
+    /**
+     * Logins you named: a provider on this host (such as claude-work beside claude), what to call it, and
+     * whether it draws on a plan or on paid credits. Names and provider ids only: Faro never reads a key.
+     */
+    accounts: z
+      .array(z.object({ provider: z.string().min(1).max(80), name: z.string().max(40).default(""), kind: z.enum(["plan", "credits"]).default("plan") }))
+      .max(12)
+      .default([]),
     /** Who commits from the Overview panel: a short-lived fast model with only the diff, or the main agent. */
     commitWith: z.enum(["fast", "lead"]).default("fast"),
     /** Who writes the progress file on Restart fresh: the agent itself, or a fast model from its last messages and the diff. */
     restartDistill: z.enum(["agent", "fast"]).default("agent"),
     /** Push once when a subscription window is on course to run dry before it resets. */
     notifyPace: z.boolean().default(true),
-    /** Riso-style film grain over atmospheric themes. */
+    /** Film grain over the backdrop, under the panes. */
     grain: z.boolean().default(true),
     /** Optional image that replaces the theme's painting. Absolute path to PNG, JPEG, WebP. */
     wallpaperPath: z.string().default(""),
@@ -128,7 +166,7 @@ export const faroSettings = defineSettings({
         z.object({
           id: z.string(),
           name: z.string().max(60),
-          mode: z.enum(["chat", "project", "new", "swarm", "council"]),
+          mode: z.enum(["chat", "project", "new", "swarm", "hive", "council"]),
           choice: z
             .object({ kind: z.enum(["auto", "profile", "lane"]), id: z.string().optional(), key: z.string().optional(), effort: z.string().nullable().optional() })
             .nullable()
@@ -140,6 +178,8 @@ export const faroSettings = defineSettings({
           planFirst: z.boolean().default(false),
           councilPack: z.enum(["general", "security", "architecture", "product"]).optional(),
           quickCouncil: z.boolean().optional(),
+          /** Swarm: how many cheap models build at once. */
+          hiveSize: z.number().int().min(2).max(8).optional(),
         }),
       )
       .max(12)
@@ -148,6 +188,21 @@ export const faroSettings = defineSettings({
     verifyResults: z.boolean().default(true),
     /** Auto-Run: new attempts per task after the first fails the check. */
     autorunRetries: z.number().int().min(0).max(5).default(2),
+    // ── 1.12 D: long work and questions that don't block. Every default keeps today's behaviour. ──
+    /** When Home offers a mission contract before long work: when it looks over 30 minutes, always, or never. */
+    contractWhen: z.enum(["long", "always", "never"]).default("never"),
+    /** A checker from another vendor reads each milestone against the contract. Applies only to missions with a contract. */
+    checkMilestones: z.boolean().default(true),
+    /** A mission that leaves its contract pauses and asks. Applies only to missions with a contract. */
+    stopOnDrift: z.boolean().default(true),
+    /** Another vendor reads the plan before Auto-Run starts, and an open risk holds the run. Starts a helper agent, so off by default. */
+    criticBeforeAutorun: z.boolean().default(false),
+    /** Build plans in parallel: off, or this many agents at once, each in its own worktree. Needs your tap each time. */
+    parallelBuild: z.number().int().min(0).max(3).default(0),
+    /** While an agent asks: wait for you (today), or keep going with the default it states. */
+    askMode: z.enum(["wait", "go"]).default("wait"),
+    /** With "keep going", the defaults stand after this many minutes (0 = never). Never before push, merge, delete, migrations or paid APIs. */
+    askDefaultAfter: z.number().int().min(0).max(30).default(5),
     /** Watch until green: fixes Faro sends before it gives up and pushes. */
     prWatchMax: z.number().int().min(1).max(5).default(3),
     /** "Open in editor" in the Overview panel. */
@@ -158,6 +213,23 @@ export const faroSettings = defineSettings({
     visualChecks: z.boolean().default(true),
     /** One push when an agent passes this many turns on one task (0 = off). */
     turnBudget: z.number().int().min(0).max(200).default(0),
+    // ── 1.12 E: what a turn costs and leaves behind. Every default keeps today's behaviour. ──
+    /** The transcript: every step, only the steps that failed, or Zen (your message and the answer, plus failures). */
+    density: z.enum(["full", "quiet", "zen"]).default("full"),
+    /** Tokens, price and speed under each answer: when you point at it, always, or never. */
+    costShow: z.enum(["hover", "always", "never"]).default("hover"),
+    /** The agent's own "Next:" line offered as your next message. */
+    suggestNext: z.boolean().default(true),
+    /** A clock on a working thread that says "No output for 1:05" with a Nudge. */
+    stallClock: z.boolean().default(true),
+    /** A line in the chat when the model or account of a thread changes, and what it costs to read the context again. */
+    logSwitches: z.boolean().default(true),
+    /**
+     * When a vendor's API is down or overloaded: wait and try again (10 s, 20 s, up to 6 tries, then it
+     * asks you), hand the thread to another vendor at once, or only show a card with the buttons. A try
+     * sends "continue" to the agent, so it is off by default.
+     */
+    outage: z.enum(["off", "retry", "handoff"]).default("off"),
     /** Recurring agents: each run opens a worktree, works, checks, and only reports through the digest. */
     schedules: z
       .array(
@@ -174,11 +246,205 @@ export const faroSettings = defineSettings({
       )
       .max(20)
       .default([]),
+    /** How long a steer made from the composer waits before it is sent, so you can cancel or edit it (0 = send at once). */
+    steerHold: z.number().int().min(0).max(10).default(3),
+    /** A card under an answer that offers its shell commands with a Run button (it runs only when you tap it). */
+    runBlocks: z.boolean().default(true),
+    /** After you answer a card, open the next agent that waits on you, with a few seconds to stay. Off by default. */
+    openNext: z.boolean().default(false),
     /** The user's own prompts, saved from the composer's Tools sheet. `steer` ones go before the draft. */
     snippets: z
       .array(z.object({ id: z.string(), label: z.string().max(60), text: z.string().max(4000), steer: z.boolean().default(false) }))
       .max(40)
       .default([]),
+    // 1.13 P settings (proof lab)
+    /** Prove the tests after a turn that changed both tests and code: off, or in the background (it runs the check twice, in throwaway copies). */
+    labProve: z.enum(["off", "auto"]).default("off"),
+    // end 1.13 P settings
+    // 1.13 R settings (collision radar)
+    /** Collision radar: which branches will conflict when merged, measured with local git only (no model, no network). */
+    radar: z.boolean().default(true),
+    /** What the radar does about a collision: nothing (the "Tell both" button is yours) or tell both agents when it appears. A note wakes an agent, so off by default. */
+    radarTell: z.enum(["off", "tell"]).default("off"),
+    // end 1.13 R settings
+    // 1.13 S settings (safety and context)
+    /** Agents that work in a project get `faro_context`: which files usually change with a file, which tests cover it, and its recent history. */
+    contextTool: z.boolean().default(true),
+    /** A secret, hidden characters or a lookalike package in the branch's diff hold Merge when ready until you keep them with a reason, like a skipped test. They are listed either way. */
+    safetyHolds: z.boolean().default(true),
+    // end 1.13 S settings
+    // 1.13 M settings (project memory)
+    /**
+     * Project memory: what each finished turn asked and found, kept on this machine (`~/.paseo/faro-memory.jsonl`)
+     * and searchable by Recall and, as `faro_recall`, by the agents of the same project. No model reads it. Off
+     * records nothing more and gives new agents no memory tools; what is already stored stays until you forget it.
+     */
+    memory: z.boolean().default(true),
+    // end 1.13 M settings
+    // 1.13 L settings (learned routing)
+    /** Auto nudges each model up or down (two points at most) by how its turns went for you: verified, failed, undone. */
+    learnRouting: z.boolean().default(true),
+    // end 1.13 L settings
+    // 1.13 H settings (quota harvest)
+    /**
+     * Use quota that would expire: when a plan's window is about to reset with plenty left and its longer windows can spare it,
+     * Faro starts the oldest Someday task in its own worktree on that plan, unattended. It starts a model on its own, so it is
+     * off by default. Only models your plan includes; it never pushes.
+     */
+    harvest: z.boolean().default(false),
+    /** A window is used only with at least this share left (percent). */
+    harvestMinLeft: z.number().int().min(10).max(90).default(30),
+    /** ...and when it resets within this many minutes. */
+    harvestMinutes: z.number().int().min(15).max(240).default(90),
+    /** The most runs Faro starts by itself in a day. */
+    harvestDaily: z.number().int().min(1).max(20).default(6),
+    // end 1.13 H settings
+    // 1.13 T settings (rule of two)
+    /**
+     * Rule of Two: an agent that read untrusted content, touched a secret and can send data out has all three
+     * ways of leaking a key. Guard tracks the three from what each agent did; the request that would complete
+     * them is never answered for you (no Always rule, no own-files allowance, no Approve for me) and is allowed
+     * only with a hold. Off changes nothing from Faro 1.12.
+     */
+    ruleOfTwo: z.enum(["guard", "off"]).default("guard"),
+    // end 1.13 T settings
+    // 1.14 A settings (mutation probe)
+    /** "Do the tests bite?" breaks at most this many lines of the change, one small fault each, and runs the check on every one. Only on your tap. */
+    labMutants: z.number().int().min(3).max(12).default(6),
+    // end 1.14 A settings
+    // 1.14 B settings (break together)
+    /**
+     * Check clean merges together: after the radar re-reads a workspace, a pair that git merges cleanly gets its merge built in
+     * a throwaway copy and the project's check run on it, once per pair of states, one pair at a time. Only in a repository whose
+     * check Faro may run by itself. It spends the computer's time, not a model's, so it is off until you turn it on.
+     */
+    radarTogether: z.boolean().default(false),
+    // end 1.14 B settings
+    // 1.14 C settings (provenance)
+    /**
+     * Provenance: when a turn ends, the commits it made are noted on this machine (`~/.paseo/faro-provenance.jsonl`,
+     * the newest 20,000): which thread, which model, what it was asked. `faro_why` and the Overview's commits read
+     * it. Nothing in your repository changes and nothing is sent anywhere. Off records nothing more and gives new
+     * agents no `faro_why`; what is stored stays.
+     */
+    provenance: z.boolean().default(true),
+    /**
+     * Also write a short note on each such commit under `refs/notes/faro` (`git log --notes=faro` shows it). Notes
+     * are local: Faro never pushes them, and git doesn't either unless you push `refs/notes/faro` yourself. Off by
+     * default, because it adds a ref to your repository.
+     */
+    provenanceNotes: z.boolean().default(false),
+    // end 1.14 C settings
+    // 1.14 D settings (proof in the PR, how long it usually takes)
+    /**
+     * "Checked by Faro": Open PR asks the agent to end the description with what Faro itself knows (the check it ran on
+     * these exact files, whether the tests are proven, hard checks and safety findings, conflicts with other branches,
+     * which models worked on it). Read-only; the agent writes it into the description. Off sends the old prompt.
+     */
+    prEvidence: z.boolean().default(true),
+    /** "Usually about 6 min" on a working card, from the turns like it that finished before (kept on this computer, never sent). */
+    eta: z.boolean().default(true),
+    // end 1.14 D settings
+    // 1.15 A settings (diff coverage)
+    // end 1.15 A settings
+    // 1.15 B settings (turn profile)
+    /**
+     * "Where the time went": after each turn over 30 s, Faro splits its time into running checks, other commands, reading,
+     * editing, the web, subagents, waiting for you and thinking, and names what cost the most. The summary is written on the
+     * agent and added to a per-project record on this computer (`faro-profile.json`, the last 200 turns per project). Read from
+     * the timeline; no model is called and nothing is sent. Off records nothing more and hides the card; what is stored stays.
+     */
+    profile: z.boolean().default(true),
+    // end 1.15 B settings
+    // 1.15 C settings (ripple)
+    /**
+     * `faro_ripple`: an agent that works in a project can ask which uses of a public function it renamed, removed or gave
+     * other parameters were not updated. Read from git by name (`git grep`) on this computer; no model, nothing is sent.
+     * The Changes tab's "Callers not updated" card reads the same and doesn't depend on this. Off gives new agents no tool.
+     */
+    rippleTool: z.boolean().default(true),
+    // end 1.15 C settings
+    // 1.15 D settings (conflict preview)
+    // end 1.15 D settings
+    // 1.16 A settings (new problems)
+    // end 1.16 A settings
+    // 1.16 B settings (affected tests)
+    /**
+     * `faro_affected`: an agent that works in a git project can ask which test files import the code it changed, with one
+     * chain each and the command that runs just those, so it runs those while it works and the project check once at the
+     * end. Read from the repository's imports on this computer; no model, nothing is sent. The Checks tab's "Tests for this
+     * change" card reads the same and doesn't depend on this. Off gives new agents no tool.
+     */
+    affectedTool: z.boolean().default(true),
+    // end 1.16 B settings
+    // 1.16 C settings (does it start)
+    // end 1.16 C settings
+    // 1.16 D settings (fragile files)
+    /**
+     * "Handle with care": an agent that opens in a git project gets one short note naming the files that broke most often after
+     * changes, read from the repository's own history (fix commits, reverts, fixes within a week of a change). Read with git on
+     * this computer; no model, nothing is sent. Only the note: the Changes tab's card shows whatever this says. Off adds no note
+     * for new agents.
+     */
+    fragileNote: z.boolean().default(true),
+    // end 1.16 D settings
+    // 1.17 A settings (build size)
+    // end 1.17 A settings
+    // 1.17 B settings (data at risk)
+    /**
+     * A migration or schema change the branch adds that drops, truncates or rewrites data (a dropped column or table, a TRUNCATE, a
+     * DELETE or UPDATE with no WHERE, a type change, a reset command in CI or a deploy file) holds Merge when ready until you remove it
+     * or keep it with a reason, like a leaked key. Read from the diff, with no model. Off lists them and holds nothing.
+     */
+    dataHolds: z.boolean().default(true),
+    // end 1.17 B settings
+    // 1.17 C settings (breaking for clients)
+    /**
+     * `faro_contract_changes`: an agent that works in a git project can ask which changes to the API contract files (OpenAPI or
+     * Swagger, GraphQL schema, protobuf) break clients built for the old one. Read from git, old file against new, on this
+     * computer; no model, nothing is sent. The Changes tab's "Breaking for clients" card reads the same and doesn't depend on
+     * this. Off gives new agents no tool.
+     */
+    breakingTool: z.boolean().default(true),
+    // end 1.17 C settings
+    // 1.17 D settings (house checks)
+    /**
+     * "House checks": the repo's own pattern checks (`checks` in the trusted .faro/config.json) run on the lines a branch adds, a
+     * line in the agent's instructions naming them, and the rule Faro suggests when you've left the same review note several times
+     * (the notes are kept on this computer). Read with git on this computer; no model, nothing is sent. Off: no checks, no note for
+     * new agents, no suggestions, and no review notes kept.
+     */
+    houseChecks: z.boolean().default(true),
+    // end 1.17 D settings
+    // 1.18 A settings (benchmarks)
+    // end 1.18 A settings
+    // 1.18 B settings (written twice)
+    /**
+     * `faro_similar_code`: before writing a helper, an agent that works in a git project can ask whether the repository already
+     * has code like it (up to five places as path:lines, how alike, the same code or the same shape). Read from git, the code at
+     * the commit the branch forked from and the branch's new code, on this computer; no model, nothing is sent. The Changes tab's
+     * "Written twice" card reads the same index and doesn't depend on this. Off gives new agents no tool.
+     */
+    twiceTool: z.boolean().default(true),
+    // end 1.18 B settings
+    // 1.18 C settings (settings the change needs)
+    /**
+     * "Settings the change needs": for a new environment variable the branch reads and the code gives no default for, the Changes tab
+     * says whether your own .env, .env.local or .env.development(.local) sets it, so a missing one is caught before the app fails.
+     * Only the names are read, up to the "=": a value is never kept, shown or sent. Read with files on this computer; no model, nothing
+     * is sent. Off reads none of those files; the card still lists the new settings and where this repository declares them.
+     */
+    envsLocalNames: z.boolean().default(true),
+    // end 1.18 C settings
+    // 1.18 D settings (split into a stack)
+    /**
+     * "Split into a stack": on a big branch (over 600 changed lines or over 20 files) the Changes tab proposes a stack of small branches, each one
+     * reviewable alone and each one building on the one before. The plan is read with git on this computer; no model, nothing is sent. Checking each
+     * piece runs the project's check in a throwaway copy, and making the branches creates local ones, each only on your tap: Faro never pushes, never
+     * changes your files, your index or HEAD, and never overwrites a branch. Off hides the card.
+     */
+    stackCard: z.boolean().default(true),
+    // end 1.18 D settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;
@@ -190,13 +456,15 @@ export const faroDevice = defineSettings({
   version: 1,
   schema: z.object({
     collapsed: z.array(z.string()).default([]),
-    missionLayout: z.enum(["board", "list", "tree"]).default("board"),
+    missionLayout: z.enum(["board", "list", "tree", "graph"]).default("board"),
     /** Interface language. Agents' text is never translated. */
     language: z.enum(["en", "es"]).default("en"),
     /** A soft tone when an agent asks or finishes while Paseo isn't focused. Off by default. */
     chime: z.boolean().default(false),
     /** The Settings tab you were on. */
     settingsTab: z.enum(["appearance", "agents", "routing", "insights"]).default("appearance"),
+    /** Faro draws the sidebar's top and foot (web): the Faro menu, New thread, Settings and the quota pill. */
+    sideChrome: z.boolean().default(true),
   }),
 });
 
@@ -225,11 +493,15 @@ export const LABEL_ROLE = "faro/role";
 export const ROLE_CAPTAIN = "captain";
 export const ROLE_CRITIC = "critic";
 export const ROLE_SWARM = "swarm";
+/** A planner or a worker of a swarm of cheap models (Home → Swarm). */
+export const ROLE_HIVE = "hive";
 export const ROLE_JUDGE = "judge";
 export const ROLE_COUNCIL = "council";
 export const ROLE_COUNCIL_CHAIR = "council-chair";
 /** Helpers that only read and report: they never start in full access. */
-export const READ_ONLY_ROLES: ReadonlySet<string> = new Set([ROLE_CRITIC, ROLE_JUDGE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR]);
+/** The side chat's helper (/btw, "Is this right?"): reads the thread and answers, changes nothing. */
+export const ROLE_BTW = "btw";
+export const READ_ONLY_ROLES: ReadonlySet<string> = new Set([ROLE_CRITIC, ROLE_JUDGE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_BTW]);
 
 /**
  * The mode a new agent starts in, or undefined to leave the request as it is. A judge, council
@@ -563,6 +835,10 @@ export const quotaInfo = z.object({
       durationSeconds: z.number().nullable().optional(),
     }),
   ),
+  /** An API balance the source reports (money or credits left), when it does. */
+  balances: z
+    .array(z.object({ id: z.string(), label: z.string(), unit: z.enum(["usd", "credits", "requests", "tokens"]), used: z.number().nullable(), remaining: z.number().nullable(), limit: z.number().nullable() }))
+    .optional(),
 });
 
 /** Providers the host can run and the quota left on each subscription. */
@@ -597,6 +873,8 @@ export const routeTask = defineRpc({
     avoidVendors: z.array(z.string()).optional(),
     count: z.number().int().min(1).max(4).optional(),
     escalate: z.boolean().optional(),
+    /** A swarm's workers: cheaper and faster models first. */
+    cheap: z.boolean().optional(),
   }),
   output: z.object({ kind: taskKind, picks: z.array(routePick), ranked: z.array(routePick), blocked: z.array(z.string()) }),
 });
@@ -1039,4 +1317,93 @@ export const turnFileDiff = defineRpc({
   name: "faro.turn-file-diff",
   input: z.object({ cwd: z.string(), agentId: z.string(), path: z.string().min(1).max(1000) }),
   output: z.object({ diff: z.string(), cut: z.boolean() }),
+});
+
+// ── 1.12 A composer ─────────────────────────────────────────────────────────────────────────────
+
+/** The agent's own id, stamped on its metadata so its composer (which can't name it) can find it. */
+export const SELF_META = "faro.me";
+/** A tag a composer writes when its agent isn't stamped yet; `composerWho` finds the agent by it. */
+export const WHO_META = "faro.who";
+export const composerWho = defineRpc({
+  name: "faro.composer-who",
+  input: z.object({ kick: z.string().min(4).max(64) }),
+  output: z.object({ agentId: z.string() }),
+});
+
+/** A message sent while a turn runs: a steer waits a few seconds on the daemon, an interrupt goes at once. */
+export const steerSend = defineRpc({
+  name: "faro.steer",
+  input: z.object({ agentId: z.string(), text: z.string().min(1).max(8000), mode: z.enum(["steer", "interrupt"]), hold: z.boolean() }),
+  output: z.object({ held: z.boolean() }),
+});
+/** `now` sends the held steer at once; `cancel` drops it and returns its text (Edit puts that back in the composer). */
+export const steerAct = defineRpc({
+  name: "faro.steer-act",
+  input: z.object({ agentId: z.string(), action: z.enum(["now", "cancel"]) }),
+  output: z.object({ text: z.string().nullable() }),
+});
+
+/** The little line Faro adds to the chat after a steer or an interrupt it sent. */
+export const MARK_KIND = "faro-mark";
+
+/** The side chat: a question about the thread, answered by a cheap read-only helper that changes nothing. */
+export const btwAsk = defineRpc({
+  name: "faro.btw-ask",
+  input: z.object({ agentId: z.string(), question: z.string().min(1).max(2000) }),
+  output: z.object({ answer: z.string(), by: z.string() }),
+});
+/** "Is this right?": the same helper from another vendor when there is one, asked for a verdict on one claim. */
+export const btwCheck = defineRpc({
+  name: "faro.btw-check",
+  input: z.object({ agentId: z.string(), claim: z.string().min(1).max(1500) }),
+  output: z.object({ verdict: z.enum(["right", "partly", "wrong"]).nullable(), evidence: z.string(), by: z.string(), otherVendor: z.boolean() }),
+});
+/** The last answer's sentences, to pick one to check. */
+export const btwClaims = defineRpc({
+  name: "faro.btw-claims",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ claims: z.array(z.string()) }),
+});
+/** Archives the helper the side chat started. Called when the panel closes. */
+export const btwClose = defineRpc({
+  name: "faro.btw-close",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ closed: z.boolean() }),
+});
+
+/** Shell commands an answer offers, as a card under it. Nothing runs until a tap. */
+export const COMMANDS_KIND = "faro-commands";
+export const commandsCard = z.object({
+  commands: z
+    .array(
+      z.object({
+        command: z.string(),
+        risk: z.enum(["read", "write", "destructive"]),
+        notes: z.array(z.object({ text: z.string(), tone: z.enum(["info", "warn", "bad", "ok"]), vars: z.record(z.string(), z.string()).optional() })).max(6),
+      }),
+    )
+    .max(6),
+});
+/** Runs one of them in a terminal in the agent's folder. A destructive one needs `held` (press and hold). */
+export const runCommand = defineRpc({
+  name: "faro.run",
+  input: z.object({ agentId: z.string(), command: z.string().min(1).max(700), held: z.boolean().optional() }),
+  output: z.object({ terminalId: z.string(), name: z.string() }),
+});
+/** The terminal's latest lines, and the exit code once the command ended. */
+export const runRead = defineRpc({
+  name: "faro.run-read",
+  input: z.object({ terminalId: z.string(), command: z.string().max(700) }),
+  output: z.object({ lines: z.array(z.string()), exit: z.number().nullable(), alive: z.boolean() }),
+});
+/** Searches the attachment source Faro registers for the composer's + menu: other threads' recaps. */
+export const attachSearch = defineRpc({
+  name: "faro.attach-search",
+  input: z.object({ query: z.string().max(200).default("") }),
+  output: z.object({
+    items: z.array(
+      z.object({ id: z.string(), identifier: z.string(), title: z.string(), subtitle: z.string().optional(), url: z.string(), text: z.string(), resourceType: z.string() }),
+    ),
+  }),
 });

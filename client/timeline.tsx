@@ -2,7 +2,7 @@ import { guarded } from "./boundary";
 import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspace, type AgentRef, type PluginClientContext, type PluginTimelineItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import { VisualCard } from "./visual";
 import { VISUAL_KIND, faroSettings, visualCard } from "../shared/contracts";
@@ -34,19 +34,36 @@ import {
 import { readRecap } from "../shared/recap";
 import { vendorOf } from "../shared/router";
 import { ChoicesCard, RecapLine } from "./choices";
+import { PlanCardV2 } from "./contract-plan";
+import { LimitAccountsRow, LimitLanes } from "./accounts";
 import { GuardCard } from "./guard";
 import { CouncilCard, CouncilStepLine, Effort, effortText } from "./council";
 import { councilStepOf } from "../shared/council";
 import { untilLabel, vendorColor } from "./fleet";
+import { PopIcon } from "./flair";
 import { useT, type Translate } from "./i18n";
 import { editorUrl } from "./logic";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { cardsEnabled, openAgent, openAgentRef } from "./nav";
-import { R, SANS, agentBucket, ago, alpha, bucketTone, hairline, inkOn, modelLabel, roleLabel, type Colors, type Hover } from "./tokens";
-import { DiffStat, Dot, PixelLoader, Progress, Sheen, Sigil, StatusSquare, edge, glass, haloGlass, listGlass, useArm, useEase, useNow } from "./ui";
+import { R, SANS, T, agentBucket, ago, alpha, bucketTone, hairline, inkOn, isLight, modelLabel, neutral, roleLabel, type Colors, type Hover } from "./tokens";
+import { Button, Card, CardFoot, CardHeader, DiffStat, Dot, PixelLoader, Progress, PulseDot, Resolved, Sigil, StatusSquare, Tag, dataAttr, dataMark, edge, ring, useArm, useEase, useNow, useReducedMotion } from "./ui";
 import { openExternal } from "./web";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
+const WEB = Platform.OS === "web";
+
+// ── Plan state ────────────────────────────────────────────────────────────────────────────────
+// Pure, to the end marker: tests/controls-port.test.mjs strips the types from this block and runs it.
+
+type PlanStep = { status: "pending" | "in_progress" | "completed" };
+
+/** Steps done, how many there are, whether all are, and the one under way (-1 when none is). */
+export function planState(items: readonly PlanStep[]): { done: number; total: number; finished: boolean; now: number } {
+  const done = items.filter((i) => i.status === "completed").length;
+  return { done, total: items.length, finished: items.length > 0 && done === items.length, now: items.findIndex((i) => i.status === "in_progress") };
+}
+
+// ── End of plan state ─────────────────────────────────────────────────────────────────────────
 
 // ── Delegated thread ──────────────────────────────────────────────────────────────────────────
 
@@ -74,29 +91,19 @@ function ThreadCard({ item, theme }: PluginTimelineItemProps<z.output<typeof del
   const subtitle = [modelLabel(provider, agent?.model), roleName ? t(roleName) : null, agent ? t(ago(agent.lastActivityAt)) : null]
     .filter(Boolean)
     .join("  ·  ");
-  const g = glass(c);
 
   return (
     <View style={[COLUMN, { paddingVertical: 4 }]}>
-      <Pressable
-        accessibilityRole="button"
+      <Card
+        c={c}
+        padded={false}
         accessibilityLabel={t("Thread {title}. {status}", { title, status: t(tone.label) })}
+        disabled={!agent}
         onPress={() => agent && openAgentRef(agent.ref)}
-        style={(s) => [
-          listGlass(c),
-          {
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 11,
-            paddingVertical: 10,
-            paddingHorizontal: 12,
-            borderRadius: R.card,
-            ...((s as Hover).hovered ? { backgroundColor: g.fill } : {}),
-          },
-        ]}
+        style={{ flexDirection: "row", alignItems: "center", gap: 11, paddingVertical: 10, paddingLeft: 12, paddingRight: 10 }}
       >
         {done && !failed ? (
-          <View style={{ width: 22, height: 22, borderRadius: R.badge, backgroundColor: c.statusSuccess, alignItems: "center", justifyContent: "center" }}>
+          <View style={{ width: 22, height: 22, borderRadius: 7, backgroundColor: c.statusSuccess, alignItems: "center", justifyContent: "center" }}>
             <Icon name="Check" size={13} color={inkOn(c.statusSuccess)} />
           </View>
         ) : (
@@ -131,7 +138,7 @@ function ThreadCard({ item, theme }: PluginTimelineItemProps<z.output<typeof del
           <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{agent ? t(tone.label) : t("Archived")}</Text>
         </View>
         <Icon name="ChevronRight" size={14} color={c.foregroundMuted} />
-      </Pressable>
+      </Card>
     </View>
   );
 }
@@ -147,7 +154,6 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
   const [busy, setBusy] = useState<string | null>(null);
   const [auto, setAuto] = useState(d.autoResume);
   const [details, setDetails] = useState(false);
-  const g = glass(c);
   // The countdown ticks while the card is open: a "14m" frozen at render time misleads in an hour.
   const now = useNow(30_000, !!d.resetsAt);
   const until = untilLabel(d.resetsAt, now);
@@ -168,10 +174,10 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
     (x, y) => x === y || (!!x && !!y && x.running === y.running && x.handedTo === y.handedTo && x.open === y.open),
   );
   const resolved = !!state && (state.running || !!state.handedTo || (!!d.at && state.open !== d.at));
-  const run = async (action: "handoff" | "resume" | "cancel") => {
+  const run = async (action: "handoff" | "resume" | "cancel", confirmed = false) => {
     setBusy(action);
     try {
-      const result = await act({ agentId: d.agentId, action });
+      const result = await act({ agentId: d.agentId, action, ...(confirmed ? { confirmed: true } : {}) });
       if (action === "cancel") setAuto(false);
       toast.show(result.message);
       if (action === "handoff" && result.agentId) openAgent(result.agentId, host.id);
@@ -182,45 +188,34 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
     }
   };
   const button = (key: "handoff" | "resume" | "cancel", label: string, icon: string, primary = false) => (
-    <Pressable
+    <Button
       key={key}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      disabled={!!busy}
+      c={c}
+      size="sm"
+      variant={primary ? "primary" : key === "cancel" ? "ghost" : "secondary"}
+      icon={icon}
+      label={label}
+      busy={busy === key}
+      disabled={!!busy && busy !== key}
       onPress={() => void run(key)}
-      style={(s) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        height: 28,
-        paddingHorizontal: 11,
-        borderRadius: R.chip,
-        backgroundColor: primary ? c.accent : (s as Hover).hovered ? g.fill : "transparent",
-        ...edge(primary ? null : g.edge),
-        opacity: busy && busy !== key ? 0.5 : 1,
-      })}
-    >
-      {busy === key ? <PixelLoader color={primary ? c.accentForeground : c.foregroundMuted} size={2} /> : <Icon name={icon} size={13} color={primary ? c.accentForeground : c.foreground} />}
-      <Text style={{ color: primary ? c.accentForeground : c.foreground, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{label}</Text>
-    </Pressable>
+    />
   );
   const model = modelLabel(d.provider);
   if (resolved) {
+    // Settled: the card folds to one row. Handed off, it opens the agent that took over.
     return (
       <View style={[COLUMN, { paddingVertical: 4 }]}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 6, opacity: 0.75 }}>
-          <Icon name="Hourglass" size={12} color={c.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-            {state?.handedTo ? t("{model} ran out of quota · handed off", { model }) : t("{model} ran out of quota · resolved", { model })}
-          </Text>
-          {state?.handedTo ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={t("Open the agent that took over")} hitSlop={6} onPress={() => openAgent(state.handedTo!, host.id)}>
-              {(s) => (
-                <Text style={{ color: (s as Hover).hovered ? c.foreground : c.accent, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>{t("Open")}</Text>
-              )}
-            </Pressable>
-          ) : null}
-        </View>
+        {state?.handedTo ? (
+          <Resolved
+            c={c}
+            icon="ArrowRightLeft"
+            label={t("{model} ran out of quota · handed off", { model })}
+            accessibilityLabel={t("Open the agent that took over")}
+            onPress={() => openAgent(state.handedTo!, host.id)}
+          />
+        ) : (
+          <Resolved c={c} icon="Hourglass" label={t("{model} ran out of quota · resolved", { model })} />
+        )}
       </View>
     );
   }
@@ -240,123 +235,171 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
             : t("Reset time unknown.");
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[haloGlass(c, c.statusWarning), { gap: 10, padding: 14, borderRadius: R.card, overflow: "hidden" }]}>
-        <Sheen c={c} />
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-          <View style={{ width: 22, height: 22, borderRadius: R.badge, backgroundColor: c.statusWarning, alignItems: "center", justifyContent: "center" }}>
-            <Icon name="Hourglass" size={13} color={inkOn(c.statusWarning)} />
-          </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", fontFamily: SANS }}>{t("{model} is out of quota", { model })}</Text>
-            <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
+      {/* The guard's look: an amber wash, no edge. It waits on you, so it is the one warm card in the stream. */}
+      <Card c={c} tone={c.statusWarning} padded={false} style={{ flexDirection: "row", gap: 12, paddingVertical: 12, paddingHorizontal: 14 }}>
+        <View style={{ paddingTop: 1 }}>
+          <Icon name="Hourglass" size={18} color={c.statusWarning} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 10 }}>
+          <View style={{ gap: 2 }}>
+            <Text style={{ color: c.foreground, fontSize: T.body, fontWeight: "600", fontFamily: SANS }}>{t("{model} is out of quota", { model })}</Text>
+            <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: T.small, lineHeight: 19, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
               {when}
             </Text>
           </View>
-        </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {d.alternative ? button("handoff", t("Continue on {model}", { model: d.alternative }), "ArrowRightLeft", true) : null}
-          {button("resume", t("Resume now"), "Play")}
-          {auto ? button("cancel", t("Don't auto-resume"), "BellOff") : null}
-        </View>
-        {/* The provider's own words tell a session limit from exhausted credits; folded, they don't shout. */}
-        {d.message.trim() ? (
-          <View>
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} accessibilityLabel={details ? t("Hide details") : t("Details")} hitSlop={6} onPress={() => setDetails((v) => !v)} style={{ alignSelf: "flex-start" }}>
-              {(s) => (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4, opacity: (s as Hover).hovered ? 1 : 0.8 }}>
-                  <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>{details ? t("Hide details") : t("Details")}</Text>
-                  <Chevron open={details} color={c.foregroundMuted} size={12} />
+          {/* Your other account first, then another vendor, waiting, and paid credits last (accounts.tsx). */}
+          <LimitLanes
+            c={c}
+            agentId={d.agentId}
+            hostId={host.id}
+            provider={d.provider}
+            alternative={d.alternative}
+            auto={auto}
+            busy={busy}
+            onAction={(a, confirmed) => void run(a, confirmed)}
+            onMoved={(id) => openAgent(id, host.id)}
+          />
+          {/* The provider's own words tell a session limit from exhausted credits; folded, they don't shout. */}
+          {d.message.trim() ? (
+            <View>
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} accessibilityLabel={details ? t("Hide details") : t("Details")} hitSlop={6} onPress={() => setDetails((v) => !v)} style={{ alignSelf: "flex-start" }}>
+                {(s) => (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4, opacity: (s as Hover).hovered ? 1 : 0.8 }}>
+                    <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>{details ? t("Hide details") : t("Details")}</Text>
+                    <Chevron open={details} color={c.foregroundMuted} size={12} />
+                  </View>
+                )}
+              </Pressable>
+              {/* The gap sits inside the fold, so closing leaves nothing behind. */}
+              <Collapse open={details}>
+                <View style={{ paddingTop: 6 }}>
+                  <Text selectable style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS, paddingTop: 6, borderTopWidth: 1, borderTopColor: hairline(c) }}>
+                    {d.message.trim()}
+                  </Text>
+                  <LimitAccountsRow c={c} agentId={d.agentId} hostId={host.id} />
                 </View>
-              )}
-            </Pressable>
-            {/* The gap sits inside the fold, so closing leaves nothing behind. */}
-            <Collapse open={details}>
-              <View style={{ paddingTop: 6 }}>
-                <Text selectable style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS, paddingTop: 6, borderTopWidth: 1, borderTopColor: hairline(c) }}>
-                  {d.message.trim()}
-                </Text>
-              </View>
-            </Collapse>
-          </View>
-        ) : null}
-      </View>
+              </Collapse>
+            </View>
+          ) : null}
+        </View>
+      </Card>
     </View>
   );
 }
 
 // ── Plan ──────────────────────────────────────────────────────────────────────────────────────
 
-function PlanCard({ item, theme }: PluginTimelineItemProps<z.output<typeof planCard>>) {
+/**
+ * The agent's plan. While it works the card is live: a beam of the accent runs round its edge
+ * (web, `data-faro-beam`), the step under way pulses in its box and its words shimmer, and a 4 px
+ * bar fills. Finished, it folds to its header.
+ */
+function PlanCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<typeof planCard>>) {
   const c = theme.colors;
   const t = useT();
+  const reduce = useReducedMotion();
   const items = item.data.items;
-  const done = items.filter((i) => i.status === "completed").length;
-  const finished = items.length > 0 && done === items.length;
+  const { done, total, finished, now } = planState(items);
+  const running = useAgent(agentId, (a) => a.status === "running") ?? false;
+  const live = running && !finished;
+  const light = isLight(c.surface0);
+  const k = neutral(light);
   // A finished plan folds to its header: ten struck-through steps push the answer off screen.
   const [open, setOpen] = useState(false);
   const ease = useEase("background-color", 120);
   const header = (hovered: boolean) => (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <Icon name={finished ? "CircleCheck" : "ListChecks"} size={14} color={finished ? c.statusSuccess : c.foregroundMuted} />
-      <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", flex: 1, fontFamily: SANS }}>{t("Plan")}</Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${done}/${items.length}`}</Text>
-      {finished ? <Chevron open={open} color={hovered ? c.foreground : c.foregroundMuted} size={13} /> : null}
+    <CardHeader
+      c={c}
+      icon={finished ? "CircleCheck" : "ListChecks"}
+      iconColor={finished ? c.statusSuccess : live ? c.accent : c.foregroundMuted}
+      title={t("Plan")}
+      sub={t("{n} of {total}", { n: done, total })}
+      trailing={finished ? <Chevron open={open} color={hovered ? c.foreground : c.foregroundMuted} size={13} /> : null}
+    />
+  );
+  const steps = (
+    <View style={{ paddingHorizontal: 14, paddingBottom: 14 }}>
+      {items.map((entry, i) => {
+        const isDone = entry.status === "completed";
+        const active = i === now;
+        return (
+          <View key={`${i}:${entry.text}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 9, paddingVertical: 4 }}>
+            <View
+              style={{
+                width: 15,
+                height: 15,
+                marginTop: 2,
+                borderRadius: 5,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: isDone ? c.statusSuccess : "transparent",
+                ...(isDone ? null : ring(active ? c.accent : alpha(c.foreground, light ? 0.2 : 0.26), 1.5)),
+              }}
+            >
+              {active && !isDone ? (
+                <PulseDot color={c.accent} size={5} />
+              ) : (
+                // Mounted before it's done, so the check pops in with a turn the moment it lands, and
+                // not each time the chat scrolls an old plan back into view.
+                <View style={{ opacity: isDone ? 1 : 0 }}>
+                  <PopIcon name="Check" size={10} color={inkOn(c.statusSuccess)} k={isDone ? "done" : "open"} />
+                </View>
+              )}
+            </View>
+            <Text
+              ref={WEB ? dataMark("data-faro-shimmer", live && active && !reduce) : undefined}
+              style={{
+                flex: 1,
+                color: isDone ? c.foregroundMuted : active ? c.foreground : alpha(c.foreground, 0.78),
+                fontSize: T.small,
+                lineHeight: 19,
+                fontFamily: SANS,
+                textDecorationLine: isDone ? "line-through" : "none",
+                textDecorationColor: k.line,
+              }}
+            >
+              {entry.text}
+            </Text>
+          </View>
+        );
+      })}
+      <View style={{ marginTop: 8 }}>
+        <Progress c={c} value={total ? done / total : 0} color={finished ? c.statusSuccess : c.accent} />
+      </View>
     </View>
   );
+  // On the web the chrome's beam runs round the card itself. Elsewhere (and with reduced motion) a
+  // still accent frame holds the card, whose own hairline would double it.
+  const beam = live && WEB && !reduce;
+  const flush = live && !beam ? { borderRadius: R.card - 1, ...edge("none"), borderWidth: 0, shadowOpacity: 0, elevation: 0 } : undefined;
+  const card = (
+    <Card c={c} padded={false} style={flush}>
+      {finished ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={open ? t("Hide steps") : t("Plan, all {total} steps done. Show steps", { total })}
+          onPress={() => setOpen((v) => !v)}
+          style={(s) => [{ backgroundColor: (s as Hover).hovered ? k.hover : "transparent" }, ease]}
+        >
+          {(s) => header(!!(s as Hover).hovered)}
+        </Pressable>
+      ) : (
+        header(false)
+      )}
+      <Collapse open={!finished || open}>{steps}</Collapse>
+    </Card>
+  );
+  if (!live) return <View style={[COLUMN, { paddingVertical: 6 }]}>{card}</View>;
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
-        <Sheen c={c} />
-        {finished ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: open }}
-            accessibilityLabel={open ? t("Hide steps") : t("Plan, all {total} steps done. Show steps", { total: items.length })}
-            onPress={() => setOpen((v) => !v)}
-            style={(s) => [{ padding: 12, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.03) : "transparent" }, ease]}
-          >
-            {(s) => header(!!(s as Hover).hovered)}
-          </Pressable>
-        ) : (
-          <View style={{ padding: 12 }}>{header(false)}</View>
-        )}
-        <Collapse open={!finished || open}>
-          <View style={{ paddingHorizontal: 12, paddingBottom: 12, gap: 10 }}>
-            <Progress c={c} value={items.length ? done / items.length : 0} color={finished ? c.statusSuccess : c.accent} />
-            <View style={{ gap: 6 }}>
-              {items.map((entry, i) => {
-                const isDone = entry.status === "completed";
-                const active = entry.status === "in_progress";
-                return (
-                  <View key={`${i}:${entry.text}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 9 }}>
-                    <View style={{ width: 16, height: 18, alignItems: "center", justifyContent: "center" }}>
-                      {isDone ? (
-                        <Icon name="CircleCheck" size={14} color={c.statusSuccess} />
-                      ) : active ? (
-                        <Dot color={c.accent} live size={6} />
-                      ) : (
-                        <View style={{ width: 12, height: 12, borderRadius: 6, borderWidth: 1.5, borderColor: c.border }} />
-                      )}
-                    </View>
-                    <Text
-                      style={{
-                        flex: 1,
-                        color: isDone ? c.foregroundMuted : c.foreground,
-                        fontSize: 13,
-                        lineHeight: 18,
-                        fontWeight: active ? "600" : "400",
-                        fontFamily: SANS,
-                        textDecorationLine: isDone ? "line-through" : "none",
-                      }}
-                    >
-                      {entry.text}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
-          </View>
-        </Collapse>
+      {/* Web: `data-faro-beam`, the composer's accent beam (web.ts), turning round the card's edge.
+          Native and reduced motion: a still 1 px accent frame. */}
+      <View
+        ref={beam ? dataAttr("data-faro-beam", "") : undefined}
+        style={beam ? { borderRadius: R.card } : { borderRadius: R.card, padding: 1, overflow: "hidden", backgroundColor: alpha(c.accent, 0.5) }}
+      >
+        {card}
       </View>
     </View>
   );
@@ -433,7 +476,7 @@ function ArenaRow({
           paddingTop: 9,
           paddingBottom: 4,
           paddingHorizontal: 12,
-          backgroundColor: (s as Hover).hovered ? glass(c).fill : "transparent",
+          backgroundColor: (s as Hover).hovered ? neutral(isLight(c.surface0)).hover : "transparent",
         })}
       >
         <StatusSquare color={vendorColor(vendor)} size={8} />
@@ -529,15 +572,16 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
   const rows = candidates.map((r) => facts[r.id]).filter((f): f is ArenaFacts => !!f);
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
-      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden" }]}>
-        <Sheen c={c} />
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 11, paddingBottom: 8 }}>
-          <Icon name="Swords" size={14} color={c.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>{t("Arena · {title}", { title })}</Text>
-          {candidates.length ? <Effort c={c} ids={candidates.map((r) => r.id)} models={candidates.length} /> : null}
-        </View>
+      <Card c={c} padded={false}>
+        <CardHeader
+          c={c}
+          icon="Swords"
+          iconColor={c.accent}
+          title={t("Arena · {title}", { title })}
+          trailing={candidates.length ? <Effort c={c} ids={candidates.map((r) => r.id)} models={candidates.length} /> : null}
+        />
         {candidates.length === 0 ? (
-          <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 12, paddingBottom: 11, fontFamily: SANS }}>{t("The candidates were archived.")}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 14, paddingBottom: 14, fontFamily: SANS }}>{t("The candidates were archived.")}</Text>
         ) : (
           candidates.map((ref, i) => (
             <ArenaRow
@@ -555,22 +599,27 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
           ))
         )}
         {rows.length ? (
-          <View style={{ flexDirection: "row", paddingHorizontal: 12, paddingVertical: 9, borderTopWidth: 1, borderTopColor: hairline(c) }}>
-            <ArenaLink
-              c={c}
-              icon={copied ? "Check" : "Copy"}
-              label={copied ? t("Copied") : t("Copy summary")}
-              tone={copied ? c.statusSuccess : undefined}
-              accessibilityLabel={copied ? t("Copied") : t("Copy the arena result as Markdown")}
-              onPress={() =>
-                void copyText(arenaSummary(t, title, rows, verdict ?? null))
-                  .then(flashCopied)
-                  .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
-              }
-            />
-          </View>
+          <CardFoot c={c}>
+            {copied ? (
+              <Tag c={c} tone={c.statusSuccess} icon="Check" label={t("Copied")} />
+            ) : (
+              <Button
+                c={c}
+                size="sm"
+                variant="secondary"
+                icon="Copy"
+                label={t("Copy summary")}
+                accessibilityLabel={t("Copy the arena result as Markdown")}
+                onPress={() =>
+                  void copyText(arenaSummary(t, title, rows, verdict ?? null))
+                    .then(flashCopied)
+                    .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
+                }
+              />
+            )}
+          </CardFoot>
         ) : null}
-      </View>
+      </Card>
     </View>
   );
 }
@@ -598,7 +647,7 @@ function CompactionDivider({ item, theme }: PluginTimelineItemProps<z.output<typ
 export function addTimeline(client: PluginClientContext): Array<() => void> {
   return [
     client.addTimelineRenderer({ kind: DELEGATION_KIND, version: 1, schema: delegationCard, Component: guarded("thread card", ThreadCard) }),
-    client.addTimelineRenderer({ kind: PLAN_KIND, version: 1, schema: planCard, Component: guarded("plan card", PlanCard) }),
+    client.addTimelineRenderer({ kind: PLAN_KIND, version: 1, schema: planCard, Component: guarded("plan card", PlanCardV2) }),
     client.addTimelineRenderer({ kind: COMPACTION_KIND, version: 1, schema: compactionCard, Component: guarded("divider", CompactionDivider) }),
     client.addTimelineRenderer({ kind: LIMIT_KIND, version: 1, schema: limitCard, Component: guarded("quota card", LimitCard) }),
     client.addTimelineRenderer({ kind: CHOICES_KIND, version: 1, schema: choicesCard, Component: guarded("options card", ChoicesCard) }),

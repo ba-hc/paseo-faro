@@ -60,7 +60,7 @@ export function schedulePrompt(s: Schedule): string {
 
 type WorkspaceEntry = { id: string; projectId?: string; projectRootPath?: string; directory?: string; cwd?: string; workspaceKind?: string; archivedAt?: string | null };
 
-async function projectFor(paseo: PaseoApi, cwd: string): Promise<string | null> {
+export async function projectFor(paseo: PaseoApi, cwd: string): Promise<string | null> {
   const norm = (p: string) => p.replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
   let cursor: string | undefined;
   do {

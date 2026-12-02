@@ -1,6 +1,6 @@
 {
   "name": "paseo-faro",
-  "version": "1.11.2",
+  "version": "1.18.0",
   "description": "A Paseo plugin for running many coding agents at once: notifications first, a calmer sidebar, routing, councils and arenas.",
   "private": true,
   "license": "MIT",
@@ -24,7 +24,8 @@
     "client/",
     "server/",
     "shared/",
-    "assets/"
+    "assets/",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -40,5 +41,12 @@
     "react-native": "0.81.5",
     "typescript": "^5.9.3",
     "zod": "^4.4.3"
+  },
+  "dependencies": {
+    "@leeoniya/ufuzzy": "1.0.19",
+    "@shikijs/core": "4.6.0",
+    "@shikijs/engine-javascript": "4.6.0",
+    "@shikijs/langs": "4.6.0",
+    "@shikijs/themes": "4.6.0"
   }
 }

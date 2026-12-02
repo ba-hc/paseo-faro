@@ -22,8 +22,9 @@ export function doneNote(title: string | null, cwd: string, recap: Recap | null)
   const where = folder(cwd);
   const head = where && !name.toLowerCase().includes(where.toLowerCase()) ? `${name} · ${where}` : name;
   if (recap?.question) {
+    // A taste call says so, and shows no pick: the push can't anchor a choice that is yours.
     const options = (recap.choices ?? []).map((c) => `${c.letter}) ${c.text}`).join("\n");
-    return { title: `${head} asks`, body: clip([recap.question, options].filter(Boolean).join("\n"), BODY_MAX) };
+    return { title: `${head} asks`, body: clip([recap.taste ? `Your call: ${recap.question}` : recap.question, options].filter(Boolean).join("\n"), BODY_MAX) };
   }
   // The Next line is what you act on: it keeps its room and the gist gets what is left.
   const tail = recap?.unverified ? "\nNot verified." : "";
@@ -43,6 +44,14 @@ export function failNote(title: string | null, cwd: string, message: string): { 
   return { title: `${head} failed`, body: clip(first || "The turn ended with an error.", BODY_MAX) };
 }
 
+/**
+ * Whether the switch for this turn's end is on. One that ends on a question waits on you like a
+ * mid-turn question, so Notify when needed decides it; a plain finish, Notify when an agent finishes.
+ */
+export function finishPushOn(values: { notifyDone?: boolean; notifyNeedsYou?: boolean } | null, asks: boolean): boolean {
+  return !!(asks ? values?.notifyNeedsYou : values?.notifyDone);
+}
+
 type DoneAgent = { parentAgentId: string | null; background: boolean; metadata: Record<string, unknown> };
 
 /**
@@ -55,8 +64,10 @@ export function quietFinish(agent: DoneAgent): boolean {
   if (typeof agent.metadata[DELEGATED_BY] === "string") return true;
   if (typeof agent.metadata[COUNCIL_META.id] === "string" || typeof agent.metadata[SWARM_META.id] === "string") return true;
   if (agent.metadata[RESTART_META]) return true;
-  // Auto-Run pushes once for the whole plan; scheduled jobs report through the digest.
-  if (agent.metadata["faro.autorun"] || agent.metadata["faro.schedule"]) return true;
+  // Auto-Run pushes once for the whole plan; scheduled jobs and Someday runs (quota harvest) report through the digest.
+  if (agent.metadata["faro.autorun"] || agent.metadata["faro.schedule"] || agent.metadata["faro.harvest"]) return true;
+  // A swarm pushes once, when the whole of it is merged.
+  if (agent.metadata["faro.hive"]) return true;
   const role = agent.metadata["faro.role"];
   return role === ROLE_COUNCIL || role === ROLE_COUNCIL_CHAIR || role === ROLE_SWARM;
 }

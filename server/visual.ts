@@ -7,8 +7,12 @@
 import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
 import { ROUTE_META, VISUAL_KIND, VISUAL_META } from "../shared/contracts";
+import { PINS_KIND, VISUAL_LIVE_META, VISUAL_PINS_META, visualFresh, visualPinsSend, visualPinsSet } from "../shared/pin-contracts";
+import { MAX_PINS, cardPins, framesOf, numbered, pinsText, pngSize, readPins, type Frame, type Pin } from "../shared/pins";
+import { markPins } from "./pins";
 import { portEnv, recordFor } from "./bootstrap";
 import { projectConfig, type PreviewConfig } from "./project";
 import { runShell } from "./shell";
@@ -124,6 +128,114 @@ export class Visual {
   forget(agentId: string): void {
     this.pending.delete(agentId);
   }
+
+  /**
+   * A screenshot of the running page right now, kept as the card's "Live" frame so you can pin on what
+   * the page looks like today, not only on the two shots from the turn. Needs the same trusted preview
+   * command and a dev server that answers; says why when it can't.
+   */
+  async fresh(paseo: PaseoApi, agentId: string, id: string): Promise<{ file: string | null; error: string | null }> {
+    const handle = paseo.agents.ref(agentId);
+    await handle.refresh();
+    const snap = handle.current();
+    if (!snap?.cwd) return { file: null, error: "Agent not found." };
+    const config = await configFor(snap.cwd);
+    if (!config?.preview) return { file: null, error: "No preview command in this repo's .faro/config.json." };
+    const shot = await this.shoot(snap.cwd, config.preview, `${id}-live.png`);
+    if (shot.file) {
+      const prev = recordOf(snap.metadata?.[VISUAL_LIVE_META]);
+      await handle.setMetadata({ [VISUAL_LIVE_META]: { ...keepNewest(prev, id), [id]: { file: shot.file, at: Date.now() } } as never });
+    }
+    return shot;
+  }
+}
+
+const recordOf = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {});
+
+/** The metadata record of per-card data, without its oldest entries once it holds many cards (`keep` is never dropped). */
+function keepNewest(rec: Record<string, unknown>, keep: string, max = 12): Record<string, unknown> {
+  const keys = Object.keys(rec).filter((k) => k !== keep);
+  for (const k of keys.slice(0, Math.max(0, keys.length - (max - 1)))) delete rec[k];
+  return rec;
+}
+
+/** Keeps the pins of one card on the agent, so every device sees them. An empty list forgets the card. */
+export async function setPins(paseo: PaseoApi, agentId: string, id: string, pins: readonly Pin[]): Promise<void> {
+  const handle = paseo.agents.ref(agentId);
+  await handle.refresh();
+  const snap = handle.current();
+  if (!snap) throw new Error("Agent not found.");
+  const all = recordOf(snap.metadata?.[VISUAL_PINS_META]);
+  delete all[id];
+  const clean = readPins(pins).slice(0, MAX_PINS);
+  await handle.setMetadata({ [VISUAL_PINS_META]: (clean.length ? { ...keepNewest(all, id), [id]: clean } : all) as never });
+}
+
+/** A screenshot too large to ship with a message is described by its path instead. */
+const SEND_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Sends a card's pins to its agent: one message with the marked frames attached (each number drawn on
+ * its picture when the PNG allows it, the plain picture otherwise) and every note in words. Then it
+ * leaves the frames in the chat as a card, and forgets the pins, since they were answered. A turn that
+ * is running is steered, never interrupted: a pin is a note, not a stop.
+ */
+export async function sendPins(paseo: PaseoApi, agentId: string, id: string, note?: string): Promise<{ message: string; sent: number }> {
+  const handle = paseo.agents.ref(agentId);
+  await handle.refresh();
+  const snap = handle.current();
+  if (!snap) throw new Error("Agent not found.");
+  const pins = cardPins(snap.metadata?.[VISUAL_PINS_META], id);
+  if (!pins.length) throw new Error("No pins to send.");
+  const all = numbered(pins);
+  const images: Array<{ data: string; mimeType: string }> = [];
+  const attached: Frame[] = [];
+  const sizes: Partial<Record<Frame, { w: number; h: number } | null>> = {};
+  const files: Partial<Record<Frame, string | null>> = {};
+  for (const frame of framesOf(pins)) {
+    const file = `${id}-${frame}.png`;
+    const png = await readFile(join(snap.cwd, SHOTS, file)).catch(() => null);
+    files[frame] = png ? file : null;
+    if (!png || png.length > SEND_MAX_BYTES) continue;
+    sizes[frame] = pngSize(png.subarray(0, 32).toString("base64"));
+    const marked = markPins(png, all.filter((p) => p.frame === frame)) ?? png;
+    images.push({ data: marked.toString("base64"), mimeType: "image/png" });
+    attached.push(frame);
+  }
+  const text = pinsText(pins, { id, sizes, attached, ...(note?.trim() ? { note } : {}) });
+  await handle.send(text, { ...(images.length ? { images } : {}), ...(snap.status === "running" ? { activeTurnBehavior: "steer" as const } : {}) });
+  // The pins were sent: the card starts clean, and the thread keeps what the agent was shown.
+  const rest = recordOf(snap.metadata?.[VISUAL_PINS_META]);
+  delete rest[id];
+  await handle.setMetadata({ [VISUAL_PINS_META]: rest as never }).catch((error: unknown) => console.error("Faro: pins forget:", error));
+  try {
+    await handle.timeline.append({
+      type: "plugin",
+      id: `pins-${id}-${Date.now().toString(36)}`,
+      kind: PINS_KIND,
+      version: 1,
+      data: {
+        id,
+        cwd: snap.cwd,
+        text: note?.trim() || text.split("\n")[0]!,
+        frames: framesOf(pins).map((frame) => ({ frame, file: files[frame] ?? null, pins: all.filter((p) => p.frame === frame) })),
+        at: new Date().toISOString(),
+      },
+    });
+  } catch (error) {
+    console.error("Faro: pins card:", error);
+  }
+  return { message: `Sent ${pins.length} ${pins.length === 1 ? "pin" : "pins"}.`, sent: pins.length };
+}
+
+/** The RPCs behind the card's pins: keep them, send them, take a fresh screenshot to pin on. */
+export function registerPins(server: PluginServerContext, visual: Visual): void {
+  server.handle(visualPinsSet, async ({ agentId, id, pins }, { paseo }) => {
+    await setPins(paseo, agentId, id, pins);
+    return { ok: true };
+  });
+  server.handle(visualPinsSend, async ({ agentId, id, note }, { paseo }) => sendPins(paseo, agentId, id, note));
+  server.handle(visualFresh, async ({ agentId, id }, { paseo }) => visual.fresh(paseo, agentId, id));
 }
 
 /** A screenshot as a data URL, only from the folder's .faro/shots. */
@@ -142,6 +254,12 @@ export async function visualVerdict(paseo: PaseoApi, agentId: string, id: string
   const prev = ((snap.metadata as Record<string, unknown> | null)?.[VISUAL_META] as Record<string, string> | undefined) ?? {};
   await handle.setMetadata({ [VISUAL_META]: { ...prev, [id]: verdict } });
   if (verdict === "approve") return "Approved.";
+  // Pins you left on the card go back with the rejection, marked on the frames, instead of a bare note.
+  if (cardPins((snap.metadata as Record<string, unknown> | null)?.[VISUAL_PINS_META], id).length) {
+    const said = note?.trim();
+    await sendPins(paseo, agentId, id, said ? `The UI change doesn't look right: ${said}` : "The UI change doesn't look right.");
+    return "Sent back to the agent.";
+  }
   await handle.send(
     [`The UI change doesn't look right (screenshots .faro/shots/${id}-before.png and -after.png).`, note?.trim() || "Compare them and fix what regressed.", "Then check the page again."].join("\n"),
   );

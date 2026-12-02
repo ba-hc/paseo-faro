@@ -31,12 +31,18 @@ globalThis.document = {
   body: { ...element("body"), appendChild: attach },
 };
 globalThis.getComputedStyle = () => ({ backgroundColor: "", getPropertyValue: () => "" });
+// Live observers on <head>: the title's, and while a look is drawn, the one that keeps a newer look on screen.
+const liveHead = new Set();
 globalThis.MutationObserver = class {
   observe(target) {
-    if (target === document.head) observers++;
-    else if (target === document.body) bodyObservers++;
+    if (target === document.head) {
+      observers++;
+      liveHead.add(this);
+    } else if (target === document.body) bodyObservers++;
   }
-  disconnect() {}
+  disconnect() {
+    liveHead.delete(this);
+  }
 };
 let intervals = 0;
 globalThis.setInterval = () => (intervals++, 0);
@@ -49,13 +55,14 @@ const b = await import(`${web}?host=b`);
 const { FARO_THEMES } = await import(pathToFileURL(root + "/client/themes.ts").href);
 const theme = FARO_THEMES[0];
 const colors = { surface0: "#f4efe9", foreground: "#1d1d1f", foregroundMuted: "#6b6b70", border: "#e2ddd6", accent: "#c8553d" };
-const scenery = (image) => ({ image, canvas: "#f4efe9", side: "#efe7de", light: true, level: "medium" });
+const scenery = (image) => ({ image, canvas: "#f4efe9", light: true, level: "medium" });
+const atmosphere = { kind: "fields", light: true, swatch: theme.swatch, dim: 0.08, fineScreen: true, grain: true, lite: false };
 const paints = () => ["faro-chrome", "faro-scenery", "faro-atmosphere"].filter((id) => nodes.has(id));
 
 // 1. The copy that isn't drawing stops (the other host reloads): the look stays.
 a.applyChrome(colors, true);
 a.applyScenery(scenery("data:a"));
-a.applyAtmosphere(theme, "vivid", true, true);
+a.applyAtmosphere(atmosphere);
 assert.deepEqual(paints(), ["faro-chrome", "faro-scenery", "faro-atmosphere"]);
 b.releaseLook();
 assert.deepEqual(paints(), ["faro-chrome", "faro-scenery", "faro-atmosphere"]);
@@ -90,7 +97,7 @@ b.setTitleBadge(1);
 assert.equal(document.title, "(1) Paseo");
 b.setTitleBadge(0);
 assert.equal(document.title, "Paseo");
-assert.equal(observers, 1);
+assert.equal(liveHead.size, 1, "one title observer for the window, and no look observer once every look is released");
 
 // Presence: focused and touched counts; a focused window left alone for 2 minutes doesn't.
 {

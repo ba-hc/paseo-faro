@@ -1,7 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import type { PaseoApi } from "./server/paseo";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { AgentToolDefinition, PluginServerContext } from "@getpaseo/plugin/server";
 import {
   ARENA_KIND,
   COUNCIL_META,
@@ -76,14 +76,14 @@ import * as actions from "./server/actions";
 import { insights } from "./server/insights";
 import { doctor } from "./server/doctor";
 import { archiveWorktrees as archiveWorktreeSpaces, listWorktrees as listWorktreeSpaces } from "./server/worktrees";
-import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, routeNow, routingTools } from "./server/fleet";
+import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, routeNow, routingTools, setTrackSource } from "./server/fleet";
 import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "./shared/router";
 import { DISCIPLINE, DISCIPLINE_LITE, LITE_KINDS, ROLE_PROMPTS } from "./server/roles";
 import { projectConfig, rulesNote } from "./server/project";
 import { claudeEnv, claudeProviders, closeQuestion, recordTurn, sweepThreads, turnEntries } from "./server/turns";
 import { Guards } from "./server/guards";
 import { Calm } from "./server/guard";
-import { doneNote, failNote, quietFinish } from "./server/done";
+import { doneNote, failNote, finishPushOn, quietFinish } from "./server/done";
 import { Digests, isNight } from "./server/digest";
 import { asksUser } from "./shared/recap";
 import { Councils } from "./server/council";
@@ -110,14 +110,55 @@ import { clearTurnEnding, markTurnEnding, onQueueTurn, queueAct } from "./server
 import { archiveTree as archiveSubtree } from "./server/tree";
 import { Schedules, SCHEDULE_META } from "./server/schedules";
 import { emit } from "./server/events";
-import { Visual, readShot as loadShot, visualVerdict } from "./server/visual";
+import { Visual, readShot as loadShot, registerPins, visualVerdict } from "./server/visual";
+import { registerAccounts } from "./server/accounts";
 import { Spend } from "./server/spend";
 import { RESULT_BLOCK_HELP } from "./shared/worker";
 import { nextTask, planProgress } from "./shared/plan";
 import { configureRepo as writeRepoConfig, trustPreview as readTrustPreview } from "./server/repofiles";
 import { turnChanges as readTurnChanges, turnFileDiff as readTurnFileDiff } from "./server/lastturn";
+import { registerReview } from "./server/review-wire";
+import { registerPeek } from "./server/peek";
+import { registerSafety } from "./server/safety-wire";
+import { CONTEXT_NOTE, contextTool } from "./server/context-tool";
+import { registerProvenance, provenance } from "./server/provenance";
+import { WHY_NOTE } from "./server/why-tool";
+import { RIPPLE_NOTE, registerRipple } from "./server/ripple-tool";
 import { readFile } from "node:fs/promises";
 import { normPath } from "./shared/path";
+import { registerComposer } from "./server/composer-wire";
+import { registerContract } from "./server/contract-wire";
+import { registerTurns } from "./server/turns-wire";
+import { registerLab } from "./server/lab-wire";
+import { registerCoverage } from "./server/coverage";
+import { registerProblems } from "./server/problems"; // 1.16 A
+import { AFFECTED_NOTE, registerAffected } from "./server/affected-tool"; // 1.16 B
+import { registerBoot } from "./server/boot"; // 1.16 C
+import { registerSize } from "./server/size"; // 1.17 A
+import { registerMission } from "./server/mission-wire";
+import { registerRadar } from "./server/radar-wire";
+import { eventLog } from "./server/crew";
+import { registerMemory } from "./server/memory-wire";
+import { MEMORY_NOTE, memory } from "./server/memory";
+import { track } from "./server/track";
+import { trackForget, trackTableRpc } from "./shared/track-contracts";
+import { registerHarvest } from "./server/harvest-wire";
+import { Taint } from "./server/taint";
+import { taintReset } from "./shared/taint-contracts";
+import { LEAKED_TITLE, LEAK_TITLE, completedBody, sentenceOf } from "./shared/taint";
+import { registerShip, radarHitsOf, type ShipWire } from "./server/ship";
+import { registerEta } from "./server/eta";
+import { registerProfile } from "./server/profile";
+import { registerFragile } from "./server/fragile";
+import { BREAKING_NOTE, registerBreaking } from "./server/breaking-tool"; // 1.17 C
+import { registerHouse } from "./server/house"; // 1.17 D
+// 1.18 imports
+import { registerBench } from "./server/bench"; // 1.18 A
+import { registerEnvs } from "./server/envs"; // 1.18 C
+import { registerTwice } from "./server/twice"; // 1.18 B
+import { TWICE_NOTE } from "./server/twice-tool"; // 1.18 B
+import { registerStack } from "./server/stack"; // 1.18 D
+// end 1.18 imports
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -267,10 +308,7 @@ export default function contribute(host: PluginServerContext) {
   const interrupts = new Interrupts(async ({ paseo, agentId, title, type, workspaceId }) => {
     // A snooze ran out: the item is back in the inbox, and you hear about it at its own level (a
     // kind of notice you made passive stays off your phone).
-    const current = await valuesOrNull();
-    if (!current?.notifyNeedsYou) return;
-    const level = interrupts.levelOf(type, await interrupts.project(paseo, { workspaceId }), current);
-    if (!interrupts.pushes(level, current, presenceNow())) return;
+    if (!(await interrupts.needsYou(paseo, type, { workspaceId }, await valuesOrNull(), presenceNow()))) return;
     await notify({ title: `${title ?? "An agent"} is back`, body: "Back from snooze. It still waits on you.", key: `wake:${agentId}:${Date.now()}`.slice(0, 128), open: { type: "agent", agentId } });
   });
 
@@ -365,6 +403,7 @@ export default function contribute(host: PluginServerContext) {
     const pick = (await routeNow(paseo, await valuesOrNull(), { kind: kind as never, escalate: true, avoidVendors }, cwd)).picks[0];
     return pick && pick.score > -5 ? { config: pickConfig(pick) as Record<string, unknown>, metadata: routeMeta(pick, kind as never), label: laneLabel(pick) } : null;
   });
+  guards.valuesOf = valuesOrNull;
   const calm = new Calm((note) => notify(note));
   server.handle(guardAction, async (input, { paseo }) => guards.act(paseo, input));
   server.handle(reportPresence, async ({ client, focused, busy }, { paseo }) => {
@@ -387,9 +426,9 @@ export default function contribute(host: PluginServerContext) {
     const fleet = await loadFleet(paseo, !!force);
     return { providers: fleet.providers, quotas: fleet.quotas, fetchedAt: fleet.fetchedAt };
   });
-  server.handle(routeTask, async ({ kind, text, avoidVendors, count, escalate }, { paseo }) => {
+  server.handle(routeTask, async ({ kind, text, avoidVendors, count, escalate, cheap }, { paseo }) => {
     const current = await valuesOrNull();
-    const result = await routeNow(paseo, current, { kind: kind ?? (await decideKind(text ?? "", current)).kind, avoidVendors, count, escalate });
+    const result = await routeNow(paseo, current, { kind: kind ?? (await decideKind(text ?? "", current)).kind, avoidVendors, count, escalate, cheap });
     return { kind: result.kind, picks: result.picks.map(pickOut), ranked: result.ranked.slice(0, 8).map(pickOut), blocked: result.blocked };
   });
   // The council is created further down; the tool only runs once an agent calls it.
@@ -412,42 +451,14 @@ export default function contribute(host: PluginServerContext) {
   }
 
   // ── Quota limits: Faro owns the fallback, since neither Codex nor Claude Code switches on a 429 ──
-  const limits = new Limits(async ({ title, body, key, agentId }) => {
-    if (!(await valuesOrNull())?.notifyNeedsYou) return;
+  // A limit push follows its level in the project, Quiet and Send to phone, like a failure. It
+  // isn't held at night: the hand-off it offers can't wait for the morning.
+  const limits = new Limits(async ({ paseo, workspaceId, title, body, key, agentId }) => {
+    if (!(await interrupts.needsYou(paseo, "limit", { workspaceId }, await valuesOrNull(), presenceNow()))) return;
     await notify({ title, body, key, open: { type: "agent", agentId } });
   });
-  server.handle(limitAction, async ({ agentId, action }, { paseo }) => {
-    if (action === "cancel") {
-      const had = limits.cancel(agentId, paseo);
-      return { ok: true, agentId: null, message: had ? "Auto-resume off." : "Nothing pending." };
-    }
-    if (action === "resume") {
-      limits.cancel(agentId, paseo);
-      await paseo.agents.ref(agentId).send("Continue exactly where you left off.");
-      return { ok: true, agentId, message: "Resumed." };
-    }
-    const handle = paseo.agents.ref(agentId);
-    await handle.refresh();
-    const snap = handle.current();
-    if (!snap) throw new Error("Agent not found.");
-    const result = await limits.handoff(
-      paseo,
-      {
-        id: snap.id,
-        workspaceId: snap.workspaceId ?? null,
-        cwd: snap.cwd,
-        provider: snap.provider,
-        title: snap.title ?? null,
-        metadata: (snap.metadata ?? {}) as Record<string, unknown>,
-        model: snap.model ?? null,
-        parentAgentId: (snap as { parentAgentId?: string | null }).parentAgentId ?? null,
-        labels: snap.labels ?? null,
-        modeId: snap.currentModeId ?? null,
-      },
-      await valuesOrNull(),
-    );
-    return { ok: true, agentId: result.agentId, message: `Handoff to ${result.lane}.` };
-  });
+  // The card's buttons live in Limits.act: a hand-off onto a model that bills extra credits is refused there unless the request says you confirmed it.
+  server.handle(limitAction, async (input, { paseo }) => limits.act(paseo, input, await valuesOrNull()));
   server.handle(wallpaperKey, async () => faro.wallpaperKey(await values()));
 
   // ── Council: several vendors debate a decision; the daemon runs the rounds from turn hooks ──
@@ -476,6 +487,8 @@ export default function contribute(host: PluginServerContext) {
       if (done.adr) return { message: `Already saved as ${rel(done.adr)}.`, agentId: null, path: done.adr };
       const path = await saveAdr(chair.cwd, state, text);
       await record({ adr: path });
+      // 1.13 M: the decision's record in project memory gets the ADR file it was saved to.
+      void memoryWire.adrSaved({ id: chairId, cwd: chair.cwd }, state.question, text, path);
       return { message: `Saved ${rel(path)}.`, agentId: null, path };
     }
     if (action === "implement" && done.built) return { message: "Already building this decision.", agentId: done.built, path: null };
@@ -628,7 +641,12 @@ export default function contribute(host: PluginServerContext) {
 
   const visual = new Visual();
   server.handle(readShot, async ({ cwd, file }) => ({ dataUrl: await loadShot(cwd, file) }));
-  server.handle(visualAction, async ({ agentId, id, verdict, note }, { paseo }) => ({ message: await visualVerdict(paseo, agentId, id, verdict, note) }));
+  server.handle(visualAction, async ({ agentId, id, verdict, note }, { paseo }) => {
+    const message = await visualVerdict(paseo, agentId, id, verdict, note);
+    // A rejected before/after says the turn missed: it counts against that model for this kind of task.
+    if (verdict === "reject") track.mark(agentId, "rejected");
+    return { message };
+  });
 
   const spend = new Spend();
   server.handle(readSpend, async ({ days }) => {
@@ -662,6 +680,8 @@ export default function contribute(host: PluginServerContext) {
     void valuesOrNull()
       .then((current) => schedules.tick(paseo, current))
       .catch((error) => console.error("Faro: schedules:", error));
+    // 1.13 H: with Use quota that would expire on, a plan about to reset with plenty left takes the oldest Someday task.
+    void valuesOrNull().then((current) => harvestWire.tick(paseo, current)).catch((error) => console.error("Faro: harvest:", error));
     if (minute % 2 === 0) void prWatch.tick(paseo).catch((error) => console.error("Faro: PR watch:", error));
     // Snoozes "after the checks" and "when #N merges".
     void interrupts.tickPrs(paseo).catch((error) => console.error("Faro: snooze PR:", error));
@@ -738,8 +758,72 @@ export default function contribute(host: PluginServerContext) {
       if (withTools) extra.push(mainNote(await workhorseNames(paseo, current)));
       // Claims for everyone who edits in a project: the lead and its subagents alike.
       const withClaims = !!current?.routeTools && !plainChat && (withTools || delegated);
-      if (extra.length === 0 && !withEnv) return undefined;
-      const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : [])];
+      // 1.13: tools and notes for agents that work in a project (memory, context, ...). Each feature
+      // pushes into `more` (tools) and `extra` (static instructions, after everything above).
+      const more: AgentToolDefinition[] = [];
+      // 1.13 tools
+      // 1.13 S: `faro_context` for agents that work in a project, while its setting is on.
+      if (current?.contextTool && current.routeTools && !plainChat) {
+        more.push(contextTool);
+        extra.push(CONTEXT_NOTE);
+      }
+      // 1.13 M: `faro_recall` and `faro_note`, for the lead and for delegated threads, while Project memory is on.
+      if (withClaims && current?.memory) {
+        more.push(...memoryWire.tools());
+        extra.push(MEMORY_NOTE);
+      }
+      // end 1.13 tools
+      // 1.14 tools
+      // 1.14 C: `faro_why` for agents that work in a project, while Provenance is on.
+      if (current?.provenance && current.routeTools && !plainChat) {
+        more.push(...provenanceWire.tools());
+        extra.push(WHY_NOTE);
+      }
+      // end 1.14 tools
+      // 1.15 tools
+      // 1.15 C: `faro_ripple` for agents that work in a project, while its setting is on.
+      if (current?.rippleTool && current.routeTools && !plainChat) {
+        more.push(...rippleWire.tools());
+        extra.push(RIPPLE_NOTE);
+      }
+      // end 1.15 tools
+      // 1.16 tools
+      // 1.16 B: `faro_affected` for agents in a git project (not plain chats, council seats or read-only helpers), while its setting is on.
+      if (current?.affectedTool && current.routeTools && !plainChat && (await affectedWire.wants({ cwd: request.cwd, role, kind }))) {
+        more.push(...affectedWire.tools());
+        extra.push(AFFECTED_NOTE);
+      }
+      // 1.16 D: one note naming the files that broke often here, for agents that change code in a project, while its setting is
+      // on. From what is kept only: a repository not read yet gets no note this time and a read starts in the background.
+      if (current && current.fragileNote && fragileWire.wants({ role, kind, plainChat })) {
+        const fragile = fragileWire.note(request.cwd);
+        if (fragile) extra.push(fragile);
+      }
+      // end 1.16 tools
+      // 1.17 tools
+      // 1.17 D: one line naming the house checks (`checks` in the trusted .faro/config.json) for agents in a git project, while its
+      // setting is on. Not for plain chats, council seats or other read-only helpers.
+      if (current?.houseChecks) {
+        const house = await houseWire.note({ cwd: request.cwd, role, kind, plainChat, checks: repo?.checks });
+        if (house) extra.push(house);
+      }
+      // 1.17 C: `faro_contract_changes` for agents in a git project (not plain chats, council seats or read-only helpers), while its
+      // setting is on.
+      if (current?.breakingTool && current.routeTools && !plainChat && (await breakingWire.wants({ cwd: request.cwd, role, kind }))) {
+        more.push(...breakingWire.tools());
+        extra.push(BREAKING_NOTE);
+      }
+      // end 1.17 tools
+      // 1.18 tools
+      // 1.18 B: `faro_similar_code` for agents in a git project (not plain chats, council seats or read-only helpers), while its
+      // setting is on.
+      if (current?.twiceTool && current.routeTools && !plainChat && (await twiceWire.wants({ cwd: request.cwd, role, kind }))) {
+        more.push(...twiceWire.tools());
+        extra.push(TWICE_NOTE);
+      }
+      // end 1.18 tools
+      if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
+      const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
       return {
         ...request,
         ...(withEnv ? { env: { ...request.env, ...env } } : {}),
@@ -888,7 +972,32 @@ export default function contribute(host: PluginServerContext) {
             // One timeline read serves the recap and the guard.
             const entries = await turnEntries(paseo, agent.id, turnId);
             void guards.after(paseo, agent, outcome, entries, current).catch((error) => console.error("Faro: guard:", error));
+            // 1.12 F: evidence under the answer, hard checks, PR care.
+            void review.afterTurn(paseo, agent, turnId, entries, current).catch((error) => console.error("Faro: review:", error));
+            // 1.12 C: which threads edited the same files.
+            mission.afterTurn(agent, entries);
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
+            // 1.13 turn: features that read a finished turn (entries and recap are already read).
+            if (current?.learnRouting !== false) void track.turn(paseo, agent, entries).catch((error) => console.error("Faro: track:", error));
+            // 1.13 R: the workspace whose agent just finished is read again for collisions (about 20 s later).
+            radarWire.afterTurn(paseo, agent, current);
+            // 1.13 P: with "Prove after turns" on, a turn that changed tests and code is proven in the background.
+            lab.afterTurn(paseo, agent, turnId, current);
+            // 1.13 M: what this turn asked and found goes into the project's memory (nothing waits on it).
+            void memoryWire.afterTurn(agent, turnId, entries, recap, current).catch((error) => console.error("Faro: memory:", error));
+            // 1.13 T: the legs this turn's calls added; a turn that completed all three without asking tells you once.
+            void taint.turn(paseo, agent, entries, current).catch((error) => console.error("Faro: rule of two:", error));
+            // end 1.13 turn
+            // 1.14 turn
+            // end 1.14 turn
+            // 1.15 turn
+            // end 1.15 turn
+            // 1.16 turn
+            // end 1.16 turn
+            // 1.17 turn
+            // end 1.17 turn
+            // 1.18 turn
+            // end 1.18 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
               if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
@@ -897,9 +1006,12 @@ export default function contribute(host: PluginServerContext) {
               if (!quietFinish(agent)) fire({ event: "onTurnAfter", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} finished`, detail: recap?.gist ?? undefined, agentId: agent.id, ok: true });
             }
             if (agent.metadata?.[SCHEDULE_META]) void schedules.settle(paseo, agent).catch((error) => console.error("Faro: schedule:", error));
-            if (!current?.notifyDone || quietFinish(agent) || snoozedBefore) return;
+            // 1.13 H: a Someday run is archived when it changed nothing, checked when it did.
+            if (agent.metadata?.["faro.harvest"]) void harvestWire.settle(paseo, agent).catch((error) => console.error("Faro: harvest:", error));
+            if (!current || quietFinish(agent) || snoozedBefore) return;
             // A question needs you now; a plain finish can wait for the morning digest.
             const asks = asksUser(recap);
+            if (!finishPushOn(current, asks)) return;
             if (!asks && quietNow(current)) return;
             // Its level (yours, if you set one) and where you are decide: phone, or the inbox only.
             // Looking at Paseo, it already shows the finish.
@@ -948,16 +1060,16 @@ export default function contribute(host: PluginServerContext) {
           .catch((error) => console.error("Faro: limit:", error));
       } else if (outcome.kind === "failed" && !quietFinish(agent)) {
         // Threads, seats and candidates fail into their parent or card; a top-level failure needs you.
-        // What it failed on, for the inbox card (secrets masked).
-        void paseo.agents
-          .ref(agent.id)
-          .setMetadata({ [FAILED_META]: { message: redactSecrets(outcome.error.message).slice(0, 600), at: new Date().toISOString() } })
-          .catch(() => undefined);
         void valuesOrNull()
           .then(async (current) => {
-            if (!current?.notifyNeedsYou) return;
-            const level = interrupts.levelOf("failure", await interrupts.project(paseo, agent), current);
-            if (!interrupts.pushes(level, current, presenceNow())) return;
+            // 1.12 E: a vendor outage that Faro retries or hands on quietly is no failure that needs you yet.
+            if (await turnsWire.outage(paseo, agent, outcome.error.message, current).catch(() => false)) return;
+            // What it failed on, for the inbox card (secrets masked).
+            await paseo.agents
+              .ref(agent.id)
+              .setMetadata({ [FAILED_META]: { message: redactSecrets(outcome.error.message).slice(0, 600), at: new Date().toISOString() } })
+              .catch(() => undefined);
+            if (!(await interrupts.needsYou(paseo, "failure", agent, current, presenceNow()))) return;
             const note = failNote(agent.title, agent.cwd, outcome.error.message);
             await notify({ ...note, key: `failed:${agent.id}:${turnId ?? Date.now()}`.slice(0, 128), open: { type: "agent", agentId: agent.id } });
           })
@@ -995,17 +1107,22 @@ export default function contribute(host: PluginServerContext) {
     server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
       if (agent.background) return;
       lastPaseo = paseo;
+      // 1.12 D: a limit of the agent's mission refuses the request first, before a rule of yours could allow it.
+      if (await contractWire.enforce(paseo, agent, request as never)) return;
       const current = await valuesOrNull();
       await interrupts.note(paseo, agent, request).catch((error) => console.error("Faro: request:", error));
+      // 1.13 T: a request that would complete untrusted content, a secret and a way to send data out is answered for nobody.
+      const leak = await taint.gate(paseo, agent, request as never, current).catch((error) => (console.error("Faro: rule of two:", error), null));
       // Covered by an Always rule of yours, or only the thread's own files: answered before you see it.
-      if (await interrupts.autoAllow(paseo, agent, request, current)) return;
+      if (!leak && (await interrupts.autoAllow(paseo, agent, request, current))) return;
+      // 1.12 F: Approve for me (only with its setting and this thread's switch on).
+      if (!leak && (await review.approve(paseo, agent, request as never, current).catch((error) => (console.error("Faro: approve:", error), false)))) return;
       // A snoozed agent asking again wakes early; this notice speaks for it.
       interrupts.event(paseo, agent.id, "asked");
       void waits.request(paseo, agent.id, request, { cwd: agent.cwd, workspaceId: agent.workspaceId }).catch((error) => console.error("Faro: waiting mark:", error));
-      if (!current?.notifyNeedsYou) return;
-      const type = alertTypeOf(request, agent.cwd);
-      const level = interrupts.levelOf(type, await interrupts.project(paseo, agent), current);
-      if (!interrupts.pushes(level, current, presenceNow())) return;
+      // The third leg is as loud as a command that can't be undone: critical, whatever your levels say.
+      const type = leak ? "destructive" : alertTypeOf(request, agent.cwd);
+      if (!(await interrupts.needsYou(paseo, type, agent, current, presenceNow()))) return;
       const kind = (request as { kind?: string }).kind;
       const what =
         type === "destructive" ? "wants to run something that can't be undone" : kind === "question" ? "has a question" : kind === "plan" ? "wants plan approval" : "needs permission";
@@ -1013,8 +1130,12 @@ export default function contribute(host: PluginServerContext) {
       const shell = shellOf(request);
       try {
         await notify({
-          title: `${agent.title ?? "An agent"} ${what}`,
-          body: shell ? redactSecrets(shell.command) : ((request as { title?: string; description?: string }).title ?? "Open it to answer."),
+          title: leak ? LEAK_TITLE.replace("{name}", agent.title ?? "An agent") : `${agent.title ?? "An agent"} ${what}`,
+          body: leak
+            ? [sentenceOf(leak), shell ? redactSecrets(shell.command) : ""].filter(Boolean).join("\n")
+            : shell
+              ? redactSecrets(shell.command)
+              : ((request as { title?: string; description?: string }).title ?? "Open it to answer."),
           // One key per request: Paseo drops a repeated key for 60 s, and a second request is news.
           key: `needs:${agent.id}:${(request as { id?: string }).id ?? Date.now()}`.slice(0, 128),
           open: { type: "agent", agentId: agent.id },
@@ -1056,7 +1177,305 @@ export default function contribute(host: PluginServerContext) {
     }),
   );
 
+  // ── 1.12 A composer ──
+  // Steer and interrupt, the side chat, Run on shell blocks, which agent a composer belongs to.
+  const composerWire = registerComposer(server, { values: valuesOrNull });
+  removers.push(() => composerWire.dispose());
+
+  // ── 1.12 F review ──
+  const review = registerReview(server, {
+    values: valuesOrNull,
+    push: pushTo,
+    paseo: () => lastPaseo,
+    // Mission's "Resolved without you" lists what Approve for me and Merge when ready did.
+    decided: (agentId, what, how) => mission.decision({ agentId, what, how }),
+  });
+
+  // ── 1.12 D contract ──
+  // The mission contract and its checker, drift and limits; the critic before Auto-Run; parallel
+  // builds and split PRs; questions that don't block. Its `enforce` runs first in the permission hook above.
+  // 1.14 D: "Checked by Faro" for a mission's draft PR. The ship wire is registered further down and set here then.
+  let shipBlock: ShipWire["block"] | null = null;
+  const contractWire = registerContract(server, {
+    values: valuesOrNull,
+    push: pushTo,
+    needsYou: async (paseo, type, agent, current) => interrupts.needsYou(paseo, type, agent as never, current, presenceNow()),
+    autorun,
+    plainChat: (cwd, current) => inChatsFolder(cwd, current),
+    paseo: () => lastPaseo,
+    evidence: async (paseo, cwd, agentId) => (shipBlock ? await shipBlock(paseo, cwd, agentId) : ""),
+  });
+
+  // ── 1.12 B attention ──
+  const peeks = registerPeek(server);
+
+  // ── 1.12 G pins + accounts ──
+  // Pins on the before/after card: kept on the agent, sent with the marked frames, a fresh shot to pin on.
+  registerPins(server, visual);
+  // Other accounts and paid credits on the limit card: the accounts you named, what a stopped thread may continue on, the tap.
+  registerAccounts(server, { values: valuesOrNull, cancelResume: (agentId, paseo) => void limits.cancel(agentId, paseo) });
+
+  // ── 1.12 C mission ──
+  // Pull requests on cards, the same files, the event log, CREW.md and linked tasks.
+  const mission = registerMission(server, {
+    values: valuesOrNull,
+    push: pushTo,
+    plainChat: (cwd, current) => inChatsFolder(cwd, current),
+    coordinate: (paseo, agentId, otherId) => guards.act(paseo, { agentId, action: "coordinate", otherId }),
+  });
+  interrupts.onAuto = (decision) => mission.decision(decision);
+  void eventLog.enable(join(faroHome, "faro-events.jsonl"));
+
+  // ── 1.12 E turns ──
+  // What each answer used, a mission's budget (asks at 80 %, stops at 100 %), the checkpoints behind
+  // Restore and Branch, the handoff sheet, a line on a model change, and a vendor that is down.
+  const turnsWire = registerTurns(server, {
+    values: valuesOrNull,
+    needsYou: async (paseo, type, agent, current) => interrupts.needsYou(paseo, type, agent as never, current, presenceNow()),
+    push: pushTo,
+    limits,
+    paseo: () => lastPaseo,
+  });
+
+  // ── 1.13 P proof lab ──
+  // Prove the tests (red, then green, in throwaway copies), which turn broke it, and a log of check runs.
+  const lab = registerLab(server, { values: valuesOrNull });
+  // end 1.13 P
+
+  // ── 1.13 R collision radar ──
+  // Which branches will conflict when merged, measured with local git; "Tell both" goes only on your tap
+  // (or with the radarTell setting, off by default).
+  const radarWire = registerRadar(server, { values: valuesOrNull, paseo: () => lastPaseo, gate: lab.gate });
+  removers.push(() => radarWire.dispose());
+  // end 1.13 R
+
+  // ── 1.13 S safety and context ──
+  // Keep a secret, hidden characters or a lookalike package with a reason; Check the registry; Scan the agent files.
+  // The findings themselves ride in `faro.review.hard-checks`, and the merge paths read the safety setting through this.
+  const safetyWire = registerSafety(server, { values: valuesOrNull });
+  // end 1.13 S
+
+  // ── 1.13 M project memory ──
+  // What each finished turn asked and found, on this machine and found by BM25 (no model): `faro_recall`
+  // and `faro_note` for agents, Recall for you, and a correction you made in two threads offered for CREW.md.
+  memory.enable(join(faroHome, "faro-memory.jsonl"));
+  const memoryWire = registerMemory(server, { values: valuesOrNull, plainChat: (cwd, current) => inChatsFolder(cwd, current) });
+  memoryWire.watchCouncils(councils, () => lastPaseo);
+  // end 1.13 M
+
+  // ── 1.13 L learned routing ──
+  // What worked for you: an outcome per turn that changed files, read from its own evidence, and a
+  // bad one when you restore, reject or the guard catches a loop. Auto reads it as a small nudge.
+  void track.enable(join(faroHome, "faro-track.json"));
+  setTrackSource(() => track.nudges());
+  server.handle(trackTableRpc, async () => ({ rows: track.rows(), outcomes: track.count() }));
+  server.handle(trackForget, async () => {
+    track.forget();
+    return { ok: true };
+  });
+  // end 1.13 L
+
+  // ── 1.13 H quota harvest ──
+  // Someday: small tasks that wait for spare quota. With "Use quota that would expire" on (off by default),
+  // a plan about to reset with plenty left starts the oldest one in its own worktree; it never pushes.
+  const harvestWire = registerHarvest(server, { values: valuesOrNull, file: join(faroHome, "faro-someday.json") });
+  // end 1.13 H
+
+  // ── 1.13 T rule of two ──
+  // What each agent did: read a stranger's words, touched a secret, sent data out. The request that would make
+  // all three is answered for nobody, comes critical, and is allowed only with a hold. "Rule of Two: Off" runs none of it.
+  const taint = new Taint();
+  interrupts.leak = async (paseo, agentId, request, cwd, fresh) => taint.gate(paseo, { id: agentId, cwd }, request, await valuesOrNull(), fresh);
+  // No request ever reached Faro (full access): a turn that completed the three tells you once.
+  taint.onComplete = async (paseo, agent, state) => {
+    const current = await valuesOrNull();
+    if (current?.chatCards !== false) await taint.card(paseo, agent.id, state).catch((error) => console.error("Faro: rule of two card:", error));
+    if (!(await interrupts.needsYou(paseo, "destructive", agent, current, presenceNow()))) return;
+    await notify({ title: LEAKED_TITLE.replace("{name}", agent.title ?? "An agent"), body: completedBody(state.legs), key: `leaked:${agent.id}:${state.warned}`.slice(0, 128), open: { type: "agent", agentId: agent.id } });
+  };
+  server.handle(taintReset, async ({ agentId }, { paseo }) => {
+    await taint.reset(paseo, agentId);
+    // An open request's card drops its banner at once.
+    await waits.refresh(paseo, agentId).catch(() => undefined);
+    return { ok: true };
+  });
+  removers.push(server.addHook("agent.archive.after", async ({ agent }, { paseo }) => taint.forget(paseo, agent.id)));
+  // end 1.13 T
+
+  // ── 1.14 A mutation probe ──
+  // end 1.14 A
+
+  // ── 1.14 B break together ──
+  // end 1.14 B
+
+  // ── 1.14 C provenance ──
+  // Which thread made each commit: HEAD when a turn starts, the commits it made when it ends, kept in
+  // `faro-provenance.jsonl` (and, with "Write a git note", under refs/notes/faro: local, never pushed).
+  // `faro_why` for agents, "Why" and the commit rows for you. Nothing in your repository changes by default.
+  provenance.enable(join(faroHome, "faro-provenance.jsonl"));
+  const provenanceWire = registerProvenance(server, { values: valuesOrNull });
+  // end 1.14 C
+
+  // ── 1.14 D proof in the PR ──
+  // "Checked by Faro": `faro.ship.evidence` reads what Faro knows about a branch (the check on these exact files, the proof
+  // lab, hard checks and safety, the radar's last look, which models worked on it) for Open PR's description. Read-only.
+  const shipWire = registerShip(server, { values: valuesOrNull, radarFor: async (who) => radarHitsOf(radarWire.radar.state, who) });
+  shipBlock = shipWire.block;
+  // "Usually about 6 min": the last 40 durations per project, kind of work and model, on this computer (`faro-eta.json`).
+  const etaWire = registerEta(server, { values: valuesOrNull, file: join(faroHome, "faro-eta.json") });
+  // end 1.14 D
+
+  // ── 1.15 A diff coverage ──
+  // "Lines no test ran": your coverage command (`coverage` in the trusted .faro/config.json, or a setup found in the repo's own files)
+  // run once in a throwaway copy, only on your tap; which of the lines the change added no test ran. Nothing is pushed or sent.
+  const coverageWire = registerCoverage(server, { gate: lab.gate });
+  removers.push(() => coverageWire.dispose());
+  // end 1.15 A
+
+  // ── 1.15 B turn profile ──
+  // "Where the time went": a completed turn's time split into checks, commands, reading, editing, web, subagents, waiting for
+  // you and thinking, with what cost the most. On the agent as `faro.profile` and, per project, the last 200 turns in
+  // `faro-profile.json` (on this computer; no model). Its own turn hooks; the `profile` setting off records nothing new.
+  const profileWire = registerProfile(server, { values: valuesOrNull, plainChat: (cwd, current) => inChatsFolder(cwd, current), file: join(faroHome, "faro-profile.json") });
+  // end 1.15 B
+
+  // ── 1.15 C ripple ──
+  // "Callers not updated": the public functions the branch renamed, removed or gave other parameters, and the uses
+  // still written for the old shape, found by name with `git grep` (no model, nothing sent). `faro_ripple` for agents,
+  // the Changes tab's card for you; "Tell the agent" queues the list to the lead, on your tap only.
+  const rippleWire = registerRipple(server, { values: valuesOrNull });
+  // end 1.15 C
+
+  // ── 1.15 D conflict preview ──
+  // end 1.15 D
+
+  // ── 1.16 A new problems ──
+  // "New problems": the repo's own type checker and linters (`problems` in the trusted .faro/config.json, or tsconfig, ESLint, ruff, mypy,
+  // pyright, go vet, cargo check found in the repo's own files) run on the old code and on your files, each in a throwaway copy, only on
+  // your tap; which problems are new, which were fixed, which were already there. Nothing is installed, pushed or sent.
+  const problemsWire = registerProblems(server, { gate: lab.gate });
+  removers.push(() => problemsWire.dispose());
+  // end 1.16 A
+
+  // ── 1.16 B affected tests ──
+  // "Tests for this change": which test files import the code the last turn or the branch changed, read from the repo's own
+  // imports (no model, nothing sent), with the command that runs just those. `faro_affected` for agents; the Checks tab's card
+  // for you, where Run these runs that command once in a throwaway copy behind the lab's gate, only on your tap.
+  const affectedWire = registerAffected(server, { values: valuesOrNull, gate: lab.gate });
+  // end 1.16 B
+
+  // ── 1.16 C does it start ──
+  // "Does it start?": your app's own start command (`boot` in the trusted .faro/config.json, a package.json dev or start script, or Django's
+  // runserver) run once from a throwaway copy on a free port, only on your tap, and asked for a page on this computer; when it doesn't
+  // start, the same on the change's base. Nothing is pushed or sent by Faro, and every process the app started is killed.
+  const bootWire = registerBoot(server, { gate: lab.gate });
+  removers.push(() => bootWire.dispose());
+  // end 1.16 C
+
+  // ── 1.16 D fragile files ──
+  // "Handle with care": the files this repository's own history says broke most often after changes (fixes, reverts, fixes
+  // within a week of a change), read once per commit with `git log` (no model, nothing sent). The Changes tab's card and
+  // "Tell the agent" (on your tap only); a note for agents opening in the repository, from what is kept, never waiting on git.
+  const fragileWire = registerFragile(server);
+  // end 1.16 D
+
+  // ── 1.17 A build size ──
+  // "Build size": the project's build (`size` in the trusted .faro/config.json, or a package.json build script) run twice, once on the old
+  // code and once on your files, each in a throwaway copy, only on your tap; what the builds wrote, gzipped file by file, compared by name
+  // with the hash taken out. Nothing is installed, pushed or sent. "Tell the agent" queues the files that grew, on your tap only.
+  const sizeWire = registerSize(server, { gate: lab.gate });
+  removers.push(() => sizeWire.dispose());
+  // end 1.17 A
+
+  // ── 1.17 B data at risk ──
+  // end 1.17 B
+
+  // ── 1.17 C breaking for clients ──
+  // "Breaking for clients": the API contract files the branch changed (OpenAPI or Swagger, GraphQL schemas, protobuf), read at the
+  // branch's base and now with git (no model, nothing sent), and which differences break a client built for the old one.
+  // `faro_contract_changes` for agents; the Changes tab's card for you, where "Tell the agent" queues the list to the lead, once,
+  // on your tap only.
+  const breakingWire = registerBreaking(server, { values: valuesOrNull });
+  // end 1.17 C
+
+  // ── 1.17 D house checks ──
+  // "House checks": your team's own pattern checks (`checks` in the trusted .faro/config.json) run on the lines the branch adds, read with
+  // git (no model, nothing sent); the Changes tab's card, "Tell the agent" on your tap, and a line for agents in a git project. The review
+  // notes you send the lead are kept in `faro-house.jsonl` (200 per repository), and a note you keep writing becomes a suggested rule.
+  const houseWire = registerHouse(server, { values: valuesOrNull, file: join(faroHome, "faro-house.jsonl") });
+  // end 1.17 D
+
+  // ── 1.18 A benchmarks ──
+  // "Faster or slower": the repo's benchmarks (`bench` in the trusted .faro/config.json, or Go, criterion, pytest-benchmark, vitest bench or a
+  // package.json bench script, found in the repo) run on the old code and on your files, each in a throwaway copy, old, new, new, old for
+  // every round, only on your tap; each benchmark's median, a 95 % bootstrap interval and a noise gate say slower, faster, the same or too
+  // noisy. Nothing is installed, pushed or sent. "Tell the agent" queues the slower ones, on your tap only.
+  const benchWire = registerBench(server, { gate: lab.gate });
+  // end 1.18 A
+
+  // ── 1.18 B written twice ──
+  // "Written twice": new code that repeats code the repository already had, or that the branch writes twice. The code at the commit the
+  // branch forked from is read with git (`ls-tree` and a few `cat-file --batch` calls), tokenized and fingerprinted into an index kept in
+  // memory for that commit, in chunks that give the daemon back; the branch's added lines are looked up in it and in each other. No model,
+  // nothing sent. `faro_similar_code` for agents; the Changes tab's card for you, where "Tell the agent" queues the best few repeats to the
+  // lead, once, on your tap only.
+  const twiceWire = registerTwice(server, { values: valuesOrNull });
+  // end 1.18 B
+
+  // ── 1.18 C settings the change needs ──
+  // "Settings the change needs": the environment variables the branch starts or stops reading, and whether each is declared where this
+  // repository declares its settings (an example .env file, compose, a Dockerfile, CI, deploy files, the docs). Read with git and files on
+  // this computer (no model, nothing sent). The Changes tab's card; "Tell the agent" queues the list to the lead, once, on your tap only.
+  // With `envsLocalNames` on, a new name with no default is also checked against the names in your own .env files: names only, never a value.
+  const envsWire = registerEnvs(server, { values: valuesOrNull });
+  // end 1.18 C
+
+  // ── 1.18 D split into a stack ──
+  // "Split into a stack": a big branch (over 600 changed lines or 20 files) planned as a stack of small branches, each one reviewable alone
+  // and building on the one before, from the branch's commits with git (no model, nothing sent). The Changes tab's card for you: on your tap it
+  // runs the project's own check on each piece in a throwaway copy behind the lab's gate, and on your tap, after you confirm the names, makes
+  // local branches, one commit each, with git's plumbing and a temporary index. Faro never pushes, never touches your working tree, index or
+  // HEAD, and never overwrites or deletes a branch.
+  const stackWire = registerStack(server, { values: valuesOrNull, gate: lab.gate });
+  // end 1.18 D
+
   return () => {
+    // 1.13 dispose
+    safetyWire.dispose();
+    memoryWire.dispose();
+    setTrackSource(null);
+    track.dispose();
+    lab.dispose();
+    interrupts.leak = null;
+    // end 1.13 dispose
+    // 1.14 dispose
+    etaWire.dispose();
+    provenanceWire.dispose();
+    // end 1.14 dispose
+    // 1.15 dispose
+    rippleWire.dispose();
+    profileWire.dispose();
+    // end 1.15 dispose
+    // 1.16 dispose
+    affectedWire.dispose();
+    fragileWire.dispose();
+    // end 1.16 dispose
+    // 1.17 dispose
+    breakingWire.dispose();
+    houseWire.dispose();
+    // end 1.17 dispose
+    // 1.18 dispose
+    benchWire.dispose();
+    envsWire.dispose(); // 1.18 C
+    twiceWire.dispose(); // 1.18 B
+    stackWire.dispose(); // 1.18 D
+    // end 1.18 dispose
+    turnsWire.dispose();
+    peeks.dispose();
+    mission.dispose();
+    interrupts.onAuto = null;
+    contractWire.dispose();
+    review.dispose();
     releaseLogs();
     unsubscribeSettings();
     clearInterval(digestTimer);

@@ -13,12 +13,36 @@ import { ES_MISSION } from "./i18n/mission";
 import { ES_PANEL } from "./i18n/panel";
 import { ES_SETTINGS } from "./i18n/settings";
 import { ES_TIMELINE } from "./i18n/timeline";
+import { ES_LAB } from "./i18n/lab";
+import { ES_RADAR } from "./i18n/radar";
+import { ES_SAFETY } from "./i18n/safety";
+import { ES_MEMORY } from "./i18n/memory";
+import { ES_TRACK } from "./i18n/track";
+import { ES_HARVEST } from "./i18n/harvest";
+import { ES_TAINT } from "./i18n/taint";
+import { ES_WHY } from "./i18n/why";
+import { ES_SHIP } from "./i18n/ship";
+import { ES_COVERAGE } from "./i18n/coverage";
+import { ES_PROFILE } from "./i18n/profile";
+import { ES_RIPPLE } from "./i18n/ripple";
+import { ES_PROBLEMS } from "./i18n/problems";
+import { ES_AFFECTED } from "./i18n/affected";
+import { ES_BOOT } from "./i18n/boot";
+import { ES_FRAGILE } from "./i18n/fragile";
+import { ES_SIZE } from "./i18n/size";
+import { ES_DATA } from "./i18n/data";
+import { ES_BREAKING } from "./i18n/breaking";
+import { ES_HOUSE } from "./i18n/house";
+import { ES_BENCH } from "./i18n/bench";
+import { ES_TWICE } from "./i18n/twice";
+import { ES_ENVS } from "./i18n/envs";
+import { ES_STACK } from "./i18n/stack";
 
 export type Lang = "en" | "es";
 export type Vars = Readonly<Record<string, string | number>>;
 export type Translate = (en: string, vars?: Vars) => string;
 
-const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_SETTINGS };
+const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_LAB, ...ES_RADAR, ...ES_SAFETY, ...ES_MEMORY, ...ES_TRACK, ...ES_HARVEST, ...ES_TAINT, ...ES_WHY, ...ES_SHIP, ...ES_COVERAGE, ...ES_PROFILE, ...ES_RIPPLE, ...ES_PROBLEMS, ...ES_AFFECTED, ...ES_BOOT, ...ES_FRAGILE, ...ES_SIZE, ...ES_DATA, ...ES_BREAKING, ...ES_HOUSE, ...ES_BENCH, ...ES_TWICE, ...ES_ENVS, ...ES_STACK, ...ES_SETTINGS };
 
 export function translate(lang: Lang, en: string, vars?: Vars): string {
   const s = lang === "es" ? (ES[en] ?? en) : en;

@@ -1,4 +1,5 @@
 import type { PaseoApi } from "./paseo";
+import { billingOf, costsExtra, type Billing } from "../shared/billing";
 import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND, LIMIT_META, LIMIT_OPEN_META, ROUTE_META, type FaroValues } from "../shared/contracts";
 import { KIND_LABEL, classify, healthByProvider, laneLabel, pickConfig, subscriptionOf, vendorOf, type TaskKind } from "../shared/router";
 import { DELEGATED_BY, readFleet, routeMeta, routeNow } from "./fleet";
@@ -116,10 +117,18 @@ export async function contextOf(paseo: PaseoApi, agentId: string): Promise<Hando
   }
 }
 
+/** Why a thread moves to another vendor. */
+export type HandoffReason = "quota" | "outage";
+
+const WHY: Record<HandoffReason, { prompt: string; route: string }> = {
+  quota: { prompt: "ran out of quota mid-task", route: "after the quota ran out" },
+  outage: { prompt: "stopped mid-task because its provider's API was down", route: "while its provider was down" },
+};
+
 /** The prompt a handoff starts with: the goal, the latest exchange and the files already touched. */
-export function handoffPrompt(agent: { title: string | null; id: string; provider: string; cwd: string }, ctx: HandoffContext, files: string[]): string {
+export function handoffPrompt(agent: { title: string | null; id: string; provider: string; cwd: string }, ctx: HandoffContext, files: string[], reason: HandoffReason = "quota"): string {
   return [
-    `Handoff: "${agent.title ?? agent.id.slice(0, 8)}" (${agent.provider}) ran out of quota mid-task. Continue in the same folder: ${agent.cwd}`,
+    `Handoff: "${agent.title ?? agent.id.slice(0, 8)}" (${agent.provider}) ${WHY[reason].prompt}. Continue in the same folder: ${agent.cwd}`,
     "Check git status and git diff first to see what it left.",
     "",
     "## Original goal",
@@ -141,15 +150,39 @@ function markOf(metadata: Record<string, unknown> | null | undefined): LimitMark
   return typeof at === "string" && resetTime(at) != null ? { resumeAt: at } : null;
 }
 
+/**
+ * A limit push before it goes out. `workspaceId` is where the work is (the hand-off's new agent
+ * lands there too): it picks the project whose level for limits decides the push.
+ */
+export type LimitNotice = { paseo: PaseoApi; workspaceId: string | null; title: string; body: string; key: string; agentId: string };
+
 /** Timers past ~24 days overflow; a week is plenty for any quota window. */
 const MAX_WAIT = 7 * 86400_000;
+
+/**
+ * Why a hand-off onto a model that bills extra credits (Fable, Astra, per-token lanes) may not go
+ * ahead, in English, or null when it may. Faro never spends money by itself: moving a thread there
+ * with no one asked needs the setting Allowed; with a tap it needs the tap on "This spends money"
+ * (`confirmed`) when the setting asks; and a setting of never refuses it whoever taps.
+ */
+export function paidRefusal(billing: Billing | null, policy: "ask" | "never" | "allowed", automatic: boolean, confirmed: boolean): string | null {
+  if (!costsExtra(billing)) return null;
+  if (policy === "never") return "That model bills extra credits, and paid credits are off in Settings.";
+  if (automatic) return policy === "allowed" ? null : "That model bills extra credits. Faro moves a thread onto it by itself only when Paid credits is Allowed.";
+  return policy === "ask" && !confirmed ? "That model bills extra credits. It needs your tap first." : null;
+}
+
+/** What a hand-off did, for whoever logs it ("Continued on X, because Personal ran out"). */
+export type HandoffInfo = { paseo: PaseoApi; from: AgentLike; childId: string; lane: string; reason: HandoffReason; automatic: boolean; promptChars: number };
 
 export class Limits {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private recovered = false;
-  private notify: (n: { title: string; body: string; key: string; agentId: string }) => Promise<void>;
+  private notify: (n: LimitNotice) => Promise<void>;
+  /** Called after each hand-off lands; a failure in it never undoes the hand-off. */
+  afterHandoff: ((info: HandoffInfo) => void | Promise<void>) | null = null;
 
-  constructor(notify: (n: { title: string; body: string; key: string; agentId: string }) => Promise<void>) {
+  constructor(notify: (n: LimitNotice) => Promise<void>) {
     this.notify = notify;
   }
 
@@ -192,11 +225,39 @@ export class Limits {
     } catch (error) {
       console.error("Faro: limit card:", error);
     }
+    // Another vendor with quota: avoiding the author's vendor is only a penalty in the router, so its own lane can still top the list.
+    const vendorAvailable = !!alternative && alternative.score > -5 && alternative.lane.vendor !== vendor;
+    // Inside its own vendor first (1.12 G): your other account on its own, or paid credits as the
+    // last resort when Settings say Allowed. Nothing named, or the setting asks, and it is null.
+    try {
+      const { unattendedContinue } = await import("./accounts");
+      const same = await unattendedContinue(paseo, agent, values, { vendorAvailable, pinned });
+      if (same) {
+        try {
+          await this.afterHandoff?.({ paseo, from: agent, childId: same.agentId, lane: same.lane, reason: "quota", automatic: true, promptChars: 0 });
+        } catch (error) {
+          console.error("Faro: handoff log:", error);
+        }
+        await this.notify({
+          paseo,
+          workspaceId: agent.workspaceId,
+          title: `${agent.title ?? "An agent"} ran out of quota`,
+          body: `Continued on ${same.lane} on its own${same.paid ? " (paid credits, as you allowed)" : ""}.`,
+          key: `limit:${agent.id}`,
+          agentId: same.agentId,
+        }).catch(() => undefined);
+        return;
+      }
+    } catch (error) {
+      console.error("Faro: same-vendor continue:", error);
+    }
     // Unattended mode: continue on the other vendor now instead of waiting for the reset.
-    if (alternative && alternative.score > -5 && autoHandoffFor(values?.autoHandoff, agent, pinned)) {
+    if (vendorAvailable && autoHandoffFor(values?.autoHandoff, agent, pinned)) {
       try {
         const moved = await this.handoff(paseo, agent, values, true);
         await this.notify({
+          paseo,
+          workspaceId: agent.workspaceId,
           title: `${agent.title ?? "An agent"} ran out of quota`,
           body: `Continued on ${moved.lane} on its own.`,
           key: `limit:${agent.id}`,
@@ -209,6 +270,8 @@ export class Limits {
     }
     if (auto && resetsAt) await this.schedule(paseo, agent.id, resetsAt);
     await this.notify({
+      paseo,
+      workspaceId: agent.workspaceId,
       title: `${agent.title ?? "An agent"} ran out of quota`,
       body: auto || resumedBy
         ? `${resumedBy ? `${resumedBy} resumes it` : "Resumes on its own"} when the quota resets.${alternative ? ` Or continue now on ${laneLabel(alternative)}.` : ""}`
@@ -316,15 +379,64 @@ export class Limits {
   }
 
   /**
+   * A limit card's button: stop the auto-resume, resume now, or hand the thread to another vendor.
+   * A hand-off onto a model that bills extra credits needs `confirmed` (the tap on "This spends
+   * money") unless Settings say Allowed, and is refused outright when they say never.
+   */
+  async act(
+    paseo: PaseoApi,
+    input: { agentId: string; action: "handoff" | "resume" | "cancel"; confirmed?: boolean },
+    values: FaroValues | null,
+  ): Promise<{ ok: boolean; agentId: string | null; message: string }> {
+    const { agentId, action } = input;
+    if (action === "cancel") {
+      const had = this.cancel(agentId, paseo);
+      return { ok: true, agentId: null, message: had ? "Auto-resume off." : "Nothing pending." };
+    }
+    if (action === "resume") {
+      this.cancel(agentId, paseo);
+      await paseo.agents.ref(agentId).send("Continue exactly where you left off.");
+      return { ok: true, agentId, message: "Resumed." };
+    }
+    const handle = paseo.agents.ref(agentId);
+    await handle.refresh();
+    const snap = handle.current();
+    if (!snap) throw new Error("Agent not found.");
+    const result = await this.handoff(
+      paseo,
+      {
+        id: snap.id,
+        workspaceId: snap.workspaceId ?? null,
+        cwd: snap.cwd,
+        provider: snap.provider,
+        title: snap.title ?? null,
+        metadata: (snap.metadata ?? {}) as Record<string, unknown>,
+        model: snap.model ?? null,
+        parentAgentId: (snap as { parentAgentId?: string | null }).parentAgentId ?? null,
+        labels: snap.labels ?? null,
+        modeId: snap.currentModeId ?? null,
+      },
+      values,
+      false,
+      "quota",
+      !!input.confirmed,
+    );
+    return { ok: true, agentId: result.agentId, message: `Handoff to ${result.lane}.` };
+  }
+
+  /**
    * Starts a fresh agent on another vendor with the stuck agent's goal, latest exchange and changed
    * files, under the same parent and role, and leaves a card in the stuck agent's chat.
    */
-  async handoff(paseo: PaseoApi, agent: AgentLike, values: FaroValues | null, automatic = false): Promise<{ agentId: string; lane: string }> {
-    this.cancel(agent.id, paseo);
+  async handoff(paseo: PaseoApi, agent: AgentLike, values: FaroValues | null, automatic = false, reason: HandoffReason = "quota", confirmed = false): Promise<{ agentId: string; lane: string }> {
     const kind = kindOf(agent);
     const result = await routeNow(paseo, values, { kind, avoidVendors: [vendorOf(agent.provider, agent.model ?? null)] });
     const pick = result.picks[0];
     if (!pick || pick.score <= -5) throw new Error(result.blocked[0] ?? "No other provider has quota.");
+    // Checked before anything is stopped or started, so a refusal changes nothing (the auto-resume stays armed).
+    const refusal = paidRefusal(billingOf(pick.lane), values?.paidCredits ?? "ask", automatic, confirmed);
+    if (refusal) throw new Error(refusal);
+    this.cancel(agent.id, paseo);
     const [ctx, git] = await Promise.all([contextOf(paseo, agent.id), gitSummary(agent.cwd).catch(() => null)]);
     const files = (git?.files ?? []).map((f) => `${f.status} ${f.path}`);
     const config = pickConfig(pick);
@@ -336,7 +448,7 @@ export class Limits {
     const delegatedBy = agent.metadata[DELEGATED_BY];
     const options = {
       config: { ...config, ...(bypass ? { modeId: BYPASS_MODES[toBase] } : {}) },
-      prompt: handoffPrompt(agent, ctx, files),
+      prompt: handoffPrompt(agent, ctx, files, reason),
       title: `Handoff · ${agent.title ?? "agent"}`.slice(0, 70),
       ...(agent.parentAgentId ? { parent: agent.parentAgentId } : {}),
       ...(role ? { labels: { [LABEL_ROLE]: role } } : {}),
@@ -368,7 +480,7 @@ export class Limits {
           title: `Continued on ${lane}`,
           provider: config.provider,
           role: role ?? null,
-          route: automatic ? "Automatic handoff after the quota ran out" : "Handoff after the quota ran out",
+          route: `${automatic ? "Automatic handoff" : "Handoff"} ${WHY[reason].route}`,
         },
       });
     } catch (error) {
@@ -376,6 +488,11 @@ export class Limits {
     }
     insights.record("handoffs");
     if (automatic) insights.record("autoHandoffs");
+    try {
+      await this.afterHandoff?.({ paseo, from: agent, childId: child.id, lane, reason, automatic, promptChars: options.prompt.length });
+    } catch (error) {
+      console.error("Faro: handoff log:", error);
+    }
     return { agentId: child.id, lane };
   }
 

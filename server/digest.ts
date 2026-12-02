@@ -43,10 +43,10 @@ function clip(text: string, max: number): string {
 
 const folder = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 
-/** What a scheduled run left, once Faro checked it (no change: archived, never listed). */
+/** What a scheduled run left, once Faro checked it (no change: archived, never listed). A Someday run (quota harvest) leaves the same. */
 type ScheduleResult = { commits?: number; dirty?: number; verdict?: string };
 function scheduleResult(a: DigestAgent): ScheduleResult | null {
-  const raw = a.metadata?.["faro.schedule.result"];
+  const raw = a.metadata?.["faro.schedule.result"] ?? a.metadata?.["faro.harvest.result"];
   return raw && typeof raw === "object" ? (raw as ScheduleResult) : null;
 }
 

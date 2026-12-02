@@ -6,22 +6,28 @@
  * tap there turns your correction into a rule.
  */
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
-import { useAgent, usePaseo, useRpc, useWorkspace, type AgentRef } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspace, type AgentRef } from "@getpaseo/plugin/client";
 import { copyText, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import { answerWait, readPr, snoozeAgent } from "../shared/contracts";
+import { answerWait, faroSettings, readPr, snoozeAgent, steerSend } from "../shared/contracts";
 import { ALERT_TYPE_LABEL, LEVEL_LABEL, levelFor, type AlertType, type Label, type Level, type RiskNote, type Wake } from "../shared/interrupt";
 import { readRecap, type Choice } from "../shared/recap";
+import { nextAfter } from "../shared/nextwait";
 import { readAuto, readFailed, readWaiting } from "../shared/waiting";
 import { itemSince, itemType } from "./attention";
-import { ChoiceChips, useAnswer } from "./choices";
+import { ChoiceChips, YourCall, useAnswer } from "./choices";
+import { DriftActions, DriftFacts } from "./contract";
+import { readDrift } from "../shared/contract";
+import { unsureNote } from "../shared/approve";
 import { HoldButton } from "./hold";
 import { useT, type Translate } from "./i18n";
+import { TaintBanner } from "./taint";
 import { useRules } from "./rules";
 import { AlwaysSheet, LEVEL_ICON, LevelSheet, SnoozeSheet, levelTone, say } from "./sheets";
-import { MONO, R, SANS, T, ago, alpha, folderName, hairline, isLight, type Colors, type Hover } from "./tokens";
-import { offerUndo } from "./undo";
+import { openAgent, openAgentRef } from "./nav";
+import { MONO, R, SANS, T, agentBucket, ago, alpha, folderName, hairline, isLight, isListed, type Colors, type Hover } from "./tokens";
+import { offerUndo, useAnswered } from "./undo";
 import { accentFill, haloGlass, Sheen } from "./ui";
 import { installKeys } from "./web";
 
@@ -244,9 +250,20 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const rules = useRules();
   const answerRpc = useRpc(answerWait);
   const snoozeRpc = useRpc(snoozeAgent);
+  const steerRpc = useRpc(steerSend);
   const prRpc = useRpc(readPr);
   const answer = useAnswer(agentRef.id, readRecap(agent?.metadata)?.at);
+  // After you answer, the next agent that waits on you can open on its own (off by default), with a
+  // few seconds to stay. Process mode moves on in place, so it opens nothing.
+  const settings = useSettings(faroSettings);
+  const opensNext = settings.status === "ready" && settings.values.openNext && !onAnswered;
+  const queue = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "needs", orderBy: ["lastActivityAt", "asc"] });
+  const answeredNow = useAnswered();
+  const nextRef = opensNext ? nextAfter(queue, agentRef.id, answeredNow) : null;
+  const nextTitle = useAgent(nextRef?.id ?? "", (a) => a.title);
   const [picked, setPicked] = useState<string | null>(null);
+  // A taste call hides the agent's lean until you ask for it (choices.tsx YourCall).
+  const [revealed, setRevealed] = useState(false);
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState("");
   const [sheet, setSheet] = useState<"snooze" | "level" | "always" | null>(null);
@@ -271,7 +288,15 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const waiting = agent ? readWaiting(agent.metadata) : null;
   const type: AlertType = agent ? itemType(agent, waiting) : "question";
   const pick = levelFor(type, project?.id, rules.levelRules, rules.levelDefaults, project?.name);
+  // Rule of Two: this would be the third leg. It comes critical like a command that can't be undone, and holds the same way.
+  const leak = waiting?.taint ?? null;
   const recap = agent ? readRecap(agent.metadata) : null;
+  const taste = !!recap?.taste;
+  // Off the plan (contract.tsx): what the contract says, what it did, and the three answers.
+  const drift = agent ? readDrift(agent.metadata) : null;
+  const off = drift?.state === "open" ? drift : null;
+  // Approve for me sent this one to you: the judge's reason (approve.ts).
+  const unsure = agent && waiting?.id ? unsureNote(agent.metadata, waiting.id) : null;
   const auto = agent ? readAuto(agent.metadata) : null;
   const failed = agent ? readFailed(agent.metadata) : null;
   const answerable = !!waiting?.id && (type === "permission" || type === "destructive");
@@ -280,6 +305,21 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const short = title.length > 48 ? `${title.slice(0, 47)}…` : title;
 
   const err = (e: unknown) => toast.error(e instanceof Error ? e.message : String(e));
+
+  /** "Opening the next one", for the length of an undo window; "Stay here" cancels it. */
+  const goNext = () => {
+    if (!nextRef) return;
+    const ref = nextRef;
+    offerUndo({
+      label: "Opening the next one",
+      detail: nextTitle?.trim() || null,
+      icon: "ArrowRight",
+      run: async () => {
+        if (!openAgentRef(ref)) openAgent(ref.id, ref.hostId);
+      },
+      onError: (m) => toast.error(m),
+    });
+  };
 
   const send = (action: "allow" | "deny" | "instead", opts: { held?: boolean; always?: string } = {}) => {
     if (!agent || !waiting?.id) return;
@@ -299,6 +339,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           ...(opts.always ? { always: opts.always } : {}),
         });
         if (r.rule) await rules.addAllow(r.rule);
+        goNext();
       },
       onError: (m) => toast.error(m),
     });
@@ -318,6 +359,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           onError: (m) => toast.error(m),
         });
         onAnswered?.();
+        goNext();
       })
       .catch(err);
   };
@@ -350,7 +392,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
       detail: text.length > 40 ? `${text.slice(0, 39)}…` : text,
       icon: "CornerDownLeft",
       hide: [agent.id],
-      run: () => paseo.agents.ref(ref).send(text, { activeTurnBehavior: "steer" }),
+      // Through the daemon, so a reply to a working agent leaves its "Steered" line in the chat.
+      run: () => steerRpc({ agentId: ref.id, text, mode: "steer", hold: false }).then(goNext),
       onError: (m) => toast.error(m),
     });
     onAnswered?.();
@@ -364,7 +407,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
       detail: short,
       icon: "RotateCw",
       hide: [agent.id],
-      run: () => paseo.agents.ref(ref).send(RETRY),
+      run: () => paseo.agents.ref(ref).send(RETRY).then(goNext),
       onError: (m) => toast.error(m),
     });
     onAnswered?.();
@@ -372,7 +415,10 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
 
   const pickChoice = (x: Choice) => {
     setPicked(x.letter);
-    void answer.pick(x).then(() => onAnswered?.());
+    void answer.pick(x, taste ? !revealed : undefined).then(() => {
+      onAnswered?.();
+      goNext();
+    });
   };
 
   // Keys: only while this card has them and nothing else is being typed or shown over it.
@@ -461,11 +507,13 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
     // A phone: the hold gets the full width, the safe ways out share the row under it.
     verbs = (
       <View style={{ width: "100%", gap: 8 }}>
-        <HoldButton c={c} label={t("Hold to run")} onConfirm={() => send("allow", { held: true })} height={44} />
+        <HoldButton c={c} label={leak ? t("Hold to allow") : t("Hold to run")} icon={leak ? "ShieldAlert" : undefined} onConfirm={() => send("allow", { held: true })} height={44} />
         <View style={{ flexDirection: "row", gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <Btn c={c} touch={touch} label={t("Archive")} icon="Archive" onPress={() => send("instead")} />
-          </View>
+          {leak ? null : (
+            <View style={{ flex: 1 }}>
+              <Btn c={c} touch={touch} label={t("Archive")} icon="Archive" onPress={() => send("instead")} />
+            </View>
+          )}
           <View style={{ flex: 1 }}>
             <Btn c={c} touch={touch} label={t("Deny")} onPress={() => send("deny")} />
           </View>
@@ -475,8 +523,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   } else if (answerable && type === "destructive") {
     verbs = (
       <>
-        <HoldButton c={c} label={t("Hold to run")} onConfirm={() => send("allow", { held: true })} height={touch ? 44 : 32} />
-        <Btn c={c} touch={touch} label={t("Archive instead")} icon="Archive" onPress={() => send("instead")} />
+        <HoldButton c={c} label={leak ? t("Hold to allow") : t("Hold to run")} icon={leak ? "ShieldAlert" : undefined} onConfirm={() => send("allow", { held: true })} height={touch ? 44 : 32} />
+        {leak ? null : <Btn c={c} touch={touch} label={t("Archive instead")} icon="Archive" onPress={() => send("instead")} />}
         <Btn c={c} touch={touch} label={t("Deny")} kbd={keyHint ? "D" : null} onPress={() => send("deny")} />
       </>
     );
@@ -545,7 +593,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
             backgroundColor: alpha(tone, 0.13),
           }}
         >
-          <Icon name={TYPE_ICON[type]} size={15} color={tone} />
+          <Icon name={leak ? "ShieldAlert" : TYPE_ICON[type]} size={15} color={tone} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text
@@ -561,7 +609,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
             {title}
           </Text>
           <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
-            {[project?.name ?? folderName(agent.cwd), t(TYPE_CHIP[type]), t("waiting {time}", { time: t(ago(since)) })].join(" · ")}
+            {[project?.name ?? folderName(agent.cwd), leak ? t("Third leg") : t(TYPE_CHIP[type]), t("waiting {time}", { time: t(ago(since)) })].join(" · ")}
           </Text>
         </View>
       </View>
@@ -580,6 +628,22 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           {said}
         </Text>
       ) : null}
+
+      {off ? <DriftFacts c={c} drift={off} /> : null}
+
+      {unsure ? (
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+          <View style={{ marginTop: 2 }}>
+            <Icon name="Scale" size={13} color={c.foregroundMuted} />
+          </View>
+          <Text numberOfLines={3} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.small, lineHeight: 18, fontFamily: SANS }}>
+            {t("The judge wasn't sure.")}
+            {unsure.why ? ` ${unsure.why}` : ""}
+          </Text>
+        </View>
+      ) : null}
+
+      {leak ? <TaintBanner c={c} taint={leak} agentId={agent.id} touch={touch} /> : null}
 
       {answerable || waiting?.command ? <Runs c={c} t={t} command={waiting?.command} file={waiting?.file} notes={waiting?.notes} touch={touch} /> : null}
 
@@ -603,10 +667,12 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
         </Text>
       ) : null}
 
+      {choices?.length && taste ? <YourCall c={c} recap={recap} revealed={revealed} onReveal={() => setRevealed(true)} /> : null}
       {choices?.length ? (
         <ChoiceChips
           c={c}
           choices={choices}
+          taste={taste}
           compact={!focus}
           keys={keyHint}
           onPick={pickChoice}
@@ -615,6 +681,12 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           pending={answer.sending ? picked : null}
           answered={answer.done ? picked : null}
         />
+      ) : null}
+
+      {off && agent ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <DriftActions c={c} agentId={agent.id} drift={off} compact={!focus} />
+        </View>
       ) : null}
 
       {/* The verbs get a row of their own; Reply, Snooze and Open sit on the level line below,
@@ -678,7 +750,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
           accessibilityRole="button"
           accessibilityLabel={t("{level}: {reason}. Change how loud this is", {
             level: t(LEVEL_LABEL[pick.level]),
-            reason: t(pick.reason, pick.vars),
+            reason: leak ? t("Third leg: all three risks at once") : t(pick.reason, pick.vars),
           })}
           disabled={type === "destructive" || !project}
           onPress={() => setSheet("level")}
@@ -704,7 +776,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
             }}
           >
             <Text style={{ color: levelTone(c, pick.level), fontWeight: "600" }}>{t(LEVEL_LABEL[pick.level])}</Text>
-            {` · ${t(pick.reason, pick.vars)}`}
+            {` · ${leak ? t("Third leg: all three risks at once") : t(pick.reason, pick.vars)}`}
           </Text>
           {type === "destructive" || !project || compact ? null : <Icon name="ChevronDown" size={13} color={c.foregroundMuted} />}
         </Pressable>

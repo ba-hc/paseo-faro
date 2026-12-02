@@ -4,22 +4,23 @@
  * under "Coming up"; when nothing is left, "All caught up".
  */
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
-import { useAgent, useAgents, useRpc, useSettings, useWorkspaces, type AgentRef, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspaces, type AgentRef, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, PanResponder, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { faroDevice, faroSettings, snoozeAgent } from "../shared/contracts";
 import { INBOX_GROUP_LABEL, levelRank, wakeLabel, type InboxGroup } from "../shared/interrupt";
 import { AnswerCard } from "./answer";
-import { GROUP_ORDER, nextIndex, toItems, unpack, pack, type InboxItem, type Packed, type Project } from "./attention";
+import { GROUP_ORDER, SETTLED_META, nextIndex, settledValue, toItems, unpack, pack, type InboxItem, type Packed, type Project } from "./attention";
 import { useT } from "./i18n";
-import { isMarkedRead, openFaroSettings, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
+import { DoneReviewing, useDigits, useReviewLoad, useReviewTime, type ReviewLoad } from "./load";
+import { isMarkedRead, markAgentsRead, openFaroSettings, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { usePendingArchives } from "./pending";
 import { useHostPatch, useRules } from "./rules";
 import { say } from "./sheets";
 import { R, SANS, T, ago, agentBucket, alpha, folderName, hairline, isCaptain, isListed, isUnread, type Colors, type Hover } from "./tokens";
-import { Enter, Kbd, Label, Progress, Sheen, liquid, useReducedMotion } from "./ui";
-import { UndoToast } from "./undo";
+import { Button, Enter, Kbd, Label, Progress, Sheen, liquid, raised, useReducedMotion } from "./ui";
+import { UndoToast, offerUndo, useAnswered } from "./undo";
 import { installKeys, setReviewing } from "./web";
 
 const WEB = Platform.OS === "web";
@@ -82,24 +83,78 @@ function CaughtUp({ c, working, onDone }: { c: Colors; working: number; onDone?:
   );
 }
 
-/** A finished thread you haven't read: one line, opens on tap. */
-function ReviewLine({ agentRef, c, onOpen }: { agentRef: AgentRef; c: Colors; onOpen: (a: PluginAgentSnapshot) => void }) {
+/** A finished thread you haven't read: one line with the lines it owes, opens on tap; Done reviewing takes it off. */
+function ReviewLine({ agentRef, c, onOpen, load }: { agentRef: AgentRef; c: Colors; onOpen: (a: PluginAgentSnapshot) => void; load: ReviewLoad }) {
   const t = useT();
+  const digits = useDigits();
   const agent = useAgent(agentRef);
   if (!agent) return null;
+  const owed = load.threads.find((x) => x.id === agentRef.id)?.lines ?? 0;
   return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: owed ? 6 : 0 }}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => onOpen(agent)}
+        style={(s) => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10, minHeight: 40, paddingHorizontal: 10, borderRadius: R.control, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent" })}
+      >
+        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} />
+        <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: T.body, fontFamily: SANS }}>
+          {agent.title?.trim() || t("Untitled")}
+          <Text style={{ color: c.foregroundMuted }}>{`  ${folderName(agent.cwd)}`}</Text>
+        </Text>
+        {owed ? <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{t("{n} lines", { n: digits(owed) })}</Text> : null}
+        <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{t(ago(agent.lastActivityAt))}</Text>
+      </Pressable>
+      {owed ? <DoneReviewing c={c} load={load} id={agentRef.id} title={agent.title} compact /> : null}
+    </View>
+  );
+}
+
+/**
+ * Under a card: "Settle" (dealt with elsewhere: off the list, counted as read) and "Ignore until it
+ * changes" (stop telling me; it comes back when it asks again, fails or starts something new). Both
+ * wait out the same five seconds as an answer, with an Undo.
+ */
+function Triage({ c, agentRef, touch }: { c: Colors; agentRef: AgentRef; touch: boolean }) {
+  const t = useT();
+  const paseo = usePaseo();
+  const toast = useToast();
+  const answered = useAnswered();
+  const agent = useAgent(agentRef);
+  if (!agent || answered.has(agent.id)) return null;
+  const title = agent.title?.trim() || t("Untitled");
+  const act = (kind: "settle" | "ignore") => {
+    const mark = settledValue(kind, agent);
+    const handle = paseo.agents.ref(agentRef);
+    offerUndo({
+      label: kind === "settle" ? "Settled" : "Ignoring until it changes",
+      detail: title.length > 40 ? `${title.slice(0, 39)}…` : title,
+      icon: kind === "settle" ? "CircleCheck" : "EyeOff",
+      hide: [agent.id],
+      run: async () => {
+        await handle.setMetadata({ [SETTLED_META]: mark });
+        if (kind === "settle") markAgentsRead([{ id: agent.id, lastActivityAt: agent.lastActivityAt }]);
+      },
+      onError: (m) => toast.error(m),
+    });
+  };
+  const button = (kind: "settle" | "ignore", icon: string, label: string) => (
     <Pressable
       accessibilityRole="button"
-      onPress={() => onOpen(agent)}
-      style={(s) => ({ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 40, paddingHorizontal: 10, borderRadius: R.control, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent" })}
+      accessibilityLabel={label}
+      onPress={() => act(kind)}
+      hitSlop={6}
+      style={(s) => ({ height: touch ? 36 : 26, paddingHorizontal: 9, borderRadius: R.chip, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: (s as Hover).hovered ? alpha(c.foreground, 0.07) : "transparent" })}
     >
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} />
-      <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: T.body, fontFamily: SANS }}>
-        {agent.title?.trim() || t("Untitled")}
-        <Text style={{ color: c.foregroundMuted }}>{`  ${folderName(agent.cwd)}`}</Text>
-      </Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{t(ago(agent.lastActivityAt))}</Text>
+      <Icon name={icon} size={13} color={c.foregroundMuted} />
+      <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{label}</Text>
     </Pressable>
+  );
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 2, marginTop: -2 }}>
+      {button("settle", "CircleCheck", t("Settle"))}
+      {button("ignore", "EyeOff", t("Ignore until it changes"))}
+    </View>
   );
 }
 
@@ -237,7 +292,12 @@ function Process({
         <Progress c={c} value={total ? handled / total : 0} />
       </View>
       <Animated.View {...swipe.panHandlers} style={{ transform: [{ translateX: slide }] }}>
-        {ref ? <AnswerCard key={current.id} agentRef={ref} c={c} touch={touch} compact={compact} onOpen={onOpen} keys focus onAnswered={answered} /> : null}
+        {ref ? (
+          <View key={current.id} style={{ gap: 6 }}>
+            <AnswerCard agentRef={ref} c={c} touch={touch} compact={compact} onOpen={onOpen} keys focus onAnswered={answered} />
+            <Triage c={c} agentRef={ref} touch={touch} />
+          </View>
+        ) : null}
       </Animated.View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Pressable
@@ -286,6 +346,9 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
   const quiet = settings.status === "ready" ? settings.values.quiet : false;
   const hold = settings.status === "ready" ? settings.values.holdWhileBusy : true;
   const { open, snoozed, refs } = useInbox();
+  const load = useReviewLoad();
+  const digits = useDigits();
+  const reviewTime = useReviewTime();
   const review = useAgents({ where: (a) => isListed(a) && !isCaptain(a) && isUnread(a) && !isMarkedRead(a), orderBy: ["lastActivityAt", "desc"] });
   const working = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" }).length;
   const [processing, setProcessing] = useState(params.process === "1");
@@ -314,60 +377,61 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
   const pad = layout.compact ? 16 : 28;
   let first = true;
 
-  return (
-    <View testID="faro-inbox" style={{ flex: 1, backgroundColor: "transparent" }}>
-      <ScrollView contentContainerStyle={{ padding: pad, paddingBottom: 120, alignItems: "center" }} keyboardShouldPersistTaps="handled">
-        <View style={{ width: "100%", maxWidth: 720, gap: 18 }}>
-          {/* Header */}
-          <Enter style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ color: c.foreground, fontSize: layout.compact ? 24 : 28, fontWeight: "700", letterSpacing: -0.8, fontFamily: SANS }}>{t("Inbox")}</Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: 13, fontFamily: SANS }}>
-                {open.length === 1 ? t("1 needs you") : open.length ? t("{n} need you", { n: open.length }) : t("Nothing needs you")}
-                {snoozed.length === 1 ? ` · ${t("1 snoozed")}` : snoozed.length ? ` · ${t("{n} snoozed", { n: snoozed.length })}` : ""}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityState={{ checked: quiet }}
-              accessibilityLabel={t("Quiet")}
-              onPress={toggleQuiet}
-              style={(s) => ({
-                height: touch ? 44 : 34,
-                paddingHorizontal: touch && layout.compact ? 12 : 12,
-                borderRadius: R.chip,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                backgroundColor: quiet ? alpha(c.accent, 0.16) : alpha(c.foreground, (s as Hover).hovered ? 0.09 : 0.05),
-              })}
-            >
-              <Icon name="Moon" size={15} color={quiet ? c.accent : c.foregroundMuted} />
-              {layout.compact ? null : <Text style={{ color: quiet ? c.accent : c.foreground, fontSize: T.body, fontWeight: "500", fontFamily: SANS }}>{t("Quiet")}</Text>}
-            </Pressable>
-            {open.length ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={processing ? t("Show all") : t("Process")}
-                onPress={() => setProcessing((v) => !v)}
-                style={(s) => ({
-                  height: touch ? 44 : 34,
-                  paddingHorizontal: 14,
-                  borderRadius: R.chip,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  backgroundColor: processing ? alpha(c.foreground, (s as Hover).hovered ? 0.1 : 0.06) : c.accent,
-                })}
-              >
-                <Icon name={processing ? "List" : "Play"} size={14} color={processing ? c.foreground : c.accentForeground} />
-                <Text style={{ color: processing ? c.foreground : c.accentForeground, fontSize: T.body, fontWeight: "600", fontFamily: SANS }}>{processing ? t("Show all") : t("Process")}</Text>
-              </Pressable>
-            ) : null}
-          </Enter>
+  // As the prototype: a sheet in the middle of the page, its header and foot fixed and the groups
+  // scrolling between them. On a phone the sheet is the whole screen.
+  const sheet = !layout.compact;
+  const needLine = open.length === 1 ? t("1 needs you") : open.length ? t("{n} need you", { n: open.length }) : t("Nothing needs you");
+  const subtitle = [
+    needLine,
+    snoozed.length === 1 ? t("1 snoozed") : snoozed.length ? t("{n} snoozed", { n: snoozed.length }) : null,
+    load.lines ? t("{lines} lines to review", { lines: digits(load.lines) }) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
+  return (
+    <View testID="faro-inbox" style={{ flex: 1, backgroundColor: "transparent", alignItems: "center", paddingHorizontal: sheet ? 28 : 0, paddingTop: sheet ? 52 : 0, paddingBottom: sheet ? 40 : 0 }}>
+      <Enter
+        style={{
+          width: "100%",
+          maxWidth: sheet ? 620 : undefined,
+          maxHeight: "100%",
+          flexShrink: 1,
+          ...(sheet ? { ...raised(c), borderRadius: 18, overflow: "hidden" } : { flex: 1 }),
+        }}
+      >
+        {/* Header: the title and what waits, then Quiet, Process. */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: sheet ? 16 : pad, paddingBottom: 10, paddingHorizontal: sheet ? 20 : pad }}>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={{ color: c.foreground, fontSize: sheet ? 17 : 24, fontWeight: "600", letterSpacing: sheet ? -0.3 : -0.7, fontFamily: SANS }}>{t("Inbox")}</Text>
+            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
+              {subtitle}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: quiet }}
+            accessibilityLabel={t("Quiet")}
+            onPress={toggleQuiet}
+            style={(st) => ({
+              width: touch ? 44 : 30,
+              height: touch ? 44 : 30,
+              borderRadius: 8,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: quiet ? alpha(c.accent, 0.16) : (st as Hover).hovered ? alpha(c.foreground, 0.08) : "transparent",
+            })}
+          >
+            <Icon name="Moon" size={16} color={quiet ? c.accent : c.foregroundMuted} />
+          </Pressable>
+          {open.length ? (
+            <Button c={c} size="sm" variant={processing ? "secondary" : "primary"} icon={processing ? "List" : "Play"} label={processing ? t("Show all") : t("Process")} onPress={() => setProcessing((v) => !v)} />
+          ) : null}
+        </View>
+
+        <ScrollView style={{ flexGrow: sheet ? 0 : 1, flexShrink: 1 }} contentContainerStyle={{ paddingHorizontal: sheet ? 14 : pad, paddingTop: 2, paddingBottom: sheet ? 16 : 120, gap: 16 }} keyboardShouldPersistTaps="handled">
           {quiet ? (
-            <View style={[liquid(c, "soft", 18), { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, minHeight: 36, borderRadius: R.chip, alignSelf: "flex-start" }]}>
+            <View style={[liquid(c, "soft", 18), { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, minHeight: 34, borderRadius: R.chip, alignSelf: "flex-start" }]}>
               <Icon name="Moon" size={13} color={c.accent} />
               <Text style={{ color: c.foreground, fontSize: T.small, fontFamily: SANS }}>
                 {held === 1 ? t("Quiet · 1 waits in the inbox") : held ? t("Quiet · {n} wait in the inbox", { n: held }) : t("Quiet · only urgent and critical break through")}
@@ -381,7 +445,8 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
             <CaughtUp c={c} working={working} />
           ) : (
             groups.map(({ group, items }) => (
-              <Enter key={group} style={{ gap: 8 }}>
+              // Answer one and the cards under it glide up into its place.
+              <Enter key={group} flip style={{ gap: 8 }}>
                 <Label c={c} count={items.length}>
                   {t(INBOX_GROUP_LABEL[group])}
                 </Label>
@@ -391,7 +456,12 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
                   // The top card takes the keyboard, so ⏎ answers what heads the list.
                   const keys = first && !touch;
                   first = false;
-                  return <AnswerCard key={item.id} agentRef={ref} c={c} touch={touch} compact={layout.compact} onOpen={onOpen} keys={keys} />;
+                  return (
+                    <View key={item.id} style={{ gap: 6 }}>
+                      <AnswerCard agentRef={ref} c={c} touch={touch} compact={layout.compact} onOpen={onOpen} keys={keys} />
+                      <Triage c={c} agentRef={ref} touch={touch} />
+                    </View>
+                  );
                 })}
               </Enter>
             ))
@@ -399,13 +469,17 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
 
           {!processing && review.length ? (
             <Enter style={{ gap: 4 }}>
-              <Label c={c} count={review.length}>
+              <Label
+                c={c}
+                count={review.length}
+                trailing={load.lines ? <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{t("{lines} lines · {time}", { lines: digits(load.lines), time: reviewTime(load.lines) })}</Text> : undefined}
+              >
                 {t("To review")}
               </Label>
               <View style={[liquid(c, "soft", 18), { borderRadius: R.card, paddingVertical: 4 }]}>
                 <Sheen c={c} inset={R.card} />
                 {review.slice(0, 6).map((ref) => (
-                  <ReviewLine key={ref.key} agentRef={ref} c={c} onOpen={onOpen} />
+                  <ReviewLine key={ref.key} agentRef={ref} c={c} onOpen={onOpen} load={load} />
                 ))}
               </View>
             </Enter>
@@ -426,19 +500,22 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
               </View>
             </Enter>
           ) : null}
+        </ScrollView>
 
-          {!processing ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", paddingHorizontal: 2 }}>
-              <Text style={{ flex: 1, minWidth: 200, color: c.foregroundMuted, fontSize: T.small, lineHeight: 17, fontFamily: SANS }}>
-                {hold ? t("Passive notices only show up here. The rest wait for your next pause, except critical ones.") : t("Passive notices only show up here.")}
-              </Text>
-              <Pressable accessibilityRole="link" onPress={openRules} hitSlop={8}>
-                <Text style={{ color: c.accent, fontSize: T.small, fontWeight: "500", fontFamily: SANS }}>{t("Rules")}</Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-      </ScrollView>
+        {/* Foot: when the rest arrives, and the rules that decide it. */}
+        {!processing ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: sheet ? 20 : pad, paddingVertical: 11, borderTopWidth: 1, borderTopColor: hairline(c) }}>
+            <Text style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.small, lineHeight: 17, fontFamily: SANS }}>
+              {quiet
+                ? t("Quiet is on: only urgent and critical break through.")
+                : hold
+                  ? t("Passive notices only show up here. The rest wait for your next pause, except critical ones.")
+                  : t("Passive notices only show up here.")}
+            </Text>
+            <Button c={c} size="xs" variant="ghost" label={t("Rules")} onPress={openRules} />
+          </View>
+        ) : null}
+      </Enter>
       <UndoToast c={c} bottom={layout.compact ? 16 : 22} />
     </View>
   );

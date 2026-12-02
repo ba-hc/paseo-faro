@@ -22,15 +22,73 @@ import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLa
 import { useFleet } from "./fleet";
 import { useT, type Translate } from "./i18n";
 import { openAgentRef } from "./nav";
-import { FARO_THEMES } from "./themes";
+import { FARO_FAMILIES, themeByKey } from "./themes";
 import { Segmented } from "./ui";
-import { applyFaroLayout, currentThemeKey, hasLayoutBackup, restoreLayout, switchTheme } from "./web";
+import { applyFaroLayout, currentThemeKey, hasLayoutBackup, probeEffects, restoreLayout, switchTheme, type EffectsReason, type EffectsSetting } from "./web";
 import { BackupSettings, DomBridgeSettings, ScheduleSettings, SpendRows, WorkbenchSettings } from "./settings-extra";
+import { ComposerSettings } from "./settings-composer";
 import { InterruptSettings } from "./settings-interrupt";
+import { ReviewSettings } from "./settings-review";
+import { AccountsSettings } from "./settings-accounts";
+import { ContractSettings } from "./settings-contract";
+import { AttentionSettings } from "./settings-attention";
+import { MissionSettings } from "./settings-mission";
+import { OutageSettings, TranscriptSettings } from "./settings-turns";
+import { TrackSettings } from "./settings-track";
+import { RadarSettings } from "./settings-radar";
+import { SafetySettings } from "./settings-safety";
+import { DataSettings } from "./settings-data";
+import { LabSettings } from "./settings-lab";
+import { MemorySettings } from "./settings-memory";
+import { WhySettings } from "./settings-why";
+import { ShipSettings } from "./settings-ship";
+import { ProjectProfile } from "./profile";
+import { RippleSettings } from "./settings-ripple";
+import { FragileSettings } from "./settings-fragile";
+import { AffectedSettings } from "./settings-affected";
+import { HouseSettings } from "./settings-house";
+import { TwiceSettings } from "./settings-twice";
+import { EnvsSettings } from "./settings-envs";
+import { StackSettings } from "./settings-stack";
+import { BreakingSettings } from "./settings-breaking";
+import { HarvestSettings } from "./settings-harvest";
+import { TaintSettings } from "./settings-taint";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
 const tr = (t: Translate, options: readonly Option[]): Option[] => options.map((o) => ({ ...o, label: t(o.label) }));
+
+/** Dim in five steps; the stored value is a number, so a value set elsewhere snaps to the nearest. */
+const DIM_STEPS: readonly Option[] = [
+  { label: "Off", value: "0" },
+  { label: "Soft", value: "0.08" },
+  { label: "Medium", value: "0.2" },
+  { label: "Deep", value: "0.4" },
+  { label: "Night", value: "0.6" },
+];
+function dimStep(dim: number): string {
+  let best = DIM_STEPS[1]!.value;
+  for (const step of DIM_STEPS) if (Math.abs(Number(step.value) - dim) < Math.abs(Number(best) - dim)) best = step.value;
+  return best;
+}
+
+/** What Light effects drop, and on Auto what this machine got and why. */
+function effectsHint(t: Translate, setting: EffectsSetting): string {
+  const what = t("Lite: solid glass, no film grain and no looping motion.");
+  if (setting !== "auto") return what;
+  const probe = probeEffects();
+  if (!probe.lite) return `${what} ${t("Auto chose Full here.")}`;
+  const why = probe.why.map((reason) => t(EFFECT_REASONS[reason])).join(", ");
+  return `${what} ${t("Auto chose Lite here: {why}.").replace("{why}", why)}`;
+}
+const EFFECT_REASONS: Record<EffectsReason, string> = {
+  cores: "few processor cores",
+  memory: "little memory",
+  transparency: "Reduce transparency is on",
+  saver: "Data Saver is on",
+  busy: "the processor is busy",
+  battery: "the battery is low",
+};
 
 const DIGEST_OPTIONS = [
   { label: "Off", value: "0" },
@@ -513,17 +571,36 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
         />
         <SettingsSelect
           label={t("Theme")}
-          value={themeKey}
-          options={FARO_THEMES.map((th) => ({ label: `${th.name} · ${t(th.tagline)}`, value: th.key }))}
+          value={themeByKey(themeKey)?.family ?? ""}
+          options={FARO_FAMILIES.map((f) => ({ label: `${t(f.name)} · ${t(f.tagline)}`, value: f.key }))}
           onValueChange={(v) => {
-            setThemeKey(v);
-            switchTheme(v as (typeof FARO_THEMES)[number]["key"], queryClient);
+            // Another painting, in the appearance you're on now.
+            const family = FARO_FAMILIES.find((f) => f.key === v);
+            if (!family) return;
+            const next = (themeByKey(themeKey)?.appearance ?? "light") === "dark" ? family.dark : family.light;
+            setThemeKey(next);
+            switchTheme(next, queryClient);
+          }}
+        />
+        <SettingsSwitch
+          label={t("Dark")}
+          hint={t("The same painting, light or dark.")}
+          value={themeByKey(themeKey)?.appearance === "dark"}
+          disabled={!themeByKey(themeKey)}
+          onValueChange={(dark) => {
+            const family = FARO_FAMILIES.find((f) => f.key === themeByKey(themeKey)?.family);
+            if (!family) return;
+            const next = dark ? family.dark : family.light;
+            setThemeKey(next);
+            switchTheme(next, queryClient);
           }}
         />
         <SettingsSelect
           label={t("Background")}
+          hint={t("The painting as dots, the painting itself, soft colour fields from it, or nothing.")}
           value={values.backdrop}
           options={tr(t, [
+            { label: "Dots", value: "dots" },
             { label: "Painting", value: "painting" },
             { label: "Color fields", value: "fields" },
             { label: "Plain", value: "plain" },
@@ -531,16 +608,45 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           onValueChange={(v) => patch({ backdrop: v as typeof values.backdrop })}
         />
         <SettingsSelect
-          label={t("Transparency")}
+          label={t("Dim")}
+          hint={t("Darkens the painting so text stays calm.")}
+          value={dimStep(values.dim)}
+          options={tr(t, DIM_STEPS)}
+          disabled={values.backdrop === "plain"}
+          onValueChange={(v) => patch({ dim: Number(v) })}
+        />
+        <SettingsSwitch
+          label={t("Fine screen")}
+          hint={t("A fine screen of dots over the painting.")}
+          value={values.fineScreen}
+          disabled={values.backdrop === "plain" || values.backdrop === "dots"}
+          onValueChange={(fineScreen) => patch({ fineScreen })}
+        />
+        <SettingsSwitch label={t("Film grain")} value={values.grain} disabled={values.backdrop === "plain"} onValueChange={(grain) => patch({ grain })} />
+        <SettingsSwitch label={t("Lighthouse at launch")} hint={t("The lighthouse plays once when the app opens.")} value={values.intro} onValueChange={(intro) => patch({ intro })} />
+        <SettingsSelect
+          label={t("Glass")}
+          hint={t("How much of the painting shows through the sidebar.")}
           value={values.glass}
           options={tr(t, [
-            { label: "High", value: "high" },
-            { label: "Medium", value: "medium" },
-            { label: "Low", value: "low" },
+            { label: "Clear glass", value: "high" },
+            { label: "Frosted glass", value: "medium" },
+            { label: "Solid glass", value: "low" },
           ])}
+          disabled={values.backdrop === "plain"}
           onValueChange={(v) => patch({ glass: v as typeof values.glass })}
         />
-        <SettingsSwitch label={t("Film grain")} value={values.grain} onValueChange={(grain) => patch({ grain })} />
+        <SettingsSelect
+          label={t("Effects")}
+          hint={effectsHint(t, values.effects)}
+          value={values.effects}
+          options={tr(t, [
+            { label: "Auto", value: "auto" },
+            { label: "Full", value: "full" },
+            { label: "Lite", value: "light" },
+          ])}
+          onValueChange={(v) => patch({ effects: v as typeof values.effects })}
+        />
         <SettingsSwitch
           label={t("Faro chat style")}
           hint={t("Floating composer, tinted bubbles, quiet tool rows.")}
@@ -550,7 +656,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
         <SettingsSwitch label={t("Chat cards")} hint={t("Threads, plans and compaction as cards.")} value={values.chatCards} onValueChange={(chatCards) => patch({ chatCards })} />
         <SettingsAction
           label={t("Faro layout")}
-          hint={t("Changes Paseo's own settings: Faro theme and fonts, a 680 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.")}
+          hint={t("Changes Paseo's own settings: Faro theme and fonts, a 700 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.")}
           actionLabel={t("Apply")}
           onPress={() => {
             if (!applyFaroLayout()) toast.show(t("Already using the Faro layout."));
@@ -654,7 +760,29 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       </SettingsSection>
 
       <InterruptSettings values={values} patch={patch} />
+      <ContractSettings values={values} patch={patch} />
+      <AttentionSettings c={theme.colors} />
+      <MissionSettings />
+      <ComposerSettings values={values} patch={patch} />
+      <TranscriptSettings values={values} patch={patch} />
       <WorkbenchSettings values={values} patch={patch} />
+      <ReviewSettings values={values} patch={patch} />
+      <SafetySettings values={values} patch={patch} />
+      <DataSettings values={values} patch={patch} />
+      <TaintSettings values={values} patch={patch} />
+      <LabSettings values={values} patch={patch} />
+      <RadarSettings values={values} patch={patch} />
+      <ShipSettings values={values} patch={patch} />
+      <MemorySettings values={values} patch={patch} hostId={host.id} />
+      <WhySettings values={values} patch={patch} />
+      <RippleSettings values={values} patch={patch} />
+      <FragileSettings values={values} patch={patch} />
+      <BreakingSettings values={values} patch={patch} />
+      <AffectedSettings values={values} patch={patch} />
+      <HouseSettings values={values} patch={patch} />
+      <TwiceSettings values={values} patch={patch} />
+      <EnvsSettings values={values} patch={patch} />
+      <StackSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 
@@ -760,6 +888,11 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
         </SettingsCard>
       </SettingsSection>
 
+      <AccountsSettings values={values} patch={patch} hostId={host.id} />
+      <OutageSettings values={values} patch={patch} />
+      <TrackSettings values={values} patch={patch} hostId={host.id} />
+      <HarvestSettings values={values} patch={patch} hostId={host.id} />
+
       <SettingsSection title={t("Pinned models")}>
         <SettingsCard>
           <RouteOverrides
@@ -813,6 +946,8 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           <RecentLogs c={theme.colors} />
         </SettingsCard>
       </SettingsSection>
+
+      <ProjectProfile c={theme.colors} values={values} patch={patch} hostId={host.id} />
 
       <SettingsSection title={t("Cleanup")}>
         <SettingsCard>

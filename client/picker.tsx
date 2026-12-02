@@ -19,20 +19,24 @@ import {
 } from "../shared/router";
 import { hasVendorMark, VendorMark } from "./art";
 import { effortBars, modelStem, tidyName } from "./logic";
+import { fuzzyHas } from "./fuzzy";
 import { useFleet, vendorColor } from "./fleet";
-import { useT } from "./i18n";
+import { useLang, useT } from "./i18n";
 import { Chevron, useTooltip } from "./motion";
-import { Popover, swallowEscape } from "./popover";
-import { MONO, R, SANS, alpha, hairline, isLight, isStepped, modelLabel, type Colors, type Hover } from "./tokens";
-import { Chip, PixelLoader, Segmented, edge, glass, quotaTone, useEase } from "./ui";
+import { POP_PAD, PopDivider, PopHeader, PopRow, Popover, rowFill, swallowEscape, useKeepInView } from "./popover";
+import { MONO, R, SANS, T, alpha, hairline, isLight, isStepped, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { Chip, PixelLoader, Segmented, edge, quotaTone, useEase } from "./ui";
 import { holdNativePicker } from "./web";
+import { useSwitchLog } from "./modellog";
+import { useSelf } from "./self";
 
 /**
- * The model picker: a liquid-glass popover that grows out of its button. Search and the providers
- * sit on top, each provider with a ring for what's left of its quota; under them Auto, your
- * profiles, and every current model grouped by who serves it, one to a 38px line. The effort is a
- * segmented control in the footer, so choosing one never moves a row. In an arena it picks two to
- * four, numbered in the order you chose them.
+ * The model picker: a frosted popover that springs out of its button. Search sits on top; under
+ * it Auto, your profiles, and every current model grouped by who serves it (the provider's mark
+ * and what's left of its quota on the heading), one to a 34px line with the maker's mark. The
+ * effort is a segmented control in the footer, so choosing one never moves a row; with Auto the
+ * footer says why Faro picks what it picks. In an arena it picks two to four, numbered in the
+ * order you chose them.
  */
 
 const WEB = Platform.OS === "web";
@@ -146,6 +150,12 @@ function profileVendor(p: FaroProfile): string {
   return vendorOf(provider ?? p.provider, model.join("/") || null);
 }
 
+/** The model part of a profile's "provider/model", which names the maker on a gateway. */
+function profileModel(p: FaroProfile): string | null {
+  const slash = p.provider.indexOf("/");
+  return slash >= 0 ? p.provider.slice(slash + 1) : null;
+}
+
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 
 /** Below this a mark's detail blurs into a blot; the letter reads better. */
@@ -162,7 +172,7 @@ function tileLight(radius: number): ViewStyle {
 }
 
 /** An app-icon-like tile: the vendor's mark (or initial, when small) on its colour, or a sparkle for Auto. */
-export function ModelTile({ c, vendor, size = 28, auto }: { c: Colors; vendor?: string; size?: number; auto?: boolean }) {
+export function ModelTile({ c, vendor, model, size = 28, auto }: { c: Colors; vendor?: string; model?: string | null; size?: number; auto?: boolean }) {
   const radius = Math.round(size * 0.3);
   if (auto || !vendor) {
     return (
@@ -173,12 +183,13 @@ export function ModelTile({ c, vendor, size = 28, auto }: { c: Colors; vendor?: 
   }
   const color = vendorColor(vendor);
   const ink = isLight(color) ? "rgba(20, 20, 24, 0.86)" : "#FFFFFF";
-  // The vendor's mark where it stays crisp; small tiles keep the letter.
-  const mark = size >= MARK_MIN && hasVendorMark(vendor);
+  // The vendor's mark where it stays crisp; small tiles keep the letter. On the vendor's colour the
+  // mark is knocked out in one ink, as app icons do: its own colours would sink into the tile.
+  const mark = size >= MARK_MIN && hasVendorMark(vendor, model);
   return (
     <View style={[{ width: size, height: size, backgroundColor: color, alignItems: "center", justifyContent: "center" }, tileLight(radius)]}>
       {mark ? (
-        <VendorMark vendor={vendor} size={Math.round(size * 0.62)} color={ink} />
+        <VendorMark vendor={vendor} model={model} size={Math.round(size * 0.62)} color={ink} solid />
       ) : (
         <Text style={{ color: ink, fontSize: Math.round(size * 0.5), fontWeight: "700", fontFamily: SANS, lineHeight: Math.round(size * 0.62) }}>
           {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
@@ -227,47 +238,62 @@ function markInk(color: string, lightSurface: boolean): string {
 }
 
 /**
- * A model's vendor as its mark in the vendor's colour, with no tile behind it, so the name leads.
- * Auto is a sparkle; `icon` draws any other glyph (an arena of several models).
+ * A model's vendor as its own mark, with no tile behind it, so the name leads: colour marks in
+ * their colours, one-colour marks in the text colour. `model` names the maker behind a gateway
+ * (Kimi on OpenCode). A vendor without a mark shows its initial in the vendor's colour. Auto is a
+ * sparkle; `icon` draws any other glyph (an arena of several models).
  */
-export function ModelMark({ c, vendor, size = 15, auto, icon }: { c: Colors; vendor?: string | null; size?: number; auto?: boolean; icon?: string }) {
+export function ModelMark({
+  c,
+  vendor,
+  model,
+  size = 15,
+  auto,
+  icon,
+}: {
+  c: Colors;
+  vendor?: string | null;
+  model?: string | null;
+  size?: number;
+  auto?: boolean;
+  icon?: string;
+}) {
   const box: ViewStyle = { width: size + 3, height: size + 3, alignItems: "center", justifyContent: "center" };
   if (icon) return <View style={box}><Icon name={icon} size={size} color={c.foregroundMuted} /></View>;
   if (auto || !vendor) return <View style={box}><Icon name="Sparkles" size={size} color={c.accent} /></View>;
+  if (hasVendorMark(vendor, model)) return <View style={box}><VendorMark vendor={vendor} model={model} size={size} color={c.foreground} /></View>;
   const color = markInk(vendorColor(vendor), isLight(c.surface0));
   return (
     <View style={box}>
-      {hasVendorMark(vendor) ? (
-        <VendorMark vendor={vendor} size={size} color={color} />
-      ) : (
-        <Text style={{ color, fontSize: Math.round(size * 0.92), lineHeight: size + 3, fontWeight: "800", fontFamily: SANS }}>
-          {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
-        </Text>
-      )}
+      <Text style={{ color, fontSize: Math.round(size * 0.92), lineHeight: size + 3, fontWeight: "800", fontFamily: SANS }}>
+        {(VENDOR_LABEL[vendor] ?? vendor).charAt(0).toUpperCase()}
+      </Text>
     </View>
   );
 }
 
 /**
- * How a model is paid for, in a word: Plan, Go, Per use, Extra or Free. The ones that cost money
- * on top are amber, Free is green, the rest stay quiet. Hover (and screen readers) get the sentence.
- * A tap on it is a tap on its row.
+ * How a model is paid for, in a word: Plan, Go, Per use, Extra or Free. One quiet outlined badge;
+ * only what costs money on top gets weight (full ink, semibold). Hover (and screen readers) get
+ * the sentence. A tap on it is a tap on its row.
  */
 export function BillingBadge({ c, billing, onPress }: { c: Colors; billing: Billing | null; onPress?: () => void }) {
   const t = useT();
   const tip = useTooltip(c, billing ? t(BILLING_HINT[billing]) : null);
   if (!billing) return null;
-  const loud = costsExtra(billing) || billing === "free";
-  const tone = costsExtra(billing) ? c.statusWarning : billing === "free" ? c.statusSuccess : c.foregroundMuted;
+  const paid = costsExtra(billing);
+  const line = neutral(isLight(c.surface0)).line;
+  // An inset ring on web; native draws no inset shadows, so a hairline border there.
+  const ring: ViewStyle = Platform.OS === "web" ? ({ boxShadow: `inset 0 0 0 1px ${line}` } as ViewStyle) : { borderWidth: 1, borderColor: line };
   return (
     <Pressable
       {...tip}
       accessible={false}
       focusable={false}
       onPress={onPress}
-      style={{ height: 18, paddingHorizontal: 6, borderRadius: R.chip, justifyContent: "center", backgroundColor: alpha(tone, loud ? 0.12 : 0.07) }}
+      style={[{ height: 18, paddingHorizontal: 6, borderRadius: R.badge, justifyContent: "center" }, ring]}
     >
-      <Text numberOfLines={1} style={{ color: tone, fontSize: 11, lineHeight: 13, fontWeight: "500", fontFamily: SANS }}>
+      <Text numberOfLines={1} style={{ color: paid ? c.foreground : c.foregroundMuted, fontSize: 10.5, lineHeight: 13, fontWeight: paid ? "600" : "500", fontFamily: SANS }}>
         {t(BILLING_BADGE[billing])}
       </Text>
     </Pressable>
@@ -305,15 +331,18 @@ function modelSpoken(t: ReturnType<typeof useT>, o: ModelOption): string {
 
 // ── Groups ────────────────────────────────────────────────────────────────────────────────────
 
-/** The models one provider serves, with that provider's quota and how it usually bills. */
-type Group = { key: string; maker: string; vendor: string; options: ModelOption[]; left: number | null; billing: Billing | null };
+/**
+ * The models one provider serves, with that provider's quota and how it usually bills. `provider`
+ * picks the heading's mark: Codex's own, where its rows wear OpenAI's.
+ */
+type Group = { key: string; maker: string; vendor: string; provider: string; options: ModelOption[]; left: number | null; billing: Billing | null };
 
 function groupsOf(options: ModelOption[]): Group[] {
   const by = new Map<string, Group>();
   for (const o of options) {
     let g = by.get(o.maker);
     if (!g) {
-      g = { key: o.maker, maker: o.maker, vendor: vendorOf(o.lane.provider, null), options: [], left: null, billing: null };
+      g = { key: o.maker, maker: o.maker, vendor: vendorOf(o.lane.provider, null), provider: subscriptionOf(o.lane.provider), options: [], left: null, billing: null };
       by.set(o.maker, g);
     }
     g.options.push(o);
@@ -352,21 +381,24 @@ function useFinder(options: ModelOption[]) {
   };
 }
 
-/** A provider's heading in the list: its name in small grey letters and what's left of its quota. */
+/**
+ * A provider's heading in the list: its mark and name in small grey letters, and what's left of
+ * its quota in words ("62% left"), amber then red as it runs low.
+ */
 function GroupHeader({ c, g }: { c: Colors; g: Group }) {
   const t = useT();
+  // The provider's own mark (Codex, OpenCode), else its vendor's; none leaves the name alone.
+  const mark = hasVendorMark(g.provider) ? g.provider : hasVendorMark(g.vendor) ? g.vendor : null;
+  const left = g.left != null ? t("{pct}% left", { pct: Math.round(g.left * 100) }) : null;
+  const quiet = alpha(c.foregroundMuted, 0.8);
   return (
-    <View
-      accessible
-      accessibilityRole="header"
-      accessibilityLabel={`${g.maker}${g.left != null ? t(", {pct}% left", { pct: Math.round(g.left * 100) }) : ""}`}
-      style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 10, marginTop: 10 }}
-    >
-      <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", letterSpacing: 0.1, fontFamily: SANS }}>
-        {g.maker}
-      </Text>
-      {g.left != null ? <QuotaText c={c} left={g.left} /> : null}
-    </View>
+    <PopHeader
+      c={c}
+      title={g.maker}
+      mark={mark ? <VendorMark vendor={mark} size={12} color={c.foreground} /> : null}
+      right={left}
+      rightColor={g.left != null ? quotaTone(c, g.left, quiet) : quiet}
+    />
   );
 }
 
@@ -397,22 +429,14 @@ function Check({ c, on, multi, order }: { c: Colors; on: boolean; multi: boolean
   );
 }
 
-/** The background of a line in a list: the tick marks the choice, so only hover and the keyboard tint it. */
-function lineFill(c: Colors, st: Hover & { pressed?: boolean }, _selected: boolean, highlighted: boolean): ViewStyle {
-  const light = isLight(c.surface0);
-  if (st.pressed) return { backgroundColor: alpha(c.foreground, light ? 0.08 : 0.1) };
-  if (highlighted) return { backgroundColor: alpha(c.accent, light ? 0.1 : 0.18) };
-  if (st.hovered) return { backgroundColor: alpha(c.foreground, light ? 0.05 : 0.07) };
-  return { backgroundColor: "transparent" };
+/** A model's name, a profile's or Auto's, in a list line: bolder once chosen. */
+function lineName(c: Colors, selected: boolean, shrink = true) {
+  return { flexShrink: shrink ? 1 : 0, color: c.foreground, fontSize: T.body, fontWeight: selected ? "600" : "400", letterSpacing: -0.1, fontFamily: SANS } as const;
 }
 
-/** Keeps a highlighted line in view while the arrows move through a list that scrolls. */
-function useScrollIntoView(highlighted: boolean) {
-  const ref = useRef<unknown>(null);
-  useEffect(() => {
-    if (highlighted && WEB) (ref.current as { scrollIntoView?: (o: object) => void } | null)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [highlighted]);
-  return ref;
+/** The grey words after a name: what Auto runs now, what a profile runs. */
+function lineDetail(c: Colors) {
+  return { flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS } as const;
 }
 
 /**
@@ -446,40 +470,22 @@ function ModelLine({
   onPress: () => void;
 }) {
   const t = useT();
-  const ease = useEase("background-color, box-shadow", 120);
-  const ref = useScrollIntoView(highlighted);
   const badge = o.billing && (costsExtra(o.billing) || o.billing === "free") ? o.billing : null;
   const own = o.left != null && (group.left == null || o.left < group.left - 0.05) ? o.left : null;
   return (
-    <Pressable
-      ref={ref as never}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={(st) => [{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        height: 34,
-        paddingHorizontal: 10,
-        borderRadius: R.control - 2,
-        opacity: dim ? 0.42 : 1,
-        ...lineFill(c, st as Hover, selected, highlighted),
-      } as ViewStyle, ease]}
-    >
-      <ModelMark c={c} vendor={o.lane.vendor} size={15} />
-      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13.5, fontWeight: selected ? "600" : "400", letterSpacing: -0.15, fontFamily: SANS }}>
+    <PopRow c={c} label={label} selected={selected} highlighted={highlighted} dim={dim} check={false} onPress={onPress}>
+      <ModelMark c={c} vendor={o.lane.vendor} model={o.lane.model} size={15} />
+      <Text numberOfLines={1} style={lineName(c, selected)}>
         {o.name}
       </Text>
-      <View style={{ flex: 1, minWidth: 4 }} />
+      <View style={{ flex: 1, minWidth: 8 }} />
       {badge ? <BillingBadge c={c} billing={badge} onPress={onPress} /> : null}
       {own != null ? <QuotaText c={c} left={own} /> : null}
       {selected && effort && o.lane.thinkingOptions.length >= 2 ? (
-        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t(effortLabel(effort))}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{t(effortLabel(effort))}</Text>
       ) : null}
       <Check c={c} on={selected} multi={multi} order={order} />
-    </Pressable>
+    </PopRow>
   );
 }
 
@@ -504,33 +510,16 @@ function AutoCard({
   onPress: () => void;
 }) {
   const t = useT();
-  const ease = useEase("background-color", 120);
-  const ref = useScrollIntoView(highlighted);
   return (
-    <Pressable
-      ref={ref as never}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={(st) => [{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        height: 34,
-        paddingHorizontal: 10,
-        borderRadius: R.control - 2,
-        ...lineFill(c, st as Hover, selected, highlighted),
-      } as ViewStyle, ease]}
-    >
+    <PopRow c={c} label={label} selected={selected} highlighted={highlighted} check={false} onPress={onPress}>
       <ModelMark c={c} auto size={15} />
-      <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: selected ? "600" : "400", letterSpacing: -0.15, fontFamily: SANS }}>{t("Auto")}</Text>
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>
+      <Text style={lineName(c, selected, false)}>{t("Auto")}</Text>
+      <Text numberOfLines={1} style={lineDetail(c)}>
         {detail}
       </Text>
       {trailing}
       <Check c={c} on={selected} multi={multi} />
-    </Pressable>
+    </PopRow>
   );
 }
 
@@ -557,47 +546,25 @@ function ProfileChip({
   onPress: () => void;
 }) {
   const t = useT();
-  const ease = useEase("background-color", 120);
-  const ref = useScrollIntoView(highlighted);
   const runs = [tidyName(modelLabel(p.provider)), p.thinkingOptionId ? t(effortLabel(p.thinkingOptionId)) : null].filter(Boolean).join(" · ");
   return (
-    <Pressable
-      ref={ref as never}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ selected: on }}
-      onPress={onPress}
-      style={(st) => [{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        height: 34,
-        paddingHorizontal: 10,
-        borderRadius: R.control - 2,
-        opacity: dim ? 0.42 : 1,
-        ...lineFill(c, st as Hover, on, highlighted),
-      } as ViewStyle, ease]}
-    >
-      <ModelMark c={c} vendor={profileVendor(p)} size={15} />
-      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: 13.5, fontWeight: on ? "600" : "400", letterSpacing: -0.15, fontFamily: SANS }}>
+    <PopRow c={c} label={label} selected={on} highlighted={highlighted} dim={dim} check={false} onPress={onPress}>
+      <ModelMark c={c} vendor={profileVendor(p)} model={profileModel(p)} size={15} />
+      <Text numberOfLines={1} style={lineName(c, on)}>
         {p.name}
       </Text>
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>
+      <Text numberOfLines={1} style={lineDetail(c)}>
         {runs}
       </Text>
       <Check c={c} on={on} multi={multi} order={order} />
-    </Pressable>
+    </PopRow>
   );
 }
 
-/** A small heading inside the list. `title` is English and is translated here. */
-function ListHeading({ c, title }: { c: Colors; title: string }) {
+/** The profiles' heading in the list, with what a profile fixes on the right. */
+function ProfilesHeading({ c }: { c: Colors }) {
   const t = useT();
-  return (
-    <Text accessibilityRole="header" style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", letterSpacing: 0.1, paddingHorizontal: 10, paddingTop: 14, paddingBottom: 4, fontFamily: SANS }}>
-      {t(title)}
-    </Text>
-  );
+  return <PopHeader c={c} title={t("Profiles")} right={t("model and effort")} />;
 }
 
 /**
@@ -659,7 +626,7 @@ export function Row({
   highlighted?: boolean;
 }) {
   const ease = useEase("background-color, box-shadow, transform", 120);
-  const ref = useScrollIntoView(highlighted);
+  const ref = useKeepInView(highlighted);
   return (
     <Pressable
       ref={ref as never}
@@ -676,7 +643,7 @@ export function Row({
         paddingHorizontal: 8,
         borderRadius: R.control,
         opacity: dim ? 0.45 : 1,
-        ...lineFill(c, st as Hover, false, highlighted),
+        backgroundColor: rowFill(c, st as Hover, highlighted),
         transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
       } as ViewStyle, ease]}
     >
@@ -721,7 +688,7 @@ export function Search({
   c: Colors;
   value: string;
   onChange: (v: string) => void;
-  /** No field of its own: the top of a menu, over a hairline. */
+  /** No field of its own: the 34px top row of a menu, over a hairline. */
   bare?: boolean;
   /** English; translated here. */
   placeholder?: string;
@@ -739,7 +706,7 @@ export function Search({
     <View
       style={
         bare
-          ? { flexDirection: "row", alignItems: "center", gap: 8, height: 40, paddingHorizontal: 6 }
+          ? { flexDirection: "row", alignItems: "center", gap: 8, height: 34, paddingHorizontal: 8 }
           : {
               flexDirection: "row",
               alignItems: "center",
@@ -752,7 +719,7 @@ export function Search({
             }
       }
     >
-      <Icon name="Search" size={bare ? 14 : 15} color={c.foregroundMuted} />
+      <Icon name="Search" size={15} color={c.foregroundMuted} />
       <TextInput
         value={value}
         onChangeText={onChange}
@@ -782,7 +749,7 @@ export function Search({
             onEffort(key === "ArrowRight" ? 1 : -1);
           }
         }}
-        style={{ flex: 1, color: c.foreground, fontSize: 13.5, fontFamily: SANS, outlineWidth: 0, borderWidth: 0, paddingVertical: 0 }}
+        style={{ flex: 1, color: c.foreground, fontSize: bare ? T.body : 13.5, fontFamily: SANS, outlineWidth: 0, borderWidth: 0, paddingVertical: 0 }}
       />
       {value ? (
         <Pressable accessibilityRole="button" accessibilityLabel={t("Clear search")} hitSlop={8} onPress={() => onChange("")}>
@@ -793,7 +760,8 @@ export function Search({
   );
 }
 
-export const matches = (q: string, ...parts: Array<string | null | undefined>) => !q || parts.join(" ").toLowerCase().includes(q);
+/** A search over a few fields, fuzzy (words in any order, a slip in a longer word, accents ignored). */
+export const matches = (q: string, ...parts: Array<string | null | undefined>) => !q || fuzzyHas(q, parts.filter(Boolean).join(" "));
 
 // ── Trigger ───────────────────────────────────────────────────────────────────────────────────
 
@@ -882,6 +850,8 @@ export function ModelTrigger({
 
 export type TriggerInfo = {
   vendor: string | null;
+  /** The model id, for the mark of a maker behind a gateway (ModelMark's `model`). */
+  model?: string | null;
   title: string;
   detail: string | null;
   /** The effort that will run, and the options it's one of (for the trigger's bars). */
@@ -896,7 +866,7 @@ export function triggerFor(choice: ModelChoice, route: RouteState, options: Mode
   if (choice.kind === "profile") {
     const p = profiles.find((x) => x.id === choice.id);
     const o = lane(p?.provider);
-    return { vendor: p ? profileVendor(p) : null, title: p?.name ?? "Profile", detail: null, effort: p?.thinkingOptionId ?? null, efforts: o?.lane.thinkingOptions ?? [], billing: o?.billing ?? null };
+    return { vendor: p ? profileVendor(p) : null, model: p ? profileModel(p) : null, title: p?.name ?? "Profile", detail: null, effort: p?.thinkingOptionId ?? null, efforts: o?.lane.thinkingOptions ?? [], billing: o?.billing ?? null };
   }
   if (choice.kind === "lane") {
     const o = lane(choice.key);
@@ -904,6 +874,7 @@ export function triggerFor(choice: ModelChoice, route: RouteState, options: Mode
     const bars = !!o && o.lane.thinkingOptions.length >= 2;
     return {
       vendor: o?.lane.vendor ?? null,
+      model: o?.lane.model ?? null,
       title: o?.name ?? "Model",
       detail: !bars && choice.effort ? effortLabel(choice.effort) : null,
       effort: choice.effort,
@@ -951,21 +922,83 @@ function DoneButton({ c, label, onPress }: { c: Colors; label: string; onPress: 
   );
 }
 
-/** The fixed parts of a picker: the search over a hairline, the list that scrolls, and a footer when there is one. */
+/**
+ * The fixed parts of a picker inside the popover's padding: the search row, the list that scrolls
+ * (it shrinks first when the window is short, so the panel never leaves it), and a footer when
+ * there is one, each part over a hairline.
+ */
 function Shell({ c, top, footer, children }: { c: Colors; top: ReactNode; footer: ReactNode; children: ReactNode }) {
   return (
-    <View style={{ flexShrink: 1, minHeight: 0 }}>
-      {top ? <View style={{ paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: hairline(c) }}>{top}</View> : null}
-      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ paddingHorizontal: 6, paddingTop: 6, paddingBottom: 6 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+    <View style={{ flexShrink: 1, minHeight: 0, padding: POP_PAD }}>
+      {top ? (
+        <>
+          {top}
+          <PopDivider c={c} />
+        </>
+      ) : null}
+      <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {children}
       </ScrollView>
-      {footer ? <View style={{ paddingHorizontal: 12, paddingVertical: 8, gap: 6, borderTopWidth: 1, borderTopColor: hairline(c) }}>{footer}</View> : null}
+      {footer ? (
+        <>
+          <PopDivider c={c} />
+          <View style={{ gap: 6, padding: 2 }}>{footer}</View>
+        </>
+      ) : null}
     </View>
   );
 }
 
 function Empty({ c, text }: { c: Colors; text: string }) {
-  return <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10, fontFamily: SANS }}>{text}</Text>;
+  return <Text style={{ color: c.foregroundMuted, fontSize: T.small, paddingHorizontal: 8, paddingVertical: 10, fontFamily: SANS }}>{text}</Text>;
+}
+
+/** A quiet line in a picker's footer (why a chat keeps its provider). `text` is English. */
+function FootNote({ c, text }: { c: Colors; text: string }) {
+  const t = useT();
+  return <Text style={{ color: c.foregroundMuted, fontSize: T.micro, lineHeight: 16.5, paddingHorizontal: 6, paddingVertical: 2, fontFamily: SANS }}>{t(text)}</Text>;
+}
+
+/** The router's reasons are English fragments ("workhorse"); the first word starts the sentence. */
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * Why Auto picks what it picks, under the list while Auto is the choice: the router's top reasons
+ * and what Auto weighs, on the accent's soft wash. The reasons are built in English; in another
+ * language only the ones it has words for show, so a line never mixes the two.
+ */
+function AutoWhy({ c, pick }: { c: Colors; pick: RoutePickOut }) {
+  const t = useT();
+  const lang = useLang();
+  const reasons = pick.reasons
+    .map((r) => t(r))
+    .filter((r, i) => lang === "en" || r !== pick.reasons[i])
+    .slice(0, 2);
+  const lead = reasons.length ? `${sentence(reasons.join(", "))}. ` : "";
+  return (
+    <View style={{ flexDirection: "row", gap: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: R.control - 3, backgroundColor: alpha(c.accent, 0.12) }}>
+      <View style={{ marginTop: 1 }}>
+        <Icon name="Sparkles" size={14} color={c.accent} />
+      </View>
+      <Text style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12, lineHeight: 17.4, fontFamily: SANS }}>
+        {lead}
+        {t("Auto weighs the task, your quotas and who is already busy.")}
+      </Text>
+    </View>
+  );
+}
+
+/** The effort under the list: its name, then the segments. */
+function EffortRow({ c, children }: { c: Colors; children: ReactNode }) {
+  const t = useT();
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 6, paddingTop: 2 }}>
+      <Text numberOfLines={1} style={{ minWidth: 44, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>
+        {t("Effort")}
+      </Text>
+      <View style={{ flex: 1, minWidth: 0 }}>{children}</View>
+    </View>
+  );
 }
 
 /** One model for a turn: Auto, a profile, or a model, with its effort in the footer. */
@@ -1049,14 +1082,20 @@ export function ModelPanel({
   };
 
   const top = finder ? <Search c={c} bare value={find.query} onChange={find.setQuery} onMove={move} onSubmit={submit} onEffort={live ? stepEffort : undefined} /> : null;
+  const why = choice.kind === "auto" && pick ? <AutoWhy c={c} pick={pick} /> : null;
   const footer =
     live && chosen ? (
       <>
-        <Segmented c={c} label={t("{model} effort", { model: chosen.name })} options={efforts.map((id) => ({ key: id, label: t(effortShort(id)) }))} value={choice.kind === "lane" ? choice.effort : null} onChange={setEffort} />
-        {note ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t(note)}</Text> : null}
+        <EffortRow c={c}>
+          <Segmented c={c} label={t("{model} effort", { model: chosen.name })} options={efforts.map((id) => ({ key: id, label: t(effortShort(id)) }))} value={choice.kind === "lane" ? choice.effort : null} onChange={setEffort} />
+        </EffortRow>
+        {note ? <FootNote c={c} text={note} /> : null}
       </>
-    ) : note ? (
-      <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t(note)}</Text>
+    ) : why || note ? (
+      <>
+        {why}
+        {note ? <FootNote c={c} text={note} /> : null}
+      </>
     ) : null;
 
   return (
@@ -1073,13 +1112,13 @@ export function ModelPanel({
         />
       ) : null}
       {dry && onRefresh ? (
-        <View style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6 }}>
+        <View style={{ flexDirection: "row", paddingHorizontal: 4, paddingTop: 6 }}>
           <Chip c={c} flat icon="RefreshCw" label={t("Refresh models")} busy={refreshing} accessibilityLabel={t("Read the providers and their quotas again")} onPress={onRefresh} />
         </View>
       ) : null}
       {shownProfiles.length > 0 ? (
         <View>
-          <ListHeading c={c} title="Profiles" />
+          <ProfilesHeading c={c} />
           <View>
             {shownProfiles.map((p) => (
               <ProfileChip
@@ -1144,6 +1183,8 @@ function isAlias(alias: string, model: string | null): boolean {
  */
 export function ChatModel({ theme, host, layout }: PluginComposerItemProps) {
   const composer = useComposer();
+  const logSwitch = useSwitchLog();
+  const self = useSelf();
   const toast = useToast();
   const t = useT();
   const c = theme.colors;
@@ -1191,6 +1232,8 @@ export function ChatModel({ theme, host, layout }: PluginComposerItemProps) {
       const changing = switching || o.lane.key !== current?.lane.key;
       if (switching) await composer.setProvider(o.lane.provider);
       if (changing) await composer.setModel(o.lane.model);
+      // A running thread notes the switch in its chat (modellog.tsx; off with the setting).
+      if (changing && self) logSwitch(self.agentId, title, o.name ?? o.lane.model);
       // A new provider or model resets the effort, so set it again even when the name matches.
       if (next.effort && (changing || next.effort !== a.thinking)) await composer.setThinking(next.effort);
       if (done) setOpen(false);
@@ -1209,7 +1252,7 @@ export function ChatModel({ theme, host, layout }: PluginComposerItemProps) {
         open={open}
         focusRef={anchor}
         onPress={() => setOpen((v) => !v)}
-        tile={<ModelMark c={c} vendor={vendor} size={14} />}
+        tile={<ModelMark c={c} vendor={vendor} model={current?.lane.model ?? a.model} size={14} />}
         title={title}
         titleMax={116}
         // Bars where the model's efforts are known; its name in words where they aren't.
@@ -1295,7 +1338,7 @@ export function ArenaPanel({
   );
   const footer = (
     <>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 6, paddingTop: 2 }}>
         <View style={{ flexDirection: "row", gap: 4 }}>
           {Array.from({ length: ARENA_MAX }, (_, i) => (
             <View key={i} style={{ width: 16, height: 4, borderRadius: isStepped() ? 0 : 2, backgroundColor: i < ids.length ? c.accent : alpha(c.foreground, 0.14) }} />
@@ -1323,7 +1366,7 @@ export function ArenaPanel({
       ) : null}
       {shownProfiles.length > 0 ? (
         <View>
-          <ListHeading c={c} title="Profiles" />
+          <ProfilesHeading c={c} />
           <View>
             {shownProfiles.map((p) => {
               const id = `profile:${p.id}`;

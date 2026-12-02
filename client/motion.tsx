@@ -6,12 +6,18 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, View, type ViewStyle } from "react-native";
-import { MONO, SANS, alpha, isLight, type Colors } from "./tokens";
+import { placeTip, tipDelay } from "./overlays";
+import { EASE, EASE_FLUID, EASE_OUT, POP_SHADOW_DARK, POP_SHADOW_LIGHT, SANS, isLight, type Colors } from "./tokens";
 import { useReducedMotion } from "./ui";
 
 const WEB = Platform.OS === "web";
-/** The app's one easing: quick out, soft landing. */
-export const EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+export { EASE, EASE_FLUID, EASE_OUT, POP_SHADOW_DARK, POP_SHADOW_LIGHT };
+/** Spring presets for Animated.spring: the default, popovers, and pill thumbs. */
+export const SPRING = {
+  base: { stiffness: 480, damping: 36, mass: 1 },
+  popover: { stiffness: 620, damping: 40, mass: 1 },
+  pill: { stiffness: 520, damping: 40, mass: 1 },
+} as const;
 
 // ── Collapse ──────────────────────────────────────────────────────────────────────────────────
 
@@ -119,9 +125,8 @@ declare const document: {
 declare const window: { innerWidth: number; innerHeight: number };
 
 const TIP_ID = "faro-tip";
-const TIP_DELAY_MS = 350;
-/** Moving from one button to the next within this shows the next tip at once, like macOS. */
-const TIP_WARM_MS = 600;
+/** At rest the layer is clear and a touch smaller; it grows into place as it fades in. */
+const TIP_HIDDEN = "scale(0.98)";
 
 type TipState = { timer: ReturnType<typeof setTimeout> | null; owner: object | null; hiddenAt: number };
 const tipState = (): TipState => {
@@ -142,21 +147,22 @@ function tipLayer(): TipElement {
     zIndex: "2147483600",
     pointerEvents: "none",
     display: "flex",
-    alignItems: "center",
-    gap: "6px",
+    alignItems: "baseline",
+    gap: "8px",
     maxWidth: "280px",
-    padding: "5px 9px",
+    padding: "6px 9px",
     borderRadius: "10px",
     fontFamily: SANS,
     fontSize: "12px",
+    fontWeight: "500",
     lineHeight: "16px",
-    letterSpacing: "-0.1px",
+    letterSpacing: "-0.07px",
     opacity: "0",
-    transform: "translateY(2px)",
-    transition: "opacity 120ms ease-out, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+    transform: TIP_HIDDEN,
+    transition: `opacity 150ms ${EASE_OUT}, transform 150ms ${EASE_FLUID}`,
     whiteSpace: "normal",
-    WebkitBackdropFilter: "blur(18px) saturate(1.6)",
-    backdropFilter: "blur(18px) saturate(1.6)",
+    WebkitBackdropFilter: "blur(30px) saturate(1.8)",
+    backdropFilter: "blur(30px) saturate(1.8)",
   });
   document.body.appendChild(el);
   return el;
@@ -166,45 +172,32 @@ function paintTip(c: Colors, text: string, shortcut: string | undefined, target:
   const el = tipLayer();
   const light = isLight(c.surface0);
   Object.assign(el.style, {
-    color: light ? "#16181D" : "#F4F4F6",
-    backgroundColor: light ? "rgba(255, 255, 255, 0.92)" : "rgba(36, 36, 42, 0.92)",
-    boxShadow: light
-      ? "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 0 0 1px rgba(22, 26, 34, 0.08), 0 8px 22px -10px rgba(0, 0, 0, 0.3)"
-      : "inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(255, 255, 255, 0.09), 0 10px 26px -10px rgba(0, 0, 0, 0.7)",
+    color: light ? "#1B1B1D" : "#F4F4F6",
+    backgroundColor: light ? "rgba(252, 252, 252, 0.86)" : "rgba(34, 34, 39, 0.88)",
+    boxShadow: light ? POP_SHADOW_LIGHT : POP_SHADOW_DARK,
   });
   const label = document.createElement("span");
   label.textContent = text;
   const nodes = [label];
   if (shortcut) {
-    const kbd = document.createElement("span");
-    kbd.textContent = shortcut;
-    Object.assign(kbd.style, {
-      fontFamily: MONO,
-      fontSize: "10.5px",
-      padding: "0 5px",
-      borderRadius: "5px",
-      color: light ? "rgba(22, 24, 29, 0.6)" : "rgba(244, 244, 246, 0.62)",
-      boxShadow: `0 0 0 1px ${alpha(light ? "#16181D" : "#F4F4F6", 0.16)}`,
-    });
-    nodes.push(kbd);
+    // The shortcut follows the label in plain, quieter type (the prototype's ink3), not as a key cap.
+    const keys = document.createElement("span");
+    keys.textContent = shortcut;
+    Object.assign(keys.style, { flex: "none", fontWeight: "400", whiteSpace: "nowrap", color: light ? "#7C7C83" : "#787881" });
+    nodes.push(keys);
   }
   if (el.replaceChildren) el.replaceChildren(...nodes);
   else {
     el.textContent = "";
     for (const n of nodes) el.appendChild(n);
   }
-  const r = target.getBoundingClientRect();
-  const w = el.offsetWidth;
-  const h = el.offsetHeight;
-  const vw = window.innerWidth;
-  const left = Math.max(8, Math.min(vw - w - 8, r.left + r.width / 2 - w / 2));
-  // Above the button; below it when there is no room at the top of the window.
-  const above = r.top - h - 8;
-  const top = above >= 6 ? above : Math.min(window.innerHeight - h - 6, r.bottom + 8);
-  el.style.left = `${Math.round(left)}px`;
-  el.style.top = `${Math.round(top)}px`;
+  // Under the button, centred; over it when there's no room below.
+  const at = placeTip(target.getBoundingClientRect(), { w: el.offsetWidth, h: el.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
+  el.style.transformOrigin = at.below ? "50% 0%" : "50% 100%";
+  el.style.left = `${at.left}px`;
+  el.style.top = `${at.top}px`;
   el.style.opacity = "1";
-  el.style.transform = "translateY(0)";
+  el.style.transform = "scale(1)";
 }
 
 function hideTip(owner?: object): void {
@@ -217,7 +210,7 @@ function hideTip(owner?: object): void {
   const el = document.getElementById(TIP_ID);
   if (el) {
     el.style.opacity = "0";
-    el.style.transform = "translateY(2px)";
+    el.style.transform = TIP_HIDDEN;
   }
 }
 
@@ -230,8 +223,8 @@ export type TipProps = {
 
 /**
  * A tooltip for the element these props are spread on (a Pressable): its text and an optional
- * shortcut in a small glass capsule after a short hover. One layer for the whole window, outside
- * every card, so nothing clips it. Native has no hover: the props do nothing there.
+ * shortcut in a small frosted capsule under it, after a short rest. One layer for the whole window,
+ * outside every card, so nothing clips it. Native has no hover: the props do nothing there.
  */
 export function useTooltip(c: Colors, text: string | null | undefined, shortcut?: string): TipProps | Record<string, never> {
   const node = useRef<TipElement | null>(null);
@@ -252,9 +245,8 @@ export function useTooltip(c: Colors, text: string | null | undefined, shortcut?
       s.owner = owner;
       paintTip(colors, label, keys, node.current);
     };
-    const warm = Date.now() - s.hiddenAt < TIP_WARM_MS;
-    if (warm) show();
-    else s.timer = setTimeout(show, TIP_DELAY_MS);
+    // 480ms at rest; 40ms when moving on from a tip that just hid, like macOS.
+    s.timer = setTimeout(show, tipDelay(Date.now(), s.hiddenAt));
   }, [owner]);
   const onHoverOut = useCallback(() => {
     const s = tipState();

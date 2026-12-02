@@ -16,7 +16,7 @@ import { sceneryStatus } from "./scenery";
 export type DoctorItem = { area: string; ok: boolean; warn?: boolean; detail: string };
 
 /** The paintings the themes ship with. */
-const PAINTINGS = ["atardecer", "aurora", "brasa", "lavanda", "matcha", "pixel"];
+const PAINTINGS = ["atardecer", "aurora", "brasa", "duna", "faro", "glaciar", "lavanda", "marea", "matcha", "medianoche", "nebula", "pixel", "prisma", "sakura", "seda", "tinta"];
 
 export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: string): Promise<DoctorItem[]> {
   const items: DoctorItem[] = [];
@@ -98,6 +98,16 @@ export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: s
         : { area: "Project check", ok: false, warn: true, detail: "None found. Add one line to .faro/check or \"check\" to .faro/config.json." },
     );
     if (config) items.push({ area: "Repo config", ok: true, detail: `${CONFIG_FILE}: ${config.rules.length} rules, ${config.snippets.length} snippets${config.fullCheck ? ", full check set" : ""}.` });
+    // Refused, not cut: these never run, and nothing else would say so.
+    if (config?.refused.length) {
+      items.push({
+        area: "Repo config",
+        ok: false,
+        warn: true,
+        // Commands and, since 1.17, house checks: a refused entry is left out whole, whichever it is.
+        detail: `${config.refused.join(", ")} in ${CONFIG_FILE} ${config.refused.length > 1 ? "are" : "is"} left out: a command must be one line of at most 400 characters, without backticks, a house check needs a safe pattern of at most 200 characters, and bench needs 3 to 15 rounds and a minChange from 1 to 50.`,
+      });
+    }
   }
   return items;
 }

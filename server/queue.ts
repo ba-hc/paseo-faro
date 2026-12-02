@@ -11,6 +11,7 @@
 import type { PaseoApi } from "./paseo";
 import { QUEUE_META } from "../shared/contracts";
 import { QUEUE_MAX, afterTurn, kickedValue, moveItem, queueKick, queueValue, readQueue, type QueueState } from "../shared/queue";
+import { budgetStopped } from "../shared/turns";
 
 export { afterTurn, readQueue };
 
@@ -179,6 +180,8 @@ export async function onQueueTurn(
       const metadata = (snap?.metadata ?? agent.metadata ?? null) as Record<string, unknown> | null;
       const q = readQueue(metadata);
       if (!q.items.length || q.paused) return;
+      // A mission stopped at its budget sends nothing more on its own.
+      if (budgetStopped(metadata)) return;
       // Something already started a new turn (the RPC, or you): the next turn end sends.
       if (snap && !idle(snap.status)) return;
       const { next, send } = afterTurn(q, outcome, asks);

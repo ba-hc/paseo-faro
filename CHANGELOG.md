@@ -1,5 +1,332 @@
 # Changelog
 
+## 1.18.0 — 2026-12-02
+
+Faro now answers four questions a reviewer asks once the checks are green: is it slower, did the agent paste code the repo already had, what does production need to know before this ships, and can a branch this big be reviewed at all. All of it runs on the host, from git and the repo's own benchmarks and check, with no model.
+
+### Checks
+- **Faster or slower.** **Compare** (Last turn or Branch) runs the repo's benchmarks on the old code and on your files, each in a copy behind the lab's gate. Commands come from `bench` in the trusted config, or Go's `-bench`, criterion, pytest-benchmark, `vitest bench` or a `bench` script found in the repo. Faro does one untimed run per side, then rounds of old, new, new, old. Each benchmark gets its medians, a 95 % bootstrap interval for the change and a noise gate. It is called slower or faster only when the whole interval is past 5 % (`bench.minChange`), and otherwise "the same" or "too noisy to say". Slower ones come first, with **Tell the agent**.
+
+### Review
+- **Written twice.** New code that repeats code already in the repo, or code the branch writes twice. The code at the fork commit is tokenized with names and values set aside, fingerprinted with winnowing and matched against every run of 6 or more lines the branch adds: "same code" or "same shape", with how alike. Moved code isn't counted, and tests repeating tests are folded. **Tell the agent** is on the card, and agents get **`faro_similar_code`** to ask before writing a helper (setting `twiceTool`, on).
+- **Settings the change needs.** The environment variables a branch starts reading, in nine languages, with whether the code gives a default. Each is looked up where the repo declares its settings: example `.env` files, compose, Dockerfiles, CI, deploy files and the docs. Names no longer read but still declared are left over. With `envsLocalNames` (on), a new name with no default is checked against your local `.env` files. Only the names are read; values are dropped as each line is read.
+- **Split into a stack.** A branch over 600 changed lines or 20 files gets a plan of small stacked branches. Files that must travel together stay together, pieces are ordered so none uses a later one, and each is about 400 lines.
+  - **Check each piece** runs the project's check per piece in copies and suggests merges.
+  - **Make the branches** makes local branches after you confirm the names: one commit per piece, made with a temporary index, refused if a name exists or the last tree isn't HEAD's. Your working tree, index and HEAD are never touched, and nothing is pushed.
+  - Setting `stackCard` (on).
+
+### Shipping
+- **Checked by Faro** adds the benchmarks (on these exact files), new code repeating old code, and the settings a change starts reading (names only, never your `.env`). Its flow now lists every line it can add.
+
+### Polish
+- The Changes and Checks tabs' cards are now rendered by the tests, under stand-ins for React Native, with answers made up from each call's own schema: every field filled, both ends of every choice, empty and filled lists, folded and open. None may throw, show text outside a `<Text>`, or make a list whose items have no key or share one.
+- **Written twice** no longer blames time when it stopped because the branch is large: "the branch is large or reading took too long".
+- The Checks tab's sections share one command well and one set of text styles instead of six copies (the duplicates Written twice found in Faro itself).
+- The tests pass on Linux and on Windows runners whose temp folder has a short 8.3 name, as CI found. A review path with a drive letter (`C:/…`) is refused on Linux too, and **Run** judges the agent's folder by the rules of the system its terminal runs on.
+- **Bench**, **Size**, **Lab** and the radar read the folder through a copy of your index that keeps the index's own time, so an edit of the same size in the same second is no longer missed (git on Linux counts whole seconds). A copy's tree id leaves out the linked `node_modules`, so it matches your folder's. And Faro's own reads, such as `status`, no longer rewrite your index or take its lock while you run git yourself.
+- **Install from a checkout, with `npm ci --omit=dev`.** Since 1.12 Faro bundles Shiki and uFuzzy from its own `node_modules`, and a Git install doesn't run npm, so `paseo plugin install git:…` failed to build. The README now says so.
+- The reference lists every setting, including the two stores kept on each device (attention and Mission Control), every call and every agent tool, and corrects the `backdrop` default, the `graph` layout and which tools return structured content.
+
+## 1.17.0 — 2026-12-02
+
+Faro now reads the changes that hurt people outside the diff: the migration that drops a column in production, the API field a mobile app still reads, the library that doubles the download, and the rule your team keeps repeating in review. All of it on the host, from git and the repo's own build, with no model.
+
+### Safety
+- **Data at risk.** Migrations and schema changes the branch adds are read for what they do to data: plain SQL (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `DELETE`/`UPDATE` with no `WHERE`, a type changed, `NOT NULL`, a rename), Prisma, Django, Rails, Alembic, Knex, TypeORM, Sequelize, Drizzle, and resets added to scripts and CI. A destructive one holds the merge like a leaked key ("Held: 1 data risk") until you **Remove it** or **Keep it…** with a reason that goes to the PR. Down migrations, seeds, fixtures and tables made in the same branch only warn. Setting `dataHolds` (on).
+- The pull request card says what holds the merge when it isn't a skipped test.
+
+### Review
+- **Breaking for clients.** OpenAPI (JSON and YAML), GraphQL and protobuf files the branch changed are compared with its base: operations, fields and rpcs removed, required parameters added, types changed, request enum values removed, protobuf numbers reused or dropped without `reserved`. Breaking first, safe changes folded, **Tell the agent**, and **`faro_contract_changes`** for agents (setting `breakingTool`, on).
+- **House checks.** `checks` in `.faro/config.json` (a name, a safe pattern, paths, a message) run on the lines the branch adds, with `faro-allow` to opt a line out; agents get one line naming them. Faro keeps the review notes you send and, after the same note three times on two days or to two threads, offers **Add as a rule** (and a check), written to `.faro/config.json` and trusted in the same tap. Setting `houseChecks` (on).
+
+### Checks
+- **Build size.** **Compare builds** builds the old code and your files in copies (`size` in the trusted config, or the `build` script and its framework's folders), pairs files across hashed names and compares them gzipped: "+42 KB gzipped (+3 %)", the top files, a bar per kind, the build times, **Tell the agent**.
+
+### Shipping
+- **Checked by Faro** adds the build size (on these exact files), data at risk, the API contract line and the house checks.
+
+### Fixes
+- Literal byte-order marks in source are written as escapes, so Faro's own safety checks stay clean on this repo.
+- The README no longer repeats two bullets and a phrase of its introduction.
+- Doctor's note on refused config entries covers house checks too.
+
+## 1.16.0 — 2026-12-02
+
+Faro now settles the arguments that start after "the tests pass": which of these errors are new, does the app still start, which tests even reach this change, and which files tend to break when touched. Each answer comes from the repo's own tools and history, run in throwaway copies or read with git, with no model.
+
+### Checks
+- **New problems.** **Compare** runs the type checker and linters on the old code and on your files, each in a copy behind the lab's gate, carries the old line numbers through the diff and splits what they report into new, fixed and already there ("3 new problems · 2 fixed · 41 already there"), with **Tell the agent**. Tools: `problems` in the trusted `.faro/config.json` (up to four), or `tsc`, ESLint on the changed files, ruff, mypy, pyright, `go vet` and `cargo check` found in the repo and installed. A tool that fails on one side claims nothing.
+- **Does it start?** **Start it** runs the app's start command (`boot` in the trusted config, the `dev` or `start` script, or Django's `runserver`) from a copy on a free port, with the files `worktree.copyFiles` lists, waits for its address, asks for up to three pages on loopback only, and stops it with every process it started. When it doesn't start, the same at the branch's base says whether the change broke it.
+- **Tests for this change.** The test files that reach what the last turn or the branch changed, from the repo's imports (TypeScript and JavaScript with tsconfig paths, Python, Go), each with its chain, and the command that runs just those for vitest, jest, mocha, `node --test`, pytest or `go test`; **Run these** in a copy, **Tell the agent**, and "Run everything" when a config or lockfile changed. Agents get **`faro_affected`** (setting `affectedTool`, on).
+
+### Review
+- **Handle with care.** Fixes, reverts and fixes within a week of a change, per file, from one `git log` per commit: the Changes tab names the fragile files a change touches with their last fixes and **Tell the agent**, agents opening in the repo get one line naming its most fragile files (setting `fragileNote`, on), and Checked by Faro names those a PR touches. Authors are counted, never kept.
+
+### Shipping
+- **Checked by Faro** adds the new problems, whether the app starts (each only when run on these exact files) and the fragile files the PR touches.
+
+### Fixes
+- A byte-order mark in a test is written as an escape, so Faro's own safety checks stay clean on this repo.
+
+## 1.15.0 — 2026-12-02
+
+Faro now answers the questions that come after "did the check pass": did any test even run the new lines, where did the twelve minutes of that turn go, which callers did the rename leave behind, and what exactly will clash when these two branches merge. All of it on the host, from git, the timeline and the repo's own tools, with no model.
+
+### Proof lab
+- **Lines no test ran.** On your tap, the Checks tab runs the repo's coverage command once in a throwaway copy (`coverage` in the trusted `.faro/config.json`, or vitest, jest, c8, pytest-cov, Go or `cargo llvm-cov` found in the repo's own files, never installed), reads the LCOV or Go profile it writes and keeps only the lines the change added in source files: "9 of 40 new lines never ran", the ranges per file, **Tell the agent**. Lines the report doesn't list are "not measured", never "never ran". Stop is immediate and the copy is removed.
+- **Checked by Faro says whether the tests bite** and, when coverage was measured on these exact files, how many new lines a test ran.
+
+### Where the time went
+- **A turn's time, by kind.** For a turn of 30 seconds or more, the Overview shows a bar and the minutes spent running checks, other commands, reading, editing, on the web, in subagents, waiting for you and thinking, read from the timeline's own timestamps (calls side by side count once), with at most three time sinks ("Ran the tests 6 times (4 min of 12)").
+- **Per project**, Settings → Insights & Cleanup shows the shares over the last 200 turns and at most one suggestion, such as a quicker `check` for agents with the slow one as `fullCheck`. Kept in `~/.paseo/faro-profile.json`; **Forget** clears a project. Setting `profile` (on).
+
+### Review
+- **Callers not updated.** When the branch removes, renames or changes the required parameters of a public function (TypeScript and JavaScript, Python, Go, Rust), the Changes tab lists the uses of its old shape still in tracked files, from `git grep`, each as `path:line`, with **Tell the agent**. It never holds a merge. Agents get **`faro_ripple`** to ask before they finish (setting `rippleTool`, on).
+
+### Collision radar
+- **See the conflict.** Each collision says its size ("2 regions, 14 lines") and opens one file's clashing regions read from the merge git already wrote, each side named by its branch.
+- **Update from main.** Against the default branch, one tap asks the branch's lead agent to bring main in the way the repo usually does, resolve those regions keeping both intents, run the check and never push. Between two branches the card says which resolves after the other merges.
+
+### Fixes
+- A fake private key in a test is written in halves, so Faro's own safety checks don't hold this repo's merge.
+
+## 1.14.0 — 2026-12-01
+
+Faro now checks the checks. It breaks an agent's change on purpose to see whether its tests notice, runs the project check on the merge of two branches that git merges without a conflict, remembers which thread wrote each commit and why, and puts what it verified itself into the pull request. Like 1.13, all of it runs on your machine with git and no model; nothing new pushes, merges or starts a model.
+
+### Proof lab
+- **Do the tests bite?** On your tap, the Checks tab breaks the change in a few small ways, one added line at a time (a `<` made `<=`, `&&` made `||`, a condition turned around, `true` made `false`, a number moved), in JavaScript and TypeScript, Python, Go, Rust and the C family, and runs the check on each in a throwaway copy. "Caught 5 of 6", each change that slipped through as `path:line` with before and after, **Tell the agent** for tests that fail on exactly those, and a card in the chat. The check must pass unchanged first; a fault that stops the code compiling isn't counted, a check that flips reads Flaky, and what the time budget leaves is Not tried. Settings → Proof lab → **Changes to try when probing the tests** (6 by default).
+- **Stop is immediate.** A lab run, and the process tree it started, ends when you tap Stop, for Prove, Which turn broke it and the probe alike.
+
+### Collision radar
+- **Breaks together.** A pair of branches that merges cleanly can still fail: **Check together** builds the merge as a throwaway commit (no branch, no ref), runs the project check on it in a copy and, when it fails twice, runs each side alone, so "Breaks together with …" is said only when both pass on their own. Otherwise "Fails on its own" or "Passes together". The Overview's radar card and a pair under **Clean merges** in Mission's strip both have it; **Tell both** sends each lead agent the failing lines. **Check clean merges together after turns** (off by default) does it by itself, once per pair of states, one pair at a time, through the lab's gate.
+
+### Why is this line here?
+- **Each commit a turn makes is recorded** on the host: the thread, its model, the kind of work and what it was asked, with a patch-id so a rebased or cherry-picked copy is still found (`~/.paseo/faro-provenance.jsonl`). Nothing in your repository changes, unless you turn on **Write a git note on each commit** (off), which adds a local note under `refs/notes/faro`.
+- **`faro_why`** gives agents the commit, thread, model, ask and what that turn found (from project memory) behind a line; **`/why <path>[:line]`** gives you the same, and the Overview's commits say "by Parser tests · Opus".
+
+### Shipping
+- **Checked by Faro.** Open PR, and a mission's draft PR, end the description with a folded block of what Faro itself knows: the check on these exact files (by the run's fingerprint, never an earlier version's pass), whether the tests are proven, hard and safety checks with what was kept and why, conflicts with other branches, and which models worked on it. Secrets masked, lines Faro can't vouch for left out. Settings → Agents & Alerts → **Pull requests and timing**.
+- **Usually about 6 min.** A working card in Mission Control, the peek and Home's recent rows say how long turns like this one took before (same project, kind of work and model, five at least; time waiting for your answer doesn't count), and "Taking longer than usual" past nine in ten of them.
+- **`faro_context` says when the check is flaky here**, so an agent doesn't chase a failure that isn't its own.
+
+### Fixes
+- Faro's own repository no longer holds its merge: fake keys in tests are built from two halves and invisible characters in the source are written as escapes.
+- Home shows **Someday** beside Mission Control when tasks are waiting.
+
+## 1.13.0 — 2026-12-01
+
+Faro now checks what agents claim before you have to: it proves the tests they wrote in throwaway copies, sees two branches heading for a merge conflict while they're still being written, holds a merge on a leaked key or a package that doesn't exist, keeps for you the one request that would let an agent leak your keys, remembers what earlier threads found, learns which models work for you, and spends quota that would expire on tasks you kept for some day. All of it runs on your machine with git and no model, unless a line below says otherwise; nothing new pushes, merges or starts a model without your tap or a setting that is off by default.
+
+### Proof lab
+- **Prove the tests.** The Checks tab can run the project check twice in throwaway copies of the repo: with only the new tests on the old code (they should fail) and with the whole change (it should pass). **Proven**, **Not proven** (the tests pass without the change) or **Broken** (the change fails its own tests), for the last turn or the whole branch, with **Tell the agent**. An answer that looks wrong runs once more, and two different answers read **Flaky**. A card lands in the agent's chat.
+- **Which turn broke it.** A search over the turns Faro kept for the first one after which the check fails, with **Restore before turn N** and **Tell the agent**.
+- **Flaky here.** Every check run is logged per folder with a fingerprint of the files, so a check that passed and failed on the same files is named.
+- The copies are detached worktrees in your temp folder with git hooks off and ignored dependency folders linked in; your index, stash, branches and files are never touched, and no copy is left behind. **Prove the tests after a turn** (off by default) proves a turn that changed tests and code by itself, when the repo's check may run on its own.
+
+### Collision radar
+- **Branches that will conflict, before you merge.** Faro compares the workspaces of each repository, and the default branch, with `git merge-tree` on the host (git 2.38+), through a temporary index, so nothing of yours changes. Mission Control gets a **Conflicts** chip and a strip with each pair: the files, what the two did, since when and who should merge first. A workspace's Overview says "Will conflict with …".
+- **Tell both** sends each lead agent one note with the files and the other side's change (120 lines, secrets masked), behind its turn if it's working. A setting can send it by itself when a conflict appears (off by default).
+
+### Safety checks
+- **Secrets** and **hidden characters** (bidirectional controls, zero-width and tag characters) in the lines a branch adds.
+- **New dependencies** for npm, PyPI, Cargo and Go: a name that looks like a popular package, one that isn't in the lockfile (never installed, so it may not exist), an install script, a git, tarball or local source. **Check the registry** asks npm, only on your tap.
+- **Agent instructions**: changes to CLAUDE.md, AGENTS.md, Cursor and Copilot rules, `.claude/` and MCP configs, with a note on each added line that matters (ignore earlier instructions, run a downloaded script, a hook, a new permission or MCP server…). **Scan the agent files** reads them all at HEAD.
+- **Usually changes with**: files that went with the changed ones in most of their commits and aren't in this diff.
+- A secret, hidden characters and a lookalike package **hold the merge** like a skipped test, until you fix them or keep them with a reason (which goes on the PR). The merge line says what holds it. A setting lists them without holding.
+- Hard checks were silently empty with git's `diff.mnemonicPrefix` on; Faro now asks git for `a/` and `b/` prefixes itself.
+
+### Project memory
+- **Each finished turn is remembered** on the host: what it was asked, what it found and the files it touched, secrets masked (`~/.paseo/faro-memory.jsonl`, newest 5,000). Council decisions go in too, with their ADR.
+- **Agents recall it**: `faro_recall` searches the project's earlier threads, notes and decisions (BM25, no model), and `faro_note` leaves a finding for the next agent.
+- **You recall it**: **Recall** in the Command Center and `/recall <words>`.
+- **Said more than once**: a correction you gave in two threads is offered as a CREW.md rule, which you save.
+
+### Rule of Two
+- **The third leg is yours.** Faro tracks, per agent, whether it read a stranger's words (a web page, an issue, a third-party tool), touched a secret (a `.env`, credentials, `printenv`, a token) and can send data out (`curl -d`, `git push`, a publish, `scp`…). The request that would complete all three is never answered for you: no Always rule, no own-files allow, no Approve for me. It comes critical ("could leak data"), the answer card names the two legs already there and why, and allowing it takes the hold.
+- **In full access**, a turn that completed the three sends one critical notice ("may have leaked data") and a card with **Review the turn** and **Reset tracking**.
+- Read from the commands themselves, through chains, `bash -c`, `cmd /c`, PowerShell and `wsl`; a loopback host, `--dry-run`, `curl -I` and `.env.example` don't count. Settings → Agents & Alerts → **Rule of Two**: Guard (default) or Off.
+
+### Agents
+- **`faro_context`**: before editing a file it doesn't know, an agent can ask which files usually change with it, which tests cover it and its recent history, from git.
+
+### Someday
+- **A list for spare capacity.** Small tasks you'd like done some day, in Mission Control or with `/someday <task>`. **Run now** starts one in its own worktree on the best model your plan includes.
+- **Quota that would expire.** With **Use quota that would expire** on (Settings → Routing → Someday, off by default), when a plan's window resets within 90 minutes with at least 30 % left and its other windows can spare a run, Faro starts the oldest task by itself: unattended, in a worktree, on a model the plan includes (never per use or extra credits), never pushing. One run per plan, two at once, six a day. Like a scheduled job, a run that changed nothing is archived and one that did is checked and listed in the digest.
+
+### Routing
+- **What worked for you.** Each turn that changes files records how it went for that model and kind of task: verified, failed, restored, rejected, a loop the guard caught, a thread that needed Escalate. After six turns of a kind, Auto moves the model up or down by two points at most, against how every model did on that kind, with recent weeks counting more, and says why in the picker. Settings → Routing shows the table and can forget it.
+
+### Tests
+- 287 test files pass (from 253), with new ones for each area: real temporary git repositories for the proof lab, the radar, co-change and Someday, and about 190 classification rows for the Rule of Two.
+
+## 1.12.0 — 2026-12-01
+
+A new look, and a lot more to do with it: hand a bigger task to a swarm of cheap models, steer an agent while it works, agree a contract before long work, see what an answer really proved, undo a turn, and follow a mission from one screen. Everything that costs a model turn, spends money or changes a repo starts from your tap or from a setting you turned on.
+
+### Look and feel
+- **Sixteen themes, each in light and dark.** Silk, Sunset, Lavender, Matcha, Dune, Sakura, Ink, Glacier, Aurora, Ember, Pixel, Tide, Nebula, Prism and Beacon carry a painting; Graphite is plain. Settings → Appearance picks the painting and **Dark** flips it. Home's theme dock has a dot per painting and a light/dark switch.
+- **Dots is the new background.** On the web and desktop apps the painting is redrawn as a halftone of dots, swept by a beam that turns from the sidebar's logo, and the dots near the pointer lift. A Faro set to Painting moves to Dots once; Color fields and Plain stay as you left them. The logo's beam breathes while agents work.
+- **An intro at launch.** "faro" rises out of a blur while a lamp turns behind it, in under two seconds. Any key, click or tap skips it, it plays once a session, and Home and the sidebar come in as its veil lifts. With reduced motion it is one still frame. Settings → Appearance → **Lighthouse at launch** turns it off.
+- **Calmer screens.** Screens enter from a soft blur, paintings crossfade over a second and the palette is quieter. The Command Center is 600 px wide. The reading column is **700 px** (it was 680): a Faro layout you applied earlier moves to it once, and a width you picked yourself stays.
+- **Overlays that spring.** Popovers open out of the control that opened them. Undo toasts stack up to three, each with its own 5 seconds; point at the stack to fan it out, and a fourth answer sends the oldest at once.
+- **One recipe for cards and controls.** Cards, buttons, chips, switches, segmented controls and status pills share it. **Effects** (Auto, Full, Lite), **Dim** and **Fine screen** are new in Appearance; Lite drops blur, grain and looping motion, and Auto picks it on a modest machine.
+- **Numbers that roll, states that swap in.** Mission's counts, the quota pill's share and the swarm's clock and counts roll to their new value; a swarm's state and its line swap in from a blur. The Overview's Context is a meter that springs to its share, turns amber at 60% (where Restart fresh appears, marked on it) and red at 85%. The quota windows' bars fill with a gradient on the web, and a plan's step pops its check when it lands. Reduced motion keeps it all still.
+- **Skeletons, not spinners.** While the Overview's changes, a file's diff, the project check or the files Trust would read are loading, rows shaped like them stand in, with a light running down them (still on Calm), and what replaces them fades in where they were.
+- **Lighter motion.** Faro's spring is now a CSS curve (`linear()`), so presses, hovers and entrances land on it with no JavaScript per frame. On the web, entrances, the swarm's pings, waves and lanes, the skeleton's light and the clock's rolling digits run in CSS on the compositor. A working swarm's card went from about 50 frames of JavaScript a second to about 8.
+- **Lists that glide.** When threads in a sidebar group, cards in a Mission lane or answers in the inbox change places, the others glide to their new spots instead of jumping (FLIP). A second move during the first carries on from where it is.
+- **Layouts that morph.** Switching the sidebar's Group, Show or Previews, or Mission between Board, List, Tree and Graph, no longer redraws the screen at once: each thread and card on both sides moves and resizes into its new place, the ones that leave fade out quickly and the new ones fade in after them, in about half a second (View Transitions, in Chromium 111, Safari 18 and Firefox 144; elsewhere, and with Reduced motion, the change is instant).
+- **Headers that stay.** In the sidebar a group's header (Today, Yesterday, a project) sticks to the top of the list while its threads scroll under it, turns frosted once it sticks, and is pushed away by the next group's header (scroll-state container queries, Chromium 133; elsewhere headers scroll with the list). Lite keeps the strip solid.
+- **Effects that step aside.** On Auto, Faro also turns Lite while the machine works hard: after 6 seconds of serious processor pressure (a build, a test run, a local model) until it has been calm for 30 seconds, and on a laptop below 20 % that isn't charging. Settings → Appearance says why ("the processor is busy"). It reads the Compute Pressure API (Chromium 125) and the Battery API; nothing leaves the machine.
+- **Icons that answer the pointer.** On buttons, chips and icon buttons: refresh turns, an arrow steps where it points, a bell tips, close turns a quarter, a spark pops. Leaving midway turns them back from where they are; reduced motion keeps them still.
+- **Edges that say there is more.** On a phone the Captain's quick orders scroll sideways, and the row's edges fade only where there is more to see, following the scroll (scroll-driven animations, in Chromium 115 and Safari 26; elsewhere the right edge fades).
+- **Motion** has three levels, Full, Calm (no loops) and Reduced (fades only), and every screen honours it. It is per device.
+
+### Home
+- **Five modes, with icons: Chat, Project, Swarm, Arena, Council.** Project is the default. On a phone only the chosen tab says its name. A new project starts from the where-picker's "New project…" (or `/project`); it has no tab of its own.
+- **A why line** under the composer says what Auto picked and why ("Auto picks Opus for planning"). The model picker is a frosted popover with each vendor's mark and what's left of its quota.
+- **Recent** is one glass panel, headed by "2 need you · 1 working" when there is something to say.
+- **The paperclip and the contract.** The composer's paperclip attaches images and text files (web and desktop) that go with the agent's first message, each a chip you can remove. The handshake opens the mission contract before the agent starts: the workspace is made with no agent, and the contract sheet drafts the plan and starts it from your **Confirm and start**. Settings → Long work → Mission contract decides whether the handshake starts on (Always, or a long brief for Over 30 min); a tap changes it for that task.
+- **A brake on new work.** When you owe 600 lines of review or more and write a task, a line asks whether to start it now or queue it until you've caught up (Settings → Review: Off, 300, 600, 1000 or 1500). Queued tasks wait under the composer with Start now and Drop. Nothing starts by itself: you get one toast when you're under the limit. New project doesn't brake.
+
+### Swarm
+- **A swarm of cheap models builds one task.** Home's **Swarm** tab (also the Command Center and `/swarm`) takes a bigger task in a git project and a size: 3, 4, 6 or 8 at once. **Start swarm** makes a worktree for it, branched off the project, and opens its workspace with the Overview.
+- **Plan, build, check, land.** A planner one tier down from a planning model splits the task into 2 to 16 steps in `.faro/swarm.md`, each with its files and the steps it waits for. The steps run in batches as wide as the swarm, each built by a cheaper model in its own worktree branched off the swarm's. Routing keeps a swarm off the max tier and spreads it across your subscriptions, so no single quota pays for it all. Each finished step runs the project's check; Faro commits it and merges it into the swarm's worktree. A step whose step it waits for failed is skipped, and the others carry on. The merged whole gets a last check and one notification.
+- **The swarm card** heads the Overview of the swarm's workspace: a honeycomb with one cell for the planner, then one per step, each cell coloured by its state and pinging while its model works; a progress bar and a clock; what each step built, with its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends it after the models at work finish.
+- **It reads like a run trace.** Under the card's title, four numbers (Merged, Working, Missed, Models) roll to their new value, and the models at work sit as a stack of marks: point at one for its name. Under the honeycomb, a timeline gives the plan and each step a bar where it ran on the swarm's clock; a bar still running grows with it. A cell that fails shakes once, and a step that merges pops its check. On a theme whose accent is red, like Silk, the planner and the cells at work take the text colour, so only a failure is red.
+- **Why these models.** The why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages.
+- Your branch is never touched and nothing is pushed. A repo with no check Faro may run still merges, and the card says to review it. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
+
+### Sidebar and attention
+- **The sidebar's top and foot.** Faro's row opens a menu with your hosts (a check on the one on screen), New workspace, History, Schedules, Add project, the rows other plugins add, What's new, Keyboard shortcuts, Language, Faro settings and Help. Beside it: Search, Mission (with a dot when a card waits) and Hide sidebar. **New thread** has the filter and view menu next to it. The foot has Settings and the quota pill, "Claude 62% · resets 3h" for the subscription that runs out first, which opens every subscription's windows and **Routing keeps a 10% reserve**. Paseo's own rows live in Faro's menu.
+- **Quieter chrome.** On Home, Mission and the inbox Paseo's title bar is empty, and a pane with a single tab hides its tab row. In a browser the empty bar folds away so these screens start at the top; the desktop app keeps its height for the window's controls.
+- **268 px wide.** At its first launch 1.12 moves a sidebar still at Paseo's 320 px to 268 px and reloads the window once, in its first seconds. A width you dragged yourself stays. The filter button lights while a filter, a Show other than All, Group by Project or Dense is on.
+- **The inbox is a sheet** in the middle of the page, as wide as the reading column's cards: its title with what waits and the lines to review, Quiet (the moon) and Process at the top, the groups scrolling under them, and a foot that says when the rest arrives, with Rules. On a phone it fills the screen.
+- **The list is grouped by time**: Today, Yesterday, This week and Earlier (the last two show eight, then "n older"). Needs you, Snoozed and Pinned stay on top. A view menu next to the filter switches Group (Time or Project), Show (All, Unread, Working) and Previews.
+- **One glyph per state**: thinking, running, needs you, compacting, to review, snoozed and failed. Each has its own shape and motion, on one clock with a phase taken from the thread's id, so no two rows pulse in step. Settings → Motion shows the set.
+- **Peek.** Rest on a row for about 0.4 s and a card opens beside the list. A waiting row shows the ask, its actions and a reply box. A working row shows what it is doing now, its last three steps and a box to steer it. A finished one shows what it said. Nothing in the list moves. On touch, an eye button opens it.
+- **The status companion**, a button in each workspace's header: "2 need you · 1 working" or "All quiet", plus the review you owe. Its panel holds the same answer cards as the inbox. Finishes and questions arrive in its label one at a time instead of as toasts ("+2" waits behind the one on show, and three finishes merge into one line). Always, When needed (the default) or Off.
+- **Hold the list while you read.** Rows don't move under your pointer; a "New order waits" pill shows the new order when you press it or look away.
+- **A filter that forgives.** The sidebar's filter, Mission's search, the model picker and Home's project search are fuzzy, as Linear and Raycast search: words in any order, a slip in a longer word (a letter swapped, missing, extra or wrong) and accents ignored, so "revison pasoe" finds "Revisión de ba-hc-paseo-faro". In the sidebar the letters that matched are marked in each title. It is uFuzzy, about 8 KB minified, with no model and nothing sent anywhere.
+- **Two sounds**: Chime or Knock for "needs you", Bell or Drop for "finished", each with a Play button. They stay quiet for the thread you're in, while Paseo has focus (unless you ask), at night and during a timed mute (1 hour, 2 hours, until 8:00), and at most one plays per 12 seconds. The Chime switch under Alerts still turns sounds on.
+- **A stall line.** A working thread with no output for 60 seconds reads "No output for 1:05", with **Nudge**, a steer that asks it for its status. A tool that runs long on purpose reads "running `npm test` 2:10" and never offers a Nudge.
+- **Review you owe.** Each finished thread's changed lines count at about 400 an hour: "1,240 lines to review · ~3 h". **Done reviewing** takes a thread off the load until it changes again. Mission shows "Your queue", and the status companion shows the total.
+- **Since you looked.** Come back to a thread after 5 minutes away and, if something moved, three lines say what changed, what waits on you and what comes next. The Changes tab can show only what changed since.
+- **Settle and Ignore until it changes** under every inbox card, with Undo. Settle counts the thread as read. Both come back when the thread asks again, fails or starts something new.
+- **Keys.** The sidebar is one Tab stop, with the arrows, Home and End moving between rows (web).
+
+### Composer
+- **Steer now and Interrupt and send.** Tools has a "While it works" section. A steer made through Faro waits 3 seconds on the agent, with a pill above the composer: **Send now**, **Edit**, **Cancel**. The wait lives on the agent, so every device sees it and closing the window can't lose it; two messages in one window go as one. An interrupt goes at once. A "Steered" or "Interrupted" line marks where the message landed (a message sent from Paseo's own composer has no mark).
+- **Side chat.** `/btw`, the Command Center or Tools opens a panel beside the chat. A cheap read-only helper reads the end of the thread and answers in plain words. The agent isn't touched. Answers come whole, **Add to chat** attaches one to your next message, and the helper is archived on Esc, a minute after you close the panel, or after 15 quiet minutes.
+- **Is this right?** Pick or paste one sentence of the last answer and a model from another vendor says Right, Partly or Wrong, with its evidence. **Ask it to fix this** sends the verdict to the agent.
+- **Run.** A card under an answer lists its shell commands (at most six). **Run** starts one in a terminal in the agent's folder and shows its output and exit code. Nothing runs until you tap, and a command that can't be undone needs a press and hold.
+- **Notes ride along.** A side-chat answer, or a set of pins, can go with your next message as a chip above the composer. Paseo draws the chip with a remove button and keeps it until you send. The **+** menu can add another thread's result the same way. Review notes in the Overview panel still go as one message.
+- **The activity capsule** above the composer counts what runs beside the agent: helpers, terminals and shells it left running, with Stop on terminals and on what it left running.
+- **The next prompt.** The agent's `Next:` line waits above the composer as a pill; one tap puts it in the box.
+- **The queue above the composer.** Messages queued for when the turn ends show as a pill, "Queued 1 of 3 · Then bump the version…", with **Edit** (back into the box) and **Remove from the queue**; a paused queue reads "Queue paused" and offers **Resume the queue**.
+- **After you answer, open the next one** takes you to the next agent that waits on you, with a few seconds to stay (off by default).
+- **Choices** take more than one kind of answer: pick any, put in order, edit a draft, or "Your call". See Contracts and questions.
+
+### Mission and the Captain
+- **Board, List, Tree and Graph.** The Graph is drawn from the event log (`~/.paseo/faro-events.jsonl`) of who told whom what, with a replay and **Copy as Mermaid**.
+- **The Captain's brief** lists what waits on you as Blocks, Approvals and Decisions, most blocking first. Each line has one button that opens the same answer card as everywhere else. A taste call says "Your call" and is never settled for you, not even by Unblock.
+- **Short orders.** The Captain's box understands "merge #15" (now when it's ready, otherwise when it turns green), "wait till Monday" (holds the thread in the inbox) and "approve" (the first permission that isn't destructive). A line that reads like a standing rule offers to become a CREW.md rule.
+- **CREW.md.** `.faro/CREW.md` holds up to 60 one-line rules that every thread in the project reads when it starts. A thread reads it only while the file is exactly what you last saved in Faro, so a pull or a stranger's commit can't add a rule. **Reread** reopens the idle threads; working ones are left alone.
+- **Resolved without you** lists what Faro answered for you today and why: an Always rule, files the thread made, Approve for me, Merge when ready. **Stop doing this** stops one kind.
+- **Pull requests on cards.** A chip per card: yellow while it waits, green when nothing is left, purple once merged, with the reason on hover. One light `gh` read per folder, never for `main`.
+- **Look without opening.** Rest on a card, or press Space on the one the keyboard is on, to see its live steps, its question or its summary. `j` and `k` move like the arrows, `/` searches.
+- **Linked tasks.** **Then…** on a working card queues a task that starts when that thread finishes cleanly. A failed thread holds it back, and you hear about it once. Up to 12 wait at once.
+- **Same files.** Threads that edited the same files in the same folder in the last half hour are listed above the lanes, with **Coordinate** (off until you tap the chip).
+- **A live line** on each working card says what it is doing now, read from its stream. No model reads your threads.
+- On a phone the title stacks over its counts ("0 need you · 2 working · 29 done"), so neither is cut.
+
+### Contracts and questions
+- **A mission contract before long work.** `/contract`, the Command Center and the **Mission** button in Mission Control open a sheet: the goal, milestones with the model for each, what "done" means and how each is checked (a test, a checker, the run log or you), limits, a budget, and a checker from another vendor. A planner drafts it read-only, every line is editable and **Confirm and start** writes `.faro/mission.md` and starts the lead. Nothing runs before that.
+- **Milestones and a checker.** The lead calls `faro_milestone` as it goes, with the proof. A finished milestone goes to a checker from another vendor, which reads that milestone's changes against the contract.
+- **Limits are enforced when the agent asks.** A request that crosses a limit (a folder it may not write, the network, a merge or push, a real message, an env file with secrets) is refused before an Always rule could allow it. In a mode that never asks, such as Full access by default, only the folders limit is checked, after each turn, and the sheet says so. A custom limit is a line the agent is told; Faro can't check it.
+- **Drift.** When a mission leaves its contract, it stops and a card says what the contract says, what it did and what changed: **Back to the plan**, **Allow X for this mission** or **Stop**. It lands in Needs you.
+- **An evidence report** when the mission ends: each done-when against what is on record, with Ask for proof, Confirm, and a draft PR from a branch of its own.
+- **The plan card** shows steps **In order** or **In parallel** (waves from `needs:` lines). **Build in parallel** gives each step its own worktree and merges a step only after the check passes there; **Split into PRs** opens stacked draft PRs. Both start only from your tap, and the first only with its setting on.
+- **A critic before Auto-Run.** With **Critic before Auto-Run** on, a reviewer from another vendor reads the plan first; an open risk holds the run until you choose Apply and run or Run as is. It starts a helper agent, so it is off until you turn it on.
+- **Questions that don't block.** With **While it asks** on Keep going, an agent states the default it assumes and works on, and puts several questions in one `faro_ask` call. Your answers close them; otherwise the defaults stand after 2 or 5 minutes, never before a push, merge, delete, migration or paid API. A **Default** tag, a countdown, **Keep the defaults now** and a questions button above the composer; a tag on the sidebar row.
+- **Your call.** A question about taste has no default, and the agent's own pick stays hidden until you ask, so it can't anchor yours. The Captain never settles one in bulk.
+
+### Turns and budget
+- **A budget on a mission.** Set in the contract, in millions of tokens or dollars. At 80% a card and a push ask: **Keep going**, **Add 50%** or **Stop now**. At 100% the mission reads stopped, threads that are mid-turn are told once to wrap up, idle ones are left alone, and the follow-up queue holds. It is checked when a turn ends, so one long turn can run past it. **Add 50%** carries on a mission Faro stopped.
+- **Restore and Branch from here.** The Overview panel keeps the last ten turns, each with what you asked. **Restore files** puts the tracked files back as they were before that turn, hands your prompt back to the composer and offers Undo for 7 seconds. **Branch** starts a new thread on its own worktree from before that turn, with a note on what was asked, and no turn running. Untracked files aren't restored. `/branch` does it for the last turn.
+- **Hand off to a fresh thread**, `/handoff` or the Command Center. The sheet opens with what Faro can read without a model (the goal, what's done, what's next, the files); you edit it and pick the model, and only then does the new thread start. The old one stays.
+- **The thread header** reads "[P] paseo-faro / Faro 1.10 redesign": the project's mark and name, then the thread's title as the sidebar names it, where Paseo showed the branch or folder. A status pill ("Working 4:20", Needs you, Failed) leads the buttons and opens the Overview. Then **Transcript** (Everything, Hide passing steps or Zen), **Side chat**, and a diff pill ("+206 −322" in green and red, "+172k" on a big branch) when the branch has changes, which opens the Overview on Changes. Paseo's diff pill above the composer hides where the header shows one, and the transcript pill there is gone.
+- **The Overview panel** starts with three facts: Branch (with ↑ ahead ↓ behind), Worktree or Folder ("~/Work/paseo-faro") and Model (with its effort). Its top bar keeps Overview, Changes and Checks; the thread's state moved to the header's pill, and what a PR waits on has a row of its own.
+- **The transcript** shows Everything, Hide passing steps or Zen. Failures, running steps and approvals always show.
+- **Cost under each answer**: tokens, price when the provider reports one, and speed, shown on hover, always or never.
+- **A line when the model changes** (a hand-off, the handoff sheet, the composer's model control, the guard's escalation): from, to, why, and what the new one reads again.
+- **A vendor that's down** ("Anthropic overloaded · try 3 of 6"). With **When a vendor is down** on Retry, Faro waits 10, 20, 40, 80, 160 and 320 seconds, sends "continue" each time, then asks you; Hand off continues on another vendor at once. Off, the default, only shows a card with Retry now and Continue on another model.
+
+### Review and PRs
+- **Evidence under every answer that changed files**: what ran, with its result, and screenshots. **Verified** needs every check to have passed after the last edit, and none to have failed (before and after screenshots, or a helper result Faro checked and found to hold, count too). Otherwise the card says "No checks ran", "Changed after the check" or "A check failed", lists what wasn't covered, and offers **Verify now**.
+- **Claims against the diff.** "Six schemas" when the diff touches one is flagged, with **Ask for proof**. The discipline now asks agents to end with how sure they are (Sure, Unsure, Guessing) and what they didn't cover, and for a turn that ran a plan a line says how many of its steps it followed and which edited files the plan never names.
+- **Hard checks, read from the diff with no model**: a skipped or focused test, tests removed or loosened, CI config touched or weakened, a new helper that may duplicate one you have, files edited without being read first. A skipped test holds the merge until you unskip it or keep it with a reason, which goes on the PR.
+- **Look after this PR** replaces **Fix CI**, **Address review** and **Watch until green**. Turn it on for a PR and Faro looks every couple of minutes. For CI, a review and a timer (15, 30, 60 or 120 minutes) you choose **React**, **As context** or **Ignore**. Each failing check and each review comment has its own **Fix**, queued for the end of the turn while the thread works, and **Fix all**. A thread that finished says what it waits on: "Waiting for checks on #13".
+- **Merge when ready** and **Archive on merge** are two more switches, per PR, both off. Merging squashes the PR only when every check has passed, no comment is open, it isn't a draft or in conflict, and the review is approved or none is required. Archiving waits a minute, with Undo.
+- **The Changes tab** lists files in reading order (start here, then, tests and generated folded), a risk dot per file, **Ask about this file**, **Mark as viewed** and "3 of 8 viewed". A scope picks Since I looked, Last turn or Branch. **Keep** and **Undo** per change; an Undo goes to the agent as a note with your next message, and nothing is reverted.
+- **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine: no WebAssembly and nothing fetched. They arrive just after the diff opens; on a phone the changed words are marked without colours.
+- **A guided review.** **Start** has a reviewer from another vendor read the branch's diff: a tour of up to eight stops, findings sorted by severity and confidence, and the order to read the files in. A finding goes To address, Fixing, then Fixed or Not valid, and a Not valid stays out of the next review of that branch. It costs a turn on that vendor's subscription and only you start it.
+- **Approve for me**, per thread, answers routine permission requests for you: what the request itself settles is decided with no model (a command that only reads is allowed, one that can't be undone is blocked, an edit inside the project is allowed), and the rest goes to the decision model you set in Routing, which approves, blocks or leaves it to you. Every decision is logged in the thread, and three blocks in a row pause it. It needs both its setting and the thread's switch.
+- **A shorter Overview.** Its foot is one quiet link, **··· Review, rewind and more**, that opens a menu: Review (Critic, Cross-examine, Notes on lines, Verify), Ship (Commit, Open a pull request), the thread (Rewind files, Last turns, Open in editor, Hand back to agent, Approve for me, Restart fresh, Configure repo, Copy summary), Pin and Archive (two taps). The last turns and the handover row fold away until you open them.
+- **Context** in the Overview's facts: how full the lead's context is, as a bar and a percentage, with **Restart fresh** from 60% while the lead isn't working.
+
+### Pins and accounts
+- **Mark up** on a before/after card: tap to drop a numbered pin, drag to frame an area, write what should change. Up to 24 pins; pins live on the agent, so a phone and a desktop show the same ones. **Send now** sends the frames with the numbers drawn on them; **With my next message** adds them as a chip. A card in the thread keeps the marked frames. **Live page** takes a fresh screenshot to pin on.
+- **Accounts and credits.** Settings → Routing → Accounts and credits lists the logins you name (a provider on this host and a plan or paid credits). Faro reads names and usage Paseo reports, never a key. When a thread runs out, its limit card offers your other account first, then another vendor, then waiting, then paid credits, which ask first ("This spends money"). **Other accounts first** is Ask me, On their own or Never; the quota dock shows a line per account.
+- **Paid credits.** A hand-off onto a model that bills extra credits (Fable, Astra, a per-token lane) needs your tap on "This spends money" while **Paid credits** is Ask first, which is the default. Never refuses it whoever taps. Only Allowed lets an unattended hand-off use it, as a last resort and only with the unattended hand-off on.
+
+### Settings
+- **Agents & Alerts** gains Long work, Questions, Sounds, Status companion, Motion, Review, Mission Control, Composer, Transcript and cost and Review and approvals sections. **Routing** gains Accounts and credits and Outages and model changes. Sounds, the status companion, motion, the review brake and Mission Control are per device.
+
+### Also
+- Everything new is in Spanish. Doctor checks the sixteen painting files.
+- **Each host runs its own Faro.** A thread on a host still on 1.11 shows 1.11's header buttons, pills and cards until that host runs 1.12; the sidebar, Home and Mission come from the Faro on this device.
+- **Model names as they're written**: DeepSeek V4.1 Flash, GPT-6 Mini, Opus 4.5 (cards said "deepseek v4.1 flash").
+- **Mission's header** has the views, search and New task on the title's line, Your queue under it, and the Captain's box starts at one line.
+- **Home's Recent** puts where a thread runs on the right, beside its time.
+
+### README
+- **Flows**: 21 new diagrams (steer and the hold, the side chat, Run; peek, the status button, review load; contract and drift, the critic gate, question defaults; the mission budget, Restore and Branch, the handoff sheet, a vendor that is down; evidence, the guided review, Approve for me, Look after this PR and Merge, pins; linked tasks, CREW.md and trust) and nine changed (the big picture, what every agent gets, the Captain, Auto-Run, turn start, after every turn, the quota limit with accounts, and What needs you). The pull request loop is now Look after this PR.
+- **What's in v1** describes 1.12 and has new sections for the status button, contracts and questions, review and approvals, before and after with pins, turns and accounts. Settings, Commands, Privacy, Known limits and the file tree are in step. The screenshots are still from 1.11.
+
+### Off by default
+- **Approve for me** (its setting and each thread's switch), **Critic before Auto-Run**, **Build in parallel**, **Keep going** while it asks, **When a vendor is down** (Off), **After you answer, open the next one**, sounds **while Paseo has focus**, the **Same files** strip, **Look after this PR** (per PR), **Merge when ready** and **Archive on merge** (per PR, each).
+- No account is named until you name one, so quota limits behave as before until then.
+- **Mission contract** is Never, so Home's handshake starts off.
+
+### Removed
+- **Fix CI**, **Address review** and **Watch until green** in the Pull request section. Look after this PR, with Fix on each check and comment, does the same and more. The setting still called **Watch until green** is how many CI fixes it sends before it gives up and pushes.
+
+### Not done
+- Restore doesn't bring back untracked files. A mission's budget is checked when a turn ends, and Codex reports token counts that run low.
+- The side chat's answers arrive whole, not streamed.
+- **Plan assumptions aren't shown.** The discipline asks agents to list what a plan takes for granted as `Assumes:` lines, and the code to mark one **Not true** (which denies the plan) is written, but no card shows it yet.
+- Pins mark the screenshots Faro took before and after a turn, and a Live page you ask for. A live frame that follows the running page is not built.
+- `docs/REFERENCE.md` still describes 1.11.
+- **The prototype's turn rail** (dots beside the transcript, coloured by investigate, build and verify) isn't built: Paseo gives a plugin no place inside the transcript's column. Last turns in the Overview lists them.
+- **A swarm doesn't wait for you.** A step whose model stops for a permission, or whose merge conflicts with the steps already merged, counts as failed and says why; the rest carry on, and its worktree is still there.
+
+## 1.11.3 — 2026-12-01
+
+Fixes found while drawing 1.11.2's flows.
+
+### Notifications
+- **Quota-limit pushes follow your levels.** They checked only Notify when needed, so a limit you'd made passive, Quiet and Send to phone never still pushed. They now go through the same gate as a failure: Notify when needed, the limit's level in that project, then Quiet, Send to phone and whether a Faro window has you. Like a failure, night hours don't hold them.
+- **A turn that ends on a question follows Notify when needed.** It was gated by Notify when an agent finishes, so turning finishes off also silenced questions that leave the agent waiting on you. Now it's treated like a question asked mid-turn. Plain finishes still follow Notify when an agent finishes.
+- **"Auto-Run is stuck" says what went wrong.** The push always said the check still fails, even when the last attempt's agent stopped with an error. It now says which happened, and so does the next attempt's brief.
+
+### Repo trust
+- **A worktree with no `.faro` files of its own can be trusted from its own panel.** Its card showed the main checkout's untrusted files, but Inspect files and Trust read only the worktree, so they showed nothing and answered "Nothing to trust". All three now read the same files, and Trust trusts the main checkout's, exactly as shown.
+- **Long config commands are refused, not cut.** `.faro/config.json` cut `worktree.setup`, `worktree.teardown`, `hooks.*` and `preview.capture` to 400 characters (`check` and `fullCheck` to 500) before checking them, so an over-long command ran as its first 400 characters, and that cut version was what you trusted. A command that isn't one line of at most 400 characters without backticks is now left out whole, and Doctor names it.
+
+### Unchanged on purpose
+- **`onVerifyFail` still fires only from Verify.** Check only shows you the output itself, Auto-Run feeds each failure to its next attempt and pushes once when stuck, and Schedules report through the digest. Firing the hook from those would page a script for failures nobody needs to act on yet.
+
 ## 1.11.2 — 2026-12-01
 
 A README that draws every flow, and a fix to Always rules found while drawing them.

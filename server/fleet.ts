@@ -121,6 +121,12 @@ export function withProject(prefs: RoutePrefs, config: { route: ProjectConfig["r
   };
 }
 
+/** What worked for you (server/track.ts), set by the entry: the nudges the router adds per model and kind. */
+let trackSource: (() => ReadonlyMap<string, { nudge: number; reason: string | null }>) | null = null;
+export function setTrackSource(source: typeof trackSource): void {
+  trackSource = source;
+}
+
 /** Routes with the user's settings; with `cwd`, the repo's own route settings apply on top. */
 export async function routeNow(paseo: PaseoApi, values: FaroValues | null, req: RouteRequest, cwd?: string | null): Promise<RouteResult> {
   const [fleet, running, config] = await Promise.all([
@@ -128,7 +134,9 @@ export async function routeNow(paseo: PaseoApi, values: FaroValues | null, req: 
     req.load ? Promise.resolve(req.load) : readLoad(paseo),
     cwd ? projectConfig(cwd).catch(() => null) : Promise.resolve(null),
   ]);
-  return route(fleet.providers, fleet.quotas, withProject(prefsOf(values), config), { ...req, load: running });
+  // Your own record nudges each model a little, unless you turned it off or the caller brought its own.
+  const learned = req.track ?? (values?.learnRouting === false || !trackSource ? undefined : trackSource());
+  return route(fleet.providers, fleet.quotas, withProject(prefsOf(values), config), { ...req, load: running, ...(learned && learned.size ? { track: learned } : {}) });
 }
 
 export function pickOut(p: Pick): RoutePickOut {

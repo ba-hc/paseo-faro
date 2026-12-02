@@ -1,23 +1,65 @@
 /** Home's fixed lists: the launch modes and the starter prompts. */
 
-export type Mode = "chat" | "project" | "new" | "swarm" | "council";
+/** "new" is a launch mode with no tab: it starts from the where-picker's "New project…". */
+/** "swarm" is the arena (its key predates the name); "hive" is the swarm of cheap models. */
+export type Mode = "chat" | "project" | "new" | "swarm" | "hive" | "council";
 
+/** The tabs in Home's mode capsule. A new project lives in the where-picker, under Project. */
 export const MODES: ReadonlyArray<{ key: Mode; label: string; icon: string; hint: string }> = [
   { key: "chat", label: "Chat", icon: "MessageCircle", hint: "No project" },
   { key: "project", label: "Project", icon: "Folder", hint: "An existing project" },
-  { key: "new", label: "New", icon: "FolderPlus", hint: "New folder with git" },
-  { key: "swarm", label: "Arena", icon: "Swords", hint: "Several models, one worktree each" },
-  { key: "council", label: "Council", icon: "Scale", hint: "Several models debate a decision" },
+  { key: "hive", label: "Swarm", icon: "Hexagon", hint: "Cheap models split the task and build it at once" },
+  { key: "swarm", label: "Arena", icon: "Scale", hint: "Several models, one worktree each" },
+  { key: "council", label: "Council", icon: "Users", hint: "Several models debate a decision" },
 ];
+
+/** The tab that shows a mode: a new project is still Project's. */
+export const tabOf = (mode: Mode): Mode => (mode === "new" ? "project" : mode);
 
 /** Home's headline and subtitle per mode: a council decides and a chat asks, they don't build. */
 export const HEADLINES: Readonly<Record<Mode, { title: string; subtitle: string }>> = {
   chat: { title: "What's on your mind?", subtitle: "Ask, think out loud, no project needed." },
-  project: { title: "What are we building?", subtitle: "One agent, in a project you already have." },
-  new: { title: "What should we start?", subtitle: "A fresh folder with git, and an agent to set it up." },
+  project: { title: "What are we working on?", subtitle: "One agent, in a project you already have." },
+  new: { title: "What are we building?", subtitle: "A fresh folder with git, and an agent to set it up." },
   swarm: { title: "Who does it best?", subtitle: "Several models take the same task, each in its own worktree." },
+  hive: { title: "What should the swarm build?", subtitle: "A planner splits it, cheap models build the parts at once, Faro checks and merges them." },
   council: { title: "What should we decide?", subtitle: "Several models weigh it, rebut each other, and a chair sums up." },
 };
+
+/** What the composer asks for in each mode; Project's names the project. */
+export const PLACEHOLDERS: Readonly<Record<Mode, string>> = {
+  chat: "Ask anything. No repo, no tools.",
+  project: "Describe a task in {project}",
+  new: "Describe the app. Faro sets up the repo and starts.",
+  swarm: "One task. Every contender gets its own worktree.",
+  hive: "A bigger task in {project}. The swarm splits it into parts.",
+  council: "A question with real trade-offs.",
+};
+
+/**
+ * Home's own glass, the prototype's neutral sheet: no accent in it, so the capsule, the why line,
+ * the recent rows and the theme bar read as one material over any painting.
+ */
+export const HOME_GLASS = {
+  light: { fill: "rgba(255, 255, 255, 0.52)", edge: "rgba(255, 255, 255, 0.7)", line: "rgba(0, 0, 0, 0.085)", hover: "rgba(27, 27, 29, 0.06)", ink: "#1B1B1D", ink2: "#6B6B72", ink3: "#7C7C83" },
+  dark: { fill: "rgba(26, 26, 32, 0.5)", edge: "rgba(255, 255, 255, 0.1)", line: "rgba(255, 255, 255, 0.09)", hover: "rgba(244, 244, 246, 0.08)", ink: "#F4F4F6", ink2: "#9C9CA4", ink3: "#787881" },
+} as const;
+export type HomeGlass = (typeof HOME_GLASS)["light"] | (typeof HOME_GLASS)["dark"];
+
+/** What Auto picks a model for, as the why line says it: "Auto picks Opus for planning". */
+export const KIND_PHRASE: Readonly<Record<"plan" | "build" | "debug" | "review" | "ui" | "explore" | "quick", string>> = {
+  plan: "planning",
+  build: "building",
+  debug: "fixing",
+  review: "review",
+  ui: "UI work",
+  explore: "exploring",
+  quick: "a quick task",
+};
+
+/** The headline's ink and the glow that lifts it off the painting. */
+export const heroInk = (light: boolean): { color: string; shadow: string } =>
+  light ? { color: "#1B1B1D", shadow: "rgba(255, 255, 255, 0.35)" } : { color: "#FFFFFF", shadow: "rgba(0, 0, 0, 0.35)" };
 
 export const COUNCIL_STARTERS: ReadonlyArray<{ label: string; icon: string; text: string }> = [
   {

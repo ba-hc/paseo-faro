@@ -387,5 +387,7 @@ export function undoVerb(label: string): string {
   if (/^retr|^reintent/.test(l)) return "Undo retry";
   if (/^rule|^regla/.test(l)) return "Undo rule";
   if (/^repl|^answer|^respond|^sent/.test(l)) return "Undo reply";
+  // "Opening the next one" can be undone by staying where you are.
+  if (/^opening|^abriendo/.test(l)) return "Stay here";
   return "Undo";
 }

@@ -1,8 +1,9 @@
-import { useComposer, useRpc, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
+import { useAgent, useComposer, useRpc, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Action, Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
-import { CWD_META, attachContext, faroSettings, projectTools } from "../shared/contracts";
+import { CWD_META, attachContext, faroSettings, projectTools, steerSend } from "../shared/contracts";
+import type { SendMode } from "../shared/steer";
 import { guarded } from "./boundary";
 import { useT } from "./i18n";
 import { Collapse, useTooltip } from "./motion";
@@ -10,9 +11,16 @@ import { ChatModel, GlyphTile, Row, SHEET, Search, Section, matches, useArmedKey
 import { R, SANS, alpha, type Colors, type Hover } from "./tokens";
 import { Chip, useEase } from "./ui";
 import { QueueItem } from "./queue";
+import { openSide } from "./btw";
+import { addComposerFeatures } from "./composer-wire";
+import { useFaroPills } from "./pills";
+import { useSelf } from "./self";
 import { elementPrompt, parseElement } from "./bridge";
 
 type Snippet = { id: string; label: string; description: string; text: string };
+
+/** A blank line between a message and the notes that ride with it. */
+const NL = "\n\n";
 
 /** Work patterns from Superpowers, poteto's pstack and long-running agent harnesses. */
 const TEMPLATES: ReadonlyArray<Snippet> = [
@@ -250,6 +258,14 @@ function Tools({ theme }: PluginComposerItemProps) {
   const empty = !composer.prompt.trim();
   const settings = useSettings(faroSettings);
   const mine = settings.status === "ready" ? settings.values.snippets : [];
+  // The chat this composer belongs to: what the pills above it (a waiting steer, the capsule, the
+  // next step) and the rows that act on it (steer, interrupt, the side chat) need.
+  const self = useSelf();
+  useFaroPills(self);
+  const sendWhileRpc = useRpc(steerSend);
+  const working = useAgent(self?.agentId ?? "", (a) => a.status === "running") ?? false;
+  const holdSeconds = settings.status === "ready" ? settings.values.steerHold : 3;
+  const [sending, setSending] = useState<SendMode | null>(null);
   // The prompt before the last Structure or Sharpen, kept while the composer still shows the result.
   const [undo, setUndo] = useState<{ before: string; after: string } | null>(null);
   const canRevert = !!undo && composer.prompt === undo.after;
@@ -299,6 +315,34 @@ function Tools({ theme }: PluginComposerItemProps) {
     } finally {
       setAttaching(null);
     }
+  };
+
+  /**
+   * Your draft to the agent while it works. A steer waits a few seconds (a pill above the composer
+   * offers Send now, Edit and Cancel); an interrupt goes at once. Faro's own attachments (notes)
+   * ride in the text, since this goes through the daemon, which carries text only.
+   */
+  const sendWhile = async (mode: SendMode) => {
+    const draft = composer.prompt.trim();
+    if (!self || !draft || sending) return;
+    const notes = composer.attachments;
+    setSending(mode);
+    try {
+      await sendWhileRpc({ agentId: self.agentId, text: [draft, ...notes.map((a) => a.item.text)].join(NL), mode, hold: mode === "steer" });
+      for (const a of notes) composer.removeAttachment({ sourceId: a.sourceId, itemId: a.item.id });
+      composer.setPrompt("");
+      close();
+      if (mode === "interrupt" || holdSeconds === 0) toast.show(t(mode === "interrupt" ? "Sent. It stopped what it was doing." : "Sent. It joins at the next step."));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(null);
+    }
+  };
+  const side = (mode: "ask" | "check") => {
+    if (!self) return;
+    close();
+    openSide(self, mode);
   };
 
   const close = () => {
@@ -387,6 +431,22 @@ function Tools({ theme }: PluginComposerItemProps) {
     { id: "element" as const, label: "Paste element", description: "From the DOM bridge bookmarklet", icon: "MousePointerClick" },
   ].filter((x) => found(x.label, x.description));
   const steers = steering ? STEERS.filter((x) => found(x.label, x.description)) : [];
+  // Only while the agent works: send this draft into the turn. Paseo's own Send does what you set
+  // in its settings (steer by default); these two say what they do and always do it.
+  const whileRows =
+    steering && self && working
+      ? [
+          { id: "steer" as const, label: "Steer now", icon: "CornerDownRight", description: holdSeconds > 0 ? "Joins at the next step. A few seconds to cancel" : "Joins at the next step" },
+          { id: "interrupt" as const, label: "Interrupt and send", icon: "Zap", description: "Stops this turn, then starts on your message" },
+        ].filter((x) => found(x.label, x.description))
+      : [];
+  const sideRows =
+    steering && self
+      ? [
+          { id: "ask" as const, label: "Ask on the side", icon: "MessageCircleDashed", description: "A cheap helper reads this thread; the agent keeps working" },
+          { id: "check" as const, label: "Is this right?", icon: "SearchCheck", description: "Another vendor checks a claim from the last answer" },
+        ].filter((x) => found(x.label, x.description))
+      : [];
   const templates = TEMPLATES.filter((x) => found(x.label, x.description));
   const own = mine.filter((x) => (steering || !x.steer) && matches(q, x.label, x.text));
   const repoSnippets = (cwd ? (repo.data?.snippets ?? []) : []).filter((x) => (steering || !x.steer) && matches(q, x.label, x.text));
@@ -400,6 +460,7 @@ function Tools({ theme }: PluginComposerItemProps) {
 
   // The keyboard's rows in the order the sheet shows them. Typing lands on the first one that can act.
   const nav: Array<{ key: string; run: () => void; ready: boolean }> = [];
+  whileRows.forEach((x) => nav.push({ key: `while:${x.id}`, run: () => void sendWhile(x.id === "steer" ? "steer" : "interrupt"), ready: !empty && !sending }));
   const shapeNav = () => {
     if (canRevert) nav.push({ key: "revert", run: revert, ready: false });
     for (const x of tools) nav.push({ key: `tool:${x.id}`, run: () => (x.id === "element" ? void pasteElement() : shape(x.id)), ready: x.id === "element" || !empty });
@@ -412,6 +473,7 @@ function Tools({ theme }: PluginComposerItemProps) {
     shapeNav();
     steerNav();
   }
+  sideRows.forEach((x) => nav.push({ key: `side:${x.id}`, run: () => side(x.id), ready: true }));
   attachRows.forEach((x) => nav.push({ key: `attach:${x.id}`, run: () => void attach(x.id), ready: !x.off }));
   repoSnippets.forEach((x, i) => nav.push({ key: `repo:${i}`, run: () => insert(x, x.steer), ready: true }));
   own.forEach((x) => editing !== x.id && nav.push({ key: `own:${x.id}`, run: () => insert(x, x.steer), ready: true }));
@@ -585,6 +647,34 @@ function Tools({ theme }: PluginComposerItemProps) {
   // Paseo doesn't tell a composer item whether its agent is mid-turn. An empty box in a chat is
   // most often a redirect, so steers lead; once there's a draft, shaping it comes first.
   const ordered = steering && empty ? [steerSection, shapeSection] : [shapeSection, steerSection];
+  const whileSection =
+    whileRows.length > 0 ? (
+      <Section key="while" c={c} title="While it works">
+        {whileRows.map((x) => (
+          <Row
+            key={x.id}
+            c={c}
+            check={false}
+            dim={empty || !!sending}
+            tile={<GlyphTile c={c} icon={x.icon} />}
+            title={t(x.label)}
+            detail={empty ? t("Write the message first") : sending === (x.id === "steer" ? "steer" : "interrupt") ? t("Sending…") : t(x.description)}
+            selected={false}
+            highlighted={lit === `while:${x.id}`}
+            label={t(x.label)}
+            onPress={() => void sendWhile(x.id === "steer" ? "steer" : "interrupt")}
+          />
+        ))}
+      </Section>
+    ) : null;
+  const sideSection =
+    sideRows.length > 0 ? (
+      <Section key="side" c={c} title="Side chat">
+        {sideRows.map((x) => (
+          <Row key={x.id} c={c} check={false} tile={<GlyphTile c={c} icon={x.icon} />} title={t(x.label)} detail={t(x.description)} selected={false} highlighted={lit === `side:${x.id}`} label={t(x.label)} onPress={() => side(x.id)} />
+        ))}
+      </Section>
+    ) : null;
   function rows(list: ReadonlyArray<Snippet>, steer: boolean) {
     return list.map((x) => (
       <Row
@@ -618,12 +708,14 @@ function Tools({ theme }: PluginComposerItemProps) {
             }}
           />
           <View style={{ paddingBottom: 2 }}>
+            {whileSection}
             {ordered}
+            {sideSection}
             {repoSection}
             {own.length > 0 ? <Section c={c} title="Yours">{ownRows}</Section> : null}
             {templates.length > 0 ? <Section c={c} title="Templates">{rows(templates, false)}</Section> : null}
             {saveRows.length > 0 ? <Section c={c} title="Keep">{saveRows}</Section> : null}
-            {tools.length + steers.length + templates.length + own.length + attachRows.length + repoSnippets.length === 0 && !canRevert ? (
+            {tools.length + steers.length + templates.length + own.length + attachRows.length + repoSnippets.length + whileRows.length + sideRows.length === 0 && !canRevert ? (
               <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 10, fontFamily: SANS }}>{t("No match.")}</Text>
             ) : null}
           </View>
@@ -635,6 +727,7 @@ function Tools({ theme }: PluginComposerItemProps) {
 
 export function addComposerItems(client: PluginClientContext): Array<() => void> {
   return [
+    ...addComposerFeatures(client),
     client.addComposerItem({ id: "model", Component: guarded("model picker", ChatModel) }),
     client.addComposerItem({ id: "tools", Component: guarded("Tools button", Tools) }),
     client.addComposerItem({ id: "queue", Component: guarded("Queue button", QueueItem) }),

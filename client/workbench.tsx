@@ -6,15 +6,17 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
-import { autorunAction, handBack, prAction, readClaims, readPr, worktreeSetup, worktreeStatus } from "../shared/contracts";
+import { autorunAction, handBack, readClaims, worktreeSetup, worktreeStatus } from "../shared/contracts";
 import { useT } from "./i18n";
+import { allDecided, changeHunks, hunkStateOf, undoNote, type ChangeHunk, type HunkDecision, type HunkState } from "../shared/hunks";
 import { diffLines, editorUrl, excerptAround, reviewMessage, type DiffLine, type ReviewNote } from "./logic";
 import { Chevron, Collapse, Fold, useTooltip } from "./motion";
 import { openAgent } from "./nav";
-import { MONO, R, SANS, ago, alpha, hairline, isLight, type Colors, type Hover } from "./tokens";
-import { Chip, IconButton, InlineInput, Label, Loading, PixelLoader, Progress, Sheen, listGlass, useArm, useEase } from "./ui";
+import { MONO, R, SANS, ago, alpha, isLight, type Colors, type Hover } from "./tokens";
+import { diffSegments, hasSegments } from "./syntax";
+import { Button, Chip, IconButton, InlineInput, Label, Loading, PixelLoader, Progress, Sheen, Tag, listGlass, useEase } from "./ui";
 import { openExternal } from "./web";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -60,54 +62,6 @@ function Note({ c, tone, icon, title, loading, children }: { c: Colors; tone: st
       </View>
       {children}
     </TintCard>
-  );
-}
-
-/** "Show all (n)" under a list cut to its first few. */
-function MoreLink({ c, open, n, onPress }: { c: Colors; open: boolean; n: number; onPress: () => void }) {
-  const t = useT();
-  const ease = useEase("opacity, transform", 120);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
-      onPress={onPress}
-      style={(st) => [{ alignSelf: "flex-start", paddingVertical: 2, opacity: (st as Hover).hovered ? 0.7 : 1, transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }] } as ViewStyle, ease]}
-    >
-      <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{open ? t("Show fewer") : t("Show all ({n})", { n })}</Text>
-    </Pressable>
-  );
-}
-
-/** A chip armed for a second tap that can't be undone: the danger tone says so before it lands. */
-function DangerChip({ c, icon, label, disabled, onPress, accessibilityLabel }: { c: Colors; icon: string; label: string; disabled?: boolean; onPress: () => void; accessibilityLabel?: string }) {
-  const ease = useEase("background-color, transform", 140);
-  const light = isLight(c.surface0);
-  const tone = c.statusDanger;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled: !!disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={(st) => [{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        height: 30,
-        paddingHorizontal: 12,
-        borderRadius: R.chip,
-        backgroundColor: alpha(tone, !disabled && (st as Hover).hovered ? (light ? 0.18 : 0.3) : light ? 0.12 : 0.22),
-        opacity: disabled ? 0.45 : 1,
-        transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
-      } as ViewStyle, ease]}
-    >
-      <Icon name={icon} size={13} color={tone} />
-      <Text numberOfLines={1} style={{ color: tone, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
-        {label}
-      </Text>
-    </Pressable>
   );
 }
 
@@ -228,212 +182,6 @@ export function WorktreeCard({ c, cwd, hostId }: { c: Colors; cwd: string; hostI
             </ScrollView>
           </Fold>
         </Note>
-      ) : null}
-    </View>
-  );
-}
-
-// ── Pull request ──
-
-/** How many failed checks or review comments show before "Show all". */
-const PR_SHOWN = 4;
-
-type Thread = { path: string; line: number | null; author: string; body: string };
-
-export function PrSection({ c, cwd, hostId, leadId, ahead, editor }: { c: Colors; cwd: string; hostId: string; leadId: string | null; ahead: number; editor: string }) {
-  const t = useT();
-  const read = useRpc(readPr);
-  const act = useRpc(prAction);
-  const toast = useToast();
-  const mergeArm = useArm();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [allChecks, setAllChecks] = useState(false);
-  const [allThreads, setAllThreads] = useState(false);
-  const press = useEase("transform, background-color", 140);
-  const q = useQuery({
-    queryKey: ["faro-pr", hostId, cwd],
-    queryFn: () => read({ cwd }),
-    enabled: !!cwd,
-    refetchInterval: (query) => (query.state.data?.checks.pending || query.state.data?.watching ? 30_000 : 120_000),
-    retry: false,
-  });
-  const s = q.data;
-  const run = async (action: "fix" | "review" | "watch" | "unwatch" | "merge") => {
-    if (busy) return;
-    if (action === "merge" && !mergeArm.armed) {
-      mergeArm.arm();
-      return;
-    }
-    mergeArm.disarm();
-    setBusy(action);
-    try {
-      const r = await act({ cwd, agentId: leadId, action });
-      toast.show(r.message);
-      void q.refetch();
-    } catch (e) {
-      toast.error(errText(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-  // Without gh, or with no PR and nothing pushed, there is nothing to show.
-  if (!s || (!s.pr && (!s.available || ahead === 0))) return null;
-  if (!s.pr) {
-    return (
-      <View style={{ gap: 6 }}>
-        <Label c={c}>{t("Pull request")}</Label>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{s.reason ?? t("No pull request for this branch yet.")}</Text>
-      </View>
-    );
-  }
-  const pr = s.pr;
-  const { checks } = s;
-  const tone = checks.failing ? c.statusDanger : checks.pending ? c.statusWarning : c.statusSuccess;
-  const open = pr.state === "OPEN";
-  const root = cwd.replace(/[\\/]+$/, "");
-  /** A review comment; with a path and an editor set, a tap opens the file at its line. */
-  const thread = (th: Thread, i: number) => {
-    const where = `${th.path}${th.line ? `:${th.line}` : ""}`;
-    const body = (
-      <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 11.5, fontFamily: SANS }}>
-        <Text style={{ fontFamily: MONO, color: c.foregroundMuted }}>{`${where} `}</Text>
-        {`${th.author}: ${th.body}`}
-      </Text>
-    );
-    const url = th.path ? editorUrl(editor, `${root}/${th.path}`, th.line) : null;
-    if (!url) return <View key={i}>{body}</View>;
-    return (
-      <Pressable
-        key={i}
-        accessibilityRole="link"
-        accessibilityLabel={t("Open {target} in {editor}", { target: where, editor })}
-        onPress={() => void openExternal(url).catch((e) => toast.error(errText(e)))}
-        style={(st) => [{
-          marginHorizontal: -4,
-          paddingHorizontal: 4,
-          paddingVertical: 1,
-          borderRadius: R.badge,
-          backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-          transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
-        } as ViewStyle, press]}
-      >
-        {body}
-      </Pressable>
-    );
-  };
-  return (
-    <View style={{ gap: 8 }}>
-      <Label c={c} trailing={<IconButton c={c} icon="RefreshCw" label={t("Refresh the PR")} size={22} onPress={() => void q.refetch()} />}>
-        {t("Pull request")}
-      </Label>
-      {/* The PR and its checks as one card; the title opens it on GitHub. */}
-      <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden", padding: 4, gap: 0 }]}>
-        <Sheen c={c} />
-        <Pressable
-          accessibilityRole="link"
-          accessibilityLabel={t("Open PR #{n} on GitHub", { n: pr.number })}
-          onPress={() => void openExternal(pr.url)}
-          style={(st) => ({ gap: 2, padding: 8, borderRadius: R.control, backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent" })}
-        >
-          <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>
-            {`#${pr.number} ${pr.title}`}
-          </Text>
-          <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>
-            {[pr.draft ? t("draft") : pr.state.toLowerCase(), pr.review ? pr.review.toLowerCase().replace(/_/g, " ") : null, pr.mergeable === "CONFLICTING" ? t("conflicts") : null].filter(Boolean).join("  ·  ")}
-          </Text>
-        </Pressable>
-        <View style={{ height: 1, marginHorizontal: 8, backgroundColor: hairline(c) }} />
-        <View style={{ gap: 6, padding: 8 }}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-            {checks.pending && !checks.failing ? (
-              <View style={{ width: 13, height: 13, alignItems: "center", justifyContent: "center" }}>
-                <PixelLoader color={tone} size={2.5} />
-              </View>
-            ) : (
-              <Icon name={checks.failing ? "CircleX" : "CircleCheck"} size={13} color={tone} />
-            )}
-            <Text style={{ color: c.foreground, fontSize: 12, fontFamily: SANS }}>
-              {[
-                checks.passing ? t("{n} passing", { n: checks.passing }) : null,
-                checks.failing ? t("{n} failing", { n: checks.failing }) : null,
-                checks.pending ? t("{n} running", { n: checks.pending }) : null,
-              ]
-                .filter(Boolean)
-                .join(", ") || t("No checks")}
-            </Text>
-          </View>
-          {checks.failed.length ? (
-            <View style={{ gap: 2 }}>
-              <Text numberOfLines={allChecks ? undefined : 2} style={{ color: c.statusDanger, fontSize: 11.5, fontFamily: MONO }}>
-                {(allChecks ? checks.failed : checks.failed.slice(0, PR_SHOWN)).join(", ")}
-              </Text>
-              {checks.failed.length > PR_SHOWN ? <MoreLink c={c} open={allChecks} n={checks.failed.length} onPress={() => setAllChecks((v) => !v)} /> : null}
-            </View>
-          ) : null}
-          {s.threads.length ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
-                {s.threads.length === 1 ? t("1 unresolved review comment") : t("{n} unresolved review comments", { n: s.threads.length })}
-              </Text>
-              {s.threads.slice(0, PR_SHOWN).map(thread)}
-              {s.threads.length > PR_SHOWN ? (
-                <>
-                  <Fold open={allThreads} gap={4}>
-                    {s.threads.slice(PR_SHOWN).map((th, i) => thread(th, PR_SHOWN + i))}
-                  </Fold>
-                  <MoreLink c={c} open={allThreads} n={s.threads.length} onPress={() => setAllThreads((v) => !v)} />
-                </>
-              ) : null}
-            </View>
-          ) : null}
-          {s.watching ? (
-            <Text style={{ color: c.accent, fontSize: 11.5, fontFamily: SANS }}>{t("Watching until green · {n}/{max} fixes sent", { n: s.watching.attempts, max: s.watching.max })}</Text>
-          ) : null}
-        </View>
-      </View>
-      {open ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {checks.failing && leadId ? (
-            <Chip c={c} icon="Wrench" label={t("Fix CI")} busy={busy === "fix"} disabled={!!busy} onPress={() => void run("fix")} accessibilityLabel={t("Send the failed job's log to the agent")} />
-          ) : null}
-          {s.threads.length && leadId ? <Chip c={c} icon="MessageSquareReply" label={t("Address review")} busy={busy === "review"} disabled={!!busy} onPress={() => void run("review")} /> : null}
-          {s.watching ? (
-            <Chip c={c} icon="EyeOff" label={t("Stop watching")} busy={busy === "unwatch"} disabled={!!busy} onPress={() => void run("unwatch")} />
-          ) : leadId ? (
-            <Chip
-              c={c}
-              icon="Eye"
-              label={t("Watch until green")}
-              busy={busy === "watch"}
-              disabled={!!busy}
-              onPress={() => void run("watch")}
-              accessibilityLabel={t("Faro checks every two minutes and sends each new failure to the agent, up to the limit in Settings")}
-            />
-          ) : null}
-          {mergeArm.armed ? (
-            <>
-              <DangerChip
-                c={c}
-                icon="GitMerge"
-                label={t("Tap again to merge")}
-                disabled={!!busy || checks.failing > 0 || checks.pending > 0 || pr.draft || pr.mergeable === "CONFLICTING"}
-                onPress={() => void run("merge")}
-                accessibilityLabel={t("Squash-merge with the GitHub CLI")}
-              />
-              <Chip c={c} label={t("Cancel")} onPress={mergeArm.disarm} />
-            </>
-          ) : (
-            <Chip
-              c={c}
-              icon="GitMerge"
-              label={t("Merge")}
-              busy={busy === "merge"}
-              disabled={!!busy || checks.failing > 0 || checks.pending > 0 || pr.draft || pr.mergeable === "CONFLICTING"}
-              onPress={() => void run("merge")}
-              accessibilityLabel={t("Squash-merge with the GitHub CLI")}
-            />
-          )}
-        </View>
       ) : null}
     </View>
   );
@@ -612,6 +360,8 @@ export function ReviewDiff({
   onRemove,
   onEdit,
   canReview,
+  hunks,
+  focusLine,
 }: {
   c: Colors;
   path: string;
@@ -624,9 +374,44 @@ export function ReviewDiff({
   /** Rewrites a note shown under its line; it keeps its place in the review. */
   onEdit?: (note: ReviewNote, next: ReviewNote) => void;
   canReview: boolean;
+  /** A line (by its new-side number) the guided review points at: it is tinted. */
+  focusLine?: number | null;
+  /**
+   * Keep or Undo per change. An Undo travels as a note with the review; Keep marks the change
+   * decided. When every change is decided the file counts as viewed.
+   */
+  hunks?: {
+    decisions: Readonly<Record<string, HunkDecision | undefined>>;
+    onKeep: (hunk: ChangeHunk) => void;
+    onUnkeep: (hunk: ChangeHunk) => void;
+    onUndo: (note: ReviewNote, hunk: ChangeHunk) => void;
+    onAllDecided?: () => void;
+  };
 }) {
   const t = useT();
   const lines = useMemo(() => diffLines(diff), [diff]);
+  const light = isLight(c.surface0);
+  // Changed words are marked at once; syntax colours arrive once the diff has folded open, so the
+  // fold never waits on a grammar (a diff seen before has them from the start).
+  const [colours, setColours] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setColours(true), 200);
+    return () => clearTimeout(id);
+  }, []);
+  const segs = useMemo(() => diffSegments(lines, path, light, colours || hasSegments(lines, path, light)), [lines, path, light, colours]);
+  const changes = useMemo(() => (hunks && canReview ? changeHunks(path, lines) : []), [hunks !== undefined, canReview, path, lines]);
+  const states: HunkState[] = changes.map((h) => hunkStateOf(h, path, notes, hunks?.decisions ?? {}));
+  const decided = allDecided(states);
+  const announced = useRef(false);
+  useEffect(() => {
+    if (decided && !announced.current) hunks?.onAllDecided?.();
+    announced.current = decided;
+  }, [decided]);
+  const barAt = new Map(changes.map((h, i) => [h.from, i] as const));
+  const undone = new Set<number>();
+  changes.forEach((h, i) => {
+    if (states[i] === "queued" || states[i] === "sent") for (let j = h.from; j <= h.to; j++) undone.add(j);
+  });
   const [editing, setEditing] = useState<number | null>(null);
   /** The note being rewritten in the field (hidden from its line meanwhile); null for a new one. */
   const [rewriting, setRewriting] = useState<ReviewNote | null>(null);
@@ -660,10 +445,20 @@ export function ReviewDiff({
             const commentable = canReview && (l.kind === "add" || l.kind === "del" || l.kind === "ctx");
             const here = commentable ? mine.filter((n) => n.side === sideOf(l) && n.line === (l.newNo ?? l.oldNo)) : [];
             // Whole-row tints, like a code review tool; the line under a note or the editor gets the accent.
-            const bg = editing === i || here.length ? alpha(c.accent, 0.12) : l.kind === "add" ? alpha(c.statusSuccess, 0.08) : l.kind === "del" ? alpha(c.statusDanger, 0.08) : "transparent";
+            const bg = editing === i || here.length || (focusLine != null && l.newNo === focusLine) ? alpha(c.accent, focusLine != null && l.newNo === focusLine ? 0.2 : 0.12) : l.kind === "add" ? alpha(c.statusSuccess, 0.08) : l.kind === "del" ? alpha(c.statusDanger, 0.08) : "transparent";
             return (
               <View key={i}>
-                <View style={{ flexDirection: "row", backgroundColor: bg }}>
+                {barAt.has(i) && hunks ? (
+                  <HunkBar
+                    c={c}
+                    h={changes[barAt.get(i)!]!}
+                    state={states[barAt.get(i)!]!}
+                    onKeep={() => hunks.onKeep(changes[barAt.get(i)!]!)}
+                    onUnkeep={() => hunks.onUnkeep(changes[barAt.get(i)!]!)}
+                    onUndo={() => hunks.onUndo(undoNote(path, changes[barAt.get(i)!]!), changes[barAt.get(i)!]!)}
+                  />
+                ) : null}
+                <View style={{ flexDirection: "row", backgroundColor: bg, opacity: undone.has(i) ? 0.5 : 1 }}>
                   <GutterButton
                     c={c}
                     oldNo={l.oldNo}
@@ -683,7 +478,29 @@ export function ReviewDiff({
                   />
                   {/* Plain selectable text: dragging across it to copy never opens a note. */}
                   <Text selectable style={{ color, fontSize: 11, lineHeight: 16, fontFamily: MONO, paddingRight: 10 }}>
-                    {l.text || " "}
+                    {segs[i] ? (
+                      <>
+                        {l.text.slice(0, 1) || " "}
+                        {segs[i]!.map((s, j) => (
+                          <Text
+                            key={j}
+                            // A nested Text on the web takes the system font unless told: each run says mono.
+                            style={{
+                              fontFamily: MONO,
+                              color: s.color,
+                              fontStyle: s.italic ? "italic" : undefined,
+                              fontWeight: s.bold ? "600" : undefined,
+                              // The words that changed against the line this one replaced.
+                              backgroundColor: s.changed ? alpha(l.kind === "add" ? c.statusSuccess : c.statusDanger, light ? 0.22 : 0.3) : undefined,
+                            }}
+                          >
+                            {s.text}
+                          </Text>
+                        ))}
+                      </>
+                    ) : (
+                      l.text || " "
+                    )}
                   </Text>
                 </View>
                 {here.map((n, k) =>
@@ -731,6 +548,40 @@ export function ReviewDiff({
           {cut ? <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>{`… ${t("(cut)")}`}</Text> : null}
         </ScrollView>
       </ScrollView>
+    </View>
+  );
+}
+
+/** The bar above a change: its size, and Keep or Undo, or where the decision stands. */
+function HunkBar({ c, h, state, onKeep, onUnkeep, onUndo }: { c: Colors; h: ChangeHunk; state: HunkState; onKeep: () => void; onUnkeep: () => void; onUndo: () => void }) {
+  const t = useT();
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 28, marginVertical: 3, paddingHorizontal: 8, borderRadius: R.badge + 2, backgroundColor: alpha(c.foreground, 0.05) }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t("Change {n}", { n: h.n })}</Text>
+      <Text style={{ fontSize: 10.5, fontVariant: ["tabular-nums"], fontFamily: MONO }}>
+        <Text style={{ color: c.statusSuccess, fontFamily: MONO }}>{`+${h.plus}`}</Text>
+        <Text style={{ color: c.foregroundMuted, fontFamily: MONO }}> </Text>
+        <Text style={{ color: c.statusDanger, fontFamily: MONO }}>{`−${h.minus}`}</Text>
+      </Text>
+      <View style={{ flex: 1 }} />
+      {state === "pending" ? (
+        <>
+          <Button c={c} size="xs" variant="secondary" icon="Check" label={t("Keep")} onPress={onKeep} accessibilityLabel={t("Keep change {n}", { n: h.n })} />
+          <Button c={c} size="xs" variant="ghost" icon="Undo2" label={t("Undo")} onPress={onUndo} accessibilityLabel={t("Undo change {n}: it goes with your next message", { n: h.n })} />
+        </>
+      ) : state === "keep" ? (
+        <>
+          <Tag c={c} tone={c.statusSuccess} icon="Check" label={t("Kept")} />
+          <Button c={c} size="xs" variant="ghost" icon="Undo2" label={t("Undo")} onPress={onUndo} />
+        </>
+      ) : state === "queued" ? (
+        <>
+          <Tag c={c} tone={c.statusWarning} icon="Undo2" label={t("Undo queued")} />
+          <Button c={c} size="xs" variant="ghost" icon="Check" label={t("Keep")} onPress={onUnkeep} accessibilityLabel={t("Keep change {n} instead", { n: h.n })} />
+        </>
+      ) : (
+        <Tag c={c} icon="Send" label={t("Undo sent")} />
+      )}
     </View>
   );
 }

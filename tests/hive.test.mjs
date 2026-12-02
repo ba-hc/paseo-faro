@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { fileURLToPath, pathToFileURL } from "node:url";
+const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
+const load = (p) => import(pathToFileURL(root + p).href);
+
+const H = await load("/shared/hive.ts");
+const R = await load("/shared/router.ts");
+const { planSteps, planBatches, wavesOf } = await load("/shared/plan.ts");
+const { submitBlocker, presetName, samePreset } = await load("/client/logic.ts");
+
+// 1. The planner is told the size, where the plan goes, the step format and not to build.
+const plan = H.plannerPrompt("  Add CSV export to the clients page  ", 6);
+assert.match(plan, /Up to 6 small, cheaper models/);
+assert.match(plan, /\.faro\/swarm\.md/);
+assert.match(plan, new RegExp(`2 to ${H.HIVE_MAX_STEPS} steps`));
+assert.match(plan, /\(files: path\/a\.ts, path\/b\.ts; needs: 1, 2\)/);
+assert.match(plan, /\nAdd CSV export to the clients page\n/);
+assert.match(plan, /don't commit, don't push/);
+console.log("ok: planner prompt");
+
+// 2. A worker gets its step, its files, the check, and is told Faro commits.
+const step = { index: 2, text: "Write the CSV serializer", files: ["src/csv.ts", "src/csv.test.ts"] };
+const w = H.workerPrompt("Add CSV export", "- [ ] one\n- [ ] two\n- [ ] three", step, "npm test");
+assert.match(w, /You build step 3 of a Faro swarm/);
+assert.match(w, /and the check passes/);
+assert.match(w, /Edit only: src\/csv\.ts, src\/csv\.test\.ts\./);
+assert.match(w, /run `npm test`/);
+assert.match(w, /Faro commits for you/);
+const noCheck = H.workerPrompt("x", "plan", { index: 0, text: "Do it", files: [] }, null);
+assert.doesNotMatch(noCheck, /check passes/);
+assert.doesNotMatch(noCheck, /Edit only/);
+assert.match(noCheck, /check it the way the repo allows/);
+const long = H.workerPrompt("t".repeat(4000), "p".repeat(9000), { index: 0, text: "s", files: [] }, null);
+assert.ok(long.includes(`${"t".repeat(1500)}…`) && !long.includes("t".repeat(1501)));
+assert.ok(long.includes(`${"p".repeat(5000)}\n…`) && !long.includes("p".repeat(5001)));
+console.log("ok: worker prompt");
+
+// 3. A step waits on a failed one: it is skipped, and says which.
+assert.equal(H.blockedBy([0, 2], new Set([2])), 2);
+assert.equal(H.blockedBy([0, 1], new Set([2])), null);
+assert.equal(H.blockedBy([], new Set([0])), null);
+console.log("ok: blockedBy");
+
+// 4. The card's count: merged, at work (building or checking), and the ones that didn't make it.
+assert.deepEqual(H.hiveLine([{ state: "ok" }, { state: "run" }, { state: "check" }, { state: "failed" }, { state: "skipped" }, { state: "wait" }]), { done: 1, total: 6, running: 2, failed: 2 });
+assert.deepEqual(H.hiveLine([]), { done: 0, total: 0, running: 0, failed: 0 });
+console.log("ok: hiveLine");
+
+// 5. Ids are short, sortable and safe in a branch name.
+assert.equal(H.hiveId(Date.parse("2026-12-01T00:00:00Z"), 0), `hv-${Date.parse("2026-12-01T00:00:00Z").toString(36)}-0000`);
+assert.match(H.hiveId(), /^hv-[0-9a-z]+-[0-9a-z]{4}$/);
+assert.ok(H.hiveId(Date.parse("2026-12-01T00:00:00Z"), 0.9) < H.hiveId(Date.parse("2026-12-01T00:00:01Z"), 0.1), "later sorts after");
+console.log("ok: hiveId");
+
+// 6. The view parses records written before the vendor was kept.
+const view = H.hiveView.parse({
+  id: "hv-1", task: "t", state: "building", message: "m", size: 4, workspaceId: "w", cwd: "/x", branch: "b",
+  planner: { agentId: "a", model: "Sonnet 5.5", state: "ok" },
+  steps: [{ text: "s", files: [], needs: [], wave: 1, state: "run", agentId: null, model: "Haiku 5.5", note: null, secs: null }],
+  check: null, final: null, startedAt: "2026-12-01T00:00:00Z", endedAt: null,
+});
+assert.equal(view.planner.vendor, null);
+assert.equal(view.steps[0].vendor, null);
+console.log("ok: view");
+
+// 7. A plan in the swarm's format parses into steps, waves and batches as wide as the swarm.
+const swarmPlan = [
+  "- [ ] Add the export button (files: src/page.tsx)",
+  "- [ ] Write the CSV serializer (files: src/csv.ts, src/csv.test.ts)",
+  "- [ ] Add the endpoint (files: server/export.ts; needs: 2)",
+  "- [ ] Wire the button to the endpoint (files: src/page.tsx; needs: 1, 3)",
+  "- [ ] Document it (files: README.md)",
+].join("\n");
+const steps = planSteps(swarmPlan);
+assert.equal(steps.length, 5);
+assert.deepEqual(steps[1].files, ["src/csv.ts", "src/csv.test.ts"]);
+assert.deepEqual(steps[2].needs, [1]);
+assert.deepEqual(steps[3].needs, [0, 2]);
+assert.deepEqual(wavesOf(steps), [1, 1, 2, 3, 1]);
+assert.deepEqual(planBatches(steps, 4), [[0, 1, 4], [2], [3]]);
+assert.deepEqual(planBatches(steps, 2), [[0, 1], [4], [2], [3]]);
+console.log("ok: plan format");
+
+// 8. Cheap routing: a swarm's workers keep off the max tier, and spread across vendors.
+const NOW = Date.parse("2026-11-28T12:00:00Z");
+const think = (...ids) => ids.map((id) => ({ id }));
+const providers = R.providersFromSnapshot([
+  {
+    provider: "claude", label: "Claude", status: "ready", enabled: true,
+    models: [
+      { id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true, thinkingOptions: think("low", "medium", "high"), defaultThinkingOptionId: "high" },
+      { id: "claude-sonnet-5-5", label: "Sonnet 5.5", thinkingOptions: think("low", "medium", "high") },
+      { id: "claude-haiku-5-5", label: "Haiku 5.5", thinkingOptions: [] },
+    ],
+  },
+  {
+    provider: "codex", label: "Codex", status: "ready", enabled: true,
+    models: [
+      { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", thinkingOptions: think("low", "medium", "high") },
+      { id: "gpt-6.1", label: "GPT-6.1", isDefault: true, thinkingOptions: think("low", "medium", "high") },
+      { id: "gpt-6.1-mini", label: "GPT-6.1 mini", thinkingOptions: think("low", "medium") },
+    ],
+  },
+]);
+const prefs = { strategy: "quality", reservePct: 10, overrides: {} };
+const cheap = R.route(providers, [], prefs, { now: NOW, kind: "build", cheap: true, count: 3 });
+const dear = R.route(providers, [], prefs, { now: NOW, kind: "build", count: 3 });
+assert.ok(cheap.picks.length >= 2, "a swarm finds at least two lanes");
+for (const p of cheap.picks) assert.notEqual(p.lane.tier, "max", `${p.lane.key} is max tier`);
+assert.ok(new Set(cheap.picks.map((p) => p.lane.vendor)).size >= 2, "picks come from more than one vendor");
+assert.ok(cheap.picks.some((p) => p.reasons.some((r) => /cheap/.test(r))), "the reason says why");
+console.log("  cheap:", cheap.picks.map((p) => p.lane.modelLabel).join(", "), "| default:", dear.picks.map((p) => p.lane.modelLabel).join(", "));
+console.log("ok: cheap routing");
+
+// 9. Home: why Start waits in Swarm mode, and how a preset names it.
+const base = { mode: "hive", busy: false, prompt: "Add CSV export", slug: "", hasProject: true, auto: true, routePick: false, manual: false, routedCount: 0, arenaPicked: 0, routeLoading: true, hasGit: true };
+assert.equal(submitBlocker(base), null, "a swarm routes on the daemon: no model to wait for here");
+assert.equal(submitBlocker({ ...base, hasProject: false }), "Pick a project");
+assert.equal(submitBlocker({ ...base, prompt: "  " }), "Write a task");
+assert.equal(submitBlocker({ ...base, hasGit: false }), "A swarm needs a git project");
+const shape = { mode: "hive", choice: null, arenaIds: [], councilSize: 3, debate: false, isolate: true, planFirst: true, hiveSize: 6 };
+assert.equal(presetName(shape, () => null), "Swarm · 6 at once");
+assert.equal(presetName({ ...shape, hiveSize: undefined }, () => null), "Swarm · 4 at once");
+assert.equal(samePreset(shape, { ...shape, hiveSize: 6 }), true);
+assert.equal(samePreset(shape, { ...shape, hiveSize: 8 }), false);
+console.log("ok: home swarm");

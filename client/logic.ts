@@ -1,11 +1,12 @@
 /**
  * The decisions behind Home and the sidebar, without React or React Native, so they run in Node
- * tests: why Start is disabled, what Enter does, where a starter puts the cursor, a row's bucket.
+ * tests: why Start is disabled, what Enter does, where a starter puts the cursor, a row's bucket,
+ * its time section and what its lines say.
  */
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { workspaceBucket, type Bucket } from "./tokens";
 
-export type HomeMode = "chat" | "project" | "new" | "swarm" | "council";
+export type HomeMode = "chat" | "project" | "new" | "swarm" | "hive" | "council";
 
 export type SubmitState = {
   mode: HomeMode;
@@ -23,6 +24,8 @@ export type SubmitState = {
   routedCount: number;
   /** Models picked by hand for an arena (0 means Auto). */
   arenaPicked: number;
+  /** The picked project is a git repo; a swarm works in worktrees. */
+  hasGit?: boolean;
   routeLoading: boolean;
 };
 
@@ -35,9 +38,11 @@ export function submitBlocker(s: SubmitState): string | null {
   const council = s.mode === "council";
   const text = s.prompt.trim();
   if (s.mode === "new" && !s.slug) return "Name the project";
-  if ((s.mode === "project" || s.mode === "swarm") && !s.hasProject) return "Pick a project";
+  if ((s.mode === "project" || s.mode === "swarm" || s.mode === "hive") && !s.hasProject) return "Pick a project";
   if (!text) return council ? "Describe the decision" : "Write a task";
   if (council && text.length <= 2) return "Describe the decision";
+  // A swarm routes on the daemon at launch: a planner one tier down, then the cheap models.
+  if (s.mode === "hive") return s.hasGit === false ? "A swarm needs a git project" : null;
   if (council || (s.mode === "swarm" && s.arenaPicked === 0)) {
     if (s.routeLoading) return "Finding models…";
     if (s.routedCount < 2) return "Needs 2+ available models";
@@ -144,9 +149,11 @@ export type PresetShape = {
   councilPack?: "general" | "security" | "architecture" | "product";
   /** One-round council. */
   quickCouncil?: boolean;
+  /** Swarm: how many cheap models build at once. */
+  hiveSize?: number;
 };
 
-const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", council: "Council" };
+const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", hive: "Swarm", council: "Council" };
 
 /** English with its `{name}` placeholders filled: presetName's translation when none is passed. */
 const plain = (en: string, vars?: Readonly<Record<string, string | number>>): string =>
@@ -163,14 +170,15 @@ export function presetName(
 ): string {
   const parts = [tr(MODE_NAME[p.mode])];
   if (p.mode === "swarm") parts.push(p.arenaIds.length ? tr("{count} models", { count: p.arenaIds.length }) : tr("Auto"));
+  else if (p.mode === "hive") parts.push(tr("{count} at once", { count: p.hiveSize ?? 4 }));
   else if (p.mode === "council") {
     parts.push(String(p.councilSize));
     if (p.councilPack && p.councilPack !== "general") parts.push(tr(p.councilPack));
     if (p.quickCouncil) parts.push(tr("quick"));
     else if (p.debate) parts.push(tr("always rebut"));
   } else if (p.choice) parts.push((p.choice.kind === "auto" ? tr("Auto") : modelName(p.choice)) ?? tr("Auto"));
-  if (p.isolate && p.mode !== "swarm" && p.mode !== "council") parts.push(tr("worktree"));
-  if (p.planFirst) parts.push(tr("plan first"));
+  if (p.isolate && p.mode !== "swarm" && p.mode !== "hive" && p.mode !== "council") parts.push(tr("worktree"));
+  if (p.planFirst && p.mode !== "hive") parts.push(tr("plan first"));
   return parts.join(" · ").slice(0, 60);
 }
 
@@ -185,6 +193,7 @@ export function samePreset(a: PresetShape, b: PresetShape): boolean {
     a.planFirst === b.planFirst &&
     (a.councilPack ?? "general") === (b.councilPack ?? "general") &&
     !!a.quickCouncil === !!b.quickCouncil &&
+    (a.hiveSize ?? 4) === (b.hiveSize ?? 4) &&
     a.arenaIds.join(",") === b.arenaIds.join(",") &&
     ch(a.choice) === ch(b.choice)
   );
@@ -373,4 +382,230 @@ export function snapStop(fraction: number, stops: number): number {
 /** The vendors in a list, once each, in the order they first appear. */
 export function vendorsOf(vendors: readonly string[]): string[] {
   return [...new Set(vendors.filter(Boolean))];
+}
+
+// ── 1.12: the sidebar thread list ──
+
+type TimedWorkspace = Pick<PluginWorkspaceSnapshot, "lastPromptAt" | "statusEnteredAt" | "createdAt">;
+
+/**
+ * When a thread was last yours: the last prompt, else when its status last changed, else when it
+ * was made. Reading a thread changes its status, so the prompt comes first: opening a row never
+ * moves it.
+ */
+export function lastActive(ws: TimedWorkspace): string {
+  return ws.lastPromptAt ?? ws.statusEnteredAt ?? ws.createdAt ?? "";
+}
+
+/**
+ * Where a row's clock counts from: while it works, waits or sits unread, since that began ("9m"
+ * working, "4m" waiting); otherwise since it was last yours.
+ */
+export function rowSince(ws: TimedWorkspace & Pick<PluginWorkspaceSnapshot, "indicator">): string {
+  const live = ws.indicator === "running" || ws.indicator === "needs_input" || ws.indicator === "failed" || ws.indicator === "attention";
+  return (live ? ws.statusEnteredAt : null) ?? lastActive(ws);
+}
+
+export type Age = { n: number; unit: "now" | "m" | "h" | "d" | "w" };
+
+/** A row's age in one short unit: now, 4m, 3h, 2d, 5w. Null when the time can't be read. */
+export function shortAge(iso: string | null | undefined, now: number): Age | null {
+  const at = Date.parse(iso ?? "");
+  if (!Number.isFinite(at)) return null;
+  const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+  if (minutes < 1) return { n: 0, unit: "now" };
+  if (minutes < 60) return { n: minutes, unit: "m" };
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return { n: hours, unit: "h" };
+  const days = Math.floor(hours / 24);
+  if (days < 7) return { n: days, unit: "d" };
+  return { n: Math.floor(days / 7), unit: "w" };
+}
+
+export type TimeSection = "today" | "yesterday" | "week" | "earlier";
+
+/** The sidebar's time sections, in the order they show. Titles are English keys for `t()`. */
+export const TIME_SECTIONS: ReadonlyArray<{ key: TimeSection; title: string }> = [
+  { key: "today", title: "Today" },
+  { key: "yesterday", title: "Yesterday" },
+  { key: "week", title: "This week" },
+  { key: "earlier", title: "Earlier" },
+];
+
+/** Local midnight, `back` calendar days before `now`'s day. Built from the date, so a DST change can't shift it. */
+function midnight(now: number, back = 0): number {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
+}
+
+/**
+ * A thread's time section in the user's own calendar: today, yesterday, the five days before
+ * those, or earlier. A time ahead of the clock (another device's clock) counts as today; one that
+ * can't be read, as earlier.
+ */
+export function timeSection(iso: string | null | undefined, now: number): TimeSection {
+  const at = Date.parse(iso ?? "");
+  if (!Number.isFinite(at)) return "earlier";
+  if (at >= midnight(now)) return "today";
+  if (at >= midnight(now, 1)) return "yesterday";
+  if (at >= midnight(now, 6)) return "week";
+  return "earlier";
+}
+
+/** Groups keyed by time section, in the sections' own order (Today first) whatever order they came in. */
+export function inTimeOrder<G extends { key: string }>(groups: readonly G[]): G[] {
+  const rank = (key: string) => {
+    const i = TIME_SECTIONS.findIndex((s) => s.key === key);
+    return i < 0 ? TIME_SECTIONS.length : i;
+  };
+  return [...groups].sort((a, b) => rank(a.key) - rank(b.key));
+}
+
+/** The list's own filter: every thread, the unread ones, or the ones working now. */
+export type ShowFilter = "all" | "unread" | "working";
+
+export function showsRow(show: ShowFilter, ws: Pick<PluginWorkspaceSnapshot, "indicator">): boolean {
+  if (show === "unread") return ws.indicator === "attention";
+  if (show === "working") return ws.indicator === "running";
+  return true;
+}
+
+/** What a row's 14px lead mark says, one meaning per colour: working, waiting, failed, snoozed, unread, or its maker. */
+export type RowGlyph = "working" | "needs" | "failed" | "snoozed" | "unread" | "mark";
+
+export function rowGlyph(s: { bucket: Bucket; failed: boolean; unread: boolean; snoozed: boolean }): RowGlyph {
+  // Work in progress shows first: a snoozed thread that picked up again is working, not asleep.
+  if (s.bucket === "running") return "working";
+  if (s.snoozed) return "snoozed";
+  if (s.failed) return "failed";
+  if (s.bucket === "needs") return "needs";
+  if (s.unread) return "unread";
+  return "mark";
+}
+
+/**
+ * The meta line under a row's title: what it waits on (amber, red when it failed) and its
+ * project. Inside a project's own group the project goes without saying, so a plain row there has
+ * no meta line at all. `label` is an English key for `t()`.
+ */
+export type RowMeta = { label: string | null; tone: "wait" | "bad" | "quiet" | null; project: string | null };
+
+export function rowMeta(s: { glyph: RowGlyph; reason: string | null; asks: boolean; project: string; inProject: boolean }): RowMeta | null {
+  const project = s.inProject ? null : s.project.trim() || null;
+  switch (s.glyph) {
+    case "snoozed":
+      return { label: "Snoozed", tone: "quiet", project };
+    case "failed":
+      return { label: "Failed", tone: "bad", project };
+    case "needs":
+      return {
+        label: s.reason === "plan" ? "Plan approval" : s.reason === "permission" ? "Permission" : s.reason === "question" || s.asks ? "Question" : "Needs you",
+        tone: "wait",
+        project,
+      };
+    default:
+      return project ? { label: null, tone: null, project } : null;
+  }
+}
+
+/**
+ * A row's preview, from what Faro already keeps on the agent: why it failed, the question it
+ * ended on, the gist of its last answer, or what it asks permission for. One line of text, cut.
+ */
+export function rowPreview(s: { failed?: string | null; question?: string | null; gist?: string | null; waiting?: string | null }): string | null {
+  const pick = [s.failed, s.question, s.gist, s.waiting].find((x) => !!x && !!x.trim());
+  if (!pick) return null;
+  const one = pick.replace(/\s+/g, " ").trim();
+  return one.length > 240 ? `${one.slice(0, 239).trimEnd()}…` : one;
+}
+
+/**
+ * Which lines a row shows. Dense hides the preview (and the meta line moves up under the title);
+ * with previews on, a row with nothing to preview stays as compact as a dense one.
+ */
+export function rowLines(dense: boolean, preview: string | null): { preview: boolean; metaGap: number } {
+  const show = !dense && !!preview;
+  return { preview: show, metaGap: show ? 5 : 1 };
+}
+
+/**
+ * A long section's rows: the first `limit`, plus the open one wherever it sits; all of them when
+ * expanded. `hidden` is how many the "n older" line stands for.
+ */
+export function cutRows<T>(items: readonly T[], limit: number, opts: { all: boolean; keyOf: (item: T) => string; active: string | null }): { shown: T[]; hidden: number } {
+  if (opts.all || items.length <= limit) return { shown: [...items], hidden: 0 };
+  const shown = items.filter((item, i) => i < limit || opts.keyOf(item) === opts.active);
+  return { shown, hidden: items.length - shown.length };
+}
+
+/** The thread after `current` in a list, wrapping to the first; null when there is no other one. */
+export function nextInList(keys: readonly string[], current: string | null): string | null {
+  if (keys.length === 0) return null;
+  const i = current == null ? -1 : keys.indexOf(current);
+  const next = keys[(i + 1) % keys.length]!;
+  return next === current ? null : next;
+}
+
+/** Rows past this many are below the fold when the app opens: they appear without the slide. */
+export const BOOT_ROWS = 24;
+
+/** The boot stagger: each row 26ms after the one above it, the first 60ms in. Null past the fold. */
+export function bootDelay(index: number): number | null {
+  if (!Number.isInteger(index) || index < 0 || index >= BOOT_ROWS) return null;
+  return 60 + index * 26;
+}
+
+/** A quota source as the sidebar foot reads it. */
+type QuotaRowLike = { label: string; problem: string | null; windows: ReadonlyArray<{ remainingPct: number | null; resetsAt: string | null }> };
+
+/**
+ * The quota foot as one pill ("Claude 62% · resets 3h"): the healthy subscription whose window
+ * runs lowest, its tightest window and when that one resets; an account in brackets after the
+ * name is left out. Null when no subscription is healthy.
+ */
+export function quotaPill(rows: readonly QuotaRowLike[]): { label: string; pct: number | null; resetsAt: string | null } | null {
+  let pick: { label: string; low: { remainingPct: number; resetsAt: string | null } | null } | null = null;
+  for (const row of rows) {
+    if (row.problem) continue;
+    let low: { remainingPct: number; resetsAt: string | null } | null = null;
+    for (const w of row.windows) {
+      if (w.remainingPct == null) continue;
+      if (!low || w.remainingPct < low.remainingPct) low = { remainingPct: w.remainingPct, resetsAt: w.resetsAt };
+    }
+    if (!pick || (low && (!pick.low || low.remainingPct < pick.low.remainingPct))) pick = { label: row.label, low };
+  }
+  if (!pick) return null;
+  const label = pick.label.replace(/\s*\([^)]*\)\s*$/, "").trim() || pick.label;
+  return { label, pct: pick.low ? Math.round(pick.low.remainingPct) : null, resetsAt: pick.low?.resetsAt ?? null };
+}
+
+// ── The thread header and the Overview's facts ──
+
+/** 206, 4.4k, 171k: the pill stays short on a big branch. */
+export function compact(n: number): string {
+  if (n < 10_000) return String(n);
+  if (n < 100_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+/** "+206 −322", or nothing when the branch has no changes. */
+export function diffLabel(stat: { additions?: number | null; deletions?: number | null } | null | undefined): string | null {
+  const add = stat?.additions ?? 0;
+  const del = stat?.deletions ?? 0;
+  if (add <= 0 && del <= 0) return null;
+  return `+${compact(add)} −${compact(del)}`;
+}
+
+/** "4:20" under an hour, "1:04:20" past it. */
+export function clockOf(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+/** "~/Work/paseo-faro" for a path under the home folder, on Windows, macOS and Linux. */
+export function homeShort(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
 }

@@ -34,6 +34,8 @@ import {
 import { redactSecrets } from "../shared/redact";
 import { AUTO_META, SNOOZE_META, readAuto, readFailed, readSnooze, readWaiting, type WaitingDetail } from "../shared/waiting";
 import type { Request, WaitContext } from "./waiting";
+import type { Decision } from "../shared/mission";
+import type { Verdict } from "../shared/taint";
 
 /** The settings this module reads (a slice of FaroValues). */
 export type InterruptValues = {
@@ -47,6 +49,8 @@ export type InterruptValues = {
   allowRules: ReadonlyArray<AllowRule>;
   /** Calm pushes off: you asked for pushes even while Paseo has focus. */
   calmPush?: boolean;
+  /** Notify when needed: off, nothing that waits on you pushes. */
+  notifyNeedsYou?: boolean;
 };
 
 export type Project = { id: string; name: string };
@@ -165,6 +169,13 @@ export class Interrupts {
   private recovering = false;
   private readonly now: () => number;
   private readonly onWake: (wake: Woke) => Promise<void>;
+  /** Faro allowed a request for you (an Always rule, or the thread's own files): Mission's "Resolved without you". */
+  onAuto: ((decision: Decision) => void) | null = null;
+  /**
+   * Rule of Two (server/taint.ts): does this request complete untrusted content, a secret and a way
+   * to send data out? `fresh` reads the turn so far first. Unset, no request is held back.
+   */
+  leak: ((paseo: PaseoApi, agentId: string, request: Pending, cwd: string | null, fresh: boolean) => Promise<Verdict | null>) | null = null;
 
   constructor(onWake: (wake: Woke) => Promise<void>, now: () => number = Date.now) {
     this.onWake = onWake;
@@ -202,6 +213,16 @@ export class Interrupts {
     // Calm pushes off means "push even while I'm here", as it did before levels.
     const away = values.pretendAway || values.calmPush === false || !presence.focused;
     return deliver(level, { quiet: values.quiet, busy: values.holdWhileBusy && presence.busy, away }, values.phoneMode).phone;
+  }
+
+  /**
+   * Does something that waits on you (a permission, a question, a failure, a quota limit) go to
+   * your phone now? Notify when needed, then its level in the agent's project, then Quiet, Send
+   * to phone and where you are.
+   */
+  async needsYou(paseo: PaseoApi, type: AlertType, agent: WaitContext, values: InterruptValues | null, presence: Presence): Promise<boolean> {
+    if (!values?.notifyNeedsYou) return false;
+    return this.pushes(this.levelOf(type, await this.project(paseo, agent), values), values, presence);
   }
 
   // ── Requests ──
@@ -255,7 +276,10 @@ export class Interrupts {
   /** What a card needs to answer the request in place. Waits calls it for the request it shows. */
   async enrich(paseo: PaseoApi, agentId: string, request: Pending, context: WaitContext): Promise<WaitingDetail | null> {
     const cwd = context.cwd ?? null;
-    const out: WaitingDetail = { id: request.id, type: alertTypeOf(request, cwd) };
+    // The third leg of the Rule of Two is as loud as a command that can't be undone, and no rule covers it.
+    const leak = this.leak ? await this.leak(paseo, agentId, request, cwd, false).catch(() => null) : null;
+    const out: WaitingDetail = { id: request.id, type: leak ? "destructive" : alertTypeOf(request, cwd) };
+    if (leak) out.taint = leak;
     if (request.name) out.tool = request.name.slice(0, 80);
     const shell = shellOf(request);
     if (shell) {
@@ -264,7 +288,7 @@ export class Interrupts {
       out.risk = risk.risk;
       if (risk.notes.length) out.notes = risk.notes.slice(0, 6);
       const exact = rulePattern(shell.command);
-      if (risk.risk !== "destructive" && exact.length <= RULE_MAX && !spansLines(shell.command)) {
+      if (risk.risk !== "destructive" && !leak && exact.length <= RULE_MAX && !spansLines(shell.command)) {
         const project = await this.project(paseo, context);
         const past = project ? this.past(project.id) : [];
         out.exact = exact;
@@ -323,6 +347,7 @@ export class Interrupts {
           .setMetadata({ [AUTO_META]: { what, why, ...(rule ? { rule } : {}), at: new Date(this.now()).toISOString(), n: (prev?.n ?? 0) + 1 } })
           .catch(() => undefined);
         this.settled(agent.id, request.id, true);
+        this.noteAuto(paseo, agent, what, why, rule);
         return true;
       } catch (error) {
         if (attempt === 2) console.error(`Faro: allow ${agent.id.slice(0, 8)}:`, error);
@@ -330,6 +355,16 @@ export class Interrupts {
       }
     }
     return false;
+  }
+
+  /** Tells Mission what was answered for you. Never lets a failure here touch the answer itself. */
+  private noteAuto(paseo: PaseoApi, agent: AgentLike, what: string, why: "rule" | "own", pattern: string | undefined): void {
+    const tell = this.onAuto;
+    if (!tell || !what) return;
+    void this.project(paseo, agent as WaitContext)
+      .catch(() => null)
+      .then((project) => tell({ agentId: agent.id, title: agent.title ?? null, cwd: agent.cwd ?? null, proj: project?.id ?? null, what, how: why, pattern: pattern ?? null }))
+      .catch(() => undefined);
   }
 
   /** Answers an open permission from a card: once, with a rule, denied, or "archive instead". */
@@ -347,9 +382,12 @@ export class Interrupts {
     const risk = shell ? classifyCommand(shell.command, shell.cwd ?? cwd).risk : "write";
     if (input.action === "allow") {
       if (risk === "destructive" && !input.held) throw new Error("Press and hold to run a command that can't be undone.");
+      // The third leg of the Rule of Two: asked fresh, so the turn so far counts, and never a rule.
+      const leak = this.leak ? await this.leak(paseo, input.agentId, request, cwd, true).catch(() => null) : null;
+      if (leak && !input.held) throw new Error("Press and hold to allow a request that completes all three risks.");
       let rule: { project: string; name: string; pattern: string } | null = null;
       if (input.always) {
-        if (!shell || risk === "destructive" || spansLines(shell.command)) throw new Error("This one can't become a rule.");
+        if (!shell || risk === "destructive" || leak || spansLines(shell.command)) throw new Error("This one can't become a rule.");
         const offered = [rulePattern(shell.command), broadPattern(shell.command)].filter((p): p is string => !!p && p.length <= RULE_MAX);
         if (!offered.includes(input.always)) throw new Error("The rule changed since it was shown. Look at it again.");
         const project = await this.project(paseo, { workspaceId: handle.workspaceId, cwd });

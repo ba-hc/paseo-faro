@@ -9,13 +9,14 @@
 import { useComposer, useRpc, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Action, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { QUEUE_META, queueAction } from "../shared/contracts";
 import { QUEUE_MAX, kickedValue, moveItem, queueValue, readQueue, type QueueState } from "../shared/queue";
 import { useT } from "./i18n";
-import { R, SANS, alpha, hairline, type Colors } from "./tokens";
+import { useCoarsePointer } from "./nav";
+import { R, SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
 import { GlyphTile, Row, SHEET, Section } from "./picker";
-import { IconButton, useArm, useEase } from "./ui";
+import { IconButton, ring, useArm, useEase } from "./ui";
 
 const nonce = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
@@ -44,27 +45,46 @@ function QueueRow({
   onRemove: () => void;
 }) {
   const t = useT();
+  const k = neutral(isLight(c.surface0));
+  /** Phones have no hover: their buttons stay in sight. */
+  const touch = useCoarsePointer();
+  const fade = useEase("opacity", 140);
+  const ease = useEase("background-color", 120);
   return (
-    <View
-      accessibilityLabel={t("Queued message {n}", { n: index + 1 })}
-      style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 8, paddingHorizontal: 8, borderRadius: R.control, opacity: busy ? 0.6 : 1 }}
-    >
-      <View style={{ width: 20, height: 20, marginTop: 1, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: index === 0 ? alpha(c.accent, 0.16) : alpha(c.foreground, 0.07) }}>
-        <Text style={{ color: index === 0 ? c.accent : c.foregroundMuted, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"], fontFamily: SANS }}>{index + 1}</Text>
-      </View>
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text selectable numberOfLines={2} style={{ color: c.foreground, fontSize: 13, lineHeight: 18, fontFamily: SANS }}>
-          {text}
-        </Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{index === 0 ? t("Goes next") : t("After {n}", { n: index })}</Text>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-        <IconButton c={c} icon="ArrowUp" size={26} label={t("Move up")} disabled={busy || index === 0} onPress={onUp} />
-        <IconButton c={c} icon="ArrowDown" size={26} label={t("Move down")} disabled={busy || index === count - 1} onPress={onDown} />
-        <IconButton c={c} icon={canSwap ? "ArrowLeftRight" : "PencilLine"} size={26} label={canSwap ? t("Swap with the draft in the composer") : t("Load into the composer to edit or send")} disabled={busy} onPress={onLoad} />
-        <IconButton c={c} icon="X" size={26} label={t("Remove from the queue")} disabled={busy} onPress={onRemove} />
-      </View>
-    </View>
+    // Not a button: the row only gives its buttons a place to appear. Tapping the text does nothing.
+    <Pressable accessible={false} focusable={false}>
+      {(st) => {
+        const show = touch || !!(st as Hover).hovered;
+        return (
+          <View
+            accessibilityLabel={t("Queued message {n}", { n: index + 1 })}
+            style={[{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32, paddingVertical: 5, paddingLeft: 8, paddingRight: 4, borderRadius: 9, backgroundColor: (st as Hover).hovered ? k.hover : "transparent", opacity: busy ? 0.6 : 1 } as ViewStyle, ease]}
+          >
+            <View style={{ width: 18, height: 18, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: index === 0 ? alpha(c.accent, 0.14) : k.well, ...(index === 0 ? null : ring(k.line2)) }}>
+              <Text style={{ color: index === 0 ? c.accent : c.foregroundMuted, fontSize: 10.5, fontWeight: "600", fontVariant: ["tabular-nums"], fontFamily: SANS }}>{index + 1}</Text>
+            </View>
+            <Text selectable numberOfLines={2} accessibilityHint={index === 0 ? t("Goes next") : t("After {n}", { n: index })} style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: T.small, lineHeight: 18, fontFamily: SANS }}>
+              {text}
+            </Text>
+            {/* The order note and the buttons share one slot, both always laid out: hovering swaps
+                them with a fade, so the text never reflows. */}
+            <View style={{ justifyContent: "center" }}>
+              <View pointerEvents={show ? "auto" : "none"} style={[{ flexDirection: "row", alignItems: "center", gap: 2, opacity: show ? 1 : 0 } as ViewStyle, fade]}>
+                <IconButton c={c} icon="ArrowUp" size={24} label={t("Move up")} disabled={busy || index === 0} onPress={onUp} />
+                <IconButton c={c} icon="ArrowDown" size={24} label={t("Move down")} disabled={busy || index === count - 1} onPress={onDown} />
+                <IconButton c={c} icon={canSwap ? "ArrowLeftRight" : "PencilLine"} size={24} label={canSwap ? t("Swap with the draft in the composer") : t("Load into the composer to edit or send")} disabled={busy} onPress={onLoad} />
+                <IconButton c={c} icon="X" size={24} label={t("Remove from the queue")} disabled={busy} onPress={onRemove} />
+              </View>
+              <View pointerEvents="none" style={[{ position: "absolute", right: 6, top: 0, bottom: 0, justifyContent: "center", opacity: show ? 0 : 1 } as ViewStyle, fade]}>
+                <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>
+                  {index === 0 ? t("Goes next") : t("After {n}", { n: index })}
+                </Text>
+              </View>
+            </View>
+          </View>
+        );
+      }}
+    </Pressable>
   );
 }
 
@@ -80,6 +100,7 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
   const [removed, setRemoved] = useState<{ text: string; index: number } | null>(null);
   const clearArm = useArm();
   const ease = useEase("opacity", 140);
+  const k = neutral(isLight(theme.colors.surface0));
   if (composer.context !== "agent") return null;
   const q = readQueue(composer.agent.metadata as Record<string, unknown>);
   const draft = composer.prompt.trim();
@@ -204,9 +225,10 @@ export function QueueItem({ theme }: PluginComposerItemProps) {
                     onPress={() => void resume()}
                   />
                 ) : null}
-                <View style={[{ borderRadius: R.control, borderWidth: 1, borderColor: hairline(c), marginHorizontal: 2, marginVertical: 4 }, ease]}>
+                {/* The prototype's queue panel: a soft well with a hairline, radius 14, rows on 9. */}
+                <View style={[{ borderRadius: R.card, padding: 4, gap: 1, marginHorizontal: 2, marginVertical: 4, backgroundColor: k.well, ...ring(k.line2) } as ViewStyle, ease]}>
                   {q.items.map((text, i) => (
-                    <View key={`${i}-${text.slice(0, 24)}`} style={i ? { borderTopWidth: 1, borderTopColor: hairline(c) } : undefined}>
+                    <View key={`${i}-${text.slice(0, 24)}`}>
                       <QueueRow
                         c={c}
                         text={text}

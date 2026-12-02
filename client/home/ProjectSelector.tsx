@@ -1,157 +1,170 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
+import { useRef } from "react";
+import { ScrollView, Text, View } from "react-native";
 import type { HomeProject } from "../logic";
 import { Search } from "../picker";
-import { Fold } from "../motion";
+import { Popover } from "../popover";
 import { useT } from "../i18n";
-import { R, SANS, alpha, type Colors, type Hover } from "../tokens";
-import { Chip, Loading, useEase } from "../ui";
+import { SANS, type Colors } from "../tokens";
+import { Loading } from "../ui";
+import { ComposerChip, MenuHeader, MenuRow, MenuRule, ProjectInitial } from "./Chips";
+
+/** With more projects than this, the list gets a search field. */
+const SEARCH_FROM = 8;
 
 /**
- * Which project a launch uses: the recent ones as chips (plus "No project" for a council), and
- * the searchable list of all of them behind "All projects".
+ * Where a launch runs, as one chip in the composer's row: the project's initial and name (or "No
+ * project" for a council, or "New repo" for a new project). It opens the project list, with a
+ * worktree for this task and "New project…" under it, the way the prototype's where-picker does.
  */
-export function ProjectSelector({
+export function WherePicker({
   c,
+  compact,
+  newProject,
   council,
-  needsProject,
   councilInProject,
   project,
   projects,
-  shownProjects,
-  allProjects,
+  matching,
   loading,
-  showAll,
+  isGit,
+  isolate,
+  projectsDir,
+  where,
+  open,
+  onToggle,
+  onClose,
   query,
   onQuery,
-  onToggleAll,
   onChoose,
   onNoProject,
+  onIsolate,
+  onNewProject,
 }: {
   c: Colors;
+  compact: boolean;
+  /** A new project is being set up: the chip says so, and a pick goes back to Project. */
+  newProject: boolean;
   council: boolean;
-  needsProject: boolean;
   /** A council reads the chosen project only when this is on. */
   councilInProject: boolean;
   project: HomeProject | null;
   projects: readonly HomeProject[];
-  /** The recent few, shown as chips. */
-  shownProjects: readonly HomeProject[];
   /** Every project matching the search. */
-  allProjects: readonly HomeProject[];
+  matching: readonly HomeProject[];
   loading: boolean;
-  showAll: boolean;
+  isGit: boolean;
+  /** This task gets its own worktree. */
+  isolate: boolean;
+  projectsDir: string;
+  /** The full path it runs in, for screen readers. */
+  where: string;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
   query: string;
   onQuery: (q: string) => void;
-  onToggleAll: () => void;
-  /** `fromList`: picked in the full list, which then closes. */
-  onChoose: (projectId: string, fromList: boolean) => void;
+  onChoose: (projectId: string) => void;
   onNoProject: () => void;
+  onIsolate: () => void;
+  onNewProject: () => void;
 }) {
   const t = useT();
-  const ease = useEase("background-color, transform", 120);
+  const anchor = useRef<unknown>(null);
+  const inProject = !council || councilInProject;
+  const name = project?.projectDisplayName ?? null;
   return (
     <>
-      {council ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          <Chip c={c} flat icon="MessageCircle" label={t("No project")} active={!councilInProject} onPress={onNoProject} />
-          {shownProjects.map((p) => (
-            <Chip
-              key={p.projectId}
-              c={c}
-              flat
-              icon="Folder"
-              label={p.projectDisplayName}
-              active={councilInProject && p.projectId === project?.projectId}
-              onPress={() => onChoose(p.projectId, false)}
-              accessibilityLabel={t("Council reads {name}", { name: p.projectDisplayName })}
-            />
-          ))}
-          {projects.length > shownProjects.length ? (
-            <Chip c={c} flat icon="FolderSearch" label={t("All projects ({count})", { count: projects.length })} active={showAll} onPress={onToggleAll} />
-          ) : null}
-        </ScrollView>
-      ) : null}
+      <ComposerChip c={c} anchor={anchor} open={open} onPress={onToggle} label={t("Where it runs: {where}. Change", { where })}>
+        {newProject ? (
+          <>
+            <Icon name="FolderPlus" size={15} color={c.foregroundMuted} />
+            <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>
+              {t("New repo")}
+            </Text>
+            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS, flexShrink: 1 }}>
+              {projectsDir}
+            </Text>
+          </>
+        ) : inProject && name ? (
+          <>
+            <ProjectInitial name={name} />
+            <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500", fontFamily: SANS, flexShrink: 1 }}>
+              {name}
+            </Text>
+            {isolate && isGit && !council ? <Icon name="GitBranch" size={12} color={c.accent} /> : null}
+          </>
+        ) : (
+          <>
+            <Icon name={council ? "MessageCircle" : "Folder"} size={15} color={c.foregroundMuted} />
+            <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>
+              {council ? t("No project") : loading ? t("Projects") : t("Pick a project")}
+            </Text>
+          </>
+        )}
+      </ComposerChip>
 
-      {needsProject ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          {loading && projects.length === 0 ? (
-            <Loading c={c} />
-          ) : projects.length === 0 ? (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("No projects on this host.")}</Text>
-          ) : (
-            <>
-              {shownProjects.map((p) => (
-                <Chip
+      <Popover c={c} open={open} onClose={onClose} anchor={anchor} width={280} maxHeight={440} compact={compact} label={t("Projects")}>
+        <View style={{ padding: 6, flexShrink: 1, minHeight: 0 }}>
+          <MenuHeader c={c} title={t("Projects")} note={projects.length > 0 ? String(projects.length) : null} />
+          {projects.length >= SEARCH_FROM ? (
+            <View style={{ paddingHorizontal: 2, paddingBottom: 4 }}>
+              <Search
+                c={c}
+                value={query}
+                onChange={onQuery}
+                placeholder="Search projects"
+                onSubmit={() => {
+                  if (matching[0]) onChoose(matching[0].projectId);
+                }}
+              />
+            </View>
+          ) : null}
+          <ScrollView style={{ flexShrink: 1, maxHeight: 280 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {council ? (
+              <MenuRow c={c} lead={<Icon name="MessageCircle" size={14} color={c.foregroundMuted} />} label={t("No project")} selected={!councilInProject} onPress={onNoProject} />
+            ) : null}
+            {loading && projects.length === 0 ? (
+              <View style={{ paddingVertical: 10, alignItems: "center" }}>
+                <Loading c={c} />
+              </View>
+            ) : projects.length === 0 ? (
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 8, paddingVertical: 8, fontFamily: SANS }}>{t("No projects on this host.")}</Text>
+            ) : matching.length === 0 ? (
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5, paddingHorizontal: 8, paddingVertical: 8, fontFamily: SANS }}>{t("No project matches.")}</Text>
+            ) : (
+              matching.map((p) => (
+                <MenuRow
                   key={p.projectId}
                   c={c}
-                  flat
-                  icon="Folder"
+                  lead={<ProjectInitial name={p.projectDisplayName} />}
                   label={p.projectDisplayName}
-                  active={p.projectId === project?.projectId}
-                  onPress={() => onChoose(p.projectId, false)}
+                  selected={!newProject && inProject && p.projectId === project?.projectId}
+                  accessibilityLabel={t("Use {name}", { name: p.projectDisplayName })}
+                  onPress={() => onChoose(p.projectId)}
                 />
-              ))}
-              {projects.length > shownProjects.length ? (
-                <Chip c={c} flat icon="FolderSearch" label={t("All projects ({count})", { count: projects.length })} active={showAll} onPress={onToggleAll} />
-              ) : null}
-            </>
-          )}
-        </ScrollView>
-      ) : null}
-
-      {/* The composer's gap is 10: the list folds open below the chips with it. */}
-      <Fold open={showAll && (needsProject || council)} gap={10}>
-        <View style={{ gap: 4 }}>
-          <Search
-            c={c}
-            value={query}
-            onChange={onQuery}
-            placeholder="Search projects"
-            onSubmit={() => {
-              if (allProjects[0]) onChoose(allProjects[0].projectId, true);
-            }}
-          />
-          <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-            {allProjects.length === 0 ? (
-              <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 8, fontFamily: SANS }}>{t("No project matches.")}</Text>
-            ) : (
-              allProjects.map((p) => {
-                const selected = p.projectId === project?.projectId && (!council || councilInProject);
-                return (
-                  <Pressable
-                    key={p.projectId}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={t("Use {name}", { name: p.projectDisplayName })}
-                    onPress={() => onChoose(p.projectId, true)}
-                    style={(st) => [{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 9,
-                      paddingVertical: 7,
-                      paddingHorizontal: 10,
-                      borderRadius: R.control,
-                      backgroundColor: selected ? alpha(c.accent, 0.14) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-                      transform: [{ scale: (st as Hover).pressed ? 0.985 : 1 }],
-                    } as ViewStyle, ease]}
-                  >
-                    <Icon name="Folder" size={13} color={selected ? c.accent : c.foregroundMuted} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: selected ? "600" : "500", fontFamily: SANS }}>
-                        {p.projectDisplayName}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS }}>
-                        {p.projectRootPath}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })
+              ))
             )}
           </ScrollView>
+          {council ? null : (
+            <>
+              <MenuRule c={c} />
+              {!newProject && isGit && project ? (
+                <MenuRow
+                  c={c}
+                  lead={<Icon name="GitBranch" size={14} color={isolate ? c.accent : c.foregroundMuted} />}
+                  label={t("New worktree")}
+                  hint={isolate ? null : t("isolated")}
+                  selected={isolate}
+                  accessibilityLabel={t("Use a worktree")}
+                  onPress={onIsolate}
+                />
+              ) : null}
+              <MenuRow c={c} lead={<Icon name="Plus" size={14} color={c.foregroundMuted} />} label={t("New project…")} selected={newProject} onPress={onNewProject} />
+            </>
+          )}
         </View>
-      </Fold>
+      </Popover>
     </>
   );
 }

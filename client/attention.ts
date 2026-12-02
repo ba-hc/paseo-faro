@@ -5,7 +5,7 @@
 import { LIMIT_OPEN_META } from "../shared/contracts";
 import { inboxGroup, inboxOrder, levelFor, type AlertType, type InboxGroup, type Level, type LevelDefaults, type LevelRule, type Wake } from "../shared/interrupt";
 import { asksUser, readRecap, waitsOnAnswer } from "../shared/recap";
-import { readSnooze, readWaiting, readWake, type Waiting } from "../shared/waiting";
+import { readFailed, readSnooze, readWaiting, readWake, type Waiting } from "../shared/waiting";
 
 /** The slice of an agent snapshot this reads. */
 export type AgentLike = {
@@ -41,11 +41,15 @@ export function itemSince(agent: AgentLike, waiting: Waiting | null = readWaitin
  * What the list keeps per agent, packed into a group key: the host's queries hand back refs, and
  * a key per agent is how one query carries what sorting and grouping need.
  */
-export type Packed = { id: string; t: AlertType; s: string; w: string; z: Wake | null; n: string | null };
+/** `l`: the request would complete the Rule of Two (1.13), so its notice says it could leak data. */
+export type Packed = { id: string; t: AlertType; s: string; w: string; z: Wake | null; n: string | null; x?: boolean; l?: boolean };
 
 export function pack(agent: AgentLike, workspaceKey: string): string {
   const waiting = readWaiting(agent.metadata);
   const p: Packed = { id: agent.id, t: itemType(agent, waiting), s: itemSince(agent, waiting), w: workspaceKey, z: readSnooze(agent.metadata)?.wake ?? null, n: agent.title };
+  if (waiting?.taint) p.l = true;
+  // Settled or ignored, and nothing has changed since: it isn't on the list.
+  if (isSettled(agent)) p.x = true;
   return JSON.stringify(p);
 }
 
@@ -53,7 +57,7 @@ export function unpack(key: string): Packed | null {
   try {
     const p = JSON.parse(key) as Partial<Packed>;
     if (typeof p.id !== "string" || typeof p.t !== "string" || typeof p.s !== "string" || typeof p.w !== "string") return null;
-    return { id: p.id, t: p.t as AlertType, s: p.s, w: p.w, z: p.z ? readWake(p.z) : null, n: typeof p.n === "string" ? p.n : null };
+    return { id: p.id, t: p.t as AlertType, s: p.s, w: p.w, z: p.z ? readWake(p.z) : null, n: typeof p.n === "string" ? p.n : null, ...(p.x === true ? { x: true } : {}), ...(p.l === true ? { l: true } : {}) };
   } catch {
     return null;
   }
@@ -75,6 +79,8 @@ export type InboxItem = {
   workspaceKey: string;
   project: Project | null;
   snooze: Wake | null;
+  /** The request would complete the Rule of Two: untrusted content, a secret and a way out. */
+  leak?: boolean;
 };
 
 export function toItems(
@@ -83,7 +89,7 @@ export function toItems(
   rules: readonly LevelRule[],
   defaults: LevelDefaults,
 ): { open: InboxItem[]; snoozed: InboxItem[] } {
-  const all = packed.map((p): InboxItem => {
+  const all = packed.filter((p) => !p.x).map((p): InboxItem => {
     const project = projects.get(p.w) ?? null;
     const pick = levelFor(p.t, project?.id, rules, defaults, project?.name);
     return {
@@ -99,6 +105,7 @@ export function toItems(
       workspaceKey: p.w,
       project,
       snooze: p.z,
+      ...(p.l ? { leak: true } : {}),
     };
   });
   const open = inboxOrder(all.filter((i) => !i.snooze));
@@ -127,3 +134,50 @@ export function nextIndex(index: number, count: number, step: 1 | -1): number {
  */
 export const TYPING_HOLD_MS = 2_600;
 export const isTyping = (lastKeyAt: number, now: number): boolean => now - lastKeyAt < TYPING_HOLD_MS;
+
+// ── Settle and ignore ─────────────────────────────────────────────────────────────────────────
+
+/** Set on an agent you settled or ignored: it leaves the inbox until what it waits on changes. */
+export const SETTLED_META = "faro.settled";
+/**
+ * `settle`: you dealt with it elsewhere, so it also counts as read. `ignore`: leave it as it is and
+ * stop telling me. Both lapse the same way: when the thread asks, fails or starts something new.
+ */
+export type Settled = { kind: "settle" | "ignore"; key: string; at: string };
+
+export function readSettled(metadata: Readonly<Record<string, unknown>> | null | undefined): Settled | null {
+  const raw = metadata?.[SETTLED_META];
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as { kind?: unknown; key?: unknown; at?: unknown };
+  if ((r.kind !== "settle" && r.kind !== "ignore") || typeof r.key !== "string" || typeof r.at !== "string") return null;
+  return { kind: r.kind, key: r.key, at: r.at };
+}
+
+/**
+ * What the thread is waiting on right now, as a short string: its status, why it needs you, the
+ * request it asks (a permission's id, a question's turn) and the failure it ended on. Writing our
+ * own metadata moves the agent's timestamps, so none of those are in it. When it changes, the
+ * thread has something new to say and a settled or ignored mark no longer applies.
+ */
+export function stateKey(agent: AgentLike): string {
+  const waiting = readWaiting(agent.metadata);
+  const recap = readRecap(agent.metadata);
+  return [
+    agent.status,
+    agent.attentionReason ?? "",
+    waiting ? `${waiting.kind}:${waiting.id ?? waiting.title ?? ""}` : "",
+    recap && asksUser(recap) ? (recap.at ?? "ask") : "",
+    readFailed(agent.metadata)?.at ?? "",
+  ].join("|");
+}
+
+/** Settled or ignored, and nothing it waits on has changed since. */
+export function isSettled(agent: AgentLike): boolean {
+  const mark = readSettled(agent.metadata);
+  return !!mark && mark.key === stateKey(agent);
+}
+
+/** The mark to write for `kind`, now. */
+export function settledValue(kind: Settled["kind"], agent: AgentLike, now: Date = new Date()): Settled & { v: 1 } {
+  return { kind, key: stateKey(agent), at: now.toISOString(), v: 1 };
+}

@@ -6,13 +6,32 @@ import { HomeScreen } from "./client/home";
 import { MissionScreen } from "./client/mission";
 import { NextScreen, installUnreadShortcut } from "./client/next";
 import { InboxScreen } from "./client/inbox";
-import { setOpenScreen, setOpenSettings } from "./client/nav";
+import { RecallScreen } from "./client/recall";
+import { getThisHost, setOpenScreen, setOpenSettings } from "./client/nav";
+import { setAudioPlayer } from "./client/chime";
+import { setIslandHost } from "./client/island";
+import { setThreadBarHost } from "./client/threadbar";
 import { OverviewPanel } from "./client/panel";
 import { SettingsScreen } from "./client/settings";
 import { FaroSidebarView, HomeItem, InboxItem, MissionItem } from "./client/sidebar";
 import { addFaroThemes } from "./client/themes";
 import { addTimeline } from "./client/timeline";
-import { applyFontOnce, installNextShortcut, releaseLook, switchTheme, toggledTheme } from "./client/web";
+import { addReviewTimeline } from "./client/evidence";
+import { addPinsTimeline } from "./client/pins";
+import { addContract } from "./client/contract-wire";
+import { addTurns } from "./client/turns-wire";
+import { addLabTimeline } from "./client/lab";
+import { addTaintTimeline } from "./client/taint";
+import { WhyScreen } from "./client/why";
+import { parseWhyArg } from "./shared/provenance";
+import { somedayAdd } from "./shared/harvest-contracts";
+import { applyFontOnce, installNextShortcut, installShortcuts, releaseLook, switchTheme, toggledTheme } from "./client/web";
+
+/** The middle of the window on web, where a theme switched from the keyboard grows from. */
+function centre(): { x: number; y: number } | null {
+  const win = globalThis as { innerWidth?: number; innerHeight?: number };
+  return win.innerWidth && win.innerHeight ? { x: win.innerWidth / 2, y: win.innerHeight / 2 } : null;
+}
 
 export default function contribute(client: PluginClientContext) {
   // Only moves fonts an older Faro set; the Faro layout itself is a button in Settings.
@@ -26,7 +45,97 @@ export default function contribute(client: PluginClientContext) {
   const removers: Array<() => void> = [
     ...addFaroThemes(client),
     ...addTimeline(client),
+    // ── 1.12 F review ──
+    ...addReviewTimeline(client),
+    // ── 1.12 G pins + accounts ── the frames a message with pins carried
+    ...addPinsTimeline(client),
+    // ── 1.12 D contract ── the mission contract and its cards, the sheet, questions that don't block
+    ...addContract(client),
+    // ── 1.12 E turns ── cost under answers, the mission budget, restore and branch, the handoff sheet, a vendor that is down, the transcript
+    ...addTurns(client),
     ...addComposerItems(client),
+    // ── 1.13 P ── the proof lab's two cards: "Prove the tests" and "Which turn broke it"
+    ...addLabTimeline(client),
+    // ── 1.13 R ──
+    // ── 1.13 S ──
+    // ── 1.13 M ── Recall: what earlier threads of a project asked and found, found by words (no model)
+    client.addScreen({ id: "recall", title: "Recall", Component: guarded("Recall", RecallScreen) }),
+    client.addCommandCenterItem({
+      id: "recall",
+      title: "Recall",
+      icon: "History",
+      keywords: ["recall", "memory", "history", "search", "earlier", "notes", "decisions", "recordar", "memoria", "historial", "buscar"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "recall", params: { n: String(Date.now()) } }),
+    }),
+    client.addSlashCommand({
+      name: "recall",
+      description: "Search what earlier threads of this project found",
+      argumentHint: "<words>",
+      context: "workspace",
+      onSubmit: ({ args, workspace, openScreen }) => openScreen({ screenId: "recall", params: { q: args.trim(), cwd: workspace.directory, n: String(Date.now()) } }),
+    }),
+    // ── 1.13 L ──
+    // ── 1.13 H ── /someday keeps a task for when there's spare quota (it starts no agent) and opens Mission Control's list
+    client.addSlashCommand({
+      name: "someday",
+      description: "Keep a task for when there's spare quota",
+      argumentHint: "<task>",
+      context: "workspace",
+      onSubmit: async ({ args, workspace, rpc, openScreen }) => {
+        const text = args.trim();
+        const n = String(Date.now());
+        if (!text) {
+          openScreen({ screenId: "mission", params: { someday: "1", n } });
+          return;
+        }
+        // Added without starting anything; if the daemon refuses (no such folder), the words wait in the list's box.
+        try {
+          await rpc(somedayAdd, { text, cwd: workspace.directory });
+          openScreen({ screenId: "mission", params: { someday: "1", n } });
+        } catch {
+          openScreen({ screenId: "mission", params: { someday: "1", draft: text, cwd: workspace.directory, n } });
+        }
+      },
+    }),
+    // ── 1.13 T ── the card a full-access agent leaves after a turn that had all three of the Rule of Two
+    ...addTaintTimeline(client),
+    // ── 1.14 A ──
+    // ── 1.14 B ──
+    // ── 1.14 C ── Why: which thread made a line, by /why <path>[:line] (the commit rows' "by <thread>" is client/why.tsx's CommitThread)
+    client.addScreen({ id: "why", title: "Why", Component: guarded("Why", WhyScreen) }),
+    client.addSlashCommand({
+      name: "why",
+      description: "Which thread made a line, and what it was asked",
+      argumentHint: "<path>[:line]",
+      context: "workspace",
+      onSubmit: ({ args, workspace, openScreen }) => {
+        const { path, line } = parseWhyArg(args);
+        openScreen({ screenId: "why", params: { ...(path ? { path } : {}), ...(line ? { line: String(line) } : {}), cwd: workspace.directory, n: String(Date.now()) } });
+      },
+    }),
+    // ── 1.14 D ──
+    // ── 1.15 A ──
+    // ── 1.15 B ──
+    // ── 1.15 C ──
+    // ── 1.15 D ──
+    // ── 1.16 A ──
+    // ── 1.16 B ──
+    // ── 1.16 C ──
+    // ── 1.16 D ──
+    // ── 1.17 A ──
+    // ── 1.17 B ──
+    // ── 1.17 C ──
+    // ── 1.17 D ──
+    // ── 1.18 A ──
+    // ── 1.18 B ──
+    // ── 1.18 C ──
+    // ── 1.18 D ──
+
+    // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses
+    setAudioPlayer((source) => client.playAudio(source)),
+    setIslandHost(client),
+    setThreadBarHost(client),
 
     // Screens and sidebar
     client.addScreen({
@@ -39,6 +148,14 @@ export default function contribute(client: PluginClientContext) {
     client.addScreen({ id: "next", title: "Next", Component: guarded("screen", NextScreen) }),
     installNextShortcut(openNext),
     installUnreadShortcut(openUnread),
+    installShortcuts(
+      {
+        mission: () => client.openScreen({ screenId: "mission" }),
+        toggleLook: () => switchTheme(toggledTheme(), null, centre()),
+        overview: (workspaceId) => client.openPanel("overview", { workspaceId }),
+      },
+      getThisHost,
+    ),
     client.addSidebarHeaderItem({ id: "home", title: "Home", Component: HomeItem }),
     client.addSidebarHeaderItem({ id: "inbox", title: "Inbox", Component: InboxItem }),
     client.addSidebarHeaderItem({ id: "mission", title: "Mission Control", Component: MissionItem }),
@@ -64,9 +181,17 @@ export default function contribute(client: PluginClientContext) {
       id: "swarm",
       title: "Arena",
       icon: "Layers",
-      keywords: ["arena", "swarm", "best of n", "parallel", "compare", "worktrees", "enjambre"],
+      keywords: ["arena", "best of n", "compare", "contenders", "worktrees", "comparar"],
       context: "global",
       onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm" } }),
+    }),
+    client.addCommandCenterItem({
+      id: "hive",
+      title: "Swarm",
+      icon: "Hexagon",
+      keywords: ["swarm", "hive", "cheap models", "split", "parallel", "agents", "enjambre", "baratos", "dividir"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "hive" } }),
     }),
     client.addCommandCenterItem({
       id: "council",
@@ -148,7 +273,7 @@ export default function contribute(client: PluginClientContext) {
       icon: "SunMoon",
       keywords: ["theme", "dark", "light", "tema", "oscuro"],
       context: "global",
-      onSelect: () => switchTheme(toggledTheme(), null),
+      onSelect: () => switchTheme(toggledTheme(), null, centre()),
     }),
     client.addCommandCenterItem({
       id: "settings",
@@ -173,6 +298,13 @@ export default function contribute(client: PluginClientContext) {
       argumentHint: "<task>",
       context: "workspace",
       onSubmit: ({ args, openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm", prompt: args.trim() } }),
+    }),
+    client.addSlashCommand({
+      name: "swarm",
+      description: "Cheap models split a task and build it at once",
+      argumentHint: "<task>",
+      context: "workspace",
+      onSubmit: ({ args, openScreen }) => openScreen({ screenId: "home", params: { mode: "hive", prompt: args.trim() } }),
     }),
     client.addSlashCommand({
       name: "project",

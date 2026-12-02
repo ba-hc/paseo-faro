@@ -205,7 +205,7 @@ export function readCheckpoint(value: unknown): Checkpoint | null {
 }
 
 /** The checked-out branch, or null on a detached HEAD. */
-async function currentBranch(cwd: string): Promise<string | null> {
+export async function currentBranch(cwd: string): Promise<string | null> {
   const name = (await git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]).catch(() => "")).trim();
   return name || null;
 }
@@ -273,6 +273,69 @@ export class PartialRewind extends Error {
     super(message);
     this.name = "PartialRewind";
   }
+}
+
+// ── Many turns back, with an undo ──────────────────────────────────────────────────────────────
+
+/** A name that is safe inside a ref: letters, digits, dash and underscore. */
+const refPart = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "x";
+
+/**
+ * Keeps a checkpoint's commits reachable. `stash create` commits are dangling, and git's gc
+ * removes dangling objects after a couple of weeks, which would turn an old turn's Restore into an
+ * error. A ref under refs/faro/ is invisible to branches, tags and `git log`.
+ */
+export async function pinCheckpoint(cp: Checkpoint, name: string): Promise<void> {
+  const base = `refs/faro/ckpt/${refPart(name)}`;
+  await git(cp.cwd, ["update-ref", `${base}/head`, cp.head]);
+  if (cp.stash) await git(cp.cwd, ["update-ref", `${base}/stash`, cp.stash]);
+}
+
+/** Lets go of what `pinCheckpoint` kept. */
+export async function unpinCheckpoint(cwd: string, name: string): Promise<void> {
+  const base = `refs/faro/ckpt/${refPart(name)}`;
+  for (const part of ["head", "stash"]) await git(cwd, ["update-ref", "-d", `${base}/${part}`]).catch(() => undefined);
+}
+
+/** Commits made since `head`, which a restore to it moves the branch back over. Zero when git can't say. */
+export async function commitsSince(cwd: string, head: string): Promise<number> {
+  const n = Number((await git(cwd, ["rev-list", "--count", `${head}..HEAD`]).catch(() => "0")).trim());
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * How many tracked files differ now from the tree a checkpoint holds: what a turn changed, read
+ * from git instead of the turn's whole timeline (a tool-heavy turn is megabytes). Zero when git can't say.
+ */
+export async function changedSince(cp: Checkpoint): Promise<number> {
+  try {
+    const out = await git(cp.cwd, ["diff", "--name-only", cp.stash ?? cp.head, "--"]);
+    return out.split(/\r?\n/).filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** Whether a checkpoint's commits are still in the repository. */
+export async function checkpointAlive(cp: Checkpoint): Promise<boolean> {
+  try {
+    await git(cp.cwd, ["cat-file", "-e", `${cp.head}^{commit}`]);
+    if (cp.stash) await git(cp.cwd, ["cat-file", "-e", `${cp.stash}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rewinds to a checkpoint and says how to undo it: the tree as it was just before, as a checkpoint
+ * of its own. Undoing is rewinding to that one, so it carries the same guards (the branch must be
+ * the same, and what is there then is saved as a stash first).
+ */
+export async function rewindWithUndo(cp: Checkpoint): Promise<{ message: string; undo: Checkpoint | null }> {
+  const undo = await takeCheckpoint(cp.cwd);
+  const message = await rewindTo(cp);
+  return { message, undo };
 }
 
 // ── Calm pushes ────────────────────────────────────────────────────────────────────────────────

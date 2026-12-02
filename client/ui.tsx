@@ -1,42 +1,211 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInput, View, type ViewStyle } from "react-native";
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AccessibilityInfo, Animated, Easing, Platform, Pressable, Text, TextInput, View, type TextStyle, type ViewStyle } from "react-native";
 import { useT } from "./i18n";
 import { nativeShadow } from "./logic";
-import { CREW, MONO, R, SANS, T, alpha, channels, isLight, isStepped, markFor, seedHash, type Colors, type Hover } from "./tokens";
-import { useTooltip } from "./motion";
-import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss } from "./web";
+import { CREW, MONO, R, SANS, SPRING_CSS, T, alpha, channels, inkOn, isLight, isStepped, markFor, neutral, seedHash, springCss, type Colors, type Hover } from "./tokens";
+import { SPRING, useTooltip } from "./motion";
+import { holdsStill } from "./glyph-state";
+import { getMotionSetting, subscribeMotionSetting } from "./motion-mode";
+import { PIXEL_MS, PIXEL_ORDER, ensureMotionCss, flipList, liteEffects, strainVersion, subscribeStrain, viewMorph, type EffectsSetting } from "./web";
 
 const NATIVE_DRIVER = Platform.OS !== "web";
 const WEB = Platform.OS === "web";
+
+// ── Control looks ─────────────────────────────────────────────────────────────────────────────
+// Pure functions only, from here to the end marker: tests/controls-port.test.mjs strips the types
+// from this block and runs it with tokens.ts, since a .tsx file can't load in Node.
+
+export type ButtonVariant = "primary" | "accent" | "secondary" | "ghost" | "danger";
+export type ButtonSize = "md" | "sm" | "xs";
+/** What a status pill says: the thread works, waits on you, failed, or is done. */
+export type PillKind = "working" | "needs" | "failed" | "done";
+/** A control's fill and ink; `ring` is a hairline drawn inside its edge, when it has one. */
+export type Look = { fill: string; ink: string; ring: string | null };
+
+/** The prototype's pills: 30, 26 and 22 px tall. A big one gives .97 under the finger, a small one .98. */
+export const BUTTON_SIZE: Readonly<Record<ButtonSize, { height: number; padding: number; font: number; icon: number; gap: number; press: number }>> = {
+  md: { height: 30, padding: 13, font: 12.5, icon: 14, gap: 6, press: 0.97 },
+  sm: { height: 26, padding: 11, font: 12, icon: 13, gap: 6, press: 0.98 },
+  xs: { height: 22, padding: 8, font: 11.5, icon: 12, gap: 4, press: 0.98 },
+};
+
+/** `a` mixed into `b` at share `t` of `a`, as rgb(): CSS color-mix for both platforms. */
+export function blend(a: string, b: string, t: number): string {
+  const x = channels(a) ?? [128, 128, 128];
+  const y = channels(b) ?? [128, 128, 128];
+  return `rgb(${y.map((v, i) => Math.round(v + (x[i]! - v) * t)).join(", ")})`;
+}
+
+/**
+ * The neutral fills controls stand on, as shares of the ink so every theme reads alike: a control
+ * at rest and hovered, a switch's track, and the raised thumb of a switch or a segmented control.
+ */
+export function hv(c: Colors): { rest: string; hover: string; track: string; trackHover: string; thumb: string; thumbShadow: string } {
+  const light = isLight(c.surface0);
+  return {
+    rest: alpha(c.foreground, light ? 0.06 : 0.08),
+    hover: alpha(c.foreground, light ? 0.1 : 0.13),
+    track: alpha(c.foreground, light ? 0.13 : 0.17),
+    trackHover: alpha(c.foreground, light ? 0.21 : 0.25),
+    thumb: light ? "#FFFFFF" : "rgba(255, 255, 255, 0.13)",
+    thumbShadow: light
+      ? "0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.06), 0 0 1px 0 rgba(0, 0, 0, 0.06)"
+      : "inset 0 0 0 0.5px rgba(255, 255, 255, 0.08)",
+  };
+}
+
+/** The soft fill of a status colour, at the prototype's strength for amber, red and the rest. */
+export function soft(c: Colors, tone: string): string {
+  const light = isLight(c.surface0);
+  if (tone === c.statusWarning) return alpha(tone, light ? 0.12 : 0.13);
+  if (tone === c.statusDanger) return alpha(tone, light ? 0.09 : 0.11);
+  return alpha(tone, light ? 0.1 : 0.12);
+}
+
+/**
+ * A button in each variant: primary is the ink, accent the theme's colour, secondary a neutral
+ * fill, ghost only on hover, danger a red wash. Armed (a destructive second tap waiting) is red.
+ */
+export function buttonLook(c: Colors, variant: ButtonVariant, hovered = false, armed = false): Look {
+  if (armed) return { fill: c.statusDanger, ink: inkOn(c.statusDanger), ring: null };
+  const h = hv(c);
+  switch (variant) {
+    case "primary":
+      return { fill: hovered ? blend(c.foreground, c.foregroundMuted, 0.86) : c.foreground, ink: inkOn(c.foreground), ring: null };
+    case "accent":
+      return { fill: hovered ? blend(c.accent, "#000000", 0.88) : c.accent, ink: c.accentForeground, ring: null };
+    case "ghost":
+      return { fill: hovered ? h.rest : "transparent", ink: hovered ? c.foreground : c.foregroundMuted, ring: null };
+    case "danger":
+      return { fill: alpha(c.statusDanger, hovered ? 0.17 : 0.11), ink: c.statusDanger, ring: null };
+    default:
+      return { fill: hovered ? h.hover : h.rest, ink: c.foreground, ring: null };
+  }
+}
+
+/**
+ * A chip: on is the accent on its soft fill; flat is bare until hovered (it sits on a composer or
+ * a card already); otherwise a neutral fill, like a secondary button.
+ */
+export function chipLook(c: Colors, s: { active?: boolean; flat?: boolean; hovered?: boolean }): Look {
+  const h = hv(c);
+  if (s.active) return { fill: alpha(c.accent, s.hovered ? 0.17 : 0.12), ink: c.accent, ring: null };
+  if (s.flat) return { fill: s.hovered ? h.rest : "transparent", ink: s.hovered ? c.foreground : c.foregroundMuted, ring: null };
+  return { fill: s.hovered ? h.hover : h.rest, ink: c.foreground, ring: null };
+}
+
+/** A status pill's colours: amber needs you, red failed, green done; working stays neutral ink. */
+export function pillLook(c: Colors, kind: PillKind): Look {
+  const k = neutral(isLight(c.surface0));
+  if (kind === "needs") return { fill: soft(c, c.statusWarning), ink: c.statusWarning, ring: null };
+  if (kind === "failed") return { fill: soft(c, c.statusDanger), ink: c.statusDanger, ring: null };
+  if (kind === "done") return { fill: soft(c, c.statusSuccess), ink: c.statusSuccess, ring: null };
+  return { fill: k.well, ink: c.foregroundMuted, ring: k.line2 };
+}
+
+/** The pill for a status bucket (see tokens.ts agentBucket). */
+export function pillKind(bucket: "needs" | "running" | "rest", failed = false): PillKind {
+  if (bucket === "needs") return failed ? "failed" : "needs";
+  return bucket === "running" ? "working" : "done";
+}
+
+/** Where a switch's capsule thumb sits in its 40 × 20 track: 22 wide, 26 while held, 2 from the edge. */
+export function switchThumb(on: boolean, pressed: boolean): { x: number; width: number } {
+  const width = pressed ? 26 : 22;
+  return { x: on ? 40 - 2 - width : 2, width };
+}
+
+/** Which segments get a hairline before them: only between two quiet ones, never by the chosen one. */
+export function separators(count: number, selected: number): boolean[] {
+  return Array.from({ length: count }, (_, i) => i > 0 && i !== selected && i - 1 !== selected);
+}
+
+// ── End of control looks ──────────────────────────────────────────────────────────────────────
 
 /**
  * Loops that run forever (the breathing dot, the pixel loader) are CSS animations on web: the
  * compositor runs them, so forty working agents cost the JS thread nothing. Native keeps Animated
  * on the native driver. The rules live in web.ts (ensureMotionCss); elements opt in with a data attribute.
  */
-/** A ref that sets one data attribute on the DOM node a View renders on web. */
-function dataAttr(name: string, value: string) {
+/** A ref that sets one data attribute on the DOM node a View renders on web (a no-op on native). */
+export function dataAttr(name: string, value: string) {
   return (node: unknown) => {
     (node as { setAttribute?: (k: string, v: string) => void } | null)?.setAttribute?.(name, value);
   };
 }
 
 /**
+ * One of web.ts's CSS animations, on or off, with its custom properties (a delay, a length). The
+ * rules are written before the mark is set, so the first frame already animates. Web only: on
+ * native the ref gets a view that has no attributes, and nothing happens.
+ */
+export function cssMotion(name: string, on: boolean, vars?: Readonly<Record<string, string>>) {
+  return (node: unknown) => {
+    const el = node as { setAttribute?: (k: string, v: string) => void; removeAttribute?: (k: string) => void; style?: { setProperty?: (k: string, v: string) => void } } | null;
+    if (!WEB || !el?.setAttribute) return;
+    if (!on) {
+      el.removeAttribute?.(name);
+      return;
+    }
+    ensureMotionCss();
+    if (vars) for (const [k, v] of Object.entries(vars)) el.style?.setProperty?.(k, v);
+    el.setAttribute(name, "");
+  };
+}
+
+/**
+ * A ref for a list whose children glide to their new places when they move (web.ts flipList).
+ * Stable while `on` holds, so a re-render doesn't lose the places it remembers.
+ */
+export function useFlip(on = true): (node: unknown) => void {
+  const reduce = useReducedMotion();
+  const stop = useRef<(() => void) | null>(null);
+  const live = on && WEB && !reduce;
+  return useCallback(
+    (node: unknown) => {
+      stop.current?.();
+      stop.current = node && live ? flipList(node) : null;
+    },
+    [live],
+  );
+}
+
+/**
+ * A data attribute that comes and goes with `on`: a new ref each render, so React hands it the node
+ * again and the mark is set or taken off (dataAttr only ever sets it).
+ */
+export function dataMark(name: string, on: boolean) {
+  return (node: unknown) => {
+    const el = node as { setAttribute?: (k: string, v: string) => void; removeAttribute?: (k: string) => void } | null;
+    if (on) el?.setAttribute?.(name, "");
+    else el?.removeAttribute?.(name);
+  };
+}
+
+/**
  * One subscription to the OS setting for the whole app. Every Dot, Chip and Row reads it; each
- * used to register its own query and listener, a hundred of them on a busy screen.
+ * used to register its own query and listener, a hundred of them on a busy screen. Faro's Motion
+ * setting joins it: Reduced holds everything still, as the system's reduce-motion does.
  */
 const motion = (() => {
-  let reduce = false;
+  let system = false;
+  let still = false;
   const listeners = new Set<() => void>();
   let sub: { remove(): void } | undefined;
+  let setting: (() => void) | undefined;
+  const update = () => {
+    const next = holdsStill(getMotionSetting(), system);
+    if (next === still) return;
+    still = next;
+    for (const l of Array.from(listeners)) l();
+  };
   const set = (value: boolean) => {
-    if (value === reduce) return;
-    reduce = value;
-    for (const l of listeners) l();
+    system = value;
+    update();
   };
   return {
-    get: () => reduce,
+    get: () => still,
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (listeners.size === 1) {
@@ -44,12 +213,16 @@ const motion = (() => {
           .then(set)
           .catch(() => undefined);
         sub = AccessibilityInfo.addEventListener?.("reduceMotionChanged", set);
+        setting = subscribeMotionSetting(update);
+        update();
       }
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0) {
           sub?.remove();
           sub = undefined;
+          setting?.();
+          setting = undefined;
         }
       };
     },
@@ -60,17 +233,67 @@ export function useReducedMotion(): boolean {
   return useSyncExternalStore(motion.subscribe, motion.get, motion.get);
 }
 
-/** Fades and lifts children in once on mount. */
-export function Enter({ children, delay = 0, style }: { children: ReactNode; delay?: number; style?: ViewStyle }) {
+/**
+ * A change to a layout (grouping, a filter, a view) where what stays glides to its new place: a
+ * View Transition on the web (web.ts), for the Views marked with `morphMark`. Reduced motion, and
+ * native, just make the change.
+ */
+export function morph(update: () => void): void {
+  viewMorph(update, motion.get());
+}
+
+/** Marks a View as one thing across a `morph`, by a key unique on the screen. */
+export function morphMark(key: string) {
+  return dataAttr("data-faro-vt", key);
+}
+
+/** Light effects for this setting, following Auto as the machine gets busy or its battery low. */
+export function useLiteEffects(setting: EffectsSetting): boolean {
+  const strain = useSyncExternalStore(subscribeStrain, strainVersion, strainVersion);
+  return useMemo(() => liteEffects(setting), [setting, strain]);
+}
+
+/**
+ * True when loops (breathing dots, pixel loaders, spinners) hold still: reduced motion, or Faro's
+ * Motion setting on Calm, which keeps slides and springs but drops what repeats.
+ */
+export function useStillLoops(): boolean {
   const reduce = useReducedMotion();
-  const v = useRef(new Animated.Value(0)).current;
+  const setting = useSyncExternalStore(subscribeMotionSetting, getMotionSetting, getMotionSetting);
+  return reduce || setting !== "full";
+}
+
+/**
+ * Fades and lifts children in once on mount, on Faro's spring. On the web it is a CSS animation
+ * (web.ts), so a board of forty cards costs no JavaScript per frame. `flip`: children that change
+ * places glide there (useFlip).
+ */
+export function Enter({ children, delay = 0, style, flip = false }: { children: ReactNode; delay?: number; style?: ViewStyle; flip?: boolean }) {
+  const reduce = useReducedMotion();
+  const v = useRef(new Animated.Value(WEB ? 1 : 0)).current;
+  const flipRef = useFlip(flip);
+  const webRef = useCallback(
+    (node: unknown) => {
+      cssMotion("data-faro-enter", !reduce, delay ? { "--faro-delay": `${delay}ms` } : undefined)(node);
+      flipRef(node);
+    },
+    [reduce, delay, flipRef],
+  );
   useEffect(() => {
+    if (WEB) return;
     if (reduce) {
       v.setValue(1);
       return;
     }
     Animated.timing(v, { toValue: 1, duration: 220, delay, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER }).start();
   }, [reduce, v, delay]);
+  if (WEB) {
+    return (
+      <View ref={webRef} style={style}>
+        {children}
+      </View>
+    );
+  }
   return (
     <Animated.View style={[style, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }) }] }]}>
       {children}
@@ -80,7 +303,7 @@ export function Enter({ children, delay = 0, style }: { children: ReactNode; del
 
 /** A status dot. Working agents breathe. */
 export function Dot({ color, live = false, size = 7 }: { color: string; live?: boolean; size?: number }) {
-  const reduce = useReducedMotion();
+  const reduce = useStillLoops();
   const v = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     if (WEB) {
@@ -137,14 +360,18 @@ export function Mark({ seed, size = 22, bg, fg }: { seed: string; size?: number;
   );
 }
 
-/** Section label in sentence case, plus an optional mark before it, a count and a trailing slot. */
-export function Label({ c, children, count, lead, trailing }: { c: Colors; children: string; count?: number; lead?: ReactNode; trailing?: ReactNode }) {
+/**
+ * Section label in sentence case, plus an optional mark before it, a count and a trailing slot.
+ * `small` is the quieter header of a panel section: 28 px, 11.5/500.
+ */
+export function Label({ c, children, count, lead, trailing, small }: { c: Colors; children: string; count?: number; lead?: ReactNode; trailing?: ReactNode; small?: boolean }) {
+  const size = small ? T.micro : 13;
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 2 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: small ? 28 : 24, paddingHorizontal: 2 }}>
       {lead}
-      <Text style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{children}</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: size, fontWeight: small ? "500" : "600", letterSpacing: small ? 0 : -0.1, fontFamily: SANS }}>{children}</Text>
       {count !== undefined ? (
-        <Text style={{ color: c.foregroundMuted, fontSize: 13, fontVariant: ["tabular-nums"], opacity: 0.6 }}>{count}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: size, fontVariant: ["tabular-nums"], opacity: 0.6 }}>{count}</Text>
       ) : null}
       <View style={{ flex: 1 }} />
       {trailing}
@@ -153,8 +380,254 @@ export function Label({ c, children, count, lead, trailing }: { c: Colors; child
 }
 
 /**
+ * A hairline inside a control's edge. Web draws it as an inset shadow, so it takes no room; native
+ * has no inset shadows and gets a border.
+ */
+export function ring(color: string, width = 1): ViewStyle {
+  return WEB ? ({ boxShadow: `inset 0 0 0 ${width}px ${color}` } as ViewStyle) : { borderWidth: width, borderColor: color };
+}
+
+/**
+ * The one button: a pill in five variants (primary ink, accent, secondary, ghost, danger) and three
+ * sizes (30, 26, 22 px). It gives a little under the finger; `armed` turns it red for a second tap.
+ */
+export function Button({
+  c,
+  label,
+  icon,
+  onPress,
+  onLongPress,
+  variant = "secondary",
+  size = "md",
+  busy,
+  disabled,
+  armed,
+  accessibilityLabel,
+  tip,
+  shortcut,
+  trailingIcon,
+}: {
+  c: Colors;
+  label?: string;
+  icon?: string;
+  onPress: () => void;
+  onLongPress?: () => void;
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  /** Shows a loader in place of the icon and ignores presses until it clears. */
+  busy?: boolean;
+  disabled?: boolean;
+  armed?: boolean;
+  accessibilityLabel?: string;
+  /** A hover tooltip (none by default: the label says it). */
+  tip?: string | null;
+  shortcut?: string;
+  trailingIcon?: string;
+}) {
+  const s = BUTTON_SIZE[size];
+  const off = !!busy || !!disabled;
+  const ease = useEase("background-color, color, opacity, transform", 150);
+  const tipProps = useTooltip(c, tip ?? null, shortcut);
+  return (
+    <Pressable
+      {...tipProps}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled: off, busy: !!busy }}
+      disabled={off}
+      onPress={onPress}
+      onLongPress={onLongPress}
+    >
+      {(st) => {
+        const look = buttonLook(c, variant, !off && !!(st as Hover).hovered, armed);
+        return (
+          <View
+            style={[{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: s.gap,
+              height: s.height,
+              minWidth: s.height,
+              paddingHorizontal: label ? s.padding : 0,
+              borderRadius: R.chip,
+              backgroundColor: look.fill,
+              opacity: disabled && !busy ? 0.5 : 1,
+              transform: [{ scale: !off && (st as Hover).pressed ? s.press : 1 }],
+            } as ViewStyle, ease]}
+          >
+            {busy ? <PixelLoader color={look.ink} size={2} /> : icon ? <MotionIcon name={icon} size={s.icon} color={look.ink} active={!off && !!(st as Hover).hovered} /> : null}
+            {label ? (
+              <Text numberOfLines={1} style={{ color: look.ink, fontSize: s.font, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
+                {label}
+              </Text>
+            ) : null}
+            {trailingIcon ? <Icon name={trailingIcon} size={s.icon - 2} color={look.ink} /> : null}
+          </View>
+        );
+      }}
+    </Pressable>
+  );
+}
+
+/**
+ * A badge next to a name: 18 px, outlined only, quiet ink. `paid` is billing you should notice
+ * (usage, extra credit): full ink at 600.
+ */
+export function Badge({ c, label, paid, tone, icon }: { c: Colors; label: string; paid?: boolean; tone?: string; icon?: string }) {
+  const k = neutral(isLight(c.surface0));
+  const ink = tone ?? (paid ? c.foreground : c.foregroundMuted);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 3, height: 18, paddingHorizontal: 6, borderRadius: R.badge, ...ring(tone ? alpha(tone, 0.35) : k.line) }}>
+      {icon ? <Icon name={icon} size={10} color={ink} /> : null}
+      <Text numberOfLines={1} style={{ color: ink, fontSize: 10.5, fontWeight: paid ? "600" : "500", fontFamily: SANS }}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * A thread's state in a 24 px pill: working (neutral, the pixel loader), needs you (amber),
+ * failed (red), done (green). `icon` replaces the glyph.
+ */
+export function StatusPill({ c, kind, label, icon }: { c: Colors; kind: PillKind; label: string; icon?: string }) {
+  const look = pillLook(c, kind);
+  return (
+    <View
+      accessibilityLabel={label}
+      style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 24, paddingLeft: 8, paddingRight: 9, borderRadius: 12, backgroundColor: look.fill, ...(look.ring ? ring(look.ring) : null) }}
+    >
+      {icon ? (
+        <Icon name={icon} size={13} color={look.ink} />
+      ) : kind === "working" ? (
+        <PixelLoader color={look.ink} size={2} />
+      ) : kind === "done" ? (
+        <Icon name="Check" size={12} color={look.ink} />
+      ) : (
+        <StatusSquare color={look.ink} size={8} />
+      )}
+      <Text numberOfLines={1} style={{ color: look.ink, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+/** The changes at a glance in a 26 px outlined pill: +add −del, and a tap to see them. */
+export function DiffPill({ c, add, del, label, onPress, accessibilityLabel }: { c: Colors; add: number; del: number; label?: string; onPress?: () => void; accessibilityLabel?: string }) {
+  const k = neutral(isLight(c.surface0));
+  const ease = useEase("background-color", 150);
+  const body = (hovered: boolean) => (
+    <View style={[{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 9, borderRadius: 8, backgroundColor: hovered ? k.hover : "transparent", ...ring(k.line) } as ViewStyle, ease]}>
+      <Icon name="FileDiff" size={14} color={c.foregroundMuted} />
+      {label ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{label}</Text> : null}
+      <DiffStat c={c} add={add} del={del} size={12} bar={false} />
+    </View>
+  );
+  if (!onPress) return body(false);
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} onPress={onPress}>
+      {(st) => body(!!(st as Hover).hovered)}
+    </Pressable>
+  );
+}
+
+/** A small dot that breathes: the step a plan is on. Web runs it in CSS, native on the native driver. */
+export function PulseDot({ color, size = 5 }: { color: string; size?: number }) {
+  const reduce = useStillLoops();
+  const v = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (WEB) {
+      ensureMotionCss();
+      return;
+    }
+    if (reduce) {
+      v.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(v, { toValue: 0, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: NATIVE_DRIVER }),
+        Animated.timing(v, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: NATIVE_DRIVER }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [reduce, v]);
+  const dot = { width: size, height: size, borderRadius: size / 2, backgroundColor: color } as const;
+  if (WEB) return <View ref={reduce ? undefined : dataAttr("data-faro-pulse", "")} style={dot} />;
+  return (
+    <Animated.View
+      style={[dot, { opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }), transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] }) }] }]}
+    />
+  );
+}
+
+/**
+ * An on/off switch: a 40 × 20 track and a capsule thumb that springs across and stretches while
+ * you hold it. On is the accent.
+ */
+export function Switch({ c, value, onChange, label, disabled }: { c: Colors; value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
+  const reduce = useReducedMotion();
+  const h = hv(c);
+  const ease = useEase("background-color", 250);
+  const [held, setHeld] = useState(false);
+  const target = switchThumb(value, held);
+  const x = useRef(new Animated.Value(target.x)).current;
+  const w = useRef(new Animated.Value(target.width)).current;
+  useEffect(() => {
+    if (reduce) {
+      x.setValue(target.x);
+      w.setValue(target.width);
+      return;
+    }
+    // Width and left can't run on the native driver; a 300 ms spring on two values is cheap.
+    const anim = Animated.parallel([
+      Animated.spring(x, { toValue: target.x, ...SPRING.pill, useNativeDriver: false }),
+      Animated.spring(w, { toValue: target.width, ...SPRING.pill, useNativeDriver: false }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [reduce, x, w, target.x, target.width]);
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityState={{ checked: value, disabled: !!disabled }}
+      disabled={disabled}
+      hitSlop={6}
+      onPressIn={() => setHeld(true)}
+      onPressOut={() => setHeld(false)}
+      onPress={() => onChange(!value)}
+    >
+      {(st) => {
+        const hovered = !disabled && !!(st as Hover).hovered;
+        const track = value ? (hovered ? blend(c.accent, "#000000", 0.88) : c.accent) : hovered ? h.trackHover : h.track;
+        return (
+          <View style={[{ width: 40, height: 20, borderRadius: 10, backgroundColor: track, opacity: disabled ? 0.5 : 1 } as ViewStyle, ease]}>
+            <Animated.View
+              style={{
+                position: "absolute",
+                top: 2,
+                left: x,
+                width: w,
+                height: 16,
+                borderRadius: 8,
+                backgroundColor: "#FFFFFF",
+                ...edge("0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.12), 0 0 1px 0 rgba(0, 0, 0, 0.06)"),
+              }}
+            />
+          </View>
+        );
+      }}
+    </Pressable>
+  );
+}
+
+/**
  * A pill chip. `active` tints it with the accent; `onPress` makes it a button. `flat` is for chips
- * that sit on a glass surface already, like the composer: a soft tint instead of more glass.
+ * that sit on a composer or a card already: bare until hovered.
  */
 export function Chip({
   c,
@@ -187,54 +660,43 @@ export function Chip({
   onLongPress?: () => void;
 }) {
   const off = !!busy || !!disabled;
-  const ease = useEase("background-color, box-shadow, color, transform", 150);
-  const light = isLight(c.surface0);
-  const ink = active ? c.accent : c.foreground;
-  const g = glass(c);
-  const body = (hovered: boolean, pressed = false) => (
-    <View
-      style={[{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        height: 30,
-        paddingHorizontal: 12,
-        borderRadius: R.chip,
-        backgroundColor: active
-          ? alpha(c.accent, light ? (hovered ? 0.16 : 0.12) : hovered ? 0.28 : 0.22)
-          : flat
-            ? alpha(c.foreground, hovered ? (light ? 0.08 : 0.12) : light ? 0.045 : 0.07)
-            : hovered
-              ? g.fill
-              : g.soft,
-        ...edge(active ? `inset 0 0 0 1px ${alpha(c.accent, light ? 0.22 : 0.3)}` : flat ? "none" : g.chip),
-        opacity: disabled && !busy ? 0.45 : 1,
-        transform: [{ scale: pressed ? 0.97 : 1 }],
-      } as ViewStyle, ease]}
-    >
-      {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
-      {busy ? (
-        <PixelLoader color={active ? c.accent : c.foregroundMuted} size={2} />
-      ) : icon ? (
-        <Icon name={icon} size={13} color={active ? c.accent : c.foregroundMuted} />
-      ) : null}
-      <Text
-        numberOfLines={1}
-        style={{
-          color: ink,
-          fontSize: 13,
-          fontWeight: active ? "600" : "500",
-          letterSpacing: -0.1,
-          fontFamily: mono ? undefined : SANS,
-        }}
+  const ease = useEase("background-color, color, transform, opacity", 150);
+  const body = (hovered: boolean, pressed = false) => {
+    const look = chipLook(c, { active, flat, hovered });
+    // The icon stays a step quieter than the words, except when the chip is on.
+    const quiet = active ? c.accent : flat && !hovered ? look.ink : c.foregroundMuted;
+    return (
+      <View
+        style={[{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          height: 30,
+          paddingHorizontal: flat ? 10 : 12,
+          borderRadius: R.chip,
+          backgroundColor: look.fill,
+          opacity: disabled && !busy ? 0.5 : 1,
+          transform: [{ scale: pressed ? 0.97 : 1 }],
+        } as ViewStyle, ease]}
       >
-        {label}
-      </Text>
-      {count !== undefined ? (
-        <Text style={{ color: active ? c.accent : c.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{count}</Text>
-      ) : null}
-    </View>
-  );
+        {dot ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} /> : null}
+        {busy ? <PixelLoader color={quiet} size={2} /> : icon ? <MotionIcon name={icon} size={14} color={quiet} active={hovered && !off} /> : null}
+        <Text
+          numberOfLines={1}
+          style={{
+            color: look.ink,
+            fontSize: T.small,
+            fontWeight: "500",
+            letterSpacing: -0.1,
+            fontFamily: mono ? MONO : SANS,
+          }}
+        >
+          {label}
+        </Text>
+        {count !== undefined ? <Text style={{ color: quiet, fontSize: 12, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
+      </View>
+    );
+  };
   if (!onPress) return body(false);
   return (
     <Pressable
@@ -250,7 +712,11 @@ export function Chip({
   );
 }
 
-/** An iOS-style segmented control: the chosen segment rises out of a soft track. */
+/**
+ * A segmented control: a pill track, and one raised pill that springs to the chosen segment.
+ * Hairlines part the quiet segments, never the chosen one. Until the segments have been measured,
+ * the chosen one raises itself, so the first frame is already right.
+ */
 export function Segmented<K extends string>({
   c,
   options,
@@ -266,18 +732,32 @@ export function Segmented<K extends string>({
   label: string;
   stretch?: boolean;
 }) {
-  const light = isLight(c.surface0);
-  const ease = useEase("background-color, box-shadow", 180);
+  const h = hv(c);
+  const ease = useEase("color, opacity", 150);
   const reduce = useReducedMotion();
-  // Web: one raised thumb that slides to the chosen segment. It appears once the segments have
-  // been measured; until then (and on native) the chosen segment raises itself.
   const [boxes, setBoxes] = useState<Record<string, { x: number; w: number }>>({});
-  const box = WEB && value !== null ? boxes[value] : undefined;
-  const raised = light ? "rgba(255, 255, 255, 0.96)" : "rgba(255, 255, 255, 0.14)";
-  const raisedEdge = light
-    ? "inset 0 1px 0 rgba(255, 255, 255, 1), 0 0 0 0.5px rgba(20, 24, 36, 0.08), 0 1px 2px rgba(20, 24, 36, 0.08), 0 3px 8px -2px rgba(20, 24, 36, 0.12)"
-    : "inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.4), 0 2px 6px rgba(0, 0, 0, 0.35)";
-  const slide = reduce ? null : ({ transitionProperty: "left, width", transitionDuration: "260ms", transitionTimingFunction: "cubic-bezier(0.32, 0.72, 0, 1)" } as unknown as ViewStyle);
+  const box = value !== null ? boxes[value] : undefined;
+  const x = useRef(new Animated.Value(0)).current;
+  const w = useRef(new Animated.Value(0)).current;
+  const placed = useRef(false);
+  useEffect(() => {
+    if (!box) return;
+    // The first placement jumps: the thumb appears where it belongs and only later moves.
+    if (!placed.current || reduce) {
+      placed.current = true;
+      x.setValue(box.x);
+      w.setValue(box.w);
+      return;
+    }
+    const anim = Animated.parallel([
+      Animated.spring(x, { toValue: box.x, ...SPRING.pill, useNativeDriver: false }),
+      Animated.spring(w, { toValue: box.w, ...SPRING.pill, useNativeDriver: false }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [box?.x, box?.w, reduce, x, w]);
+  const selected = options.findIndex((o) => o.key === value);
+  const lines = separators(options.length, selected);
   return (
     <View
       accessibilityRole="radiogroup"
@@ -285,20 +765,18 @@ export function Segmented<K extends string>({
       style={{
         flexDirection: "row",
         alignSelf: stretch ? "stretch" : "flex-start",
-        padding: 2,
-        gap: 2,
-        borderRadius: R.control,
-        backgroundColor: alpha(c.foreground, light ? 0.055 : 0.1),
-        ...edge(light ? "inset 0 1px 2px rgba(20, 24, 36, 0.06), inset 0 0 0 0.5px rgba(20, 24, 36, 0.05)" : "inset 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px rgba(255, 255, 255, 0.05)"),
+        padding: 3,
+        borderRadius: R.chip,
+        backgroundColor: h.rest,
       }}
     >
       {box ? (
-        <View
+        <Animated.View
           pointerEvents="none"
-          style={[{ position: "absolute", top: 2, bottom: 2, left: box.x, width: box.w, borderRadius: R.control - 2, backgroundColor: raised, ...edge(raisedEdge) } as ViewStyle, slide]}
+          style={{ position: "absolute", top: 3, bottom: 3, left: x, width: w, borderRadius: R.chip, backgroundColor: h.thumb, ...edge(h.thumbShadow) }}
         />
       ) : null}
-      {options.map((o) => {
+      {options.map((o, i) => {
         const on = o.key === value;
         const own = on && !box;
         return (
@@ -308,29 +786,36 @@ export function Segmented<K extends string>({
             accessibilityLabel={o.label}
             accessibilityState={{ checked: on }}
             onPress={() => onChange(o.key)}
-            onLayout={
-              WEB
-                ? (e) => {
-                    const { x, width } = e.nativeEvent.layout;
-                    setBoxes((b) => (b[o.key]?.x === x && b[o.key]?.w === width ? b : { ...b, [o.key]: { x, w: width } }));
-                  }
-                : undefined
-            }
-            style={(st) => [{
+            onLayout={(e) => {
+              const { x: left, width } = e.nativeEvent.layout;
+              setBoxes((b) => (b[o.key]?.x === left && b[o.key]?.w === width ? b : { ...b, [o.key]: { x: left, w: width } }));
+            }}
+            style={{
               flexGrow: stretch ? 1 : 0,
               flexBasis: stretch ? 0 : "auto",
-              height: 26,
-              paddingHorizontal: stretch ? 4 : 10,
-              borderRadius: R.control - 2,
+              height: 24,
+              paddingHorizontal: stretch ? 8 : 11,
+              borderRadius: R.chip,
               alignItems: "center",
               justifyContent: "center",
-              backgroundColor: own ? raised : !on && (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-              ...edge(own ? raisedEdge : "none"),
-            } as ViewStyle, ease]}
+              backgroundColor: own ? h.thumb : "transparent",
+              ...edge(own ? h.thumbShadow : "none"),
+            }}
           >
-            <Text numberOfLines={1} style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: on ? "600" : "500", fontFamily: SANS }}>
-              {o.label}
-            </Text>
+            {(st) => (
+              <>
+                <View
+                  pointerEvents="none"
+                  style={[{ position: "absolute", left: 0, top: "28%", height: "44%", width: 1, borderRadius: 1, backgroundColor: alpha(c.foregroundMuted, 0.28), opacity: lines[i] ? 1 : 0 } as ViewStyle, ease]}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={[{ color: on || (st as Hover).hovered ? c.foreground : c.foregroundMuted, opacity: on ? 1 : (st as Hover).hovered ? 0.82 : 1, fontSize: T.micro, fontWeight: "500", fontFamily: SANS } as TextStyle, ease as TextStyle]}
+                >
+                  {o.label}
+                </Text>
+              </>
+            )}
           </Pressable>
         );
       })}
@@ -407,13 +892,85 @@ export function IconButton({
         transform: [{ scale: (state as { pressed?: boolean }).pressed && !disabled ? 0.92 : 1 }],
       }, ease]}
     >
-      {busy ? (
-        <PixelLoader color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
-      ) : (
-        <Icon name={icon} size={Math.round(size * 0.5)} color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} />
-      )}
+      {(state) =>
+        busy ? (
+          <PixelLoader color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)} size={Math.max(2, Math.round(size / 12))} />
+        ) : (
+          <MotionIcon
+            name={icon}
+            size={Math.round(size * 0.5)}
+            color={filled ? (off ? c.foregroundMuted : c.accentForeground) : (tone ?? c.foregroundMuted)}
+            active={!off && !!(state as Hover).hovered}
+          />
+        )
+      }
     </Pressable>
   );
+}
+
+// ── Icons that answer the pointer ─────────────────────────────────────────────────────────────
+
+/**
+ * What a Lucide icon does while the pointer is on its control (lucide-animated's idea, without its
+ * library): refresh turns, an arrow steps where it points, a bell tips, a close turns a quarter, a
+ * spark pops. A CSS transition on a spring, so leaving mid-way turns it back from where it is.
+ */
+const ICON_MOTION: Readonly<Record<string, ViewStyle["transform"]>> = (() => {
+  const out: Record<string, ViewStyle["transform"]> = {};
+  const put = (names: string, t: ViewStyle["transform"]) => {
+    for (const n of names.split(" ")) out[n] = t;
+  };
+  put("RefreshCw RefreshCcw RotateCw Repeat Repeat2", [{ rotate: "180deg" }]);
+  put("RotateCcw History Undo2 Undo", [{ rotate: "-40deg" }]);
+  put("Settings Settings2 Cog Sun", [{ rotate: "60deg" }]);
+  put("X Plus CirclePlus", [{ rotate: "90deg" }]);
+  put("ArrowRight ChevronRight ChevronsRight MoveRight Forward CornerDownRight LogIn SendHorizontal", [{ translateX: 2 }]);
+  put("ArrowLeft ChevronLeft ChevronsLeft Reply", [{ translateX: -2 }]);
+  put("ArrowDown ChevronDown Download ArrowDownToLine", [{ translateY: 2 }]);
+  put("ArrowUp ChevronUp Upload ArrowUpToLine", [{ translateY: -2 }]);
+  put("Send ArrowUpRight ExternalLink SquareArrowOutUpRight Rocket", [{ translateX: 2 }, { translateY: -2 }]);
+  put("Sparkles Star Heart Check CircleCheck Pin Zap WandSparkles Wand2 GitPullRequest GitBranch GitMerge CalendarCheck Activity Eye", [{ scale: 1.16 }]);
+  put("Search Pencil PenLine SquarePen MessageSquare MessageCircle MessageCircleQuestion Unlock Trash2 Flag", [{ rotate: "-12deg" }]);
+  put("Bell BellRing", [{ rotate: "16deg" }]);
+  put("Moon", [{ rotate: "-24deg" }]);
+  put("Hexagon", [{ rotate: "30deg" }]);
+  put("Play", [{ translateX: 1.5 }, { scale: 1.08 }]);
+  put("Copy Archive ListFilter Filter", [{ translateY: -1.5 }]);
+  return out;
+})();
+/** The icons' spring: a 6% overshoot, playful but brief. */
+const ICON_SPRING = springCss(420, 27);
+const ICON_EASE = WEB ? ({ transitionProperty: "transform", transitionDuration: `${ICON_SPRING.ms}ms`, transitionTimingFunction: ICON_SPRING.easing } as unknown as ViewStyle) : null;
+
+/** A Lucide icon that moves a little while `active` (its control is under the pointer), on the web. */
+export function MotionIcon({ name, size, color, active }: { name: string; size: number; color: string; active: boolean }) {
+  const reduce = useReducedMotion();
+  const move = WEB && !reduce ? ICON_MOTION[name] : undefined;
+  if (!move) return <Icon name={name} size={size} color={color} />;
+  const origin = name === "Bell" || name === "BellRing" ? ({ transformOrigin: "50% 15%" } as ViewStyle) : null;
+  return (
+    <View style={[{ transform: active ? move : [] }, origin, ICON_EASE]}>
+      <Icon name={name} size={size} color={color} />
+    </View>
+  );
+}
+
+/**
+ * A horizontal scroller whose edges fade only where there is more to see: a scroll-driven
+ * animation (web.ts), so the fade follows the scroll on the compositor with no listener. Web only.
+ */
+export function edgeFade(on = true) {
+  return (node: unknown) => {
+    const host = node as { getScrollableNode?: () => unknown } | null;
+    const el = (host?.getScrollableNode?.() ?? node) as { setAttribute?: (k: string, v: string) => void; removeAttribute?: (k: string) => void } | null;
+    if (!WEB || !el?.setAttribute) return;
+    if (!on) {
+      el.removeAttribute?.("data-faro-edges");
+      return;
+    }
+    ensureMotionCss();
+    el.setAttribute("data-faro-edges", "x");
+  };
 }
 
 /** `a` mixed into `base` at share `t`, as "r, g, b". */
@@ -589,11 +1146,162 @@ export function Sheen({ c, inset = 18 }: { c: Colors; inset?: number }) {
   return <View pointerEvents="none" style={{ position: "absolute", top: 0, left: inset, right: inset, height: 1, backgroundColor: tone }} />;
 }
 
-export function Card({ c, children, style, padded = true }: { c: Colors; children: ReactNode; style?: ViewStyle; padded?: boolean }) {
+/**
+ * A neutral raised sheet for cards in a list or a stream: the raised fill (white, or graphite in
+ * the dark) with a hairline and a close soft drop. No blur, so it scrolls for free.
+ */
+export function raised(c: Colors, hovered = false): ViewStyle {
+  const k = neutral(isLight(c.surface0));
+  return { backgroundColor: k.raised, ...edge(hovered ? k.shadowCardHover : k.shadowCard) };
+}
+
+/**
+ * The shared card. `raised` (the default) is the neutral sheet; `glass` the liquid glass for a
+ * card that floats on the backdrop; `tone` a soft wash of a status colour with no edge (a guard,
+ * a notice). With `onPress` it lifts a pixel on hover (a transform, so nothing around it moves)
+ * and gives a little when pressed. On web it carries the mark the cursor light follows.
+ */
+export function Card({
+  c,
+  children,
+  style,
+  padded = true,
+  material = "raised",
+  tone,
+  onPress,
+  accessibilityLabel,
+  accessibilityHint,
+  disabled,
+  glow = true,
+}: {
+  c: Colors;
+  children: ReactNode;
+  style?: ViewStyle;
+  padded?: boolean;
+  material?: "raised" | "glass";
+  /** A status colour: the card becomes its soft wash. */
+  tone?: string;
+  onPress?: () => void;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
+  disabled?: boolean;
+  /** The cursor light on web; off for a card inside another card. */
+  glow?: boolean;
+}) {
+  const ease = useEase("transform, box-shadow, background-color", 200);
+  const mark = WEB && glow ? dataAttr("data-faro-glow", "") : undefined;
+  const look = (hovered: boolean): ViewStyle =>
+    tone ? { backgroundColor: soft(c, tone) } : material === "glass" ? liquid(c, "fill", 18) : raised(c, hovered);
+  const base: ViewStyle = { borderRadius: R.card, overflow: "hidden", padding: padded ? 14 : 0 };
+  const sheen = material === "glass" && !tone ? <Sheen c={c} /> : null;
+  if (!onPress) {
+    return (
+      <View ref={mark} style={[look(false), base, style]}>
+        {sheen}
+        {children}
+      </View>
+    );
+  }
   return (
-    <View style={[liquid(c, "fill", 18), { borderRadius: R.card, overflow: "hidden", padding: padded ? 14 : 0 }, style]}>
-      <Sheen c={c} />
+    <Pressable
+      ref={mark}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
+      disabled={disabled}
+      onPress={onPress}
+      style={(st) => {
+        const hovered = !disabled && !!(st as Hover).hovered;
+        const pressed = !disabled && !!(st as Hover).pressed;
+        return [look(hovered), base, { transform: [{ translateY: hovered && !pressed ? -1 : 0 }, { scale: pressed ? 0.99 : 1 }] }, ease, style];
+      }}
+    >
+      {sheen}
       {children}
+    </Pressable>
+  );
+}
+
+/**
+ * A card's header row, 44 px: a 16 px icon, the title at 13/500, a quieter line after it, and a
+ * trailing slot (a tag, a count, a close button).
+ */
+export function CardHeader({ c, icon, iconColor, title, sub, trailing, lead }: { c: Colors; icon?: string; iconColor?: string; title: string; sub?: string | null; trailing?: ReactNode; lead?: ReactNode }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, paddingVertical: 8, paddingLeft: 14, paddingRight: 10 }}>
+      {lead ?? (icon ? <Icon name={icon} size={16} color={iconColor ?? c.foregroundMuted} /> : null)}
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: T.body, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
+        {title}
+      </Text>
+      {sub ? (
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
+          {sub}
+        </Text>
+      ) : null}
+      <View style={{ flex: 1 }} />
+      {trailing}
+    </View>
+  );
+}
+
+/** A card's footer: its actions in a row under a hairline. */
+export function CardFoot({ c, children, style }: { c: Colors; children: ReactNode; style?: ViewStyle }) {
+  const k = neutral(isLight(c.surface0));
+  return (
+    <View style={[{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, borderTopWidth: 1, borderTopColor: k.line2 }, style]}>
+      {children}
+    </View>
+  );
+}
+
+/**
+ * What a card folds to once it is settled: a 38 px row on a soft wash (green by default), the
+ * outcome and, at the far end, when or who. A tap can open what it led to.
+ */
+export function Resolved({ c, label, detail, icon = "CircleCheck", tone, onPress, accessibilityLabel }: { c: Colors; label: string; detail?: string | null; icon?: string; tone?: string; onPress?: () => void; accessibilityLabel?: string }) {
+  const ink = tone ?? c.statusSuccess;
+  const ease = useEase("opacity, transform", 150);
+  const body = (hovered: boolean, pressed: boolean) => (
+    <View
+      style={[{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        minHeight: 38,
+        paddingHorizontal: 12,
+        borderRadius: R.control,
+        backgroundColor: soft(c, ink),
+        opacity: hovered ? 0.86 : 1,
+        transform: [{ scale: pressed ? 0.99 : 1 }],
+      } as ViewStyle, ease]}
+    >
+      <Icon name={icon} size={15} color={ink} />
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: T.small, fontWeight: "500", fontFamily: SANS }}>
+        {label}
+      </Text>
+      <View style={{ flex: 1 }} />
+      {detail ? <Text numberOfLines={1} style={{ color: ink, opacity: 0.75, fontSize: T.small, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{detail}</Text> : null}
+      {onPress ? <Icon name="ChevronRight" size={13} color={ink} /> : null}
+    </View>
+  );
+  if (!onPress) return <View accessibilityLabel={label}>{body(false, false)}</View>;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} onPress={onPress}>
+      {(st) => body(!!(st as Hover).hovered, !!(st as Hover).pressed)}
+    </Pressable>
+  );
+}
+
+/** A 20 px tag: a status colour on its soft wash, or a quiet neutral one with a hairline. */
+export function Tag({ c, label, tone, icon }: { c: Colors; label: string; tone?: string; icon?: string }) {
+  const k = neutral(isLight(c.surface0));
+  const ink = tone ?? c.foregroundMuted;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, height: 20, paddingHorizontal: 7, borderRadius: R.badge, backgroundColor: tone ? soft(c, tone) : k.well, ...(tone ? null : ring(k.line2)) }}>
+      {icon ? <Icon name={icon} size={11} color={ink} /> : null}
+      <Text numberOfLines={1} style={{ color: ink, fontSize: 11, fontWeight: "500", fontFamily: SANS }}>
+        {label}
+      </Text>
     </View>
   );
 }
@@ -632,7 +1340,7 @@ export function Progress({ c, value, color }: { c: Colors; value: number; color?
   const pct = Math.max(0, Math.min(1, value));
   const fill = useGlide(pct);
   return (
-    <View style={{ height: 4, borderRadius: 2, backgroundColor: c.surface2, overflow: "hidden" }}>
+    <View style={{ height: 4, borderRadius: 2, backgroundColor: neutral(isLight(c.surface0)).line, overflow: "hidden" }}>
       <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: color ?? c.accent }]} />
     </View>
   );
@@ -672,7 +1380,8 @@ export function useGlide(target: number, duration = 420): Animated.Value {
 export function useEase(props: string, ms = 160): ViewStyle {
   const reduce = useReducedMotion();
   if (Platform.OS !== "web" || reduce) return {};
-  return { transitionProperty: props, transitionDuration: `${ms}ms`, transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)" } as unknown as ViewStyle;
+  // Faro's base spring as a CSS curve: presses and hovers land with a 1% give, not a stop.
+  return { transitionProperty: props, transitionDuration: `${ms}ms`, transitionTimingFunction: SPRING_CSS.easing } as unknown as ViewStyle;
 }
 
 function clock(ms: number): string {
@@ -881,6 +1590,7 @@ export function Glyph({ seed, size = 20, dim = false }: { seed: string; size?: n
 const ROLE_ICONS: Readonly<Record<string, string>> = {
   captain: "Compass",
   swarm: "Swords",
+  hive: "Hexagon",
   council: "Scale",
   "council-chair": "Scale",
   judge: "Gavel",
@@ -924,7 +1634,7 @@ export function Sigil({ seed, size = 20, role, dim = false }: { seed: string; si
 
 /** Working: a 3×2 grid of pixels lighting up in turn. */
 export function PixelLoader({ color, size = 3 }: { color: string; size?: number }) {
-  const reduce = useReducedMotion();
+  const reduce = useStillLoops();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (WEB) {

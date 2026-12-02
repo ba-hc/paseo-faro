@@ -11,13 +11,13 @@ const { syncLook } = await load("/client/web.ts");
 // 1. One radius scale, read live: Pixel steps every corner down, and back.
 {
   setStepped(false);
-  assert.deepEqual([R.float, R.card, R.control, R.chip], [24, 18, 12, 999]);
+  assert.deepEqual([R.float, R.composer, R.card, R.control, R.chip], [20, 18, 14, 12, 999]);
   assert.equal(setStepped(true), true);
   assert.equal(isStepped(), true);
   assert.deepEqual([R.float, R.card, R.control, R.badge, R.chip], [10, 6, 4, 2, 4]);
   assert.equal(setStepped(true), false);
   setStepped(false);
-  assert.equal(R.card, 18);
+  assert.equal(R.card, 14);
   console.log("ok: stepped radii");
 }
 

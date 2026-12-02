@@ -1,4 +1,5 @@
 import type { PaseoApi } from "./paseo";
+import { track } from "./track";
 import { CHECKPOINT_META, DELEGATED_BY, GUARD_DONE_META, GUARD_KIND, readGuardDone, type FaroValues } from "../shared/contracts";
 import { vendorOf } from "../shared/router";
 import { firstRequest, latestExchange } from "./timeline";
@@ -21,6 +22,7 @@ import {
 import { git } from "./git";
 import { invalidateCheck } from "./check";
 import type { TurnEntry } from "./turns";
+import { recordSwitch } from "./modellog";
 
 type HookAgent = {
   id: string;
@@ -48,6 +50,8 @@ export class Guards {
   /** Per agent: the last write to its done marks, so two marks in a row both land. */
   private marking = new Map<string, Promise<void>>();
   private readonly route: EscalateRoute | null;
+  /** Faro's settings, for the switch line an escalation leaves (set by the entry). */
+  valuesOf: () => Promise<FaroValues | null> = async () => null;
 
   constructor(route: EscalateRoute | null = null) {
     this.route = route;
@@ -160,6 +164,9 @@ export class Guards {
   }
 
   private async card(paseo: PaseoApi, agentId: string, data: { at: string; variant: "thrash" | "escalate" | "overlap"; title: string; body: string; files: string[]; otherId: string | null }): Promise<void> {
+    // 1.13: what the guard caught counts against that model for this kind of task ("What worked for you").
+    if (data.variant === "thrash") track.mark(agentId, "loop");
+    else if (data.variant === "escalate" && data.otherId) track.mark(data.otherId, "escalated");
     await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: `guard-${data.variant}-${data.at}`, kind: GUARD_KIND, version: 1, data });
   }
 
@@ -287,6 +294,11 @@ export class Guards {
       metadata: { ...placed.metadata, [DELEGATED_BY]: parentId, "faro.escalatedFrom": threadId },
     };
     const child = thread.workspaceId ? await paseo.workspaces.ref(thread.workspaceId).agents.create(options) : await paseo.agents.create({ ...options, cwd: thread.cwd });
+    // The new thread's chat says where it came from (modellog.ts; off with the setting).
+    const from = thread.model ?? thread.provider ?? "";
+    void this.valuesOf()
+      .then((values) => recordSwitch(paseo, child.id, { from, to: placed.label, why: "the guard flagged a loop" }, values))
+      .catch(() => undefined);
     return { ok: true, message: `Escalated to ${placed.label}.`, agentId: child.id };
   }
 
