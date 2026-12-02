@@ -308,6 +308,14 @@ export const faroSettings = defineSettings({
      */
     ruleOfTwo: z.enum(["guard", "off"]).default("guard"),
     // end 1.13 T settings
+    // 1.14 A settings (mutation probe)
+    // end 1.14 A settings
+    // 1.14 B settings (break together)
+    // end 1.14 B settings
+    // 1.14 C settings (provenance)
+    // end 1.14 C settings
+    // 1.14 D settings (proof in the PR, how long it usually takes)
+    // end 1.14 D settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;

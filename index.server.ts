@@ -752,6 +752,8 @@ export default function contribute(host: PluginServerContext) {
         extra.push(MEMORY_NOTE);
       }
       // end 1.13 tools
+      // 1.14 tools
+      // end 1.14 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
       return {
@@ -918,6 +920,8 @@ export default function contribute(host: PluginServerContext) {
             // 1.13 T: the legs this turn's calls added; a turn that completed all three without asking tells you once.
             void taint.turn(paseo, agent, entries, current).catch((error) => console.error("Faro: rule of two:", error));
             // end 1.13 turn
+            // 1.14 turn
+            // end 1.14 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
               if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
@@ -1219,6 +1223,18 @@ export default function contribute(host: PluginServerContext) {
   removers.push(server.addHook("agent.archive.after", async ({ agent }, { paseo }) => taint.forget(paseo, agent.id)));
   // end 1.13 T
 
+  // ── 1.14 A mutation probe ──
+  // end 1.14 A
+
+  // ── 1.14 B break together ──
+  // end 1.14 B
+
+  // ── 1.14 C provenance ──
+  // end 1.14 C
+
+  // ── 1.14 D proof in the PR ──
+  // end 1.14 D
+
   return () => {
     // 1.13 dispose
     safetyWire.dispose();
@@ -1228,6 +1244,8 @@ export default function contribute(host: PluginServerContext) {
     lab.dispose();
     interrupts.leak = null;
     // end 1.13 dispose
+    // 1.14 dispose
+    // end 1.14 dispose
     turnsWire.dispose();
     peeks.dispose();
     mission.dispose();

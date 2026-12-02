@@ -98,6 +98,10 @@ export default function contribute(client: PluginClientContext) {
     }),
     // ── 1.13 T ── the card a full-access agent leaves after a turn that had all three of the Rule of Two
     ...addTaintTimeline(client),
+    // ── 1.14 A ──
+    // ── 1.14 B ──
+    // ── 1.14 C ──
+    // ── 1.14 D ──
 
     // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses
     setAudioPlayer((source) => client.playAudio(source)),
