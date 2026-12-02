@@ -14,7 +14,7 @@
  */
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, readdir, readlink, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, readlink, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { addRun, readRuns, safeRel, type RunRecord, type RunStore } from "../shared/lab";
@@ -295,8 +295,17 @@ export async function treeOf(cwd: string, timeout = 60_000, skip: readonly strin
   try {
     const rel = (await git(cwd, ["rev-parse", "--git-path", "index"])).trim();
     if (!rel) return null;
-    // Starting from a copy keeps git's stat cache, so unchanged files aren't read again.
-    await copyFile(isAbsolute(rel) ? rel : resolve(cwd, rel), tmpIndex).catch(() => undefined);
+    // Starting from a copy keeps git's stat cache, so unchanged files aren't read again. The copy keeps the index's
+    // own time: git trusts a cached entry only for a file older than the index, and a fresh time would hide an edit
+    // of the same size made within the same second (git on Linux compares whole seconds). Without that time, no cache.
+    const index = isAbsolute(rel) ? rel : resolve(cwd, rel);
+    try {
+      await copyFile(index, tmpIndex);
+      const st = await stat(index);
+      await utimes(tmpIndex, st.atime, st.mtime);
+    } catch {
+      await rm(tmpIndex, { force: true }).catch(() => undefined);
+    }
     const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
     const base = ["-c", "core.quotepath=false", "-c", "color.ui=false"];
     const opts = { cwd, env, maxBuffer: 4 * 1024 * 1024, timeout, windowsHide: true };

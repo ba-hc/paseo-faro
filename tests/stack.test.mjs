@@ -522,6 +522,11 @@ try {
   git(repo, "add", "src/app.js");
   await put(repo, "docs/guide.md", "edited, not committed\n");
   await put(repo, "scratch.txt", "untracked\n");
+  // Git rewrites an index whose entries are as new as the index itself when it next reads it (`diff`
+  // does, even with optional locks off; git on Linux counts whole seconds): wait that second out and
+  // refresh once, so the index below only changes if Faro changes it.
+  await new Promise((r) => setTimeout(r, 1100));
+  try { git(repo, "update-index", "-q", "--refresh"); } catch {}
   const fp = async () => ({
     head: git(repo, "rev-parse", "HEAD"),
     headRef: git(repo, "symbolic-ref", "HEAD"),

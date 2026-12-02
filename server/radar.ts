@@ -9,7 +9,7 @@
  * so the same files always give the same commit: nothing piles up, and the answers cache by commit.
  * Git removes them with its normal garbage collection.
  */
-import { copyFile, readdir, rm, stat } from "node:fs/promises";
+import { copyFile, readdir, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { inBatches } from "./batch";
@@ -51,7 +51,7 @@ export async function gitx(cwd: string, args: string[], opts: { timeout?: number
       maxBuffer: 8 * 1024 * 1024,
       timeout: opts.timeout ?? 10_000,
       windowsHide: true,
-      ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", ...opts.env },
     });
     return { code: 0, stdout, stderr, timedOut: false };
   } catch (error) {
@@ -141,9 +141,13 @@ export async function snapshot(dir: string, opts: { addTimeoutMs?: number } = {}
     let seeded = false;
     try {
       await copyFile(indexPath, tmp);
+      // With the index's own time, or git's racy-clean check can't see an edit of the same size in the same second.
+      const st = await stat(indexPath);
+      await utimes(tmp, st.atime, st.mtime);
       seeded = true;
     } catch {
       // No index yet, or it is busy for a moment: start from HEAD instead (slower: every file is read).
+      await rm(tmp, { force: true }).catch(() => undefined);
     }
     if (!seeded && (await gitx(dir, [...quiet, "read-tree", "HEAD"], { env, timeout: 15_000 })).code !== 0) return skip("Couldn't read the files.");
     const add = await gitx(dir, [...quiet, "add", "-A"], { env, timeout: opts.addTimeoutMs ?? 30_000 });

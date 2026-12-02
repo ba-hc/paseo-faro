@@ -22,9 +22,11 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 export const COMMIT_TIMEOUT_MS = 10 * 60_000;
 
 export async function git(cwd: string, args: string[], opts: { timeout?: number } = {}): Promise<string> {
-  // Paths as they are (no octal escapes for "diseño.ts"), and no pager or colour.
+  // Paths as they are (no octal escapes for "diseño.ts"), and no pager or colour. A read such as
+  // `status` doesn't rewrite your index (or take its lock while you run git yourself).
   const { stdout } = await run("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], {
     cwd,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
     maxBuffer: 4 * 1024 * 1024,
     timeout: opts.timeout ?? 8000,
     windowsHide: true,

@@ -82,7 +82,7 @@ const yieldNow = (): Promise<void> => new Promise((done) => setImmediate(done));
 /** Runs git and returns its whole output, for the few calls with a lot to say or a list to read from stdin. Never a shell. */
 function gitRaw(cwd: string, args: string[], input: string | null, timeout: number): Promise<Buffer> {
   return new Promise((done, fail) => {
-    const child = spawn("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], { cwd, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
     const chunks: Buffer[] = [];
     let size = 0;
     let over = false;
