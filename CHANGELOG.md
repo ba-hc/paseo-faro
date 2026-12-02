@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.17.0 — 2026-12-02
+
+Faro now reads the changes that hurt people outside the diff: the migration that drops a column in production, the API field a mobile app still reads, the library that doubles the download, and the rule your team keeps repeating in review. All of it on the host, from git and the repo's own build, with no model.
+
+### Safety
+- **Data at risk.** Migrations and schema changes the branch adds are read for what they do to data: plain SQL (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `DELETE`/`UPDATE` with no `WHERE`, a type changed, `NOT NULL`, a rename), Prisma, Django, Rails, Alembic, Knex, TypeORM, Sequelize, Drizzle, and resets added to scripts and CI. A destructive one holds the merge like a leaked key ("Held: 1 data risk") until you **Remove it** or **Keep it…** with a reason that goes to the PR. Down migrations, seeds, fixtures and tables made in the same branch only warn. Setting `dataHolds` (on).
+- The pull request card says what holds the merge when it isn't a skipped test.
+
+### Review
+- **Breaking for clients.** OpenAPI (JSON and YAML), GraphQL and protobuf files the branch changed are compared with its base: operations, fields and rpcs removed, required parameters added, types changed, request enum values removed, protobuf numbers reused or dropped without `reserved`. Breaking first, safe changes folded, **Tell the agent**, and **`faro_contract_changes`** for agents (setting `breakingTool`, on).
+- **House checks.** `checks` in `.faro/config.json` (a name, a safe pattern, paths, a message) run on the lines the branch adds, with `faro-allow` to opt a line out; agents get one line naming them. Faro keeps the review notes you send and, after the same note three times on two days or to two threads, offers **Add as a rule** (and a check), written to `.faro/config.json` and trusted in the same tap. Setting `houseChecks` (on).
+
+### Checks
+- **Build size.** **Compare builds** builds the old code and your files in copies (`size` in the trusted config, or the `build` script and its framework's folders), pairs files across hashed names and compares them gzipped: "+42 KB gzipped (+3 %)", the top files, a bar per kind, the build times, **Tell the agent**.
+
+### Shipping
+- **Checked by Faro** adds the build size (on these exact files), data at risk, the API contract line and the house checks.
+
+### Fixes
+- Literal byte-order marks in source are written as escapes, so Faro's own safety checks stay clean on this repo.
+- The README no longer repeats two bullets and a phrase of its introduction.
+- Doctor's note on refused config entries covers house checks too.
+
 ## 1.16.0 — 2026-12-02
 
 Faro now settles the arguments that start after "the tests pass": which of these errors are new, does the app still start, which tests even reach this change, and which files tend to break when touched. Each answer comes from the repo's own tools and history, run in throwaway copies or read with git, with no model.

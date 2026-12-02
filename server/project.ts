@@ -5,6 +5,7 @@
  *     "check": "pnpm typecheck",            // per-turn check (beats .faro/check and package.json)
  *     "fullCheck": "pnpm test && pnpm e2e", // before a PR
  *     "rules": ["Never use WooCommerce; Next.js + Supabase.", "Don't touch main."],
+ *     "checks": [{ "name": "No console.log in src", "pattern": "console\\.log\\(", "paths": ["src/**"], "message": "Use log() from src/log.ts" }],
  *     "route": { "overrides": { "ui": "claude/claude-opus-*" }, "workhorses": ["claude/claude-sonnet-*"] },
  *     "snippets": [{ "label": "Release notes", "text": "Write release notes for…", "steer": false }],
  *     "worktree": { "copyFiles": [".env.local"], "setup": "pnpm install --prefer-offline", "teardown": "docker compose down", "ports": true },
@@ -12,7 +13,8 @@
  *     "preview": { "url": "http://localhost:$FARO_PORT", "capture": "npx playwright screenshot --full-page $FARO_URL $FARO_OUT" },
  *     "coverage": { "command": "npx --no-install vitest run --coverage --coverage.reporter=lcov", "report": "coverage/lcov.info" },
  *     "problems": ["npx --no-install tsc --noEmit --pretty false", "npx --no-install eslint -f json src"],
- *     "boot": { "command": "pnpm dev", "url": "http://localhost:$PORT/", "ready": "ready in", "seconds": 60, "paths": ["/", "/api/health"] }
+ *     "boot": { "command": "pnpm dev", "url": "http://localhost:$PORT/", "ready": "ready in", "seconds": 60, "paths": ["/", "/api/health"] },
+ *     "size": { "command": "pnpm build", "dirs": ["dist"] }
  *   }
  *
  * Every field is optional and anything malformed is dropped, never thrown: a typo in a repo file
@@ -22,6 +24,8 @@ import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 import { readBoot, type BootConfig } from "../shared/boot";
+import { readChecks, type HouseCheck } from "../shared/house";
+import { readSize, type SizeConfig } from "../shared/size";
 import { safeCommand, trustState } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
@@ -39,7 +43,7 @@ export type PreviewConfig = { url: string; capture: string };
 export type CoverageConfig = { command: string; report: string };
 /** The most commands "New problems" runs from a config, each on the old code and on yours. */
 export const MAX_PROBLEM_COMMANDS = 4;
-export type { BootConfig };
+export type { BootConfig, SizeConfig };
 export type ProjectConfig = {
   check: string | null;
   fullCheck: string | null;
@@ -54,6 +58,10 @@ export type ProjectConfig = {
   problems: string[];
   /** How "Does it start?" starts the app in a throwaway copy, and the loopback address and pages it asks (shared/boot.ts). */
   boot: BootConfig | null;
+  /** How "Build size" builds the project in throwaway copies, and up to 4 folders inside the repo the build writes (none: Faro finds them). */
+  size: SizeConfig | null;
+  /** House checks: patterns Faro looks for in the lines a branch adds (shared/house.ts). Entries it won't run are in `refused` as `checks[1].pattern`. */
+  checks: HouseCheck[];
   /** Commands left out because they aren't one safe line (`worktree.setup`, `hooks.onLimit`…). */
   refused: string[];
 };
@@ -163,6 +171,9 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
   // An address off this computer, a command that isn't one safe line or a pattern that is too long is refused whole, never mended.
   const bt = d.boot && typeof d.boot === "object" && !Array.isArray(d.boot) ? (d.boot as Record<string, unknown>) : null;
   const boot = bt ? readBoot(bt, command(bt.command, "boot.command", refused), refused) : null;
+  // The same for the build: one safe line, and folders inside the repo (at most 4) or none of it.
+  const sz = d.size && typeof d.size === "object" && !Array.isArray(d.size) ? (d.size as Record<string, unknown>) : null;
+  const size = sz ? readSize(sz, command(sz.command, "size.command", refused), refused) : null;
   return {
     worktree: worktree && (worktree.copyFiles.length || worktree.setup || worktree.teardown || worktree.ports) ? worktree : null,
     hooks,
@@ -170,9 +181,12 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
     coverage: covCommand && covReport ? { command: covCommand, report: covReport } : null,
     problems,
     boot,
+    size,
     check: command(d.check, "check", refused),
     fullCheck: command(d.fullCheck, "fullCheck", refused),
     rules,
+    // A pattern that could run away on a long line, a bad glob or flag is refused whole, never mended (shared/house.ts).
+    checks: readChecks(d.checks, refused),
     route: { overrides, workhorses: workhorses?.length ? workhorses : null },
     snippets,
     refused,

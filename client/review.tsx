@@ -3,7 +3,8 @@
  * (a skipped test holds the merge until you decide), and, below, the pieces of a guided review.
  * Faro 1.13 adds the safety checks to the same list: a secret, hidden characters or a lookalike
  * package hold the merge the same way, a new dependency or a changed instruction file is flagged
- * (amber), and the files that usually change together are named.
+ * (amber), and the files that usually change together are named. Faro 1.17 adds data at risk: a
+ * migration or schema change that drops, truncates or rewrites data holds the merge the same way.
  */
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
@@ -14,6 +15,7 @@ import type { z } from "zod";
 import { hardChecksRpc, keepSkipped, type hardChecksOut } from "../shared/review-contracts";
 import { agentFilesScan, registryCheck, safetyKeep } from "../shared/safety-contracts";
 import { AGENT_LABEL, HIDDEN_LABEL, SECRET_LABEL, keyKind } from "../shared/safety";
+import { DATA_WORDS, RESET_WHERE, isDataKey } from "../shared/data";
 import { useT, type Translate } from "./i18n";
 import type { HeldCounts } from "../shared/hardchecks";
 import { Fold } from "./motion";
@@ -24,14 +26,15 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * "Held: 1 secret · 1 skipped test", in the reader's language: what Merge says while something
- * holds it. A skipped test, and (unless Settings turned them off) a secret, hidden characters or
- * a lookalike package nobody kept. The PR panel uses it in place of its skipped-test-only label.
+ * holds it. A skipped test, and (unless Settings turned them off) a secret, hidden characters, a
+ * lookalike package or a data risk nobody kept. The PR panel uses it in place of its skipped-test-only label.
  */
 export function heldLabel(t: Translate, c: Partial<HeldCounts>): string {
   const parts = [
     c.secrets ? (c.secrets === 1 ? t("1 secret") : t("{n} secrets", { n: c.secrets })) : "",
     c.hidden ? (c.hidden === 1 ? t("1 line with hidden characters") : t("{n} lines with hidden characters", { n: c.hidden })) : "",
     c.deps ? (c.deps === 1 ? t("1 lookalike package") : t("{n} lookalike packages", { n: c.deps })) : "",
+    c.data ? (c.data === 1 ? t("1 data risk") : t("{n} data risks", { n: c.data })) : "",
     c.skipped ? (c.skipped === 1 ? t("1 skipped test") : t("{n} skipped tests", { n: c.skipped })) : "",
   ].filter(Boolean);
   return t("Held: {what}", { what: parts.join(" · ") });
@@ -42,6 +45,7 @@ export type HardChecks = z.output<typeof hardChecksOut>;
 type Secret = NonNullable<HardChecks["secrets"]>[number];
 type Hidden = NonNullable<HardChecks["hidden"]>[number];
 type Dep = NonNullable<HardChecks["deps"]>[number];
+type DataRisk = NonNullable<HardChecks["data"]>[number];
 type RegistryOut = z.output<typeof registryCheck.output>;
 type ScanOut = z.output<typeof agentFilesScan.output>;
 
@@ -120,6 +124,7 @@ export function HardChecksSection({
   const [busy, setBusy] = useState<string | null>(null);
   const [allSkips, setAllSkips] = useState(false);
   const [allDeps, setAllDeps] = useState(false);
+  const [allData, setAllData] = useState(false);
   /** The registry's answer per package, kept while the panel is open: it is a tap, not a poll. */
   const [registry, setRegistry] = useState<Record<string, RegistryOut | "busy">>({});
   const [scan, setScan] = useState<ScanOut | "busy" | null>(null);
@@ -151,6 +156,11 @@ export function HardChecksSection({
   const odd = deps.filter((d) => d.lookalike || d.notInLock || d.installScript || d.unpinned);
   const calm = deps.filter((d) => !odd.includes(d));
   const depsShown = allDeps ? deps : [...odd, ...calm].slice(0, SKIPS_SHOWN + 1);
+  // 1.17: data at risk. Undecided ones, those that hold first; a `warn` one is a note and holds nothing.
+  const dataHolds = h.dataHolds !== false;
+  const data = h.data ?? [];
+  const openData = data.filter((d) => !d.kept).sort((a, b) => Number(b.severity === "holds") - Number(a.severity === "holds"));
+  const dataShown = allData ? openData : openData.slice(0, SKIPS_SHOWN + 2);
 
   /** Everything you decided to keep, of every kind, with the reason that went to the PR. */
   const decided: Array<{ key: string; icon: string; title: string; where: string; reason: string }> = [
@@ -158,6 +168,7 @@ export function HardChecksSection({
     ...secrets.filter((s) => !!s.kept).map((s) => ({ key: s.key, icon: "KeyRound", title: t("A secret kept, on purpose"), where: `${s.path}:${s.line}  ${s.masked}`, reason: s.kept?.reason ?? "" })),
     ...hidden.filter((s) => !!s.kept).map((s) => ({ key: s.key, icon: "EyeOff", title: t("Hidden characters kept, on purpose"), where: `${s.path}:${s.line}  ${s.shown}`, reason: s.kept?.reason ?? "" })),
     ...deps.filter((d) => !!d.kept).map((d) => ({ key: d.key, icon: "Package", title: t("A package kept, on purpose"), where: `${d.name}  ${d.manifest}`, reason: d.kept?.reason ?? "" })),
+    ...data.filter((d) => !!d.kept).map((d) => ({ key: d.key, icon: "Database", title: t("A data risk kept, on purpose"), where: `${d.path}:${d.line}  ${d.text}`, reason: d.kept?.reason ?? "" })),
   ];
 
   const decide = async (key: string, undo: boolean) => {
@@ -165,8 +176,8 @@ export function HardChecksSection({
     setBusy(key);
     try {
       const args = { cwd, agentId: leadId, key, ...(undo ? { undo: true } : { reason }) };
-      // A skipped test keeps its own RPC from 1.12; the other findings have theirs.
-      const r = keyKind(key) === "skip" ? await keep(args) : await keepFinding(args);
+      // A skipped test keeps its own RPC from 1.12; the other findings, data at risk among them, have theirs.
+      const r = keyKind(key) === "skip" && !isDataKey(key) ? await keep(args) : await keepFinding(args);
       toast.show(r.message);
       setKeeping(null);
       setReason("");
@@ -214,8 +225,8 @@ export function HardChecksSection({
     }
   };
 
-  const keepButton = (key: string) =>
-    holds ? <Button c={c} size="xs" variant="ghost" label={t("Keep…")} disabled={!!busy} onPress={() => (setKeeping(key), setReason(""))} /> : null;
+  const keepButton = (key: string, on = holds) =>
+    on ? <Button c={c} size="xs" variant="ghost" label={t("Keep…")} disabled={!!busy} onPress={() => (setKeeping(key), setReason(""))} /> : null;
   const keepForm = (key: string, placeholder: string, submit: string) =>
     keeping === key ? (
       <View style={{ gap: 4, marginTop: 4 }}>
@@ -349,6 +360,42 @@ export function HardChecksSection({
     </HardRow>
   );
 
+  /** What the agent is asked to do about a data risk: take it out, or make it lose nothing. */
+  const dataAsk = (d: DataRisk): string => {
+    const at = `${d.path}:${d.line} (\`${d.text.replace(/`/g, "'")}\`)`;
+    return d.kind === "reset"
+      ? `The branch adds a command that wipes a database at ${at}. Take it out of the file, or make it run only against a throwaway database, and say which one it targets.`
+      : `The branch adds a change that puts data at risk at ${at}: ${d.why}. Take it out, or change it so no data is lost: add the new column or table first, copy the data across, and drop the old one in a later change once nothing reads it. If it has to stay, say why.`;
+  };
+
+  const dataRow = (d: DataRisk) => {
+    const heldNow = d.severity === "holds" && dataHolds;
+    return (
+      <HardRow
+        key={d.key}
+        c={c}
+        tone={heldNow ? "hold" : "warn"}
+        icon="Database"
+        title={t(DATA_WORDS[d.kind], { target: d.target })}
+        detail={<Mono c={c}>{`${d.path}:${d.line}  ${d.text}`}</Mono>}
+        hold={heldNow ? decidingHold : undefined}
+        actions={
+          keeping === d.key ? null : (
+            <>
+              {leadId ? (
+                <Button c={c} size="xs" variant="primary" icon="Wrench" label={t("Remove it")} busy={busy === "ask"} disabled={!!busy} onPress={() => ask(dataAsk(d), t("Asked to remove it"))} />
+              ) : null}
+              {d.severity === "holds" ? keepButton(d.key, dataHolds) : null}
+            </>
+          )
+        }
+      >
+        {d.kind === "reset" ? <Muted c={c}>{t(RESET_WHERE[d.severity])}</Muted> : null}
+        {keepForm(d.key, t("Why keep it? It goes in the PR."), t("Keep it"))}
+      </HardRow>
+    );
+  };
+
   /** What the registry said, in words: it only exists once you tapped. */
   const registryLine = (r: RegistryOut): ReactNode => {
     if (!r.checked || (r.exists === null && !r.created)) return <Muted c={c}>{t(r.message)}</Muted>;
@@ -448,6 +495,18 @@ export function HardChecksSection({
               <Button c={c} size="xs" variant="ghost" label={allDeps ? t("Show fewer") : t("Show all ({n})", { n: deps.length })} onPress={() => setAllDeps((v) => !v)} />
             ) : null}
           </HardRow>
+        )}
+
+        {h.data === undefined ? null : openData.length === 0 ? (
+          <HardRow c={c} tone="ok" icon="CircleCheck" title={data.length ? t("No data at risk without a decision") : t("No data at risk in the added changes")} />
+        ) : (
+          <>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11, fontWeight: "600", marginTop: 3, fontFamily: SANS }}>{t("Data at risk")}</Text>
+            {dataShown.map(dataRow)}
+            {openData.length > SKIPS_SHOWN + 2 ? (
+              <Button c={c} size="xs" variant="ghost" label={allData ? t("Show fewer") : t("Show all ({n})", { n: openData.length })} onPress={() => setAllData((v) => !v)} />
+            ) : null}
+          </>
         )}
 
         <Fold open={decided.length > 0} gap={3}>

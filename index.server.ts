@@ -134,6 +134,7 @@ import { registerCoverage } from "./server/coverage";
 import { registerProblems } from "./server/problems"; // 1.16 A
 import { AFFECTED_NOTE, registerAffected } from "./server/affected-tool"; // 1.16 B
 import { registerBoot } from "./server/boot"; // 1.16 C
+import { registerSize } from "./server/size"; // 1.17 A
 import { registerMission } from "./server/mission-wire";
 import { registerRadar } from "./server/radar-wire";
 import { eventLog } from "./server/crew";
@@ -149,6 +150,8 @@ import { registerShip, radarHitsOf, type ShipWire } from "./server/ship";
 import { registerEta } from "./server/eta";
 import { registerProfile } from "./server/profile";
 import { registerFragile } from "./server/fragile";
+import { BREAKING_NOTE, registerBreaking } from "./server/breaking-tool"; // 1.17 C
+import { registerHouse } from "./server/house"; // 1.17 D
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -791,6 +794,18 @@ export default function contribute(host: PluginServerContext) {
       }
       // end 1.16 tools
       // 1.17 tools
+      // 1.17 D: one line naming the house checks (`checks` in the trusted .faro/config.json) for agents in a git project, while its
+      // setting is on. Not for plain chats, council seats or other read-only helpers.
+      if (current?.houseChecks) {
+        const house = await houseWire.note({ cwd: request.cwd, role, kind, plainChat, checks: repo?.checks });
+        if (house) extra.push(house);
+      }
+      // 1.17 C: `faro_contract_changes` for agents in a git project (not plain chats, council seats or read-only helpers), while its
+      // setting is on.
+      if (current?.breakingTool && current.routeTools && !plainChat && (await breakingWire.wants({ cwd: request.cwd, role, kind }))) {
+        more.push(...breakingWire.tools());
+        extra.push(BREAKING_NOTE);
+      }
       // end 1.17 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
@@ -1348,15 +1363,29 @@ export default function contribute(host: PluginServerContext) {
   // end 1.16 D
 
   // ── 1.17 A build size ──
+  // "Build size": the project's build (`size` in the trusted .faro/config.json, or a package.json build script) run twice, once on the old
+  // code and once on your files, each in a throwaway copy, only on your tap; what the builds wrote, gzipped file by file, compared by name
+  // with the hash taken out. Nothing is installed, pushed or sent. "Tell the agent" queues the files that grew, on your tap only.
+  const sizeWire = registerSize(server, { gate: lab.gate });
+  removers.push(() => sizeWire.dispose());
   // end 1.17 A
 
   // ── 1.17 B data at risk ──
   // end 1.17 B
 
   // ── 1.17 C breaking for clients ──
+  // "Breaking for clients": the API contract files the branch changed (OpenAPI or Swagger, GraphQL schemas, protobuf), read at the
+  // branch's base and now with git (no model, nothing sent), and which differences break a client built for the old one.
+  // `faro_contract_changes` for agents; the Changes tab's card for you, where "Tell the agent" queues the list to the lead, once,
+  // on your tap only.
+  const breakingWire = registerBreaking(server, { values: valuesOrNull });
   // end 1.17 C
 
   // ── 1.17 D house checks ──
+  // "House checks": your team's own pattern checks (`checks` in the trusted .faro/config.json) run on the lines the branch adds, read with
+  // git (no model, nothing sent); the Changes tab's card, "Tell the agent" on your tap, and a line for agents in a git project. The review
+  // notes you send the lead are kept in `faro-house.jsonl` (200 per repository), and a note you keep writing becomes a suggested rule.
+  const houseWire = registerHouse(server, { values: valuesOrNull, file: join(faroHome, "faro-house.jsonl") });
   // end 1.17 D
 
   return () => {
@@ -1381,6 +1410,8 @@ export default function contribute(host: PluginServerContext) {
     fragileWire.dispose();
     // end 1.16 dispose
     // 1.17 dispose
+    breakingWire.dispose();
+    houseWire.dispose();
     // end 1.17 dispose
     turnsWire.dispose();
     peeks.dispose();

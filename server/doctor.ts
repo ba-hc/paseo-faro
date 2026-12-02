@@ -104,7 +104,8 @@ export async function doctor(paseo: PaseoApi, values: FaroValues | null, cwd?: s
         area: "Repo config",
         ok: false,
         warn: true,
-        detail: `${config.refused.join(", ")} in ${CONFIG_FILE} ${config.refused.length > 1 ? "don't" : "doesn't"} run: a command must be one line of at most 400 characters, without backticks.`,
+        // Commands and, since 1.17, house checks: a refused entry is left out whole, whichever it is.
+        detail: `${config.refused.join(", ")} in ${CONFIG_FILE} ${config.refused.length > 1 ? "are" : "is"} left out: a command must be one line of at most 400 characters, without backticks, and a house check needs a safe pattern of at most 200 characters.`,
       });
     }
   }

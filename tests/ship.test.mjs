@@ -145,6 +145,7 @@ const run = (tree, ok, m, extra = {}) => ({ tree, command: "npm test", ok, at: m
   assert.match(block, /New lines run by a test: 31 of 40/);
 }
 
+const baseHardLite = () => ({ files: 2, skipped: [], tests: { deletedFiles: [], removedAssertions: 0, removedTests: 0, loosened: [] }, ci: { touched: [], weakened: [] } });
 // ── Does it start? and Handle with care (1.16) ──
 {
   const at = new Date(NOW - 600_000).toISOString();
@@ -162,7 +163,21 @@ const run = (tree, ok, m, extra = {}) => ({ tree, command: "npm test", ok, at: m
   assert.match(pl(problems({ verdict: "clean", freshTotal: 0, fixedTotal: 0, kept: 5, scope: "turn" })).text, /No new problems · 5 already there, on these exact files \(.*last turn only\)$/);
   assert.equal(pl(problems(), "T2"), null);
   assert.equal(pl(problems({ verdict: "unknown" })), null, "a tool that couldn't be compared vouches for nothing");
+  const size = (o = {}) => ({ at, verdict: "bigger", why: "", old: { gzip: 1_000_000 }, now: { gzip: 1_042_000 }, changes: [], tree: "T1", ...o });
+  const sl = (z, tree = "T1") => S.sizeLine({ size: z, tree, now: NOW });
+  assert.equal(sl(null), null);
+  assert.match(sl(size()).text, /^Build size: .*\+42 KB.*on these exact files\)$/);
+  assert.equal(sl(size(), "T2"), null);
+  assert.equal(sl(size({ verdict: "unknown", why: "the old build failed" })), null);
+  assert.equal(S.dataRiskLine(null), null);
+  assert.equal(S.dataRiskLine({ ...baseHardLite(), files: 0 }), null);
+  assert.equal(S.dataRiskLine({ ...baseHardLite(), data: [] }).text, "Data at risk: none");
+  assert.equal(S.dataRiskLine(baseHardLite()), null, "an older daemon says nothing about data");
   assert.equal(S.fragileLine({ fragile: null }), null);
+  assert.equal(S.houseShipLine({ house: null }), null);
+  assert.equal(S.breakingShipLine({ breaking: "" }), null);
+  assert.match(S.breakingShipLine({ breaking: "API contract: 2 breaking changes (GET /users/{id} removed; User.email removed)" }).text, /^API contract: 2 breaking/);
+  assert.equal(S.houseShipLine({ house: "House checks: 2 found (No console.log in src: 2)" }).text, "House checks: 2 found (No console.log in src: 2)");
   assert.equal(S.fragileLine({ fragile: "  " }), null);
   assert.equal(S.fragileLine({ fragile: "Touches 1 fragile file: src/auth.ts (fixed 9 times this year)" }).text, "Touches 1 fragile file: src/auth.ts (fixed 9 times this year)");
 }

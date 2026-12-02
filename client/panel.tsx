@@ -74,10 +74,13 @@ import { CoverageSection } from "./coverage";
 import { BootSection } from "./boot";
 import { ProblemsSection } from "./problems";
 import { AffectedSection } from "./affected";
+import { SizeSection } from "./size";
 import { CommitThread } from "./why";
 import { TurnProfileCard } from "./profile";
 import { RippleCard } from "./ripple";
 import { FragileCard } from "./fragile";
+import { BreakingCard } from "./breaking";
+import { HouseCard, useHouseNoteSender } from "./house";
 import { withEvidence } from "./ship";
 import { shipEvidence } from "../shared/ship-contracts";
 
@@ -399,6 +402,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
   const paseo = usePaseo();
   const check = useRpc(runCheck);
   const askShip = useRpc(shipEvidence);
+  // 1.17: the notes you send are kept on the host, so a note you keep writing can become a house rule.
+  const noteHouse = useHouseNoteSender();
   /** The action in flight, so a double click can't start it twice. */
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -1538,6 +1543,10 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
       {cwd && data?.isRepo && !turnView ? <RippleCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
       {/* 1.16: files this repo's history says break often, when the change touches them. */}
       {cwd && data?.isRepo && !turnView ? <FragileCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.17: what the change does to OpenAPI, GraphQL and protobuf contracts that clients outside the repo rely on. */}
+      {cwd && data?.isRepo && !turnView ? <BreakingCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.17: the repo's own rules, checked on the lines the change adds, and rules learned from your review notes. */}
+      {cwd && data?.isRepo && !turnView ? <HouseCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
 
       <View style={{ gap: 2 }}>
         <Label c={c} small count={turnView ? turnCount : sinceView ? sinceQ.data?.files.length : data?.files.length} trailing={data && scope === "branch" ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} /> : sinceView && sinceQ.data ? <DiffStat c={c} add={sinceQ.data.additions} del={sinceQ.data.deletions} size={11} /> : undefined}>
@@ -1556,6 +1565,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
                 return;
               }
               await send(reviewMessage(notes), t("Review sent ({n})", { n: notes.length }));
+              if (cwd) noteHouse(cwd, lead.id, notes);
               const queued = notes.map((n) => (n as { hk?: unknown }).hk).filter((x): x is string => typeof x === "string");
               if (queued.length) setDecisions((cur) => afterSend(cur, queued));
               setNotes([]);
@@ -1743,6 +1753,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
       {cwd && data?.isRepo ? <ProblemsSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
       {/* 1.16: start the app from a copy and ask it for a page; on a failure, the same at the base. */}
       {cwd && data?.isRepo ? <BootSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.17: the old code and your files built in copies, and what users download, compared file by file. */}
+      {cwd && data?.isRepo ? <SizeSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
     </>
   );
 

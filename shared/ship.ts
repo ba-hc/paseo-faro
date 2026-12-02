@@ -15,6 +15,8 @@ import { flakes, type MutateRecord, type ProofRecord, type RunRecord } from "./l
 import type { CoverageResult } from "./coverage-contracts";
 import { bootSummary, type BootSummaryInput } from "./boot";
 import { problemsSummaryText, type ProblemsVerdict } from "./problems";
+import { sizeSummary, type SizeSummaryInput } from "./size";
+import { dataLine } from "./data";
 import { redactSecrets } from "./redact";
 
 // ── Words that are safe inside the block ───────────────────────────────────────────────────────
@@ -96,7 +98,7 @@ export type ShipWorker = { provider: string; model: string | null };
 /** The thread you open the PR from, and the threads it delegated to. `turns` is what Faro kept for the lead; null when it kept none. */
 export type ShipWho = { lead: (ShipWorker & { turns: number | null }) | null; threads: ShipWorker[] };
 
-export type ShipHard = Pick<HardChecks, "files" | "skipped" | "tests" | "ci"> & Partial<Pick<HardChecks, "secrets" | "hidden" | "deps" | "agentFiles">>;
+export type ShipHard = Pick<HardChecks, "files" | "skipped" | "tests" | "ci"> & Partial<Pick<HardChecks, "secrets" | "hidden" | "deps" | "agentFiles" | "data">>;
 
 export type ShipFacts = {
   /** Epoch ms: "now" for every "ago". */
@@ -114,8 +116,14 @@ export type ShipFacts = {
   /** "Lines no test ran" for the folder (1.15): its last result, with the id of the files it ran on. */
   /** "New problems" (1.16): the type checker and linters on the old code and on these files. */
   problems?: { at: string; verdict: ProblemsVerdict; freshTotal: number; fixedTotal: number; kept: number; scope: "turn" | "branch"; tree: string | null } | null;
+  /** "Build size" (1.17): the folder's last comparison of the old build and this one. */
+  size?: (SizeSummaryInput & { at: string; tree: string | null }) | null;
   /** "Does it start?" (1.16): the folder's last start, with the id of the files it ran on. */
   boot?: (BootSummaryInput & { at: string; tree: string | null }) | null;
+  /** "Breaking for clients" (1.17): the line for the API contracts the change touches, or null. */
+  breaking?: string | null;
+  /** "House checks" (1.17): the line for the repo's own rules found on the change, or null. */
+  house?: string | null;
   /** "Handle with care" (1.16): the line naming the changed files this repo's history says break often, or null. */
   fragile?: string | null;
   cover?: Pick<CoverageResult, "at" | "verdict" | "scope" | "lines" | "ran" | "never" | "unmeasured" | "tree" | "failed"> | null;
@@ -363,11 +371,37 @@ export function problemsLine(i: Pick<ShipFacts, "problems" | "tree" | "now">): L
   return { known: true, text: `Type checker and linters: ${problemsSummaryText(p)}, on these exact files${when}` };
 }
 
+/** "Data at risk" (1.17): destructive migrations and resets, held, kept with a reason, or to look at. */
+export function dataRiskLine(h: ShipHard | null): Line | null {
+  if (!h || h.files === 0) return null;
+  const text = dataLine(h.data);
+  return text ? { known: true, text } : null;
+}
+
+/** "Build size", only when built from the files as they are now; a comparison that failed says nothing. */
+export function sizeLine(i: Pick<ShipFacts, "size" | "tree" | "now">): Line | null {
+  const z = i.size;
+  if (!z || !i.tree || z.tree !== i.tree || z.verdict === "unknown") return null;
+  return { known: true, text: `${sizeSummary(z).replace(/\.$/, "")} (${agoWords(atOf(z.at), i.now)}, on these exact files)` };
+}
+
 /** "Does it start?", only when it ran on the files as they are now; "couldn't tell" says nothing. */
 export function bootLine(i: Pick<ShipFacts, "boot" | "tree" | "now">): Line | null {
   const b = i.boot;
   if (!b || !i.tree || b.tree !== i.tree || b.verdict === "inconclusive") return null;
   return { known: true, text: `${bootSummary(b).replace(/\.$/, "")} (${agoWords(atOf(b.at), i.now)}, on these exact files)` };
+}
+
+/** The API contracts the change touches (OpenAPI, GraphQL, protobuf), compared with the branch's base. */
+export function breakingShipLine(i: Pick<ShipFacts, "breaking">): Line | null {
+  const text = i.breaking?.trim();
+  return text ? { known: true, text: text.slice(0, 400) } : null;
+}
+
+/** The repo's house checks on the change, read from the files as they are now. */
+export function houseShipLine(i: Pick<ShipFacts, "house">): Line | null {
+  const text = i.house?.trim();
+  return text ? { known: true, text: text.slice(0, 400) } : null;
 }
 
 /** The fragile files the change touches, as the history read them; nothing when none is fragile. */
@@ -382,7 +416,7 @@ export const SHIP_TITLE = "Checked by Faro";
 
 /** The lines, in the order a reviewer reads them. Lines Faro can't speak to are not here. */
 export function shipLines(f: ShipFacts): Line[] {
-  return [checkLine(f), proofLine(f), biteLine(f), coverLine(f), problemsLine(f), bootLine(f), hardLine(f.hard), safetyLine(f.hard), fragileLine(f), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
+  return [checkLine(f), proofLine(f), biteLine(f), coverLine(f), problemsLine(f), bootLine(f), sizeLine(f), hardLine(f.hard), safetyLine(f.hard), dataRiskLine(f.hard), breakingShipLine(f), houseShipLine(f), fragileLine(f), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
 }
 
 /**

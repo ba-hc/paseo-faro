@@ -8,11 +8,13 @@
  * Faro 1.13 adds the safety checks next to them (secrets, hidden characters, new dependencies,
  * agent instruction files, "usually changes with"). Their parsing is in safety.ts, deps.ts and
  * cochange.ts; the three that can be a mistake with a cost hold the merge here, the same way an
- * undecided skipped test does.
+ * undecided skipped test does. Faro 1.17 adds a fourth: a migration or schema change that drops,
+ * truncates or rewrites data (data.ts), held and kept the same way.
  */
 import type { AgentFile, HiddenFinding, SecretFinding } from "./safety";
 import type { DepFinding } from "./deps";
 import type { CoNote } from "./cochange";
+import type { DataFinding } from "./data";
 
 export const HARD_META = "faro.hardfacts";
 
@@ -332,40 +334,55 @@ export type HardChecks = {
   deps?: Array<DepFinding & { kept: Kept | null }>;
   agentFiles?: AgentFile[];
   coChange?: CoNote[];
+  // 1.17. Optional, like the above.
+  /** False when the setting turned the data holds off: data findings are listed and nothing holds the merge. */
+  dataHolds?: boolean;
+  /** Migrations and schema changes the branch adds that put data at risk. Only the ones marked `holds` hold the merge. */
+  data?: Array<DataFinding & { kept: Kept | null }>;
 };
 
 /** Skipped tests nobody decided about: they hold the merge. */
 export const heldSkips = (h: Pick<HardChecks, "skipped">): number => h.skipped.filter((s) => !s.kept).length;
 
-/** What is holding the merge, by kind. */
-export type HeldCounts = { secrets: number; hidden: number; deps: number; skipped: number };
+/**
+ * What is holding the merge, by kind. `data` (1.17) is absent from an answer of an older daemon and
+ * from `heldCounts` when nothing of that kind holds, so a count that never had one reads as it always did.
+ */
+export type HeldCounts = { secrets: number; hidden: number; deps: number; skipped: number; data?: number };
 
-type HeldInput = Pick<HardChecks, "skipped"> & Partial<Pick<HardChecks, "secrets" | "hidden" | "deps" | "safetyHolds">>;
+type HeldInput = Pick<HardChecks, "skipped"> & Partial<Pick<HardChecks, "secrets" | "hidden" | "deps" | "safetyHolds" | "data" | "dataHolds">>;
+
+/** Data findings that hold the merge: a `warn` one (an index dropped, a unique rule added) never does, and the setting can turn them all off. */
+const heldData = (h: HeldInput): NonNullable<HardChecks["data"]> => (h.dataHolds === false ? [] : (h.data ?? []).filter((d) => d.severity === "holds" && !d.kept));
 
 /**
  * Undecided skipped tests, and, unless the setting turned them off, secrets, hidden characters
  * and lookalike packages nobody kept. A new dependency that is merely odd (not in the lockfile, an
- * install script, a git source) is shown but never holds.
+ * install script, a git source) is shown but never holds. Since 1.17, a data risk nobody kept holds too,
+ * unless `dataHolds` says it doesn't.
  */
 export function heldCounts(h: HeldInput): HeldCounts {
   const safety = h.safetyHolds !== false;
+  const data = heldData(h).length;
   return {
     skipped: heldSkips(h),
     secrets: safety ? (h.secrets ?? []).filter((s) => !s.kept).length : 0,
     hidden: safety ? (h.hidden ?? []).filter((s) => !s.kept).length : 0,
     deps: safety ? (h.deps ?? []).filter((d) => d.lookalike && !d.kept).length : 0,
+    ...(data ? { data } : {}),
   };
 }
 
-export const heldTotal = (c: Partial<HeldCounts>): number => (c.secrets ?? 0) + (c.hidden ?? 0) + (c.deps ?? 0) + (c.skipped ?? 0);
+export const heldTotal = (c: Partial<HeldCounts>): number => (c.secrets ?? 0) + (c.hidden ?? 0) + (c.deps ?? 0) + (c.data ?? 0) + (c.skipped ?? 0);
 
-/** Where each hold is, for the refusal's message: `path:line`, or the package for a dependency. Secrets first, as in heldPhrase. */
+/** Where each hold is, for the refusal's message: `path:line`, or the package for a dependency. In the order of heldPhrase. */
 export function heldItems(h: HeldInput): string[] {
   const safety = h.safetyHolds !== false;
   return [
     ...(safety ? (h.secrets ?? []).filter((s) => !s.kept).map((s) => `${s.path}:${s.line}`) : []),
     ...(safety ? (h.hidden ?? []).filter((s) => !s.kept).map((s) => `${s.path}:${s.line}`) : []),
     ...(safety ? (h.deps ?? []).filter((d) => d.lookalike && !d.kept).map((d) => `${d.name} (looks like ${d.lookalike})`) : []),
+    ...heldData(h).map((d) => `${d.path}:${d.line}`),
     ...h.skipped.filter((s) => !s.kept).map((s) => `${s.path}:${s.line}`),
   ];
 }
@@ -378,6 +395,7 @@ export function heldPhrase(c: Partial<HeldCounts>): string {
     c.secrets ? count(c.secrets, "secret", "secrets") : "",
     c.hidden ? count(c.hidden, "line with hidden characters", "lines with hidden characters") : "",
     c.deps ? count(c.deps, "lookalike package", "lookalike packages") : "",
+    c.data ? count(c.data, "data risk", "data risks") : "",
     c.skipped ? count(c.skipped, "skipped test", "skipped tests") : "",
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : "0 skipped tests";

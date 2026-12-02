@@ -19,8 +19,11 @@ import { shipEvidence } from "../shared/ship-contracts";
 import { shipBlock, shipLines, type ShipFacts, type ShipHard, type ShipRadar, type ShipWorker } from "../shared/ship";
 import { latestBoot } from "./boot";
 import { latestProblems } from "./problems";
+import { latestSize } from "./size";
 import { latestCoverage } from "./coverage";
 import { fragileEvidence } from "./fragile";
+import { houseEvidence } from "./house";
+import { breakingEvidence } from "./breaking";
 import { readHardChecks } from "./hardchecks";
 import { runsOf, treeOf } from "./lab";
 import type { RadarState } from "./radar";
@@ -41,10 +44,16 @@ export type ShipIo = {
   coverage?: (cwd: string) => ShipFacts["cover"];
   /** "New problems": the folder's last comparison (1.16). */
   problems?: (cwd: string) => ShipFacts["problems"];
+  /** "Build size": the folder's last comparison (1.17). */
+  size?: (cwd: string) => ShipFacts["size"];
   /** "Does it start?": the folder's last start (1.16). */
   boot?: (cwd: string) => ShipFacts["boot"];
   /** "Handle with care": the line for the branch's fragile files (1.16). */
   fragile?: (cwd: string) => Promise<string | null>;
+  /** "House checks": the line for the repo's own rules found on the change (1.17). */
+  house?: (cwd: string) => Promise<string | null>;
+  /** "Breaking for clients": the line for the API contracts the change touches (1.17). */
+  breaking?: (cwd: string) => Promise<string | null>;
 };
 
 /** A read that takes longer than `ms`, or fails, is `none`: the block says less, never waits. */
@@ -72,10 +81,12 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     within(io.hard(cwd), 25_000, null),
     agentId ? within(io.agent(agentId), 5_000, null) : Promise.resolve(null),
   ]);
-  const [threads, radar, fragile] = await Promise.all([
+  const [threads, radar, fragile, house, breaking] = await Promise.all([
     agent && agentId ? within(io.threads(agentId), 8_000, [] as ShipWorker[]) : Promise.resolve([] as ShipWorker[]),
     within(io.radar({ cwd, workspaceId: agent?.workspaceId ?? null }), 3_000, null),
     io.fragile ? within(io.fragile(cwd), 8_000, null) : Promise.resolve(null),
+    io.house ? within(io.house(cwd), 8_000, null) : Promise.resolve(null),
+    io.breaking ? within(io.breaking(cwd), 12_000, null) : Promise.resolve(null),
   ]);
   const proof = agent ? proofRecord.safeParse(agent.metadata[PROOF_META]) : null;
   const bite = agent ? mutateRecord.safeParse(agent.metadata[MUTATE_META]) : null;
@@ -90,7 +101,10 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     cover: io.coverage?.(cwd) ?? null,
     boot: io.boot?.(cwd) ?? null,
     problems: io.problems?.(cwd) ?? null,
+    size: io.size?.(cwd) ?? null,
     fragile,
+    house,
+    breaking,
     hard,
     radar,
     who: agent ? { lead: { provider: agent.provider, model: agent.model, turns: readRing(agent.metadata).at(-1)?.n ?? null }, threads } : null,
@@ -162,8 +176,11 @@ export function daemonIo(paseo: PaseoApi, deps: { radarFor?: ShipIo["radar"] } =
     radar: deps.radarFor ?? (async () => null),
     coverage: (cwd) => latestCoverage(cwd),
     fragile: (cwd) => fragileEvidence(cwd),
+    house: (cwd) => houseEvidence(cwd),
+    breaking: (cwd) => breakingEvidence(cwd),
     boot: (cwd) => latestBoot(cwd),
     problems: (cwd) => latestProblems(cwd),
+    size: (cwd) => latestSize(cwd),
   };
 }
 

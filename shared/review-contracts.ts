@@ -1,6 +1,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { agentFileOut, coNoteOut, depOut, hiddenOut, secretOut } from "./safety-contracts";
+import { dataOut } from "./data-contracts";
 
 /**
  * Cards, metadata and RPCs for review and PR care (Faro 1.12): evidence under an answer, hard
@@ -53,6 +54,10 @@ export const hardChecksOut = z.object({
   deps: z.array(depOut).optional(),
   agentFiles: z.array(agentFileOut).optional(),
   coChange: z.array(coNoteOut).optional(),
+  // Faro 1.17: data at risk. Optional for the same reason.
+  /** False when Settings turned the data holds off: the findings are listed but don't hold the merge. */
+  dataHolds: z.boolean().optional(),
+  data: z.array(dataOut).optional(),
 });
 
 /** Every hard check of the folder's branch, read from git on the daemon. No model. */
@@ -111,11 +116,11 @@ export const prFull = z.object({
   watching: z.object({ attempts: z.number(), max: z.number() }).nullable(),
   failedChecks: z.array(z.object({ name: z.string(), workflow: z.string().nullable(), url: z.string().nullable(), excerpt: z.string().nullable() })),
   care: careView.nullable(),
-  /** What holds the merge: skipped tests nobody decided about, and (1.13) secrets, hidden characters and lookalike packages nobody kept. */
+  /** What holds the merge: skipped tests nobody decided about, and (1.13) secrets, hidden characters and lookalike packages nobody kept, and (1.17) data at risk. */
   hold: z.object({
     n: z.number(),
     items: z.array(z.string()),
-    counts: z.object({ secrets: z.number(), hidden: z.number(), deps: z.number(), skipped: z.number() }).optional(),
+    counts: z.object({ secrets: z.number(), hidden: z.number(), deps: z.number(), skipped: z.number(), data: z.number().optional() }).optional(),
   }),
 });
 

@@ -172,6 +172,7 @@ export function configCommands(config: ProjectConfig | null): string[] {
   if (config.coverage) out.push(`coverage: ${config.coverage.command} (reads ${config.coverage.report})`);
   for (const command of config.problems) out.push(`problems: ${command}`);
   if (config.boot) out.push(`boot: ${config.boot.command}${config.boot.url ? ` (asks ${config.boot.url})` : ""}`);
+  if (config.size) out.push(`size: ${config.size.command} (reads ${config.size.dirs.join(", ") || "the folder the build writes"})`);
   return out;
 }
 

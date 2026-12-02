@@ -391,10 +391,30 @@ export const faroSettings = defineSettings({
     // 1.17 A settings (build size)
     // end 1.17 A settings
     // 1.17 B settings (data at risk)
+    /**
+     * A migration or schema change the branch adds that drops, truncates or rewrites data (a dropped column or table, a TRUNCATE, a
+     * DELETE or UPDATE with no WHERE, a type change, a reset command in CI or a deploy file) holds Merge when ready until you remove it
+     * or keep it with a reason, like a leaked key. Read from the diff, with no model. Off lists them and holds nothing.
+     */
+    dataHolds: z.boolean().default(true),
     // end 1.17 B settings
     // 1.17 C settings (breaking for clients)
+    /**
+     * `faro_contract_changes`: an agent that works in a git project can ask which changes to the API contract files (OpenAPI or
+     * Swagger, GraphQL schema, protobuf) break clients built for the old one. Read from git, old file against new, on this
+     * computer; no model, nothing is sent. The Changes tab's "Breaking for clients" card reads the same and doesn't depend on
+     * this. Off gives new agents no tool.
+     */
+    breakingTool: z.boolean().default(true),
     // end 1.17 C settings
     // 1.17 D settings (house checks)
+    /**
+     * "House checks": the repo's own pattern checks (`checks` in the trusted .faro/config.json) run on the lines a branch adds, a
+     * line in the agent's instructions naming them, and the rule Faro suggests when you've left the same review note several times
+     * (the notes are kept on this computer). Read with git on this computer; no model, nothing is sent. Off: no checks, no note for
+     * new agents, no suggestions, and no review notes kept.
+     */
+    houseChecks: z.boolean().default(true),
     // end 1.17 D settings
   }),
 });

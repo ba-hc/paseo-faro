@@ -277,6 +277,8 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
 
   // Merge: held by a skipped test, and a second tap to go past the hold.
   const heldLabel = hold.counts ? heldText(t, hold.counts) : hold.n === 1 ? t("Held: 1 skipped test") : t("Held: {n} skipped tests", { n: hold.n });
+  // Only skipped tests: the 1.12 words. Anything else (a secret, hidden characters, a lookalike package, a data risk) says so plainly.
+  const onlySkips = !hold.counts || (hold.counts.skipped ?? 0) >= hold.n;
   const mergeControl = (() => {
     if (!open) return null;
     if (hold.n > 0 && !blocked) {
@@ -286,7 +288,7 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
           <Chip c={c} label={t("Cancel")} onPress={mergeArm.disarm} />
         </>
       ) : (
-        <Chip c={c} icon="CirclePause" label={heldLabel} onPress={mergeArm.arm} accessibilityLabel={t("A skipped test holds the merge. Tap to merge anyway.")} />
+        <Chip c={c} icon="CirclePause" label={heldLabel} onPress={mergeArm.arm} accessibilityLabel={onlySkips ? t("A skipped test holds the merge. Tap to merge anyway.") : t("Something in this change holds the merge. Tap to merge anyway.")} />
       );
     }
     return mergeArm.armed ? (
@@ -479,7 +481,7 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>{mergeControl}</View>
           {hold.n > 0 ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <Text style={{ flex: 1, minWidth: 140, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{t("A skipped test holds the merge until you decide: unskip and fix it, or keep it skipped with a reason.")}</Text>
+              <Text style={{ flex: 1, minWidth: 140, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{onlySkips ? t("A skipped test holds the merge until you decide: unskip and fix it, or keep it skipped with a reason.") : t("{what} holds the merge until you decide: fix it, or keep it with a reason.", { what: heldLabel.replace(/^[^:]*:\s*/, "") })}</Text>
               {onOpenChanges ? <Button c={c} size="xs" variant="ghost" label={t("Decide")} onPress={onOpenChanges} /> : null}
             </View>
           ) : null}

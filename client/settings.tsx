@@ -37,6 +37,7 @@ import { OutageSettings, TranscriptSettings } from "./settings-turns";
 import { TrackSettings } from "./settings-track";
 import { RadarSettings } from "./settings-radar";
 import { SafetySettings } from "./settings-safety";
+import { DataSettings } from "./settings-data";
 import { LabSettings } from "./settings-lab";
 import { MemorySettings } from "./settings-memory";
 import { WhySettings } from "./settings-why";
@@ -45,6 +46,8 @@ import { ProjectProfile } from "./profile";
 import { RippleSettings } from "./settings-ripple";
 import { FragileSettings } from "./settings-fragile";
 import { AffectedSettings } from "./settings-affected";
+import { HouseSettings } from "./settings-house";
+import { BreakingSettings } from "./settings-breaking";
 import { HarvestSettings } from "./settings-harvest";
 import { TaintSettings } from "./settings-taint";
 
@@ -762,6 +765,7 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <WorkbenchSettings values={values} patch={patch} />
       <ReviewSettings values={values} patch={patch} />
       <SafetySettings values={values} patch={patch} />
+      <DataSettings values={values} patch={patch} />
       <TaintSettings values={values} patch={patch} />
       <LabSettings values={values} patch={patch} />
       <RadarSettings values={values} patch={patch} />
@@ -770,7 +774,9 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <WhySettings values={values} patch={patch} />
       <RippleSettings values={values} patch={patch} />
       <FragileSettings values={values} patch={patch} />
+      <BreakingSettings values={values} patch={patch} />
       <AffectedSettings values={values} patch={patch} />
+      <HouseSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 
