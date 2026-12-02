@@ -383,3 +383,93 @@ export function flakes(runs: readonly RunRecord[]): Flake[] {
     .map(({ tree, command, lab, pass, fail }) => ({ tree, command, lab, pass, fail }))
     .sort((a, b) => (a.pass > a.fail ? a.pass : a.fail) < (b.pass > b.fail ? b.pass : b.fail) ? 1 : -1);
 }
+
+// ── Do the tests bite? ─────────────────────────────────────────────────────────────────────────
+
+export const MUTATE_META = "faro.lab.mutate";
+/** The timeline card in the agent's chat. */
+export const MUTATE_KIND = "faro-mutate";
+
+export type MutateVerdict = "bites" | "some" | "none" | "fails-first" | "no-mutants" | "flaky" | "inconclusive" | "no-check";
+
+/** A change the check didn't notice: the line, as it is and as it was broken. */
+export type MutateSlip = { path: string; line: number; before: string; after: string; op: string };
+
+export type MutateRecord = {
+  at: string;
+  scope: "turn" | "branch";
+  turn: number | null;
+  turnId: string | null;
+  base: string;
+  command: string;
+  verdict: MutateVerdict;
+  why: string;
+  /** How many changes Faro planned, and how each ended. A change that stopped the code compiling (`broke`) isn't counted for or against the tests. */
+  planned: number;
+  caught: number;
+  slipped: number;
+  broke: number;
+  untried: number;
+  /** How long the check took on the files as they are, in seconds. */
+  secs: number;
+  /** The changes that slipped through, up to 12. */
+  slips: MutateSlip[];
+  /** Whether "Tell the agent" has something to say. */
+  canTell: boolean;
+};
+
+export const mutateTitle: Readonly<Record<MutateVerdict, string>> = {
+  bites: "The tests bite",
+  some: "Some slipped through",
+  none: "The tests don't bite",
+  "fails-first": "Nothing to probe",
+  "no-mutants": "Nothing to break",
+  flaky: "Flaky",
+  inconclusive: "Inconclusive",
+  "no-check": "No check to run",
+};
+
+/** Every sentence the probe says about why, so a translation can be checked against them. */
+export const mutateWhy = {
+  bites: "Every change Faro made broke the check.",
+  some: "The check still passed with some of the changes: no test notices them.",
+  none: "The check still passed with every change, so these tests wouldn't notice the code going wrong.",
+  failsFirst: "The check fails before any change, so there's nothing to probe.",
+  noChanges: "Nothing changed since that point, so there is nothing to break.",
+  noMutants: "Nothing in what changed is a line Faro can break safely. It only breaks code that was added, never tests, comments or strings.",
+  flaky: "The check passed on the files as they are, then failed on those same files, so what it caught can't be trusted.",
+  baselineSlow: "The check ran past its time limit on the files as they are, so it can't be probed.",
+  allBroke: "Every change Faro tried stopped the code compiling, so none of them tested the tests.",
+  noTime: "Faro ran out of time before it could try any change.",
+  noCheck: "There is no check to run here.",
+} as const;
+
+/** The verdict for the counts, once the unchanged check passed and every planned change was tried or left. */
+export function mutateOutcome(c: { caught: number; slipped: number; broke: number }): { verdict: "bites" | "some" | "none" | "inconclusive"; why: string } {
+  if (!c.caught && !c.slipped) return { verdict: "inconclusive", why: c.broke ? mutateWhy.allBroke : mutateWhy.noTime };
+  if (!c.slipped) return { verdict: "bites", why: mutateWhy.bites };
+  if (!c.caught) return { verdict: "none", why: mutateWhy.none };
+  return { verdict: "some", why: mutateWhy.some };
+}
+
+/** Verdicts that come from runs, and so leave a card in the chat. */
+export const ranMutate = (v: MutateVerdict, planned: number): boolean => v === "bites" || v === "some" || v === "none" || v === "flaky" || v === "fails-first" || (v === "inconclusive" && planned > 0);
+
+/** What "Tell the agent" sends after a probe: the changes no test noticed, and what to do about them. */
+export function mutateTell(r: Pick<MutateRecord, "verdict" | "command" | "slips" | "slipped" | "caught">): string | null {
+  if ((r.verdict !== "some" && r.verdict !== "none") || !r.slips.length) return null;
+  const total = r.caught + r.slipped;
+  const more = r.slipped - r.slips.length;
+  return [
+    `Faro broke your change in ${total} small way${total === 1 ? "" : "s"} and ran \`${r.command}\` after each one, in a clean copy. ${r.slipped === 1 ? "This one passed" : `These ${r.slipped} passed`} anyway, so no test would notice if the code went wrong that way:`,
+    "",
+    "```text",
+    ...r.slips.flatMap((s) => [`${s.path}:${s.line}`, `  - ${s.before}`, `  + ${s.after}`]),
+    "```",
+    more > 0 ? `${more} more not listed.` : "",
+    "",
+    "Add tests that would fail on exactly these changes: each should pass on the real line and fail on the changed one. Don't change the code under test. If one of them wouldn't change what the code does, say so instead of adding a test. Run the check again and quote the result.",
+  ]
+    .filter((line, i, all) => line !== "" || (i > 0 && all[i - 1] !== ""))
+    .join("\n");
+}

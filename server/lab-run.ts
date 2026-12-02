@@ -29,7 +29,7 @@ import {
 import { git } from "./git";
 import { RUN_TIMEOUT_MS, createSandbox, recordRun, repoTop, treeOfCommit } from "./lab";
 
-/** Thrown between runs when a Stop was asked. A run in progress finishes (or times out) first. */
+/** Thrown when a Stop was asked: before a run starts, or in the middle of one (its process tree is killed). */
 export class Stopped extends Error {
   constructor() {
     super("Stopped.");
@@ -43,11 +43,13 @@ export type RunCtx = {
   /** What the job is doing now, as a code the client words: "copy", "red", "green", "again", "now", "state", "confirm". */
   step?: (code: string, n?: number, of?: number) => void;
   stopped?: () => boolean;
+  /** Aborted by a Stop: the run in progress is killed at once instead of being waited for. */
+  signal?: AbortSignal;
   timeoutMs?: number;
 };
 
-const halt = (ctx: RunCtx): void => {
-  if (ctx.stopped?.()) throw new Stopped();
+export const halt = (ctx: RunCtx): void => {
+  if (ctx.stopped?.() || ctx.signal?.aborted) throw new Stopped();
 };
 
 const asProbe = (r: { ok: boolean; timedOut: boolean; ms: number; output: string; code: number | null }): Probe => ({ ok: r.ok, timedOut: r.timedOut, ms: r.ms, output: r.output, code: r.code });
@@ -113,7 +115,8 @@ async function side(ctx: RunCtx, base: string, plan: { write: readonly string[];
     const gated = await gate(async () => {
       halt(ctx);
       if (runs++) ctx.step?.("again");
-      const r = await sandbox.run(ctx.command, ctx.timeoutMs ?? RUN_TIMEOUT_MS);
+      const r = await sandbox.run(ctx.command, ctx.timeoutMs ?? RUN_TIMEOUT_MS, ctx.signal);
+      if (r.stopped) throw new Stopped();
       if (tree && !r.timedOut) recordRun(ctx.cwd, { tree, command: ctx.command, ok: r.ok, at: new Date().toISOString(), ms: r.ms, lab: true });
       return asProbe(r);
     }, suspect);
@@ -197,7 +200,8 @@ export async function bisectWith(ctx: RunCtx & { commits: readonly string[] }): 
     const sandbox = await createSandbox(ctx.cwd, commit);
     try {
       const tree = await treeOfCommit(ctx.cwd, commit);
-      const r = await sandbox.run(ctx.command, ctx.timeoutMs ?? RUN_TIMEOUT_MS);
+      const r = await sandbox.run(ctx.command, ctx.timeoutMs ?? RUN_TIMEOUT_MS, ctx.signal);
+      if (r.stopped) throw new Stopped();
       if (tree && !r.timedOut) recordRun(ctx.cwd, { tree, command: ctx.command, ok: r.ok, at: new Date().toISOString(), ms: r.ms, lab: true });
       const probe = asProbe(r);
       if (!fresh) byCommit.set(commit, probe);

@@ -1,9 +1,11 @@
 /**
  * Faro 1.13 P, the proof lab, wired to the daemon in one place so index.server.ts needs a
  * registration block, one dispose and one line after a turn: "Prove the tests" (red, then green, in
- * throwaway copies), "Which turn broke it" (a search over the turns Faro kept) and "Flaky here" (a
- * log of every check run). Nothing here calls a model. A run starts only from a tap, or, with the
+ * throwaway copies), "Which turn broke it" (a search over the turns Faro kept), "Flaky here" (a
+ * log of every check run) and, from 1.14, "Do the tests bite?" (the check run on small faults put into
+ * what the change added). Nothing here calls a model. A run starts only from a tap, or, with the
  * setting on, after a turn that changed tests and code in a repo whose check Faro may run on its own.
+ * Stop kills the run in progress at once, not after it.
  *
  * The check command is detected here, on your folder: `checkCommand` when you tapped with it in
  * view, `runnableCheck` (trusted or allowed) for anything Faro starts by itself. A client never
@@ -13,8 +15,8 @@ import { isAbsolute } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
 import { CHECKPOINT_META, DELEGATED_BY, type FaroValues } from "../shared/contracts";
-import { BISECT_KIND, BISECT_META, PROOF_KIND, PROOF_META, bisectTell, flakes, planProof, proofTell, splitChanges, type BisectRecord, type ProofRecord } from "../shared/lab";
-import { bisectRecord, labBisect, labProve, labState, labStop, labTell, proofRecord } from "../shared/lab-contracts";
+import { BISECT_KIND, BISECT_META, MUTATE_KIND, MUTATE_META, PROOF_KIND, PROOF_META, bisectTell, flakes, mutateTell, mutateWhy, planProof, proofTell, ranMutate, splitChanges, type BisectRecord, type MutateRecord, type ProofRecord } from "../shared/lab";
+import { bisectRecord, labBisect, labMutate, labProve, labState, labStop, labTell, mutateRecord, proofRecord } from "../shared/lab-contracts";
 import { normPath } from "../shared/path";
 import { redactSecrets } from "../shared/redact";
 import { readRing, type RingEntry } from "../shared/turns";
@@ -22,10 +24,11 @@ import { observeChecks, checkCommand, runnableCheck, type Check } from "./check"
 import { baseRef } from "./hardchecks";
 import { checkpointAlive, currentBranch, readCheckpoint } from "./guard";
 import { LabGate, cleanStale, recordRun, repoTop, runsOf, treeOf } from "./lab";
+import { mutateWith } from "./lab-mutate";
 import { Stopped, bisectWith, changesSince, proveWith, snapshotNow, untrackedCount } from "./lab-run";
 import { fixDepsOf } from "./review-wire";
 
-type Job = { kind: "proof" | "bisect"; startedAt: string; step: { code: string; n: number; of: number }; stopRequested: boolean };
+type Job = { kind: "proof" | "bisect" | "mutate"; startedAt: string; step: { code: string; n: number; of: number }; stopRequested: boolean; abort: AbortController };
 
 export type LabDeps = {
   /** Faro's settings, or null when they can't be read. */
@@ -35,6 +38,8 @@ export type LabDeps = {
 export type LabWire = {
   /** From `agent.turn.after`, for a completed turn: with Prove after turns on, proves it in the background. */
   afterTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, values: FaroValues | null): void;
+  /** The gate that keeps at most one lab job per repository and two in all: anything else that runs the check in a copy goes through it. */
+  gate: LabGate;
   dispose(): void;
 };
 
@@ -49,7 +54,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
   const gate = new LabGate(2);
   const jobs = new Map<string, Job>();
   /** Results for a folder with no lead agent to keep them on. */
-  const memory = new Map<string, { proof?: ProofRecord; bisect?: BisectRecord }>();
+  const memory = new Map<string, { proof?: ProofRecord; bisect?: BisectRecord; mutate?: MutateRecord }>();
   let disposed = false;
 
   // A copy a crashed daemon left behind is removed once, now.
@@ -74,21 +79,28 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
   /** The turns Faro kept for this folder that are still on disk (a restore marks the rest). */
   const keptTurns = (meta: Record<string, unknown> | null | undefined, cwd: string): RingEntry[] => readRing(meta).filter((e) => !e.r && normPath(e.cwd) === normPath(cwd));
 
-  const keep = async (paseo: PaseoApi, cwd: string, agentId: string | null, kind: "proof" | "bisect", record: ProofRecord | BisectRecord, card: boolean): Promise<void> => {
+  const META = { proof: PROOF_META, bisect: BISECT_META, mutate: MUTATE_META } as const;
+  const CARD = { proof: PROOF_KIND, bisect: BISECT_KIND, mutate: MUTATE_KIND } as const;
+
+  const keep = async (paseo: PaseoApi, cwd: string, agentId: string | null, kind: Job["kind"], record: ProofRecord | BisectRecord | MutateRecord, card: boolean): Promise<void> => {
     // Kept within the card's own limits, so a long command or path can't make the result unreadable.
     const fit = { command: record.command.slice(0, 400), why: record.why.slice(0, 400) };
-    const data = plain(kind === "proof" ? proofRecord.parse({ ...record, ...fit, tests: (record as ProofRecord).tests.map((t) => t.slice(0, 300)) }) : bisectRecord.parse({ ...record, ...fit }));
+    const data = plain(
+      kind === "proof"
+        ? proofRecord.parse({ ...record, ...fit, tests: (record as ProofRecord).tests.map((t) => t.slice(0, 300)) })
+        : kind === "bisect"
+          ? bisectRecord.parse({ ...record, ...fit })
+          : mutateRecord.parse({ ...record, ...fit }),
+    );
     if (agentId) {
       const ref = paseo.agents.ref(agentId);
-      await ref.setMetadata({ [kind === "proof" ? PROOF_META : BISECT_META]: data }).catch((e: unknown) => console.error("Faro: lab result:", e));
+      await ref.setMetadata({ [META[kind]]: data }).catch((e: unknown) => console.error("Faro: lab result:", e));
       if (card) {
-        await ref.timeline
-          .append({ type: "plugin", id: `${kind}-${record.at}`, kind: kind === "proof" ? PROOF_KIND : BISECT_KIND, version: 1, data })
-          .catch((e: unknown) => console.error("Faro: lab card:", e));
+        await ref.timeline.append({ type: "plugin", id: `${kind}-${record.at}`, kind: CARD[kind], version: 1, data }).catch((e: unknown) => console.error("Faro: lab card:", e));
       }
     } else {
       const mine = memory.get(normPath(cwd)) ?? {};
-      memory.set(normPath(cwd), kind === "proof" ? { ...mine, proof: record as ProofRecord } : { ...mine, bisect: record as BisectRecord });
+      memory.set(normPath(cwd), { ...mine, [kind]: record });
     }
   };
 
@@ -102,7 +114,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     if (jobs.has(key)) return { ok: false, message: "The lab is already running here." };
     const release = gate.acquire(at.top);
     if (typeof release === "string") return { ok: false, message: release };
-    const job: Job = { kind, startedAt: new Date().toISOString(), step: { code: "copy", n: 0, of: 0 }, stopRequested: false };
+    const job: Job = { kind, startedAt: new Date().toISOString(), step: { code: "copy", n: 0, of: 0 }, stopRequested: false, abort: new AbortController() };
     jobs.set(key, job);
     void work(job)
       .catch((error) => {
@@ -112,6 +124,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
         jobs.delete(key);
         release();
       });
+    if (kind === "mutate") return { ok: true, message: "Breaking your change in a few small ways and running the check in throwaway copies. Your files aren't touched." };
     return { ok: true, message: kind === "proof" ? "Running the check in throwaway copies. Your files aren't touched." : "Running the check on the turns Faro kept, in throwaway copies. Your files aren't touched." };
   };
 
@@ -120,7 +133,24 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     command,
     step: (code: string, n = 0, of = 0) => void (job.step = { code, n, of }),
     stopped: () => job.stopRequested || disposed,
+    // A Stop kills the run in progress; it doesn't wait for it.
+    signal: job.abort.signal,
   });
+
+  type From = { base: string; turn: number | null; turnId: string | null };
+
+  /** Where the old code is: the checkpoint before the lead's last turn, or where the branch forked. A string says why there is none. */
+  const findFrom = async (paseo: PaseoApi, cwd: string, agentId: string | null, scope: "turn" | "branch"): Promise<From | string> => {
+    if (scope === "turn") {
+      if (agentId) {
+        const e = keptTurns((await read(paseo, agentId))?.metadata, cwd).at(-1);
+        if (e && (await checkpointAlive({ at: e.at, head: e.head, stash: e.stash, cwd: e.cwd, branch: e.branch }))) return { base: e.stash ?? e.head, turn: e.n, turnId: e.id };
+      }
+      return "Faro has no kept turn for this folder. Choose Branch to compare with where the branch forked.";
+    }
+    const base = await baseRef(cwd);
+    return base ? { base, turn: null, turnId: null } : "There is no main branch to compare with here.";
+  };
 
   // ── Prove the tests ──
 
@@ -148,23 +178,10 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
         at, scope: o.scope, turn: null, turnId: null, base, command: o.check?.command ?? "", verdict, why, tests: [], testsTotal: 0, changed: 0, red: null, green: null, redTail: "", greenTail: "", flakyBefore: false, canTell: false,
       });
       try {
-        // Where the old code is: the checkpoint before the lead's last turn, or where the branch forked.
-        let from = o.from ?? null;
-        if (!from && o.scope === "turn" && o.agentId) {
-          const e = keptTurns((await read(o.paseo, o.agentId))?.metadata, o.cwd).at(-1);
-          if (e && (await checkpointAlive({ at: e.at, head: e.head, stash: e.stash, cwd: e.cwd, branch: e.branch }))) from = { base: e.stash ?? e.head, turn: e.n, turnId: e.id };
-        }
-        if (!from && o.scope === "turn") {
-          await save(bare("Faro has no kept turn for this folder. Choose Branch to compare with where the branch forked.", "", "inconclusive"), false);
+        const from = o.from ?? (await findFrom(o.paseo, o.cwd, o.agentId, o.scope));
+        if (typeof from === "string") {
+          await save(bare(from, "", "inconclusive"), false);
           return;
-        }
-        if (!from) {
-          const base = await baseRef(o.cwd);
-          if (!base) {
-            await save(bare("There is no main branch to compare with here.", "", "inconclusive"), false);
-            return;
-          }
-          from = { base, turn: null, turnId: null };
         }
         const changes = await changesSince(o.cwd, from.base);
         const pre = planProof(changes, !!o.check);
@@ -209,6 +226,71 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     // You tapped Prove with the command in view on the Checks tab: it may be a detected one.
     const check = isAbsolute(cwd) ? await checkCommand(cwd).catch(() => null) : null;
     return startProof({ paseo, cwd, agentId: agentId ?? null, scope, check });
+  });
+
+  // ── Do the tests bite? ──
+
+  type MutateOptions = {
+    paseo: PaseoApi;
+    cwd: string;
+    agentId: string | null;
+    scope: "turn" | "branch";
+    /** The command, detected by the caller: it runs only from a tap, so a detected check may run. */
+    check: Check | null;
+    /** The most faults to try (the setting). */
+    max: number;
+  };
+
+  const startMutate = (o: MutateOptions): Promise<{ ok: boolean; message: string }> =>
+    start(o.cwd, "mutate", async (job) => {
+      const at = new Date().toISOString();
+      const bare = (why: string, base: string, verdict: MutateRecord["verdict"], from?: From): MutateRecord => ({
+        at, scope: o.scope, turn: from?.turn ?? null, turnId: from?.turnId ?? null, base, command: o.check?.command ?? "", verdict, why, planned: 0, caught: 0, slipped: 0, broke: 0, untried: 0, secs: 0, slips: [], canTell: false,
+      });
+      try {
+        const from = await findFrom(o.paseo, o.cwd, o.agentId, o.scope);
+        if (typeof from === "string") {
+          await keep(o.paseo, o.cwd, o.agentId, "mutate", bare(from, "", "inconclusive"), false);
+          return;
+        }
+        if (!o.check) {
+          await keep(o.paseo, o.cwd, o.agentId, "mutate", bare(mutateWhy.noCheck, from.base.slice(0, 12), "no-check", from), false);
+          return;
+        }
+        const core = await mutateWith({ ...ctxOf(o.cwd, o.check.command, job), base: from.base, max: o.max });
+        const record: MutateRecord = {
+          at,
+          scope: o.scope,
+          turn: from.turn,
+          turnId: from.turnId,
+          base: core.base,
+          command: o.check.command,
+          verdict: core.verdict,
+          why: core.why,
+          planned: core.planned,
+          caught: core.caught,
+          slipped: core.slipped,
+          broke: core.broke,
+          untried: core.untried,
+          secs: core.secs,
+          slips: core.slips,
+          canTell: false,
+        };
+        record.canTell = mutateTell(record) !== null;
+        await keep(o.paseo, o.cwd, o.agentId, "mutate", record, ranMutate(record.verdict, record.planned));
+      } catch (error) {
+        if (error instanceof Stopped) return;
+        // A copy that couldn't be made (no git, a full disk) is an answer too, in words.
+        await keep(o.paseo, o.cwd, o.agentId, "mutate", bare(`Faro couldn't finish: ${firstLine(error)}`, "", "inconclusive"), false).catch(() => undefined);
+        throw error;
+      }
+    });
+
+  server.handle(labMutate, async ({ cwd, agentId, scope }, { paseo }) => {
+    // You tapped it with the command in view on the Checks tab: it may be a detected one, as with Prove.
+    const check = isAbsolute(cwd) ? await checkCommand(cwd).catch(() => null) : null;
+    const values = await deps.values().catch(() => null);
+    return startMutate({ paseo, cwd, agentId: agentId ?? null, scope, check, max: values?.labMutants ?? 6 });
   });
 
   // ── Which turn broke it ──
@@ -261,7 +343,9 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     const job = jobs.get(normPath(cwd));
     if (!job) return { ok: false, message: "Nothing is running here." };
     job.stopRequested = true;
-    return { ok: true, message: "Stopping after the run in progress." };
+    // The run in progress is killed now, its copy removed, and the job ends.
+    job.abort.abort();
+    return { ok: true, message: "Stopping." };
   });
 
   // ── What the Checks tab shows ──
@@ -274,6 +358,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     const mem = memory.get(key);
     const proof = proofRecord.safeParse(meta?.[PROOF_META]);
     const bisect = bisectRecord.safeParse(meta?.[BISECT_META]);
+    const mutate = mutateRecord.safeParse(meta?.[MUTATE_META]);
     const runs = runsOf(cwd);
     const flake = flakes(runs)[0] ?? null;
     const job = jobs.get(key) ?? null;
@@ -283,6 +368,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
       job: job ? { kind: job.kind, startedAt: job.startedAt, step: job.step, stopping: job.stopRequested } : null,
       proof: proof.success ? proof.data : (mem?.proof ?? null),
       bisect: bisect.success ? bisect.data : (mem?.bisect ?? null),
+      mutate: mutate.success ? mutate.data : (mem?.mutate ?? null),
       flaky: flake ? { command: flake.command, pass: flake.pass, fail: flake.fail, lab: flake.lab } : null,
       runs: runs.length,
     };
@@ -293,9 +379,9 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
   server.handle(labTell, async ({ agentId, kind }, { paseo }) => {
     const snap = await read(paseo, agentId);
     if (!snap) return { ok: false, message: "That agent is gone.", queued: false };
-    const stored = kind === "proof" ? proofRecord.safeParse(snap.metadata?.[PROOF_META]) : bisectRecord.safeParse(snap.metadata?.[BISECT_META]);
+    const stored = kind === "proof" ? proofRecord.safeParse(snap.metadata?.[PROOF_META]) : kind === "bisect" ? bisectRecord.safeParse(snap.metadata?.[BISECT_META]) : mutateRecord.safeParse(snap.metadata?.[MUTATE_META]);
     if (!stored.success) return { ok: false, message: "There is no result to send.", queued: false };
-    const text = kind === "proof" ? proofTell(stored.data as ProofRecord) : bisectTell(stored.data as BisectRecord);
+    const text = kind === "proof" ? proofTell(stored.data as ProofRecord) : kind === "bisect" ? bisectTell(stored.data as BisectRecord) : mutateTell(stored.data as MutateRecord);
     if (!text) return { ok: false, message: "This result has nothing to tell the agent.", queued: false };
     // Sent now, or queued for the end of the turn when the agent is working, through the same send and
     // queue Fix uses. Not through Fix's merge: its combined message is worded for a pull request and says to push.
@@ -353,10 +439,14 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
 
   return {
     afterTurn,
+    gate,
     dispose() {
       disposed = true;
       unobserve();
-      for (const job of jobs.values()) job.stopRequested = true;
+      for (const job of jobs.values()) {
+        job.stopRequested = true;
+        job.abort.abort();
+      }
     },
   };
 }

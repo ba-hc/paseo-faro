@@ -186,7 +186,7 @@ test("a record has every text masked and capped", () => {
   assert.ok(r.ask.endsWith("…") && r.said.endsWith("…"));
   assert.equal(r.files.length, 12);
   // A key in anything that is kept is masked, and an env file's name is not kept.
-  const k = M.cleanRecord({ kind: "turn", id: "k", project: "p", ask: "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz012345 please", said: "DATABASE_PASSWORD=hunter2 set", files: [".env", "src/a.ts", "keys/id_rsa", "a.pem"], at: iso(0) });
+  const k = M.cleanRecord({ kind: "turn", id: "k", project: "p", ask: "use sk-" + "ant-api03-abcdefghijklmnopqrstuvwxyz012345 please", said: "DATABASE_PASSWORD=hunter2 set", files: [".env", "src/a.ts", "keys/id_rsa", "a.pem"], at: iso(0) });
   assert.ok(!k.ask.includes("sk-ant") && k.ask.includes("[key]"));
   assert.ok(!k.said.includes("hunter2"));
   assert.deepEqual(k.files, ["src/a.ts"]);
@@ -279,7 +279,7 @@ test("a turn becomes a record from its messages and the files it edited", () => 
   // A turn started with no message of its own has an empty ask.
   assert.equal(M.turnRecord({ ...base, entries: [], recap }).ask, "");
   // Secrets in what you typed do not get kept.
-  const secret = M.turnRecord({ ...base, entries: [{ item: { type: "user_message", text: "deploy with token ghp_abcdefghijklmnopqrstuvwxyz0123456789" } }], recap });
+  const secret = M.turnRecord({ ...base, entries: [{ item: { type: "user_message", text: "deploy with token ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789" } }], recap });
   assert.ok(!secret.ask.includes("ghp_"));
 });
 
@@ -683,7 +683,7 @@ test("faro_recall searches this project, or all of them, and faro_note leaves a 
   const over = await tools.faro_note.execute({ text: "One more finding to leave" }, ctx("chatty"));
   assert.equal(over.isError, true);
   // A secret in a note is masked before it is kept.
-  await tools.faro_note.execute({ text: "Deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789 from CI" }, ctx("secretive"));
+  await tools.faro_note.execute({ text: "Deploy with ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789 from CI" }, ctx("secretive"));
   assert.ok(!(await store.records()).some((r) => r.said.includes("ghp_")));
   // The inputs are checked.
   const shape = S.memoryTools({ store, enabled: async () => true });

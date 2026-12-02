@@ -17,7 +17,10 @@ try {
 
 const Lab = await load("/server/lab.ts");
 const Run = await load("/server/lab-run.ts");
+const Mutate = await load("/server/lab-mutate.ts");
+const Shell = await load("/server/shell.ts");
 const Shared = await load("/shared/lab.ts");
+const Fault = await load("/shared/mutate.ts");
 const { observeChecks, runCheck } = await load("/server/check.ts");
 const { trustRepo } = await load("/server/trust.ts");
 const { faroSettings } = await load("/shared/contracts.ts");
@@ -51,8 +54,8 @@ const SHOUT_TEST = 'const assert = require("assert");\nassert.strictEqual(requir
 const GREET_COMPAT = GREET + "exports.extra = 1;\n";
 const GREET_SHOUT ='exports.greet = (n, shout) => (shout ? "HI " + n.toUpperCase() : "hi " + n);\n';
 
-/** A repo with a passing check, a test, a git-ignored dependency and a trusted .faro/check. */
-async function makeRepo() {
+/** A repo with a passing check, a test, a git-ignored dependency and a trusted .faro/check. `extra` files are written over the defaults before the first commit. */
+async function makeRepo(extra = {}) {
   const repo = await tmp("faro-labgit-");
   git(repo, "init", "-q", "-b", "main");
   await put(repo, "check.js", CHECK);
@@ -62,6 +65,7 @@ async function makeRepo() {
   await put(repo, "sub/readme.txt", "a folder inside the repo\n");
   await put(repo, ".gitignore", "node_modules/\nignored.txt\n");
   await put(repo, ".faro/check", "node check.js\n");
+  for (const [rel, body] of Object.entries(extra)) await put(repo, rel, body);
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "base");
   // Ignored dependencies and a secret-looking ignored file: present in the folder, never copied.
@@ -72,6 +76,31 @@ async function makeRepo() {
 }
 
 const head = (repo) => git(repo, "rev-parse", "HEAD");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Polls `fn` until it gives something, or throws after `ms`. */
+async function waitFor(what, fn, ms = 60_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(50);
+  }
+}
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+const readPid = async (file) => {
+  const text = await readFile(file, "utf8").catch(() => "");
+  return /^\d+$/.test(text.trim()) ? Number(text.trim()) : null;
+};
+/** A check that records its process id and then runs for two minutes: only a Stop ends it soon. */
+const slowFiles = (pidFile) => ({ ".faro/check": "node slow.js\n", "slow.js": `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\n` });
 const labCopies = async (repo) => {
   const out = [];
   for (const name of await readdir(tmpdir())) {
@@ -628,7 +657,7 @@ try {
     delete bmeta["faro.lab.bisect"];
     const cardsBeforeStop = cards.length;
     await call("faro.lab.bisect", { cwd: bisectRepo, agentId: "B" }, bpaseo);
-    assert.deepEqual(await call("faro.lab.stop", { cwd: bisectRepo }, bpaseo), { ok: true, message: "Stopping after the run in progress." });
+    assert.deepEqual(await call("faro.lab.stop", { cwd: bisectRepo }, bpaseo), { ok: true, message: "Stopping." });
     const stopping = (await call("faro.lab.state", { cwd: bisectRepo, agentId: "B" }, bpaseo)).job;
     assert.ok(!stopping || stopping.stopping === true, "a job that is still going says it is stopping");
     await until("the stopped job to end", async () => !(await call("faro.lab.state", { cwd: bisectRepo, agentId: "B" }, bpaseo)).job);
@@ -714,6 +743,370 @@ try {
     assert.equal(Lab.runsOf(flaky).length, quiet);
   })());
 
+  // ── Stop is immediate ──
+  sections.push((async () => {
+    const dir = await tmp("faro-stop-");
+    const pidFile = join(dir, "pid.txt");
+    await writeFile(join(dir, "slow.js"), slowFiles(pidFile)["slow.js"]);
+    // Aborted before it starts: no process at all.
+    const early = new AbortController();
+    early.abort();
+    const none = await Shell.runShell(dir, "node slow.js", { signal: early.signal });
+    assert.deepEqual([none.ok, none.stopped, none.output, none.ms, none.timedOut], [false, true, "Stopped.", 0, false]);
+    assert.equal(await readPid(pidFile), null, "nothing was started");
+    // Aborted while it runs: its whole process tree is killed and the answer says so.
+    const ctl = new AbortController();
+    const began = Date.now();
+    const running = Shell.runShell(dir, "node slow.js", { signal: ctl.signal, timeoutMs: 120_000 });
+    const pid = await waitFor("the process to start", () => readPid(pidFile));
+    assert.ok(alive(pid));
+    ctl.abort();
+    const r = await running;
+    assert.deepEqual([r.ok, r.stopped, r.output, r.timedOut, r.code], [false, true, "Stopped.", false, null]);
+    assert.ok(Date.now() - began < 20_000, `stopped after ${Date.now() - began} ms`);
+    await waitFor("the process to be gone", () => !alive(pid), 10_000);
+    // A run nobody stops looks as it did: no `stopped` key, and a later abort changes nothing.
+    const late = new AbortController();
+    const fine = await Shell.runShell(dir, "node -e 0", { signal: late.signal });
+    late.abort();
+    assert.equal(fine.ok, true);
+    assert.ok(!("stopped" in fine));
+    assert.ok(!("stopped" in (await Shell.runShell(dir, "node -e 0"))));
+    // Through the sandbox: the signal is the third argument; the first two work as they did.
+    const repo = await makeRepo(slowFiles(join(dir, "box.txt")));
+    const sb = await Lab.createSandbox(repo, head(repo));
+    const ok = await sb.run("node -e 0");
+    assert.equal(ok.ok, true);
+    const stop = new AbortController();
+    const slow = sb.run("node slow.js", 120_000, stop.signal);
+    const boxPid = await waitFor("the check to start", () => readPid(join(dir, "box.txt")));
+    stop.abort();
+    assert.equal((await slow).stopped, true);
+    await sb.dispose();
+    await waitFor("the check to be gone", () => !alive(boxPid), 10_000);
+    assert.equal((await labCopies(repo)).length, 0);
+  })());
+  sections.push((async () => {
+    // The searches stop between runs and, now, in the middle of one.
+    const pidFile = join(await tmp("faro-pid-"), "pid.txt");
+    const repo = await makeRepo(slowFiles(pidFile));
+    const base = head(repo);
+    await put(repo, "src/more.js", "exports.m = 1;\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "more");
+    const ctl = new AbortController();
+    const began = Date.now();
+    const search = Run.bisectWith({ cwd: repo, command: "node slow.js", commits: [base, head(repo)], signal: ctl.signal });
+    const pid = await waitFor("the check to start", () => readPid(pidFile));
+    ctl.abort();
+    await assert.rejects(() => search, (e) => e instanceof Run.Stopped);
+    assert.ok(Date.now() - began < 30_000);
+    await waitFor("the process to be gone", () => !alive(pid), 10_000);
+    assert.equal((await labCopies(repo)).length, 0, "the copy is removed");
+    assert.equal(git(repo, "worktree", "list").split(/\r?\n/).length, 1);
+    assert.equal(Lab.runsOf(repo).length, 0, "a stopped run says nothing and is not noted");
+  })());
+
+  // ── Do the tests bite? ──
+  const CALC = ["exports.max = (a, b) => (a > b ? a : b);", "exports.adult = (age) => age >= 18;", "exports.same = (a, b) => a === b;", 'exports.big = (n) => n > 100 && "sk-abcdefghijklmnopqrstuv".length > 0;', ""].join("\n");
+  const CALC_TEST = 'const assert = require("assert");\nconst c = require("../src/calc");\nassert.strictEqual(c.same(1, 1), true);\nassert.strictEqual(c.same(1, 2), false);\nassert.strictEqual(c.adult(30), true);\nassert.strictEqual(c.max(3, 1), 3);\n';
+  const SAME = "exports.same = (a, b) => a === b;\n";
+  const SAME_TEST = 'const assert = require("assert");\nconst { same } = require("../src/same");\nassert.strictEqual(same(1, 1), true);\nassert.strictEqual(same(1, 2), false);\n';
+  sections.push((async () => {
+    // Some of the changes are noticed and some slip through, and nothing of yours moves.
+    const repo = await makeRepo();
+    const base = head(repo);
+    await put(repo, "src/calc.js", CALC);
+    await put(repo, "tests/calc.test.js", CALC_TEST);
+    const before = await fingerprint(repo);
+    const steps = [];
+    const core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6, step: (code, n, of) => steps.push(code === "mutant" ? `mutant:${n}/${of}` : code) });
+    assert.equal(core.verdict, "some", JSON.stringify(core));
+    assert.deepEqual([core.planned, core.caught, core.slipped, core.broke, core.untried], [4, 1, 3, 0, 0]);
+    assert.deepEqual(core.results.map((r) => [r.line, r.op, r.end]), [[1, "compare", "slipped"], [2, "compare", "slipped"], [3, "equal", "caught"], [4, "compare", "slipped"]]);
+    assert.deepEqual(core.slips.map((s) => `${s.path}:${s.line}`), ["src/calc.js:1", "src/calc.js:2", "src/calc.js:4"]);
+    assert.deepEqual([core.slips[1].before, core.slips[1].after], ["exports.adult = (age) => age >= 18;", "exports.adult = (age) => age > 18;"]);
+    assert.doesNotMatch(JSON.stringify(core.slips), /sk-abcdef/, "a secret in a line is masked");
+    assert.match(core.slips[2].after, /n >= 100/);
+    assert.deepEqual(steps.filter((s, i) => steps.indexOf(s) === i), ["copy", "baseline", "mutant:1/4", "mutant:2/4", "mutant:3/4", "mutant:4/4", "again"]);
+    assert.equal(core.why, Shared.mutateWhy.some);
+    assert.ok(core.secs >= 1);
+    // Your files are as they were, the copy is gone, and the file in it was put back after every change.
+    assert.deepEqual(await fingerprint(repo), before);
+    assert.equal(await readFile(join(repo, "src", "calc.js"), "utf8"), CALC);
+    assert.equal((await labCopies(repo)).length, 0);
+    assert.equal(git(repo, "worktree", "list").split(/\r?\n/).length, 1);
+    // The check on your files as they are was noted, twice, in the copy: not the runs with a fault in them.
+    const runs = Lab.runsOf(repo);
+    assert.deepEqual(runs.map((r) => [r.ok, r.lab === true, r.command]), [[true, true, SHELL], [true, true, SHELL]]);
+    assert.equal(runs[0].tree, await Lab.treeOf(repo), "the id is that of your files");
+    assert.equal(runs[1].tree, runs[0].tree);
+  })());
+  sections.push((async () => {
+    // Every change noticed; then the same code with a test that doesn't look; then a check that is red already.
+    const repo = await makeRepo();
+    const base = head(repo);
+    await put(repo, "src/same.js", SAME);
+    await put(repo, "tests/same.test.js", SAME_TEST);
+    let core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6 });
+    assert.deepEqual([core.verdict, core.caught, core.slipped, core.why, core.slips], ["bites", 1, 0, Shared.mutateWhy.bites, []]);
+    assert.equal(Lab.runsOf(repo).length, 2, "the unchanged check ran at the start and once more at the end");
+    await put(repo, "tests/same.test.js", 'require("../src/same");\n');
+    core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6 });
+    assert.deepEqual([core.verdict, core.caught, core.slipped, core.slips.length, core.why], ["none", 0, 1, 1, Shared.mutateWhy.none]);
+    assert.equal(Lab.runsOf(repo).length, 3, "nothing was caught, so there was nothing to confirm");
+    await put(repo, "tests/same.test.js", 'throw new Error("already red");\n');
+    core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6 });
+    assert.deepEqual([core.verdict, core.why, core.planned, core.caught, core.slipped], ["fails-first", Shared.mutateWhy.failsFirst, 1, 0, 0]);
+    assert.match(core.tail, /already red/);
+    assert.equal(Lab.runsOf(repo).length, 4, "one run, the unchanged one");
+    assert.equal((await labCopies(repo)).length, 0);
+    // Nothing to break: no copy is made and no check runs.
+    await rm(join(repo, "src", "same.js"));
+    await rm(join(repo, "tests", "same.test.js"));
+    const quiet = async (why) => {
+      const none = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6 });
+      assert.deepEqual([none.verdict, none.why, none.planned], ["no-mutants", why, 0]);
+    };
+    await quiet(Shared.mutateWhy.noChanges);
+    await put(repo, "tests/new.test.js", pass("new"));
+    await quiet(Shared.mutateWhy.noMutants);
+    await put(repo, "src/note.js", '// a < b\nconst x = require("./greet");\nconsole.log(1 < 2);\n');
+    await quiet(Shared.mutateWhy.noMutants);
+    assert.equal(Lab.runsOf(repo).length, 4, "none of those ran the check");
+  })());
+  sections.push((async () => {
+    // Only the lines the change added or edited are broken, not the ones it left; a staged new file counts, and so does a folder inside the repo.
+    const repo = await makeRepo({ "src/rules.js": "exports.a = (x) => x < 10;\nexports.b = (x) => x > 5;\n" });
+    const base = head(repo);
+    await put(repo, "src/rules.js", "exports.a = (x) => x < 20;\nexports.b = (x) => x > 5;\nexports.c = (x) => x === 7;\n");
+    await put(repo, "src/staged.js", "exports.d = (x) => x >= 1;\n");
+    git(repo, "add", "src/staged.js");
+    await put(repo, "tests/rules.test.js", 'const r = require("../src/rules");\nrequire("assert").strictEqual(r.c(7), true);\n');
+    const before = await fingerprint(repo);
+    const core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 12 });
+    assert.deepEqual(core.results.map((r) => [r.path, r.line]), [["src/rules.js", 1], ["src/rules.js", 3], ["src/staged.js", 1]]);
+    assert.ok(core.results.every((r) => r.end !== "untried"));
+    assert.equal(core.slips.every((s) => s.line !== 2), true);
+    assert.deepEqual(await fingerprint(repo), before);
+    // A link isn't followed: writing a fault through one could change the file it points at.
+    const outside = join(await tmp("faro-outside-"), "target.js");
+    await writeFile(outside, "exports.z = (x) => x < 1;\n");
+    let linked = true;
+    try {
+      await symlink(outside, join(repo, "src", "lnk.js"));
+    } catch {
+      linked = false;
+    }
+    if (linked) {
+      const again = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 12 });
+      assert.ok(!again.results.some((r) => r.path === "src/lnk.js"), "a link is not broken");
+      assert.equal(await readFile(outside, "utf8"), "exports.z = (x) => x < 1;\n", "and what it points at is untouched");
+    }
+    assert.equal((await labCopies(repo)).length, 0);
+  })());
+  sections.push((async () => {
+    // A budget that is spent: the rest are not tried, and the unchanged check ran once.
+    const repo = await makeRepo();
+    const base = head(repo);
+    await put(repo, "src/calc.js", CALC);
+    await put(repo, "tests/calc.test.js", CALC_TEST);
+    const zero = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6, budgetMs: 0 });
+    assert.deepEqual([zero.verdict, zero.planned, zero.untried, zero.caught, zero.slipped, zero.why], ["inconclusive", 4, 4, 0, 0, Shared.mutateWhy.noTime]);
+    assert.equal(Lab.runsOf(repo).length, 1);
+    // Spent part way: the first runs, the others are left.
+    let tick = 0;
+    const part = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6, budgetMs: 1500, clock: () => tick++ * 1000 });
+    assert.deepEqual([part.caught + part.slipped, part.untried], [1, 3]);
+    assert.deepEqual(part.results.map((r) => r.end), ["slipped", "untried", "untried", "untried"]);
+    // Fewer than there are lines to break: only that many.
+    assert.equal((await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 2, budgetMs: 0 })).planned, 2);
+  })());
+  sections.push((async () => {
+    // A change the check hangs on is caught; one that stops the code compiling is not counted.
+    const repo = await makeRepo();
+    const base = head(repo);
+    await put(repo, "src/loop.js", 'exports.f = (n) => (n === 1 ? "x" : "y");\n');
+    await put(repo, "tests/loop.test.js", 'const { f } = require("../src/loop");\nif (f(1) !== "x") { for (;;) {} }\n');
+    await put(repo, "src/broke.js", "exports.g = (n) => n === 2;\n");
+    await put(repo, "tests/broke.test.js", 'const fs = require("fs"), path = require("path");\nconst t = fs.readFileSync(path.join(__dirname, "..", "src", "broke.js"), "utf8");\nif (t.includes("!==")) throw new Error("src/broke.js:1 SyntaxError: Unexpected token");\n');
+    const core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6, floorMs: 1500 });
+    assert.deepEqual(core.results.map((r) => [r.path, r.end, !!r.hung]), [["src/broke.js", "broke", false], ["src/loop.js", "caught", true]]);
+    assert.deepEqual([core.verdict, core.caught, core.slipped, core.broke], ["bites", 1, 0, 1]);
+    assert.equal((await labCopies(repo)).length, 0, "the copy that hung is removed");
+    // Only changes that stopped the code compiling: nothing was tested.
+    await rm(join(repo, "src", "loop.js"));
+    await rm(join(repo, "tests", "loop.test.js"));
+    const onlyBroke = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6 });
+    assert.deepEqual([onlyBroke.verdict, onlyBroke.why, onlyBroke.broke], ["inconclusive", Shared.mutateWhy.allBroke, 1]);
+  })());
+  sections.push((async () => {
+    // A check that passes once and then fails on the same files: what it caught can't be trusted.
+    const repo = await makeRepo();
+    const base = head(repo);
+    const flip = join(await tmp("faro-mflip-"), "count.txt");
+    await put(repo, "src/same.js", SAME);
+    await put(repo, "tests/count.test.js", `const fs = require("fs");\nconst f = ${JSON.stringify(flip)};\nlet n = 0;\ntry { n = Number(fs.readFileSync(f, "utf8")); } catch {}\nn++;\nfs.writeFileSync(f, String(n));\nif (n > 1) throw new Error("flaky " + n);\n`);
+    const core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6 });
+    assert.deepEqual([core.verdict, core.why, core.caught], ["flaky", Shared.mutateWhy.flaky, 1]);
+    const found = Shared.flakes(Lab.runsOf(repo));
+    assert.equal(found.length, 1, "the log saw the same files pass and fail");
+    assert.equal(found[0].lab, true);
+  })());
+  sections.push((async () => {
+    // Stop in the middle of the unchanged run: it ends at once, the copy goes, nothing is kept.
+    const pidFile = join(await tmp("faro-pid-"), "pid.txt");
+    const repo = await makeRepo(slowFiles(pidFile));
+    const base = head(repo);
+    await put(repo, "src/calc.js", CALC);
+    const ctl = new AbortController();
+    const began = Date.now();
+    const job = Mutate.mutateWith({ cwd: repo, command: "node slow.js", base, max: 6, signal: ctl.signal });
+    const pid = await waitFor("the check to start", () => readPid(pidFile));
+    ctl.abort();
+    await assert.rejects(() => job, (e) => e instanceof Run.Stopped);
+    assert.ok(Date.now() - began < 30_000);
+    await waitFor("the process to be gone", () => !alive(pid), 10_000);
+    assert.equal((await labCopies(repo)).length, 0);
+    assert.equal(Lab.runsOf(repo).length, 0);
+    assert.equal(await readFile(join(repo, "src", "calc.js"), "utf8"), CALC);
+    // A signal that is already aborted stops before a copy is made.
+    await assert.rejects(() => Mutate.mutateWith({ cwd: repo, command: "node slow.js", base, max: 6, signal: AbortSignal.abort() }), (e) => e instanceof Run.Stopped);
+    assert.equal((await labCopies(repo)).length, 0);
+  })());
+
+  // The daemon side of the probe: the RPC, the job, the result, the card, Tell the agent, and Stop.
+  sections.push((async () => {
+    const { registerLab } = await load("/server/lab-wire.ts");
+    const handlers = new Map();
+    const server = { handle: (contract, fn) => handlers.set(contract.name, fn) };
+    const call = (name, input, paseo) => handlers.get(name)(input, { paseo });
+    const lab = registerLab(server, { values: async () => ({ labMutants: 3 }) });
+    assert.ok(handlers.has("faro.lab.mutate"));
+    assert.ok(lab.gate instanceof Lab.LabGate, "the gate is shared");
+    const fake = (repo, base, id = "A") => {
+      const meta = {
+        "faro.rewind": [{ id: "t1", n: 1, at: new Date().toISOString(), p: "add calc", head: base, stash: null, branch: "main", cwd: repo, files: 2 }],
+        "faro.checkpoint": { at: "2026-12-01T10:00:00.000Z", head: base, stash: null, cwd: repo, branch: "main" },
+      };
+      const sent = [];
+      const cards = [];
+      const ref = () => ({
+        refresh: async () => ({ agent: { id, status: "idle", cwd: repo, metadata: meta } }),
+        current: () => ({ id, status: "idle", cwd: repo, metadata: meta }),
+        setMetadata: async (patch) => Object.assign(meta, JSON.parse(JSON.stringify(patch))),
+        timeline: { append: async (entry) => cards.push(entry) },
+        send: async (text) => sent.push(text),
+      });
+      return { meta, sent, cards, paseo: { agents: { ref } } };
+    };
+    const idle = (repo, a) => waitFor("the job to end", async () => !(await call("faro.lab.state", { cwd: repo, agentId: "A" }, a.paseo)).job, 90_000);
+
+    const repo = await makeRepo();
+    const base = head(repo);
+    await put(repo, "src/calc.js", CALC);
+    await put(repo, "tests/calc.test.js", CALC_TEST);
+    const a = fake(repo, base);
+    assert.equal((await call("faro.lab.state", { cwd: repo, agentId: "A" }, a.paseo)).mutate ?? null, null);
+    assert.deepEqual(await call("faro.lab.tell", { agentId: "A", kind: "mutate" }, a.paseo), { ok: false, message: "There is no result to send.", queued: false });
+    const before = await fingerprint(repo);
+    const started = await call("faro.lab.mutate", { cwd: repo, agentId: "A", scope: "turn" }, a.paseo);
+    assert.deepEqual([started.ok, /^Breaking your change in a few small ways/.test(started.message)], [true, true]);
+    assert.equal(lab.gate.size, 1, "the job holds the lab's gate");
+    const again = await call("faro.lab.mutate", { cwd: repo, agentId: "A", scope: "turn" }, a.paseo);
+    assert.deepEqual([again.ok, /already running/.test(again.message)], [false, true], "one job per repository, of any kind");
+    assert.equal((await call("faro.lab.prove", { cwd: repo, agentId: "A", scope: "turn" }, a.paseo)).ok, false);
+    assert.equal((await call("faro.lab.state", { cwd: repo, agentId: "A" }, a.paseo)).job?.kind, "mutate");
+    await idle(repo, a);
+    assert.equal(lab.gate.size, 0, "and lets it go");
+    const state = await call("faro.lab.state", { cwd: repo, agentId: "A" }, a.paseo);
+    const found = state.mutate;
+    assert.deepEqual([found.verdict, found.planned, found.caught, found.slipped, found.broke, found.untried], ["some", 3, 1, 2, 0, 0]);
+    assert.deepEqual([found.turn, found.turnId, found.scope, found.command, found.canTell], [1, "t1", "turn", SHELL, true]);
+    assert.deepEqual(found.slips.map((s) => s.line), [1, 2]);
+    assert.equal(a.meta["faro.lab.mutate"].verdict, "some", "kept on the lead agent as plain JSON");
+    assert.deepEqual(a.cards.map((c) => [c.type, c.kind, c.data.verdict]), [["plugin", "faro-mutate", "some"]], "one card in the chat");
+    assert.deepEqual(await fingerprint(repo), before, "your folder is as the agent left it");
+    // Tell the agent: the changes no test noticed, from the stored result.
+    const told = await call("faro.lab.tell", { agentId: "A", kind: "mutate" }, a.paseo);
+    assert.deepEqual([told.ok, told.queued], [true, false]);
+    assert.match(a.sent[0], /broke your change in 3 small ways and ran `node check\.js` after each one/);
+    assert.match(a.sent[0], /src\/calc\.js:1\n {2}- exports\.max = \(a, b\) => \(a > b \? a : b\);\n {2}\+ exports\.max = \(a, b\) => \(a >= b \? a : b\);/);
+    assert.match(a.sent[0], /Don't change the code under test/);
+    // The same lab runs the other jobs, and a result for one agent isn't another's.
+    const other = fake(repo, base, "B");
+    delete other.meta["faro.rewind"];
+    assert.equal((await call("faro.lab.tell", { agentId: "B", kind: "mutate" }, other.paseo)).ok, false);
+
+    // Where the old code is can't be found: said in words, with no card.
+    delete a.meta["faro.rewind"];
+    const cardsBefore = a.cards.length;
+    await call("faro.lab.mutate", { cwd: repo, agentId: "A", scope: "turn" }, a.paseo);
+    await idle(repo, a);
+    assert.equal(a.meta["faro.lab.mutate"].verdict, "inconclusive");
+    assert.match(a.meta["faro.lab.mutate"].why, /no kept turn/);
+    assert.equal(a.cards.length, cardsBefore);
+    // Not a git folder: refused with a reason.
+    const refused = await call("faro.lab.mutate", { cwd: await tmp("faro-plain-"), agentId: null, scope: "branch" }, a.paseo);
+    assert.deepEqual([refused.ok, /isn't in a git repository/.test(refused.message)], [false, true]);
+    // No check here: a result in words, and no copy.
+    const bare = await tmp("faro-nocheck-");
+    git(bare, "init", "-q", "-b", "main");
+    await put(bare, "src/a.js", "exports.a = 1;\n");
+    git(bare, "add", "-A");
+    git(bare, "commit", "-q", "-m", "base");
+    const nb = fake(bare, head(bare), "C");
+    await put(bare, "src/a.js", "exports.a = (n) => n < 1;\n");
+    await call("faro.lab.mutate", { cwd: bare, agentId: "C", scope: "turn" }, nb.paseo);
+    await waitFor("the job to end", async () => !(await call("faro.lab.state", { cwd: bare, agentId: "C" }, nb.paseo)).job);
+    assert.equal(nb.meta["faro.lab.mutate"].verdict, "no-check");
+    assert.equal(nb.cards.length, 0);
+    lab.dispose();
+    assert.equal((await call("faro.lab.mutate", { cwd: repo, agentId: "A", scope: "turn" }, a.paseo)).ok, false, "a disposed lab starts nothing");
+  })());
+  sections.push((async () => {
+    // Stop kills the run in progress: the job ends in seconds, with no result and no card, and nothing is left.
+    const { registerLab } = await load("/server/lab-wire.ts");
+    const handlers = new Map();
+    const server = { handle: (contract, fn) => handlers.set(contract.name, fn) };
+    const call = (name, input, paseo) => handlers.get(name)(input, { paseo });
+    const lab = registerLab(server, { values: async () => null });
+    for (const [rpc, key] of [["faro.lab.mutate", "faro.lab.mutate"], ["faro.lab.prove", "faro.lab.proof"]]) {
+      const pidFile = join(await tmp("faro-pid-"), "pid.txt");
+      const repo = await makeRepo(slowFiles(pidFile));
+      const base = head(repo);
+      await put(repo, "src/calc.js", CALC);
+      await put(repo, "tests/calc.test.js", CALC_TEST);
+      const meta = { "faro.rewind": [{ id: "t1", n: 1, at: new Date().toISOString(), p: "add calc", head: base, stash: null, branch: "main", cwd: repo, files: 2 }], "faro.checkpoint": { at: "2026-12-01T10:00:00.000Z", head: base, stash: null, cwd: repo, branch: "main" } };
+      const cards = [];
+      const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { id: "A", status: "idle", cwd: repo, metadata: meta } }), setMetadata: async (patch) => Object.assign(meta, JSON.parse(JSON.stringify(patch))), timeline: { append: async (e) => cards.push(e) } }) } };
+      assert.equal((await call(rpc, { cwd: repo, agentId: "A", scope: "turn" }, paseo)).ok, true, rpc);
+      const pid = await waitFor("the check to start", () => readPid(pidFile));
+      const t0 = Date.now();
+      assert.deepEqual(await call("faro.lab.stop", { cwd: repo }, paseo), { ok: true, message: "Stopping." });
+      await waitFor("the job to end", async () => !(await call("faro.lab.state", { cwd: repo, agentId: "A" }, paseo)).job, 30_000);
+      assert.ok(Date.now() - t0 < 20_000, `${rpc}: stopped after ${Date.now() - t0} ms`);
+      await waitFor("the check to be gone", () => !alive(pid), 10_000);
+      assert.equal(meta[key], undefined, `${rpc}: a stopped job keeps no result`);
+      assert.equal(cards.length, 0);
+      assert.equal((await labCopies(repo)).length, 0);
+      assert.equal(lab.gate.size, 0);
+    }
+    // Disposing the lab stops what is running, too.
+    const pidFile = join(await tmp("faro-pid-"), "pid.txt");
+    const repo = await makeRepo(slowFiles(pidFile));
+    const base = head(repo);
+    await put(repo, "src/calc.js", CALC);
+    await put(repo, "tests/calc.test.js", CALC_TEST);
+    const meta = { "faro.rewind": [{ id: "t1", n: 1, at: new Date().toISOString(), p: "p", head: base, stash: null, branch: "main", cwd: repo, files: 2 }], "faro.checkpoint": { at: "2026-12-01T10:00:00.000Z", head: base, stash: null, cwd: repo, branch: "main" } };
+    const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { id: "A", status: "idle", cwd: repo, metadata: meta } }), setMetadata: async () => undefined, timeline: { append: async () => undefined } }) } };
+    await call("faro.lab.mutate", { cwd: repo, agentId: "A", scope: "turn" }, paseo);
+    const pid = await waitFor("the check to start", () => readPid(pidFile));
+    lab.dispose();
+    await waitFor("the check to be gone", () => !alive(pid), 15_000);
+    await waitFor("the copy to be removed", async () => (await labCopies(repo)).length === 0, 15_000);
+  })());
+
   await Promise.all(sections);
 
   // ── The setting ──
@@ -737,6 +1130,10 @@ try {
       if (plan) sentences.add(plan.why);
     }
     sentences.add((await Shared.bisectTurns(0, async () => probe(true))).outcome.why);
+    // The probe's titles, reasons and kinds of change, and what it says when there is no old code to compare with.
+    for (const text of [...Object.values(Shared.mutateTitle), ...Object.values(Shared.mutateWhy), ...Object.values(Fault.MUTANT_WORDS)]) sentences.add(text);
+    sentences.add("Faro has no kept turn for this folder. Choose Branch to compare with where the branch forked.");
+    sentences.add("There is no main branch to compare with here.");
     // What the RPC handlers answer to a tap and what a proof says when it can't start.
     const wire = await readFile(join(root, "server", "lab-wire.ts"), "utf8");
     for (const m of wire.matchAll(/(?:message: |bare\()"([^"$]+)"/g)) sentences.add(m[1]);
@@ -747,7 +1144,7 @@ try {
     sentences.add(gate.acquire("/c"));
     const missing = [...sentences].filter((x) => x && !(x in ES_LAB));
     assert.deepEqual(missing, [], "sentences with no Spanish");
-    assert.ok(sentences.size > 35, `${sentences.size} sentences checked`);
+    assert.ok(sentences.size > 55, `${sentences.size} sentences checked`);
   }
 } finally {
   for (const dir of made) await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => undefined);

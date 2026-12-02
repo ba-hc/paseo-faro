@@ -35,6 +35,8 @@ export type ContractWireDeps = {
   plainChat: (cwd: string, values: FaroValues | null) => boolean;
   /** The latest API from any hook or RPC, for the clocks. */
   paseo: () => PaseoApi | null;
+  /** "Checked by Faro" for a mission's draft PR (1.14 D). */
+  evidence?: (paseo: PaseoApi, cwd: string, agentId: string) => Promise<string>;
 };
 
 export type ContractWire = {
@@ -52,7 +54,7 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
     if (!(await deps.needsYou(paseo, note.type, agent, current))) return;
     await deps.push(note.title, note.body, note.key, agent.id);
   };
-  const contracts = new Contracts({ values: deps.values, alert });
+  const contracts = new Contracts({ values: deps.values, alert, ...(deps.evidence ? { evidence: deps.evidence } : {}) });
   const asks = new Asks(deps.values);
   const builds = new Builds(async (n) => deps.push(n.title, n.body, n.key, null));
   void faroState.loaded.then(() => builds.recover());

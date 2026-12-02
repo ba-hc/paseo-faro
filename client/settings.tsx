@@ -39,6 +39,8 @@ import { RadarSettings } from "./settings-radar";
 import { SafetySettings } from "./settings-safety";
 import { LabSettings } from "./settings-lab";
 import { MemorySettings } from "./settings-memory";
+import { WhySettings } from "./settings-why";
+import { ShipSettings } from "./settings-ship";
 import { HarvestSettings } from "./settings-harvest";
 import { TaintSettings } from "./settings-taint";
 
@@ -759,7 +761,9 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <TaintSettings values={values} patch={patch} />
       <LabSettings values={values} patch={patch} />
       <RadarSettings values={values} patch={patch} />
+      <ShipSettings values={values} patch={patch} />
       <MemorySettings values={values} patch={patch} hostId={host.id} />
+      <WhySettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 

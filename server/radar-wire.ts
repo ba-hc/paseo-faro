@@ -5,24 +5,38 @@
  * while a thread works), and the note to the two agents. The measuring is in `server/radar.ts`;
  * nothing here pushes, merges or starts a model on its own: a note goes only on your tap, or when
  * the `radarTell` setting is "tell" (off by default).
+ *
+ * 1.14: the same wire carries "Breaks together" (server/together.ts): a tap on "Check together" builds
+ * the merge of two branches that git merges cleanly and runs the project's check on it in a throwaway
+ * copy, and the `radarTogether` setting (off by default) does it by itself after a turn.
  */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
 import { DELEGATED_BY, LABEL_ROLE, type FaroValues } from "../shared/contracts";
-import { radarRead, radarTell } from "../shared/radar-contracts";
+import { radarCheckTogether, radarRead, radarTell } from "../shared/radar-contracts";
 import { FARO } from "../shared/mission";
 import { redactSecrets } from "../shared/redact";
 import { normPath } from "../shared/path";
 import { tellText } from "../shared/radar";
+import { pickFor, togetherTell, type TogetherResult } from "../shared/together";
+import { checkCommand, runnableCheck } from "./check";
 import { eventLog } from "./crew";
+import { LabGate } from "./lab";
 import { queueAct } from "./queue";
-import { Radar, viewOf, type Collision, type RadarState, type WorkspaceIn } from "./radar";
+import { Radar, viewOf, type CleanPair, type Collision, type RadarState, type WorkspaceIn } from "./radar";
+import { faroState } from "./state";
+import { Together } from "./together";
 
 export type RadarDeps = {
   /** Faro's settings, or null when they can't be read (the defaults then apply: the radar is on, notes are off). */
   values: () => Promise<FaroValues | null>;
   /** The Paseo API from the latest hook or RPC, for timers that have no context of their own. */
   paseo: () => PaseoApi | null;
+  /**
+   * The proof lab's gate (1.14), so a check the radar runs and a lab job share its limits. Without
+   * one the radar keeps its own, which lets one check run at a time.
+   */
+  gate?: LabGate;
 };
 
 type HookAgent = { id: string; workspaceId?: string | null; background: boolean; cwd?: string | null };
@@ -31,6 +45,8 @@ export type RadarWire = {
   /** From `agent.turn.after` (any outcome): that workspace is read again about 20 s later, once the files settle. */
   afterTurn(paseo: PaseoApi, agent: HookAgent, values: FaroValues | null): void;
   radar: Radar;
+  /** The merges that were built and checked (1.14). */
+  together: Together;
   dispose(): void;
 };
 
@@ -43,6 +59,10 @@ const DEBOUNCE_MS = 20_000;
 const STALE_MS = 60_000;
 const TICK_MS = 5 * 60_000;
 const FIRST_WAIT_MS = 2_500;
+/** What "Check together" found, kept across a restart in Faro's state file. */
+const TOGETHER_KEY = "radarTogether";
+/** A repository's check is looked at again after this long when the screens ask. */
+const COMMAND_MS = 30_000;
 
 type WsRow = { id: string; workspaceDirectory?: string; directory?: string; title?: string | null; name?: string; archivingAt?: string | null; archivedAt?: string | null; activityAt?: string | null; createdAt?: string | null };
 type AgentRow = {
@@ -132,6 +152,20 @@ export async function readInput(paseo: PaseoApi): Promise<WorkspaceIn[]> {
 
 export function registerRadar(server: PluginServerContext, deps: RadarDeps): RadarWire {
   const radar = new Radar();
+  const together = new Together({
+    gate: deps.gate ?? new LabGate(1),
+    // A tap has the command in view (a detected one counts); Faro on its own runs only what it may run unasked.
+    command: (dir, mode) => (mode === "auto" ? runnableCheck(dir) : checkCommand(dir)),
+    store: { read: () => faroState.get(TOGETHER_KEY), write: (value) => faroState.set(TOGETHER_KEY, JSON.parse(JSON.stringify(value))) },
+  });
+  let togetherLoaded = false;
+  const loadTogether = async () => {
+    if (togetherLoaded) return;
+    await faroState.loaded;
+    togetherLoaded = true;
+    together.load();
+  };
+  const commands = new Map<string, { at: number; command: string | null }>();
   let lastPaseo: PaseoApi | null = null;
   let scanning: Promise<void> | null = null;
   let queued: { ids: Set<string>; dirs: Set<string> } | null = null;
@@ -189,6 +223,39 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
     return { told, queued, notes };
   };
 
+  /**
+   * Tells each side's lead agent that its branch merges cleanly with the other and the check fails on
+   * the merged files (a branch is told about main, never the reverse). Plain text, nothing that asks
+   * for a push or a merge; behind the turn when the agent is working.
+   */
+  const tellBreak = async (paseo: PaseoApi, pair: CleanPair, result: TogetherResult): Promise<{ told: number; queued: number; notes: string[] }> => {
+    let told = 0;
+    let queued = 0;
+    const notes: string[] = [];
+    for (const me of ["a", "b"] as const) {
+      const mine = pair[me];
+      const other = pair[me === "a" ? "b" : "a"];
+      if (mine.main) continue;
+      if (!mine.agentId) {
+        notes.push(`“${mine.title}” has no thread to tell.`);
+        continue;
+      }
+      try {
+        const text = redactSecrets(togetherTell({ other: { title: other.title, branch: other.branch, main: other.main }, command: result.command, tail: redactSecrets(result.tail) }));
+        const how = await deliver(paseo, mine.agentId, text);
+        if (how === "queued") queued++;
+        told++;
+        await remember(paseo, mine.agentId, `together:${pair.id}`).catch(() => undefined);
+        eventLog.add({ kind: "coordinate", from: FARO, to: mine.agentId, text: other.main ? "Told it that its branch merges cleanly with main but the check fails on the merge." : `Told it that its branch merges cleanly with “${other.title}” but the check fails on the merge.`, tn: mine.title });
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        notes.push(/queue holds/i.test(why) ? `“${mine.title}” has a full queue.` : `Couldn't tell “${mine.title}”: ${why}`);
+      }
+    }
+    if (told) together.markTold(pair);
+    return { told, queued, notes };
+  };
+
   // ── A look: list the workspaces, read each one's state, compare the pairs ──
   const seedTold = (state: RadarState, input: readonly WorkspaceIn[]) => {
     // A restart forgets what the daemon told; the lead agents remember (for 12 hours).
@@ -200,6 +267,33 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
       if (!leads.length || leads.some((l) => !l || !l.told?.[c.id] || now - stamp(l.told[c.id]) > TOLD_FOR_MS)) continue;
       radar.markTold(c.id, c.conflicts.map((f) => f.path));
     }
+  };
+
+  /** The same for a break: the lead agents remember (12 hours) that they were told about it. */
+  const seedBreaks = (state: RadarState, input: readonly WorkspaceIn[]) => {
+    const byId = new Map(input.map((w) => [w.id, w]));
+    const now = Date.now();
+    for (const pair of state.cleans) {
+      const found = together.resultFor(pair);
+      if (!found || found.stale || found.result.verdict !== "breaks" || together.isTold(pair)) continue;
+      const leads = [pair.a, pair.b].filter((s) => !s.main && s.workspaceId).map((s) => byId.get(s.workspaceId!)?.lead);
+      const key = `together:${pair.id}`;
+      if (!leads.length || leads.some((l) => !l || !l.told?.[key] || now - stamp(l.told[key]!) > TOLD_FOR_MS)) continue;
+      together.markTold(pair);
+    }
+  };
+
+  /**
+   * With "Check clean merges together" on: the pairs of a workspace that was just read again (a turn
+   * ended there), its merge with main and with the three most recent others, are queued once per pair
+   * of states. They run one at a time, behind the lab's gate; the look does not wait for them.
+   */
+  const autoTogether = async (state: RadarState, fresh: ReadonlySet<string>) => {
+    if (!fresh.size || (await deps.values())?.radarTogether !== true) return;
+    await loadTogether();
+    const picked = new Map<string, CleanPair>();
+    for (const id of fresh) for (const pair of pickFor(state.cleans, id)) picked.set(pair.id, pair);
+    together.request([...picked.values()], "auto");
   };
 
   const autoTell = async (paseo: PaseoApi, state: RadarState) => {
@@ -229,7 +323,10 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
         const fresh = new Set([...now.ids, ...input.filter((w) => now.dirs.has(normPath(w.dir))).map((w) => w.id)]);
         const state = await radar.check(input, { fresh });
         seedTold(state, input);
+        await loadTogether();
+        seedBreaks(state, input);
         await autoTell(paseo, state);
+        await autoTogether(state, fresh).catch((error) => console.error("Faro: radar:", error));
         now = queued ?? { ids: new Set<string>(), dirs: new Set<string>() };
       } while (queued);
     })();
@@ -239,6 +336,31 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
         scanning = null;
       });
     return scanning;
+  };
+
+  /** What a tap would run for each folder the clean pairs are checked from (null: no check Faro may run there). */
+  const commandsOf = async (cleans: readonly CleanPair[]): Promise<Map<string, string | null>> => {
+    const out = new Map<string, string | null>();
+    const now = Date.now();
+    for (const dir of new Set(cleans.map((p) => p.dir))) {
+      const key = normPath(dir);
+      const hit = commands.get(key);
+      if (hit && now - hit.at < COMMAND_MS) {
+        out.set(key, hit.command);
+        continue;
+      }
+      const command = (await checkCommand(dir).catch(() => null))?.command ?? null;
+      commands.set(key, { at: now, command });
+      if (commands.size > 100) commands.delete(commands.keys().next().value as string);
+      out.set(key, command);
+    }
+    return out;
+  };
+
+  const togetherView = async () => {
+    await loadTogether();
+    const cleans = radar.state?.cleans ?? [];
+    return together.items(cleans, await commandsOf(cleans));
   };
 
   // ── RPCs ──
@@ -252,17 +374,44 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
       // The first look of a run is worth a moment's wait; after that a screen never waits on git.
       if (!state) await Promise.race([started, new Promise<void>((done) => setTimeout(done, FIRST_WAIT_MS))]);
     }
-    return viewOf(radar, true, scanning !== null);
+    return viewOf(radar, true, scanning !== null, await togetherView());
   });
 
   server.handle(radarTell, async ({ id }, { paseo }) => {
     const c = radar.state?.collisions.find((x) => x.id === id);
-    if (!c) throw new Error("Those two don't conflict any more.");
+    if (!c) {
+      // Not a clash: the merge is clean, and the note is about the check failing on it.
+      const pair = radar.state?.cleans.find((x) => x.id === id);
+      if (!pair) throw new Error("Those two don't conflict any more.");
+      await loadTogether();
+      const found = together.resultFor(pair);
+      if (!found || found.result.verdict !== "breaks") throw new Error("That merge doesn't break any more.");
+      if (found.stale) throw new Error("One of them changed since the check. Check them together again first.");
+      const b = await tellBreak(paseo, pair, found.result);
+      if (!b.told) throw new Error(b.notes[0] ?? "There was nobody to tell.");
+      const later = b.queued ? " It will read it when its turn ends." : "";
+      return { message: [(b.told > 1 ? "Told both." : "Told it.") + later, ...b.notes].join(" "), told: b.told, queued: b.queued };
+    }
     const r = await tellOne(paseo, c);
     if (!r.told) throw new Error(r.notes[0] ?? "There was nobody to tell.");
     const waits = r.queued ? " It will read it when its turn ends." : "";
     const who = r.told > 1 ? "Told both." : c.a.main || c.b.main ? "Told it that main moved." : "Told it.";
     return { message: [who + waits, ...r.notes].join(" "), told: r.told, queued: r.queued };
+  });
+
+  server.handle(radarCheckTogether, async ({ id, workspaceId }) => {
+    if (!(await enabled())) return { ok: false, message: "The collision radar is off.", started: 0 };
+    const cleans = radar.state?.cleans ?? [];
+    const pairs = id ? cleans.filter((p) => p.id === id) : workspaceId ? pickFor(cleans, workspaceId) : [];
+    if (!pairs.length) return { ok: false, message: id ? "Those two don't merge cleanly any more." : "This workspace has no branch that merges cleanly with it.", started: 0 };
+    await loadTogether();
+    // The command is detected here, on the daemon: a tap names pairs, never a command.
+    const check = await checkCommand(pairs[0]!.dir).catch(() => null);
+    if (!check) return { ok: false, message: "There is no check to run here. Add one line with the command to .faro/check, then trust it.", started: 0 };
+    const started = together.request(pairs, "asked");
+    if (started) return { ok: true, message: "Checking the merge in a throwaway copy. Your files and branches aren't touched.", started };
+    const busy = pairs.some((p) => together.status(p.id) !== "idle");
+    return { ok: true, message: busy ? "Already checking." : "They were checked on these files already.", started: 0 };
   });
 
   // Every five minutes, only while a thread works: files change between turns, too.
@@ -291,7 +440,9 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
       (timer as { unref?: () => void }).unref?.();
       timers.set(key, timer);
     },
+    together,
     dispose() {
+      together.dispose();
       clearInterval(tick);
       for (const t of timers.values()) clearTimeout(t);
       timers.clear();

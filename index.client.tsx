@@ -22,6 +22,8 @@ import { addContract } from "./client/contract-wire";
 import { addTurns } from "./client/turns-wire";
 import { addLabTimeline } from "./client/lab";
 import { addTaintTimeline } from "./client/taint";
+import { WhyScreen } from "./client/why";
+import { parseWhyArg } from "./shared/provenance";
 import { somedayAdd } from "./shared/harvest-contracts";
 import { applyFontOnce, installNextShortcut, installShortcuts, releaseLook, switchTheme, toggledTheme } from "./client/web";
 
@@ -100,7 +102,18 @@ export default function contribute(client: PluginClientContext) {
     ...addTaintTimeline(client),
     // ── 1.14 A ──
     // ── 1.14 B ──
-    // ── 1.14 C ──
+    // ── 1.14 C ── Why: which thread made a line, by /why <path>[:line] (the commit rows' "by <thread>" is client/why.tsx's CommitThread)
+    client.addScreen({ id: "why", title: "Why", Component: guarded("Why", WhyScreen) }),
+    client.addSlashCommand({
+      name: "why",
+      description: "Which thread made a line, and what it was asked",
+      argumentHint: "<path>[:line]",
+      context: "workspace",
+      onSubmit: ({ args, workspace, openScreen }) => {
+        const { path, line } = parseWhyArg(args);
+        openScreen({ screenId: "why", params: { ...(path ? { path } : {}), ...(line ? { line: String(line) } : {}), cwd: workspace.directory, n: String(Date.now()) } });
+      },
+    }),
     // ── 1.14 D ──
 
     // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses

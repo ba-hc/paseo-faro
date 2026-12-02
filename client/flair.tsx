@@ -86,7 +86,7 @@ export function RollNumber({ value, size, color, weight = "600", family = SANS, 
 }
 
 /** Where the number goes in a translated line: `t("{n} need you", { n: SLOT })`. */
-export const SLOT = "⁣";
+export const SLOT = "\u2063";
 
 /**
  * A translated line with one rolling number in it, split where `SLOT` stands, so the words stay in

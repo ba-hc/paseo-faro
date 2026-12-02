@@ -1,16 +1,20 @@
 /**
  * `faro_context`: what an agent should know about a file before it edits it, read from the repo's
  * own git history and nothing else (no model, no network): which files usually change with it,
- * which tests likely cover it, its last commits and how busy it has been. Plain text, at most
+ * which tests likely cover it, its last commits and how busy it has been; plus a line when the check
+ * Faro ran has both passed and failed on the same files (flaky). Plain text, at most
  * 2,500 characters. The lead registers it for agents that work in a project (index.server.ts).
  */
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { git } from "./git";
 import { readCoHistory, stillThere } from "./cochange";
-import { ago, contextText, partnersOf, sameStemTests, type ContextEntry } from "../shared/cochange";
+import { runsOf } from "./lab";
+import { CONTEXT_MAX, ago, contextText, partnersOf, sameStemTests, type ContextEntry } from "../shared/cochange";
 import { isTestFile, relPath } from "../shared/hardchecks";
+import type { RunRecord } from "../shared/lab";
 import { redactSecrets } from "../shared/redact";
+import { flakyLine } from "../shared/ship";
 
 /** The one static line added to an agent's instructions while the tool is on. */
 export const CONTEXT_NOTE = "- `faro_context` says which files usually change with a file, which tests cover it and its recent history: call it before editing a file you don't know.";
@@ -22,8 +26,12 @@ export function projectPath(path: string, cwd: string): string | null {
   return rel;
 }
 
-/** The text for these paths (at most 8). Never throws: a path git knows nothing about says so. */
-export async function contextFor(cwd: string, paths: readonly string[], run: typeof git = git, nowMs = Date.now()): Promise<string> {
+/**
+ * The text for these paths (at most 8). Never throws: a path git knows nothing about says so. When the
+ * check runs Faro recorded for this folder show it passing and failing on the same files, the text
+ * starts with that, so an agent doesn't chase a failure that isn't its own (`runs` is for tests).
+ */
+export async function contextFor(cwd: string, paths: readonly string[], run: typeof git = git, nowMs = Date.now(), runs: readonly RunRecord[] = runsOf(cwd)): Promise<string> {
   const now = Math.floor(nowMs / 1000);
   const history = await readCoHistory(cwd, run);
   const tracked = history?.tracked ? new Set(history.tracked) : null;
@@ -68,14 +76,18 @@ export async function contextFor(cwd: string, paths: readonly string[], run: typ
       };
     }),
   );
-  return contextText(entries);
+  const flaky = flakyLine(runs, nowMs);
+  // The flaky line is never the part that is cut: the files share what is left of the 2,500 characters.
+  return flaky ? `${flaky}
+
+${contextText(entries, CONTEXT_MAX - flaky.length - 2)}` : contextText(entries);
 }
 
 export const contextTool: AgentToolDefinition = defineAgentTool({
   name: "faro_context",
   title: "What goes with this file",
   description:
-    "Before you edit a file you don't know: which files usually change with it in this repository's history (with how often), which tests likely cover it, its last 3 commits and how many commits touched it in the last 90 days. Reads git only. Plain text, at most 2,500 characters.",
+    "Before you edit a file you don't know: which files usually change with it in this repository's history (with how often), which tests likely cover it, its last 3 commits and how many commits touched it in the last 90 days; and, when the project check has both passed and failed on the same files lately, that it is flaky here. Reads git and Faro's own record of check runs. Plain text, at most 2,500 characters.",
   input: z.object({
     paths: z.array(z.string().min(1).max(300)).min(1).max(8).describe("Files in this project, relative to its root"),
   }),

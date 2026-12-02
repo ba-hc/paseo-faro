@@ -309,12 +309,41 @@ export const faroSettings = defineSettings({
     ruleOfTwo: z.enum(["guard", "off"]).default("guard"),
     // end 1.13 T settings
     // 1.14 A settings (mutation probe)
+    /** "Do the tests bite?" breaks at most this many lines of the change, one small fault each, and runs the check on every one. Only on your tap. */
+    labMutants: z.number().int().min(3).max(12).default(6),
     // end 1.14 A settings
     // 1.14 B settings (break together)
+    /**
+     * Check clean merges together: after the radar re-reads a workspace, a pair that git merges cleanly gets its merge built in
+     * a throwaway copy and the project's check run on it, once per pair of states, one pair at a time. Only in a repository whose
+     * check Faro may run by itself. It spends the computer's time, not a model's, so it is off until you turn it on.
+     */
+    radarTogether: z.boolean().default(false),
     // end 1.14 B settings
     // 1.14 C settings (provenance)
+    /**
+     * Provenance: when a turn ends, the commits it made are noted on this machine (`~/.paseo/faro-provenance.jsonl`,
+     * the newest 20,000): which thread, which model, what it was asked. `faro_why` and the Overview's commits read
+     * it. Nothing in your repository changes and nothing is sent anywhere. Off records nothing more and gives new
+     * agents no `faro_why`; what is stored stays.
+     */
+    provenance: z.boolean().default(true),
+    /**
+     * Also write a short note on each such commit under `refs/notes/faro` (`git log --notes=faro` shows it). Notes
+     * are local: Faro never pushes them, and git doesn't either unless you push `refs/notes/faro` yourself. Off by
+     * default, because it adds a ref to your repository.
+     */
+    provenanceNotes: z.boolean().default(false),
     // end 1.14 C settings
     // 1.14 D settings (proof in the PR, how long it usually takes)
+    /**
+     * "Checked by Faro": Open PR asks the agent to end the description with what Faro itself knows (the check it ran on
+     * these exact files, whether the tests are proven, hard checks and safety findings, conflicts with other branches,
+     * which models worked on it). Read-only; the agent writes it into the description. Off sends the old prompt.
+     */
+    prEvidence: z.boolean().default(true),
+    /** "Usually about 6 min" on a working card, from the turns like it that finished before (kept on this computer, never sent). */
+    eta: z.boolean().default(true),
     // end 1.14 D settings
   }),
 });

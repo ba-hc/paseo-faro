@@ -70,6 +70,9 @@ import type { ReviewNote } from "./logic";
 import { readDraft, writeDraft } from "./draft";
 import { RadarCard } from "./radar";
 import { LabSection } from "./lab";
+import { CommitThread } from "./why";
+import { withEvidence } from "./ship";
+import { shipEvidence } from "../shared/ship-contracts";
 
 /** How many changed files show before "Show all". */
 const FILES_SHOWN = 40;
@@ -388,6 +391,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
   useEffect(() => shareNavigation(navigation, host.id), [navigation, host.id]);
   const paseo = usePaseo();
   const check = useRpc(runCheck);
+  const askShip = useRpc(shipEvidence);
   /** The action in flight, so a double click can't start it twice. */
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -928,12 +932,18 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
   );
 
   const muted = { color: c.foregroundMuted, fontSize: 12, fontFamily: SANS } as const;
+  // The prompt carries "Checked by Faro" (what Faro itself ran and saw on this branch) for the end of the description.
   const openPr = () =>
-    void guarded("pr", () =>
+    void guarded("pr", async () =>
       send(
-        data?.fullCheck
-          ? `Run the full check \`${data.fullCheck}\` first and fix what fails. Then push the branch and open a PR saying what changed, why, and how it was tested.`
-          : "Push the branch and open a PR saying what changed, why, and how it was tested.",
+        await withEvidence(
+          askShip,
+          cwd,
+          lead?.id,
+          data?.fullCheck
+            ? `Run the full check \`${data.fullCheck}\` first and fix what fails. Then push the branch and open a PR saying what changed, why, and how it was tested.`
+            : "Push the branch and open a PR saying what changed, why, and how it was tested.",
+        ),
         t("Sent"),
       ),
     );
@@ -1587,7 +1597,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
             {t("Commits")}
           </Label>
           {data.commits.map((commit) => (
-            <CommitRow key={commit.hash} c={c} commit={commit} onCopy={copy} />
+            <View key={commit.hash}>
+              <CommitRow c={c} commit={commit} onCopy={copy} />
+              {/* Which thread made it, when Faro recorded it (nothing for a commit made by hand). */}
+              {cwd ? <CommitThread c={c} cwd={cwd} hostId={host.id} hash={commit.hash} onOpen={(agentId) => navigation?.openAgent({ agentId, serverId: host.id })} /> : null}
+            </View>
           ))}
         </View>
       ) : null}

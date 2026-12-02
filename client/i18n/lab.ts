@@ -1,4 +1,4 @@
-/** Spanish for Faro 1.13 (lab), keyed by the English text exactly as written in the code. */
+/** Spanish for Faro 1.13 and 1.14 (lab), keyed by the English text exactly as written in the code. */
 export const ES_LAB: Readonly<Record<string, string>> = {
   // The Checks tab: the three rows
   "Proof lab": "Laboratorio de pruebas",
@@ -36,8 +36,8 @@ export const ES_LAB: Readonly<Record<string, string>> = {
   "Running the check on the files as they are now": "Ejecutando la comprobación con los archivos como están ahora",
   "Running the check before turn {n} of {of}": "Ejecutando la comprobación antes del turno {n} de {of}",
   "Running one state again to be sure": "Ejecutando un estado otra vez para estar seguros",
-  "Stopping after the run in progress…": "Deteniendo al terminar la ejecución en curso…",
-  "Stop after the run in progress; the copy is removed": "Detener al terminar la ejecución en curso; la copia se borra",
+  "Stopping…": "Deteniendo…",
+  "Stop now; the copy is removed": "Detener ahora; la copia se borra",
 
   // The result of a proof
   "Tests:": "Tests:",
@@ -109,7 +109,7 @@ export const ES_LAB: Readonly<Record<string, string>> = {
   // What the daemon answers to a tap
   "Running the check in throwaway copies. Your files aren't touched.": "Ejecutando la comprobación en copias desechables. Tus archivos no se tocan.",
   "Running the check on the turns Faro kept, in throwaway copies. Your files aren't touched.": "Ejecutando la comprobación en los turnos que Faro guardó, en copias desechables. Tus archivos no se tocan.",
-  "Stopping after the run in progress.": "Deteniendo al terminar la ejecución en curso.",
+  "Stopping.": "Deteniendo.",
   "Nothing is running here.": "Aquí no se está ejecutando nada.",
   "The lab is already running here.": "El laboratorio ya se está ejecutando aquí.",
   "The lab is already running in this repository. It takes one job at a time.": "El laboratorio ya se está ejecutando en este repositorio. Hace un trabajo a la vez.",
@@ -125,7 +125,63 @@ export const ES_LAB: Readonly<Record<string, string>> = {
   "The folder must be an absolute path.": "La carpeta debe ser una ruta absoluta.",
   "Faro is restarting.": "Faro se está reiniciando.",
 
+  // Do the tests bite?
+  "Do the tests bite?": "¿Tienen dientes los tests?",
+  "Breaks your change in a few small ways and runs the check; tests that still pass missed it.":
+    "Rompe tu cambio de unas pocas formas pequeñas y ejecuta la comprobación; los tests que aun así pasan no lo notaron.",
+  "It breaks lines the last turn added. Change that under Prove the tests.": "Rompe líneas que añadió el último turno. Cámbialo en Demostrar los tests.",
+  "It breaks lines the branch added since it forked. Change that under Prove the tests.": "Rompe líneas que añadió la rama desde que se bifurcó. Cámbialo en Demostrar los tests.",
+  Probe: "Sondear",
+  "Probe the tests: break your change in a few small ways and run {command} after each; nothing in your folder changes":
+    "Sondear los tests: rompe tu cambio de unas pocas formas pequeñas y ejecuta {command} tras cada una; nada de tu carpeta cambia",
+  "One run of the check per change, in a throwaway copy: 15 minutes at most. Nothing is pushed or sent, and your files aren't touched.":
+    "Una ejecución de la comprobación por cambio, en una copia desechable: 15 minutos como mucho. No se sube ni se envía nada y tus archivos no se tocan.",
+  "Running the check on your files as they are": "Ejecutando la comprobación con tus archivos como están",
+  "Running the check with small change {n} of {of}": "Ejecutando la comprobación con el cambio pequeño {n} de {of}",
+  "Caught {c} of {n}": "Detectados {c} de {n}",
+  "{s} s a run": "{s} s por ejecución",
+  "Slipped through": "Se colaron",
+  "1 change stopped the code compiling, so it isn't counted.": "1 cambio impidió que el código compilara, así que no se cuenta.",
+  "{n} changes stopped the code compiling, so they aren't counted.": "{n} cambios impidieron que el código compilara, así que no se cuentan.",
+  "Not tried: {n}": "Sin probar: {n}",
+  "Tell the agent: ask for tests that would fail on these changes": "Avisar al agente: pedirle tests que fallen con estos cambios",
+  "Asks for tests that would fail on exactly these changes, without changing the code under test. It goes in at the end of the turn if the agent is working.":
+    "Pide tests que fallen justo con estos cambios, sin tocar el código que se prueba. Entra al final del turno si el agente está trabajando.",
+  // The kinds of change
+  Comparison: "Comparación",
+  Equality: "Igualdad",
+  "And / or": "Y / o",
+  "True / false": "Verdadero / falso",
+  Not: "Negación",
+  Condition: "Condición",
+  "Plus / minus": "Más / menos",
+  Number: "Número",
+  // The verdicts of a probe
+  "The tests bite": "Los tests tienen dientes",
+  "Some slipped through": "Algunos se colaron",
+  "The tests don't bite": "Los tests no tienen dientes",
+  "Nothing to probe": "Nada que sondear",
+  "Nothing to break": "Nada que romper",
+  "Every change Faro made broke the check.": "Todos los cambios que hizo Faro rompieron la comprobación.",
+  "The check still passed with some of the changes: no test notices them.": "La comprobación siguió pasando con algunos de los cambios: ningún test los nota.",
+  "The check still passed with every change, so these tests wouldn't notice the code going wrong.":
+    "La comprobación siguió pasando con todos los cambios, así que estos tests no notarían que el código falla.",
+  "The check fails before any change, so there's nothing to probe.": "La comprobación falla antes de cualquier cambio, así que no hay nada que sondear.",
+  "Nothing changed since that point, so there is nothing to break.": "No cambió nada desde ese punto, así que no hay nada que romper.",
+  "Nothing in what changed is a line Faro can break safely. It only breaks code that was added, never tests, comments or strings.":
+    "Nada de lo que cambió es una línea que Faro pueda romper con seguridad. Solo rompe código añadido, nunca tests, comentarios ni cadenas de texto.",
+  "The check passed on the files as they are, then failed on those same files, so what it caught can't be trusted.":
+    "La comprobación pasó con los archivos tal como están y luego falló con esos mismos archivos, así que no se puede fiar de lo que detectó.",
+  "The check ran past its time limit on the files as they are, so it can't be probed.": "La comprobación superó su límite de tiempo con los archivos tal como están, así que no se puede sondear.",
+  "Every change Faro tried stopped the code compiling, so none of them tested the tests.": "Todos los cambios que Faro probó impidieron que el código compilara, así que ninguno puso a prueba los tests.",
+  "Faro ran out of time before it could try any change.": "A Faro se le acabó el tiempo antes de poder probar ningún cambio.",
+  "Breaking your change in a few small ways and running the check in throwaway copies. Your files aren't touched.":
+    "Rompiendo tu cambio de unas pocas formas pequeñas y ejecutando la comprobación en copias desechables. Tus archivos no se tocan.",
+
   // Settings
+  "Changes to try when probing the tests": "Cambios que probar al sondear los tests",
+  "How many lines of your change it breaks, one small change each, running the check in a throwaway copy after every one. More is slower: each run takes as long as your check does, and the whole probe stops after about 15 minutes. It runs only when you tap Probe; your files aren't touched and nothing is sent.":
+    "Cuántas líneas de tu cambio rompe, un cambio pequeño en cada una, ejecutando la comprobación en una copia desechable tras cada uno. Más es más lento: cada ejecución tarda lo que tarda tu comprobación y todo el sondeo se detiene tras unos 15 minutos. Solo se ejecuta cuando pulsas Sondear; tus archivos no se tocan y no se envía nada.",
   "Prove the tests after a turn": "Demostrar los tests tras un turno",
   "After turns that change tests and code": "Tras turnos que cambian tests y código",
   "After a turn that changed both tests and code, in a repo whose check Faro may run on its own, it runs that check twice in throwaway copies: with only the new tests (they should fail) and with the whole change. A new turn meanwhile drops the result. Nothing is pushed or sent, and your files aren't touched. Off by default: it uses your machine's time.":

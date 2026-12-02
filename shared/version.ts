@@ -1,1 +1,1 @@
-export const FARO_VERSION = "1.13.0";
+export const FARO_VERSION = "1.14.0";

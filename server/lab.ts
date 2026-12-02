@@ -168,9 +168,12 @@ export class Sandbox {
     return { written, skipped };
   }
 
-  /** The project's check, in the copy. The command is the caller's: detected on your folder, never sent by a client. */
-  run(command: string, timeoutMs = RUN_TIMEOUT_MS): Promise<ShellRun> {
-    return runShell(this.runDir, command, { timeoutMs, keep: 256 * 1024, tail: 6000 });
+  /**
+   * The project's check, in the copy. The command is the caller's: detected on your folder, never sent by a client.
+   * An abort `signal` stops the run at once (its process tree is killed) and the answer says `stopped`.
+   */
+  run(command: string, timeoutMs = RUN_TIMEOUT_MS, signal?: AbortSignal): Promise<ShellRun> {
+    return runShell(this.runDir, command, { timeoutMs, keep: 256 * 1024, tail: 6000, ...(signal ? { signal } : {}) });
   }
 
   /** The id of what is in the copy now (untracked files included). */

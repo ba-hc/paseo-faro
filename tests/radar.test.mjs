@@ -462,7 +462,7 @@ else {
       await edit(repo, "a.txt", 1, "TWO on main");
       git(repo, "commit", "-q", "-am", "main moves");
       await edit(a, "a.txt", 1, "TWO from 1");
-      await edit(b, "a.txt", 1, "TWO from 2 sk-abcdefghijklmnopqrstuvwxyz0123");
+      await edit(b, "a.txt", 1, "TWO from 2 sk-" + "abcdefghijklmnopqrstuvwxyz0123");
       // (Not .env: a global ignore file often lists it, and the radar respects ignores.)
       await writeFile(join(a, "credentials.json"), '{"password": "hunter2hunter2"}\n');
       await writeFile(join(b, "credentials.json"), '{"password": "other0other0"}\n');
@@ -525,7 +525,7 @@ else {
         assert.match(text, /conflict with w2 \(“Fix session”\)/);
         assert.match(text, /a\.txt \(both edit\)/);
         assert.match(text, /TWO from 2/, "what the other side changed");
-        assert.doesNotMatch(text, /sk-abcdefghijklmnopqrstuvwxyz0123/, "secrets are masked");
+        assert.doesNotMatch(text, new RegExp("sk-" + "abcdefghijklmnopqrstuvwxyz0123"), "secrets are masked");
         assert.doesNotMatch(text, /hunter2|other0other0/, "a credentials file's lines are never sent");
         assert.match(text, /credentials\.json \(both add it, differently\)/, "the file is still named");
         assert.match(text, /# 1 file is not shown/, "and the note says why it has no lines");

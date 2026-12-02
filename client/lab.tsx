@@ -1,13 +1,15 @@
 /**
- * The proof lab (Faro 1.13), for the Overview panel's Checks tab and as two cards in the chat:
+ * The proof lab (Faro 1.13), for the Overview panel's Checks tab and as cards in the chat:
  * "Prove the tests" (the check on the old code with only the new tests, which should fail, then
  * with the whole change, which should pass), "Which turn broke it" (the check before each turn the
- * agent made, halved down to the first that fails) and "Flaky here" (the same files, passing and
- * failing). The checks run on the daemon in throwaway copies of the repo. Nothing runs until you
- * tap; a run is polled every couple of seconds, with the time it has taken and a Stop.
+ * agent made, halved down to the first that fails), "Do the tests bite?" (Faro 1.14: the check run
+ * after breaking the change in a few small ways, to see which breaks no test notices) and "Flaky
+ * here" (the same files, passing and failing). The checks run on the daemon in throwaway copies of
+ * the repo. Nothing runs until you tap; a run is polled every couple of seconds, with the time it
+ * has taken and a Stop that ends it at once.
  *
  * `<LabSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={hostId} agentId={leadId} />` goes
- * under the project check on the Checks tab. `addLabTimeline(client)` registers the two cards.
+ * under the project check on the Checks tab. `addLabTimeline(client)` registers the three cards.
  */
 import { useRpc, type PluginClientContext, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
@@ -15,8 +17,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import type { z } from "zod";
-import { BISECT_KIND, PROOF_KIND, proofTitle, type Verdict } from "../shared/lab";
-import { bisectRecord, labBisect, labProve, labState, labStop, labTell, proofRecord } from "../shared/lab-contracts";
+import { BISECT_KIND, MUTATE_KIND, PROOF_KIND, mutateTitle, proofTitle, type MutateVerdict, type Verdict } from "../shared/lab";
+import { bisectRecord, labBisect, labMutate, labProve, labState, labStop, labTell, mutateRecord, proofRecord } from "../shared/lab-contracts";
+import { MUTANT_WORDS, type MutantOp } from "../shared/mutate";
 import { turnRestore, turnsList } from "../shared/turns";
 import { guarded } from "./boundary";
 import { Skeleton } from "./flair";
@@ -28,6 +31,7 @@ import { Button, Elapsed, Label, Segmented, Tag, ring, soft } from "./ui";
 
 type Proof = z.output<typeof proofRecord>;
 type Bisect = z.output<typeof bisectRecord>;
+type Mutate = z.output<typeof mutateRecord>;
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -45,9 +49,21 @@ function verdictTone(c: Colors, v: Verdict): string {
   return c.foregroundMuted;
 }
 
+/** The colour a probe's verdict reads in: green when every change was caught, red when none was. */
+function mutateTone(c: Colors, v: MutateVerdict): string {
+  if (v === "bites") return c.statusSuccess;
+  if (v === "none") return c.statusDanger;
+  if (v === "some" || v === "flaky" || v === "inconclusive" || v === "fails-first") return c.statusWarning;
+  return c.foregroundMuted;
+}
+
 /** What a running job says it is doing, in the reader's words. */
 function stepText(t: Translate, step: { code: string; n: number; of: number }): string {
   switch (step.code) {
+    case "baseline":
+      return t("Running the check on your files as they are");
+    case "mutant":
+      return t("Running the check with small change {n} of {of}", { n: step.n, of: step.of });
     case "red":
       return t("Running the check with only the new tests");
     case "green":
@@ -311,6 +327,102 @@ export function BisectView({ c, d, agentId }: { c: Colors; d: Bisect; agentId: s
   );
 }
 
+// ── Do the tests bite? ─────────────────────────────────────────────────────────────────────────
+
+/** One change no test noticed: where, what kind, and the line as it is and as Faro broke it. */
+function Slip({ c, t, slip }: { c: Colors; t: Translate; slip: Mutate["slips"][number] }) {
+  const k = neutral(isLight(c.surface0));
+  const word = MUTANT_WORDS[slip.op as MutantOp];
+  return (
+    <View style={{ gap: 4 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        <Text selectable style={{ flexShrink: 1, color: c.foreground, fontSize: 11.5, fontWeight: "600", fontFamily: MONO }}>
+          {`${slip.path}:${slip.line}`}
+        </Text>
+        {word ? <Tag c={c} label={t(word)} /> : null}
+      </View>
+      <View style={{ gap: 2, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 9, backgroundColor: k.code, ...ring(k.line2) }}>
+        <Text selectable style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 17, fontFamily: MONO }}>
+          {slip.before}
+        </Text>
+        <Text selectable style={{ color: c.foreground, fontSize: 11.5, lineHeight: 17, fontFamily: MONO }}>
+          {`→ ${slip.after}`}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+/** The result of a probe: how many changes the check caught, the ones it missed, and what to tell the agent. */
+export function MutateView({ c, d, agentId }: { c: Colors; d: Mutate; agentId: string | null }) {
+  const t = useT();
+  const toast = useToast();
+  const tell = useRpc(labTell);
+  const [busy, setBusy] = useState(false);
+  const [told, setTold] = useState(false);
+  const tone = mutateTone(c, d.verdict);
+  const counted = d.caught + d.slipped;
+  const send = async () => {
+    if (!agentId || busy) return;
+    setBusy(true);
+    try {
+      const r = await tell({ agentId, kind: "mutate" });
+      if (r.ok) setTold(true);
+      toast[r.ok ? "show" : "error"](t(r.message));
+    } catch (e) {
+      toast.error(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const more = d.slipped - d.slips.length;
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+        <View style={{ paddingTop: 1 }}>
+          <Icon name={d.verdict === "bites" ? "ShieldCheck" : d.verdict === "none" ? "ShieldX" : "ShieldAlert"} size={15} color={tone} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ color: c.foreground, fontSize: T.small, fontWeight: "600", fontFamily: SANS }}>{t(mutateTitle[d.verdict])}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{t(d.why)}</Text>
+        </View>
+        <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{clock(d.at)}</Text>
+      </View>
+      {counted > 0 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          <Tag c={c} tone={tone} icon={d.slipped ? "X" : "Check"} label={t("Caught {c} of {n}", { c: d.caught, n: counted })} />
+          {d.secs > 0 ? <Tag c={c} label={t("{s} s a run", { s: d.secs })} /> : null}
+        </View>
+      ) : null}
+      {d.slips.length ? (
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("Slipped through")}</Text>
+          {d.slips.map((s) => (
+            <Slip key={`${s.path}:${s.line}`} c={c} t={t} slip={s} />
+          ))}
+          {more > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{t("and {n} more", { n: more })}</Text> : null}
+        </View>
+      ) : null}
+      {d.broke > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{d.broke === 1 ? t("1 change stopped the code compiling, so it isn't counted.") : t("{n} changes stopped the code compiling, so they aren't counted.", { n: d.broke })}</Text> : null}
+      {d.untried > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>{t("Not tried: {n}", { n: d.untried })}</Text> : null}
+      {d.planned > 0 ? (
+        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>
+          {d.scope === "turn" && d.turn ? t("Compared with before turn {n}", { n: d.turn }) : t("Compared with where the branch forked")}
+          {d.base ? ` · ${d.base}` : ""}
+        </Text>
+      ) : null}
+      {d.canTell && agentId ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <Button c={c} size="xs" variant="secondary" icon="Send" label={told ? t("Told") : t("Tell the agent")} busy={busy} disabled={busy || told} onPress={() => void send()} accessibilityLabel={t("Tell the agent: ask for tests that would fail on these changes")} />
+          <Text style={{ flex: 1, minWidth: 140, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>
+            {t("Asks for tests that would fail on exactly these changes, without changing the code under test. It goes in at the end of the turn if the agent is working.")}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 // ── The chat cards ─────────────────────────────────────────────────────────────────────────────
 
 function CardFrame({ c, label, icon, children }: { c: Colors; label: string; icon: string; children: ReactNode }) {
@@ -348,11 +460,22 @@ export function BisectCard({ item, theme, agentId }: PluginTimelineItemProps<Bis
   );
 }
 
-/** The two cards the lab leaves in the chat; index.client.tsx calls this once. */
+export function MutateCard({ item, theme, agentId }: PluginTimelineItemProps<Mutate>) {
+  const t = useT();
+  if (!cardsEnabled()) return null;
+  return (
+    <CardFrame c={theme.colors} icon="Hammer" label={t("Proof lab")}>
+      <MutateView c={theme.colors} d={item.data} agentId={agentId} />
+    </CardFrame>
+  );
+}
+
+/** The three cards the lab leaves in the chat; index.client.tsx calls this once. */
 export function addLabTimeline(client: PluginClientContext): Array<() => void> {
   return [
     client.addTimelineRenderer({ kind: PROOF_KIND, version: 1, schema: proofRecord, Component: guarded("proof card", ProofCard) }),
     client.addTimelineRenderer({ kind: BISECT_KIND, version: 1, schema: bisectRecord, Component: guarded("bisect card", BisectCard) }),
+    client.addTimelineRenderer({ kind: MUTATE_KIND, version: 1, schema: mutateRecord, Component: guarded("mutate card", MutateCard) }),
   ];
 }
 
@@ -368,6 +491,7 @@ export function LabSection({ c, cwd, workspaceId, hostId, agentId }: { c: Colors
   const state = useRpc(labState);
   const prove = useRpc(labProve);
   const bisect = useRpc(labBisect);
+  const mutate = useRpc(labMutate);
   const stop = useRpc(labStop);
   const [picked, setPicked] = useState<"turn" | "branch" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -411,15 +535,15 @@ export function LabSection({ c, cwd, workspaceId, hostId, agentId }: { c: Colors
     }
   };
 
-  const running = (kind: "proof" | "bisect") =>
+  const running = (kind: "proof" | "bisect" | "mutate") =>
     job?.kind === kind ? (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 9, backgroundColor: soft(c, c.accent) }}>
         <Icon name="LoaderCircle" size={13} color={c.accent} />
         <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 11.5, lineHeight: 16, fontFamily: SANS }}>
-          {job.stopping ? t("Stopping after the run in progress…") : stepText(t, job.step)}
+          {job.stopping ? t("Stopping…") : stepText(t, job.step)}
         </Text>
         <Elapsed since={job.startedAt} style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }} />
-        <Button c={c} size="xs" variant="ghost" icon="Square" label={t("Stop")} disabled={job.stopping} onPress={() => void stopIt()} accessibilityLabel={t("Stop after the run in progress; the copy is removed")} />
+        <Button c={c} size="xs" variant="ghost" icon="Square" label={t("Stop")} disabled={job.stopping} onPress={() => void stopIt()} accessibilityLabel={t("Stop now; the copy is removed")} />
       </View>
     ) : null;
 
@@ -437,6 +561,7 @@ export function LabSection({ c, cwd, workspaceId, hostId, agentId }: { c: Colors
         .join(", ")
     : "";
   const proofTag = d.proof ? <Tag c={c} tone={verdictTone(c, d.proof.verdict)} label={t(proofTitle[d.proof.verdict])} /> : undefined;
+  const mutateTag = d.mutate ? <Tag c={c} tone={mutateTone(c, d.mutate.verdict)} label={t(mutateTitle[d.mutate.verdict])} /> : undefined;
   const bisectTag = d.bisect ? <Tag c={c} tone={d.bisect.outcome === "broke" ? c.statusDanger : d.bisect.outcome === "passes-now" ? c.statusSuccess : c.statusWarning} label={d.bisect.outcome === "broke" && d.bisect.turn ? t("Turn {n}", { n: d.bisect.turn.n }) : d.bisect.outcome === "passes-now" ? t("Passes now") : t("No culprit")} /> : undefined;
 
   return (
@@ -513,6 +638,31 @@ export function LabSection({ c, cwd, workspaceId, hostId, agentId }: { c: Colors
         </View>
         {running("bisect")}
         {d.bisect ? <BisectView c={c} d={d.bisect} agentId={agentId} /> : null}
+      </View>
+
+      {/* Do the tests bite? */}
+      <View style={{ gap: 8 }}>
+        <Label c={c} small trailing={mutateTag}>
+          {t("Do the tests bite?")}
+        </Label>
+        <Text style={note(c)}>{t("Breaks your change in a few small ways and runs the check; tests that still pass missed it.")}</Text>
+        <Text style={note(c)}>{scope === "turn" ? t("It breaks lines the last turn added. Change that under Prove the tests.") : t("It breaks lines the branch added since it forked. Change that under Prove the tests.")}</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Button
+            c={c}
+            size="sm"
+            variant="secondary"
+            icon="Hammer"
+            label={t("Probe")}
+            busy={busy === "mutate" || job?.kind === "mutate"}
+            disabled={noCheck || !!job || !!busy}
+            onPress={() => void begin("mutate", () => mutate({ cwd, agentId, scope }))}
+            accessibilityLabel={checkText ? t("Probe the tests: break your change in a few small ways and run {command} after each; nothing in your folder changes", { command: checkText }) : t("Probe")}
+          />
+        </View>
+        <Text style={note(c)}>{t("One run of the check per change, in a throwaway copy: 15 minutes at most. Nothing is pushed or sent, and your files aren't touched.")}</Text>
+        {running("mutate")}
+        {d.mutate ? <MutateView c={c} d={d.mutate} agentId={agentId} /> : null}
       </View>
 
       {/* Flaky here */}

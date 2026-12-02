@@ -88,7 +88,7 @@ export async function defaultTip(dir: string): Promise<{ ref: string; sha: strin
 export type Snap = { ok: true; sha: string; head: string; dirty: boolean; branch: string | null; at: number } | { ok: false; why: string; timedOut: boolean; at: number };
 
 /** The same identity and date for every throwaway commit: equal files give an equal commit. */
-const FIXED = {
+export const FIXED = {
   GIT_AUTHOR_NAME: "faro-radar",
   GIT_AUTHOR_EMAIL: "radar@faro.invalid",
   GIT_COMMITTER_NAME: "faro-radar",
@@ -204,7 +204,7 @@ export type WorkspaceIn = {
   lead: { id: string; title: string; /** Pair ids the daemon told this thread about, with when (kept on the thread, so a restart doesn't repeat itself). */ told?: Record<string, string> } | null;
 };
 
-type Side = { key: string; workspaceId: string | null; main: boolean; title: string; branch: string | null; agentId: string | null; running: boolean; lines: number };
+export type Side = { key: string; workspaceId: string | null; main: boolean; title: string; branch: string | null; agentId: string | null; running: boolean; lines: number };
 
 export type Collision = {
   id: string;
@@ -222,12 +222,32 @@ export type Collision = {
   order: Order;
 };
 
+/** Two sides that merge cleanly and both changed something: what "Check together" can build and check (server/together.ts). */
+export type CleanPair = {
+  id: string;
+  repo: string;
+  /** A workspace folder of the pair: the project's check is detected here, and the merge's copy is made from it. */
+  dir: string;
+  /** Each side's own folder (null for main): a side run alone gets its own dependency folders. */
+  aDir: string | null;
+  bDir: string | null;
+  a: Side;
+  b: Side;
+  aSha: string;
+  bSha: string;
+  /** Epoch ms of each workspace side's latest activity (0 for main). */
+  aAt: number;
+  bAt: number;
+};
+
 export type RadarState = {
   at: number;
   needsGit: string | null;
   /** Branches that were compared with at least one other. */
   checked: number;
   collisions: Collision[];
+  /** Pairs that merge cleanly (both changed something): what can be checked together. */
+  cleans: CleanPair[];
   /** Collisions that appeared in this look (not in the one before). */
   appeared: string[];
   skipped: number;
@@ -337,7 +357,7 @@ export class Radar {
     const now = this.now();
     const ready = await this.ready();
     if (!ready.ok) {
-      return (this.last = { at: now, needsGit: "Collision radar needs git 2.38 or newer.", checked: 0, collisions: [], appeared: [], skipped: 0, running: false });
+      return (this.last = { at: now, needsGit: "Collision radar needs git 2.38 or newer.", checked: 0, collisions: [], cleans: [], appeared: [], skipped: 0, running: false });
     }
     const running = input.some((w) => w.running);
     if (!this.swept) {
@@ -375,8 +395,19 @@ export class Radar {
     const known = new Set(parts.map((p) => p.key));
     const decided = new Set<string>();
     const collisions: Collision[] = [];
+    const cleans: CleanPair[] = [];
     const appeared: string[] = [];
     const evaluated = new Set<string>();
+    const sideOf = (p: Part, lines: number): Side => ({
+      key: p.key,
+      workspaceId: p.main ? null : p.ws!.id,
+      main: p.main,
+      title: p.main ? "main" : p.ws!.lead?.title || p.ws!.title || (p.snap?.ok ? p.snap.branch : null) || "Untitled",
+      branch: p.main ? p.tip : p.snap?.ok ? p.snap.branch : null,
+      agentId: p.main ? null : (p.ws!.lead?.id ?? null),
+      running: p.main ? false : p.ws!.running,
+      lines,
+    });
     const todo = pickPairs(parts);
     const results = await inBatches(
       todo.map(([a, b]) => async () => {
@@ -399,6 +430,7 @@ export class Radar {
       evaluated.add(y.key);
       if (result.merge.clean) {
         this.since.delete(id);
+        cleans.push({ id, repo: x.repo, dir, aDir: x.ws?.dir ?? null, bDir: y.ws?.dir ?? null, a: sideOf(x, 0), b: sideOf(y, 0), aSha: x.sha!, bSha: y.sha!, aAt: x.ws?.activityAt ?? 0, bAt: y.ws?.activityAt ?? 0 });
         continue;
       }
       let first = this.since.get(id);
@@ -407,18 +439,8 @@ export class Radar {
         this.since.set(id, first);
         appeared.push(id);
       }
-      const side = (p: Part, lines: number): Side => ({
-        key: p.key,
-        workspaceId: p.main ? null : p.ws!.id,
-        main: p.main,
-        title: p.main ? "main" : p.ws!.lead?.title || p.ws!.title || (p.snap?.ok ? p.snap.branch : null) || "Untitled",
-        branch: p.main ? p.tip : p.snap?.ok ? p.snap.branch : null,
-        agentId: p.main ? null : (p.ws!.lead?.id ?? null),
-        running: p.main ? false : p.ws!.running,
-        lines,
-      });
-      const a = side(x, result.linesA);
-      const b = side(y, result.linesB);
+      const a = sideOf(x, result.linesA);
+      const b = sideOf(y, result.linesB);
       const files = pairFiles(result.merge.conflicts);
       collisions.push({
         id,
@@ -445,11 +467,13 @@ export class Radar {
     for (const id of this.tells.keys()) if (!live.has(id)) this.tells.delete(id);
 
     collisions.sort((p, q) => q.since - p.since || p.id.localeCompare(q.id));
+    cleans.sort((p, q) => Math.max(q.aAt, q.bAt) - Math.max(p.aAt, p.bAt) || p.id.localeCompare(q.id));
     return (this.last = {
       at: this.now(),
       needsGit: null,
       checked: evaluated.size,
       collisions,
+      cleans,
       appeared,
       skipped: parts.filter((p) => !p.main && p.snap && !p.snap.ok && p.snap.timedOut).length,
       running,
@@ -486,16 +510,23 @@ export class Radar {
   }
 }
 
-/** The state as the wire carries it: titles and branches masked, the files capped, times as ISO. */
-export function viewOf(radar: Radar, enabled: boolean, computing: boolean): RadarView {
+/** A side as the wire carries it: its title and branch masked. */
+export const wireSide = (x: Side) => ({ ...x, title: redactSecrets(x.title).slice(0, 120), branch: x.branch ? redactSecrets(x.branch).slice(0, 120) : null });
+
+/**
+ * The state as the wire carries it: titles and branches masked, the files capped, times as ISO.
+ * `together`: the clean pairs with what "Check together" found for them (server/together.ts builds them).
+ */
+export function viewOf(radar: Radar, enabled: boolean, computing: boolean, together: RadarView["together"] = []): RadarView {
   const s = radar.state;
-  if (!enabled) return { enabled: false, needsGit: null, checked: 0, collisions: [], at: null, computing: false, skipped: 0 };
-  if (!s) return { enabled: true, needsGit: null, checked: 0, collisions: [], at: null, computing, skipped: 0 };
-  const side = (x: Side) => ({ ...x, title: redactSecrets(x.title).slice(0, 120), branch: x.branch ? redactSecrets(x.branch).slice(0, 120) : null });
+  if (!enabled) return { enabled: false, needsGit: null, checked: 0, collisions: [], at: null, computing: false, skipped: 0, together: [] };
+  if (!s) return { enabled: true, needsGit: null, checked: 0, collisions: [], at: null, computing, skipped: 0, together: [] };
+  const side = wireSide;
   return {
     enabled: true,
     needsGit: s.needsGit,
     checked: s.checked,
+    together,
     collisions: s.collisions.slice(0, 60).map((c) => ({
       id: c.id,
       a: side(c.a),

@@ -26,6 +26,13 @@ export function RadarSettings({ values, patch }: { values: FaroValues; patch: Pa
           ]}
           onValueChange={(v) => patch({ radarTell: v as FaroValues["radarTell"] })}
         />
+        <SettingsSwitch
+          label={t("Check clean merges together after turns")}
+          hint={t("After a turn, builds the merge of two branches that git merges cleanly and runs the project's check on it in a throwaway copy, one pair at a time. Only in a repository whose check Faro may run by itself. It uses your computer, not a model. Off by default.")}
+          value={values.radarTogether}
+          disabled={!values.radar}
+          onValueChange={(radarTogether) => patch({ radarTogether })}
+        />
       </SettingsCard>
     </SettingsSection>
   );

@@ -27,8 +27,8 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   t += 3_000;
   assert.ok(log.add({ kind: "say", from: "you", to: "cap", text: "Ship 1.12" }), "later it is a new one");
   assert.equal(log.add({ kind: "say", from: "", to: "cap", text: "x" }), null, "a bad event is dropped, not thrown");
-  const masked = log.add({ kind: "say", from: "you", to: "cap", text: "use ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD for it" });
-  assert.ok(!masked.text.includes("ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD"), "a token never reaches the log");
+  const masked = log.add({ kind: "say", from: "you", to: "cap", text: "use ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789ABCD for it" });
+  assert.ok(!masked.text.includes("ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789ABCD"), "a token never reaches the log");
   assert.equal(log.recent(2).length, 2);
   assert.equal(log.recent(100).length, 3);
   assert.equal(log.recent(100, "decision").length, 0);
@@ -490,7 +490,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
           refetch: async () => ({
             entries: [
               { item: { type: "user_message", text: "Deploy it" }, timestamp: "2026-12-01T14:00:00Z" },
-              { item: { type: "tool_call", status: "completed", detail: { type: "shell", command: "curl -H 'Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD' x" } }, timestamp: "2026-12-01T14:00:05Z" },
+              { item: { type: "tool_call", status: "completed", detail: { type: "shell", command: "curl -H 'Authorization: Bearer ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789ABCD' x" } }, timestamp: "2026-12-01T14:00:05Z" },
               { item: { type: "tool_call", status: "running", detail: { type: "read", filePath: "/p/src/a.ts" } }, timestamp: "2026-12-01T14:00:09Z" },
             ],
           }),
@@ -501,7 +501,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   const tail = await handlers.get("faro.mission.tail")({ agentId: "x", max: 8 }, { paseo: tailPaseo });
   assert.equal(tail.ask, "Deploy it");
   assert.equal(tail.lines.length, 2);
-  assert.ok(!JSON.stringify(tail).includes("ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD"));
+  assert.ok(!JSON.stringify(tail).includes("ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789ABCD"));
   assert.equal(tail.lines[1].state, "running");
 
   // PRs over RPC: main has none of its own, and nothing is spawned for it.

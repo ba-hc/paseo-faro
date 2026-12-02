@@ -17,15 +17,15 @@ const guard = await load("/server/guard.ts");
 
 // 1. Redaction: secrets never reach the decider, and only a short slice of prose does.
 const leaky = [
-  "Deploy with sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
-  "token ghp_abcdefghijklmnopqrstuvwxyz0123456789AB",
+  "Deploy with sk-" + "ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+  "token ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789AB",
   "postgres://admin:hunter2@db.internal:5432/app",
-  "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw",
-  "AWS key AKIAABCDEFGHIJKLMNOP",
+  "Authorization: Bearer eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiIxIn0.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw",
+  "AWS key AKIA" + "ABCDEFGHIJKLMNOP",
   "DATABASE_PASSWORD=correct-horse-battery",
 ].join("\n");
 const clean = redactSecrets(leaky);
-for (const secret of ["abcdefghijklmnopqrstuvwxyz0123456789", "hunter2", "AKIAABCDEFGHIJKLMNOP", "correct-horse-battery", "c2lnbmF0dXJl"]) {
+for (const secret of ["abcdefghijklmnopqrstuvwxyz0123456789", "hunter2", "AKIA" + "ABCDEFGHIJKLMNOP", "correct-horse-battery", "c2lnbmF0dXJl"]) {
   assert.ok(!clean.includes(secret), `leaked ${secret}`);
 }
 assert.match(clean, /Deploy with/);

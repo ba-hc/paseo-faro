@@ -7,10 +7,13 @@
 import { cleanOutput } from "../shared/clean";
 import { safeCommand } from "./trust";
 
-export type ShellRun = { command: string; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean };
+/** `stopped` is set (to true) only when an abort signal ended the run. */
+export type ShellRun = { command: string; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean; stopped?: boolean };
 
 const KEEP = 128 * 1024;
 const TAIL = 4000;
+/** After a stop, how long to wait for the process tree to go before answering anyway. */
+const STOP_WAIT_MS = 2500;
 
 function killTree(pid: number | undefined, win: boolean): void {
   if (!pid) return;
@@ -31,17 +34,22 @@ function killTree(pid: number | undefined, win: boolean): void {
   }
 }
 
-/** Runs `command` in `cwd`. Refuses anything `safeCommand` refuses (multi-line, backticks, control characters). */
+/**
+ * Runs `command` in `cwd`. Refuses anything `safeCommand` refuses (multi-line, backticks, control characters).
+ * An abort `signal` ends the run at once: the process tree is killed the way a timeout kills it, and the
+ * answer is "Stopped." with `stopped` set.
+ */
 export async function runShell(
   cwd: string,
   command: string,
-  options: { timeoutMs?: number; env?: Record<string, string>; keep?: number; tail?: number } = {},
+  options: { timeoutMs?: number; env?: Record<string, string>; keep?: number; tail?: number; signal?: AbortSignal } = {},
 ): Promise<ShellRun> {
   const keep = options.keep ?? KEEP;
   const tail = options.tail ?? TAIL;
   const line = safeCommand(command);
   if (!line) return { command, ok: false, code: null, output: "Refused: the command must be one line with no backticks.", ms: 0, timedOut: false };
   const started = Date.now();
+  if (options.signal?.aborted) return { command: line, ok: false, code: null, output: "Stopped.", ms: 0, timedOut: false, stopped: true };
   const { spawn } = await import("node:child_process");
   const win = process.platform === "win32";
   return await new Promise<ShellRun>((done) => {
@@ -60,26 +68,41 @@ export async function runShell(
     child.stdout?.on("data", add);
     child.stderr?.on("data", add);
     let settled = false;
+    let stopping = false;
     let grace: ReturnType<typeof setTimeout> | null = null;
     const finish = (code: number | null, timedOut: boolean, failure?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (grace) clearTimeout(grace);
+      options.signal?.removeEventListener("abort", stop);
       child.stdout?.destroy();
       child.stderr?.destroy();
       const clean = cleanOutput(raw);
       const output = clean.length > tail ? `…\n${clean.slice(-tail)}` : clean;
-      const ok = code === 0 && !timedOut && !failure;
-      done({ command: line, ok, code, output: output.trim() || failure || (ok ? "(no output)" : `Exited with code ${code ?? "?"}`), ms: Date.now() - started, timedOut });
+      const ok = code === 0 && !timedOut && !failure && !stopping;
+      const text = stopping ? "Stopped." : output.trim() || failure || (ok ? "(no output)" : `Exited with code ${code ?? "?"}`);
+      done({ command: line, ok, code: stopping ? null : code, output: text, ms: Date.now() - started, timedOut: timedOut && !stopping, ...(stopping ? { stopped: true } : {}) });
     };
     const timer = setTimeout(() => {
       killTree(child.pid, win);
       finish(null, true);
     }, options.timeoutMs ?? 10 * 60_000);
+    // A stop kills the tree the way a timeout does, then waits a moment for it to go, so a folder the
+    // process held open can be removed right after.
+    const stop = () => {
+      if (settled || stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      killTree(child.pid, win);
+      if (grace) clearTimeout(grace);
+      grace = setTimeout(() => finish(null, false), STOP_WAIT_MS);
+    };
+    options.signal?.addEventListener("abort", stop, { once: true });
     child.on("error", (error) => finish(null, false, error.message));
     child.on("exit", (code) => {
-      grace = setTimeout(() => finish(code, false), 500);
+      if (grace) clearTimeout(grace);
+      grace = setTimeout(() => finish(code, false), stopping ? 50 : 500);
     });
     child.on("close", (code) => finish(code, false));
   });

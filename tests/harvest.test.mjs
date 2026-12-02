@@ -291,7 +291,7 @@ try {
   assert.equal(a.text, "Write the missing tests for the parser.");
   assert.equal(a.kind, "build");
   assert.equal(list.add({ text: "Write the missing tests for the parser.", cwd: repo }), a, "the same words in the same folder are one task");
-  const b = list.add({ text: "Look at why the flaky test fails. API_KEY=sk-live-abcdefghijklmnop1234", cwd: repo, kind: "debug" }, NOW - 2000);
+  const b = list.add({ text: "Look at why the flaky test fails. API_KEY=sk-" + "live-abcdefghijklmnop1234", cwd: repo, kind: "debug" }, NOW - 2000);
   assert.ok(!b.text.includes("abcdefghijklmnop"), "secrets are masked before they are stored");
   assert.equal(b.kind, "debug");
   assert.throws(() => list.add({ text: "   ", cwd: repo }), /Say what/);

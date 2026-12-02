@@ -262,6 +262,9 @@ const named = (s: TellSide): string => {
   return s.branch ? (title ? `${s.branch} (“${title}”)` : s.branch) : title ? `“${title}”` : "the other branch";
 };
 
+/** How a note names a side: "feature/cache (“Add cache”)", or "main". Shared with the together note. */
+export const sideName = named;
+
 /**
  * The message an agent gets when its branch will conflict with another. `other` is the side it is
  * about; `diff` is what that side changed in the clashing files, already trimmed and with secrets

@@ -2,11 +2,11 @@
 
 A [Paseo](https://paseo.sh) plugin for people who run many coding agents and don't want to watch them.
 
-Agents tell you when they finish, what they found and what they need, only as loudly as it deserves. You answer from one inbox, a notification, the status button in the header or Mission Control. Faro also picks the model for each task and learns which ones work for you, lets the main agent hand work to cheaper models, runs councils and arenas, keeps long work to a contract, shows what an answer really proved and proves the tests it wrote, sees two branches heading for a conflict before anyone merges, holds a merge on a leaked key or a package that doesn't exist, remembers what earlier threads found, spends quota that would expire on your Someday list, and paints the app.
+Agents tell you when they finish, what they found and what they need, only as loudly as it deserves. You answer from one inbox, a notification, the status button in the header or Mission Control. Faro also picks the model for each task and learns which ones work for you, lets the main agent hand work to cheaper models, runs councils and arenas, keeps long work to a contract, shows what an answer really proved, proves the tests it wrote and breaks the code to see whether they notice, sees two branches heading for a conflict (or a clean merge that fails) before anyone merges, holds a merge on a leaked key or a package that doesn't exist, remembers what earlier threads found and which one wrote each line, puts what it checked into the pull request, spends quota that would expire on your Someday list, and paints the app.
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.13.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.14.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents. They were taken on Faro 1.11, so Home, the sidebar and the panels look different now.*
 
@@ -69,7 +69,7 @@ flowchart TD
         RC["Recap: gist, Next, question,<br/>options, unverified"]:::faro
         GD["Turn guard · queue · quota and outage"]:::faro
         EV["Evidence: what ran, Verified"]:::faro
-        CR["Collision radar: who will conflict"]:::faro
+        CR["Collision radar: who will conflict,<br/>who breaks together"]:::faro
     end
     subgraph S4["4 · Your attention"]
         LV["Level: passive to critical"]:::faro
@@ -77,8 +77,8 @@ flowchart TD
         PU["Notice · push · digest"]:::push
     end
     subgraph S5["5 · Ship"]
-        OV["Overview: changes, review, verify, commit<br/>proof lab · safety checks"]:::faro
-        PR["PR: look after it, merge when ready"]:::faro
+        OV["Overview: changes, review, verify, commit<br/>proof lab · do the tests bite · safety checks"]:::faro
+        PR["PR: Checked by Faro,<br/>look after it, merge when ready"]:::faro
     end
     H & AC & CP & SC --> RT --> AG
     AG <--> SUB
@@ -206,11 +206,13 @@ A button in each workspace's header, because Paseo gives a plugin no slot in the
 
 Every agent on the host, in four layouts: **Board** (Needs you across the top, then **Working** and **Done** side by side), **List**, **Tree** and **Graph**. The header counts what needs you, what works and what's done. Needs you cards say what the agent waits on (Plan approval, Question, Permission, Failed or Off the plan) and take a reply inline. Threads sit under the agent that started them. Cards show the model, the next step, thread count and context use; chats past 60% context get a "restart fresh" hint. `/` focuses the search, which filters by title, project or provider.
 
-- **A live line** on each working card says what it is doing now, read from its own stream. No model reads your threads for it. **Blocked first** (on) puts failures and limits ahead of questions in Needs you, and threads that went quiet at the top of Working.
+- **A live line** on each working card says what it is doing now, read from its own stream. No model reads your threads for it. Under it, **Usually about 6 min**, from the turns like it that finished before (the same project, kind of work and model, five at least; time spent waiting for your answer doesn't count), or **Taking longer than usual** once it's past nine in ten of them. The peek and Home's recent rows say it too. **Blocked first** (on) puts failures and limits ahead of questions in Needs you, and threads that went quiet at the top of Working.
 - **A chip per pull request**: yellow while it waits (a draft, a conflict, a failing or running check, a review), green when nothing is left, purple once merged, with the reason on hover. "Merges when green" shows when Merge when ready is on for it. Faro makes one light `gh` read per folder, never for `main`.
 - **Look without opening.** Rest on a card, or press Space on the one the keyboard is on, to see a working thread's steps, a question and its answer card, or a finished thread's summary, PR and checks. `↑` `↓` (or `j` `k`) move through the cards, `←` `→` between lanes, `↵` opens, Esc leaves. On a phone, a long press looks.
 - **Same files.** Threads that edited the same files in the same folder in the last half hour are listed above the lanes, with **Coordinate**. The strip is off until you tap its chip.
 - **Conflicts.** The collision radar compares the workspaces of each repository, and the default branch, the way git would merge them (`git merge-tree`), on the host and with no model; nothing in your files, index or stash changes. A **Conflicts** chip in Working opens a strip with each pair that will clash: the files, what the two did ("both edit", "one deletes what the other edits"), since when, and who should merge first (main never moves; then a finished branch before one still working, then the smaller change). The strip opens by itself while a collision exists, and a workspace's Overview says "Will conflict with 'Add cache' in src/api/session.ts". **Tell both** sends each lead agent one note with the files and the other side's change (120 lines, secrets masked), behind its turn if it's working; it never asks for a push. Settings → Agents & Alerts → **Collision radar** turns it off, or tells both agents by itself when a conflict appears (off by default: a note wakes an agent). It needs git 2.38 or later. See [Collision radar](#collision-radar).
+- **Breaks together.** A merge without a conflict can still break: one branch renames a function the other starts calling. **Check together**, on the Overview's radar card or on a pair under **Clean merges** in the strip, builds the merge as a throwaway commit (no branch, no ref), runs the project check on it in a throwaway copy and, when it fails twice, runs each side alone, so "Breaks together with 'Add cache'" is said only when both pass on their own; otherwise it's "Fails on its own" or "Passes together". **Tell both** sends each lead agent the failing lines. **Check clean merges together after turns** (Settings → Agents & Alerts → Collision radar, off by default) does it by itself, once per pair of states, one pair at a time, in a repo whose check may run on its own. See [Breaks together](#breaks-together).
+- **Breaks together.** A merge without a conflict can still break: one branch renames a function the other starts calling. **Check together**, on the Overview's radar card or on a pair under **Clean merges** in the strip, builds the merge as a throwaway commit (no branch, no ref), runs the project check on it in a throwaway copy and, when it fails twice, runs each side alone, so "Breaks together with 'Add cache'" is said only when both pass on their own; otherwise it's "Fails on its own" or "Passes together". **Tell both** sends each lead agent the failing lines. **Check clean merges together after turns** (Settings → Agents & Alerts → Collision radar, off by default) does it by itself, once per pair of states, one pair at a time, in a repo whose check may run on its own. See [Breaks together](#breaks-together).
 - **Then…** on a working card queues a task that starts when that thread finishes cleanly. It waits under the card; a thread that failed holds it back, and you hear about it once. A thread that stopped or asked something keeps it waiting. **Start now** starts it at once and **Unlink** drops it. Up to 12 wait at once. See [Linked tasks](#linked-tasks).
 
 The **Tree** draws who started whom, live: Captain → workers → critics, council chair → seats, judge → arena candidates. Each node shows its state, time, model, context and diff. A node with children can **archive its finished part** (anything running, starting or waiting on a permission stays) or **stop the whole subtree** (Paseo has no cancel, so stopping archives; it takes a second tap).
@@ -303,8 +305,9 @@ The main agent gets these tools:
 | `faro_claim` / `faro_board` | Claim the files you'll edit before editing; see who holds what. Subagents get these too. |
 | `faro_ask` | Only with **While it asks** on Keep going: several questions in one call, each with the default the agent assumes. |
 | `faro_milestone` | Only for the lead of a mission contract: where it is (start, done, blocked), with the proof. |
-| `faro_context` | Before editing a file it doesn't know: the files that usually change with it in the repo's history, the tests that likely cover it, its last commits. Git only. |
+| `faro_context` | Before editing a file it doesn't know: the files that usually change with it in the repo's history, the tests that likely cover it, its last commits, and whether the project check is flaky here. Git only. |
 | `faro_recall` / `faro_note` | Search what earlier threads of the project asked, found and decided; leave a finding for the next agent. See [Project memory](#project-memory). |
+| `faro_why` | Which thread made a line (or a file's last commits): the commit, the thread, its model, what it was asked and what that turn found. See [Why is this line here?](#why-is-this-line-here). |
 
 **Typed, checked results.** Subagents end with a small `faro-result` JSON block (status, files, check, whether it passed, blockers). Before the main agent reads the answer, the daemon checks it against git and, for writing work that says DONE and changed files, runs the project check itself (when the repo trusts it or you allowed it). "DONE" with no file changed becomes **UNVERIFIED**; a failing check turns it into **DONE_WITH_CONCERNS**; files it lists that git doesn't show, or changes it didn't list, are noted. The verdict comes right after the line with the subagent's state.
 
@@ -423,7 +426,7 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
   - **Cross-examine**: two critics from different vendors review the same changes on their own, so their blind spots differ;
   - **Verify**: Faro runs the check itself; a pass costs no tokens and only a failure goes to the agent, trimmed to the lines that matter. **Check only** runs it without verifying the agent's claim;
   - **Commit**: a fast model gets only the diff and recent commit subjects (or the main agent, if you prefer);
-  - **Open PR**, which asks for the repo's full check first when `.faro/config.json` sets one;
+  - **Open PR**, which asks for the repo's full check first when `.faro/config.json` sets one, and has the agent end the description with **Checked by Faro**: what Faro itself ran and saw on the branch. See [Checked by Faro](#checked-by-faro);
 - **Approve for me**, a switch for this thread. See [Review and approvals](#review-and-approvals);
 - **Open in editor** (VS Code, Cursor, Windsurf or Zed; the open file when there is one) and **Hand back to agent**: when a turn ends Faro notes where the tree stood, so after you edit by hand the agent gets only your changes since then, told to build on them, not revert them.
 
@@ -436,12 +439,12 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 - **Review in place**: tap any line of a file's diff to leave a note. Notes collect in a bar above the files and go to the agent as **one** message, each with `file:line`, the hunk around it and your note. Unsent notes are kept on this device;
 - **Keep** and **Undo** per change in a diff. A decision follows the change when the agent edits other parts of the file and lapses when the change itself is rewritten. An Undo goes to the agent as a note with your next review message; nothing is reverted on the host;
 - **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine: no WebAssembly and nothing fetched. They arrive just after the diff opens; on a phone the changed words are marked without colours.
-- latest commits; tap one to copy its hash.
+- latest commits, each with the thread that made it when Faro recorded one ("by Parser tests · Opus", which opens it); tap a commit to copy its hash. See [Why is this line here?](#why-is-this-line-here)
 
 **Checks**
 
 - the project check (see below), with **Verify**, **Check only**, **Copy output** and, after a failure, **Send failure to agent**;
-- the **proof lab**: **Prove the tests** (for the last turn or the whole branch), **Which turn broke it** and **Flaky here**. See [Proof lab](#proof-lab).
+- the **proof lab**: **Prove the tests** (for the last turn or the whole branch), **Which turn broke it**, **Do the tests bite?** and **Flaky here**. See [Proof lab](#proof-lab).
 
 <br clear="right">
 
@@ -460,7 +463,7 @@ What an answer claims, set against what the turn did. None of it calls a model u
   - **Usually changes with**: files that went together with the changed ones in most of their commits and aren't in this diff, from the repo's own history, with **Ask about it**.
 
   A secret, hidden characters and a lookalike package hold the merge like a skipped test: **Remove it** asks the agent to, **Keep it…** takes your reason (on the PR, like a kept skip), and the merge line says what holds it ("Held: 1 secret · 1 skipped test"). Settings → Agents & Alerts → Safety and context → **Hold the merge on safety findings** lists them without holding.
-- **The proof lab.** **Prove the tests** runs the project check twice in throwaway copies of the repo: with only the turn's (or the branch's) new tests on the old code, where they should fail, and with the whole change, where they should pass. **Proven** means both happened; **Not proven** (the tests pass without the change) and **Broken** (the change fails its own tests) come with **Tell the agent**. **Which turn broke it** looks through the turns Faro kept for the first one after which the check fails, with **Restore before turn N**. **Flaky here** lists files whose check both passed and failed with nothing changed. See [Proof lab](#proof-lab).
+- **The proof lab.** **Prove the tests** runs the project check twice in throwaway copies of the repo: with only the turn's (or the branch's) new tests on the old code, where they should fail, and with the whole change, where they should pass. **Proven** means both happened; **Not proven** (the tests pass without the change) and **Broken** (the change fails its own tests) come with **Tell the agent**. **Which turn broke it** looks through the turns Faro kept for the first one after which the check fails, with **Restore before turn N**. **Flaky here** lists files whose check both passed and failed with nothing changed. **Do the tests bite?** breaks the change in a few small ways (a `<` made `<=`, an `&&` made `||`, a condition turned around, `true` made `false`), one line at a time, and runs the check on each in a copy: a test that still passes missed it. It reads "Caught 5 of 6", lists each change that slipped through as `path:line` with before and after, and **Tell the agent** asks for tests that would fail on exactly those. **Stop** ends a lab run at once. See [Proof lab](#proof-lab) and [Do the tests bite?](#do-the-tests-bite).
 - **Reading order.** The Changes tab lists the files to read first, then the rest, with tests and generated files folded away, and a risk dot per file. All of it comes from paths and line counts. Changes that arrive while you read wait behind a dot ("2 new changes · Show") instead of reordering the list. A viewed mark is tied to the file's content: a file that changed since you marked it counts as unviewed again. A **Not looked at closely** list names what was folded and never opened, and what you marked viewed without opening its diff.
 - **A guided review.** **Start** has a reviewer from another vendor read the branch's diff, as a read-only background helper. It answers with a tour of up to eight stops, each with a risk and "Go deeper", findings sorted by severity and confidence, and the order to read the files in. A finding is **To address**, then **Fixing** once you send it (queued for the end of the turn while the thread works), then **Fixed** with the commit it landed in, or **Not valid**, which stays out of the next review of that branch. It costs a turn on that vendor's subscription and only you start it.
 - **Look after this PR.** In the Pull request section each failing check and each unresolved review comment has its own **Fix**, and **Fix all** sends them as one message; while the thread works, a Fix waits for the end of its turn. **Look after this PR** is a switch per PR, off until you turn it on. Faro then looks every couple of minutes and, for CI finishing, a review landing and a timer (every 15, 30, 60 or 120 minutes), does what you set: **React** wakes the thread (or queues the fix behind its turn), **As context** keeps the event for its next turn, **Ignore** only updates the tab. The starting choices are React for CI, React for reviews and As context for the timer. Good news never wakes anyone. CI fixes stop after 3 (the setting called Watch until green) and push "PR #13 is still red". A thread that finished its turn says what it waits on: "Waiting for checks on #13", "Waiting for you", "Ready to merge".
@@ -486,6 +489,16 @@ Each finished turn leaves a line on the host: what it was asked, what it found (
 - **Said more than once.** When you correct agents the same way in two different threads ("don't use any in TypeScript", "no, use pnpm"), Recall offers the rule for CREW.md: it opens Mission's CREW.md sheet with the line filled in, and you press Save. Nothing is written to CREW.md without you.
 
 Settings → Agents & Alerts → **Project memory**: Remember finished turns (on), what's remembered for this project, and **Forget this project's memory**. Off, nothing more is recorded and new agents get no memory tools. See [Memory, kept and recalled](#memory-kept-and-recalled).
+
+### Why is this line here?
+
+Months later someone reads a line an agent wrote and asks why. git blame names a commit; Faro also remembers which thread made it.
+
+- **Each commit a turn makes is recorded** on the host when the turn ends: the thread, its model, the kind of work and what it was asked (secrets masked), with the commit's patch-id, so a rebased or cherry-picked copy is still found. `~/.paseo/faro-provenance.jsonl`, the newest 20,000. Nothing in your repository changes.
+- **Agents ask** with `faro_why` and a file and line: the commit, the thread and model that made it, what it was asked and what that turn found (from [project memory](#project-memory)); without a line, the file's last five commits.
+- **You ask** with `/why src/api/session.ts:42`, or read it under each commit in the Overview ("by Parser tests · Opus"; a tap opens the thread). When two threads worked in one folder at once it says "maybe by", since it can't tell which.
+
+Settings → Agents & Alerts → **Provenance**: **Record which thread made each commit** (on) and **Write a git note on each commit** (off), a short note under `refs/notes/faro` too, which `git log --notes=faro` shows. Notes stay local: Faro never pushes them. See [Which thread made it](#which-thread-made-it).
 
 ### Composer
 
@@ -614,13 +627,13 @@ Every path Faro takes, as the code runs it. Numbers are the defaults; the settin
 |---|---|
 | **Starting work** | [From Home to a running agent](#from-home-to-a-running-agent) · [What every agent gets](#what-every-agent-gets) · [Picking a model](#picking-a-model) · [What worked for you](#what-worked-for-you) |
 | **In the composer** | [Steer and the hold](#steer-and-the-hold) · [Side chat and Is this right?](#side-chat-and-is-this-right) · [Run](#run) |
-| **Many agents** | [Delegation](#delegation) · [Checked subagent results](#checked-subagent-results) · [File claims](#file-claims) · [Collision radar](#collision-radar) · [Council rounds](#council-rounds) · [Arena, start to keep](#arena-start-to-keep) · [Swarm, plan to land](#swarm-plan-to-land) · [The Captain](#the-captain) · [Auto-Run](#auto-run) · [Linked tasks](#linked-tasks) · [CREW.md and trust](#crewmd-and-trust) · [Memory, kept and recalled](#memory-kept-and-recalled) |
+| **Many agents** | [Delegation](#delegation) · [Checked subagent results](#checked-subagent-results) · [File claims](#file-claims) · [Collision radar](#collision-radar) · [Breaks together](#breaks-together) · [Council rounds](#council-rounds) · [Arena, start to keep](#arena-start-to-keep) · [Swarm, plan to land](#swarm-plan-to-land) · [The Captain](#the-captain) · [Auto-Run](#auto-run) · [Linked tasks](#linked-tasks) · [CREW.md and trust](#crewmd-and-trust) · [Memory, kept and recalled](#memory-kept-and-recalled) · [Which thread made it](#which-thread-made-it) |
 | **Long work** | [Contract and drift](#contract-and-drift) · [Critic before Auto-Run](#critic-before-auto-run) · [Question defaults](#question-defaults) |
 | **When a turn ends** | [Turn start](#turn-start) · [After every turn](#after-every-turn) · [The finish push](#the-finish-push) · [Calm pushes](#calm-pushes) · [Reading an answer](#reading-an-answer) · [Quota limit](#quota-limit) · [A vendor that is down](#a-vendor-that-is-down) · [Follow-up queue](#follow-up-queue) |
 | **Turns and cost** | [Mission budget](#mission-budget) · [Restore and Branch](#restore-and-branch) · [Handoff sheet](#handoff-sheet) |
 | **Getting your attention** | [What needs you](#what-needs-you) · [How loud a notice is](#how-loud-a-notice-is) · [Who gets pinged](#who-gets-pinged) · [Hold while busy](#hold-while-busy) · [Where a push goes](#where-a-push-goes) · [The digest](#the-digest) · [Peek](#peek) · [The status button](#the-status-button) · [Review load](#review-load) |
 | **Answering** | [Answering a permission](#answering-a-permission) · [The third leg](#the-third-leg) · [What it runs](#what-it-runs) · [Always rules](#always-rules) · [Files a thread made](#files-a-thread-made) · [Snooze](#snooze-and-wake) |
-| **Shipping** | [Repo trust](#repo-trust) · [The project check](#the-project-check) · [Verify and Commit](#verify-and-commit) · [Evidence under an answer](#evidence-under-an-answer) · [Proof lab](#proof-lab) · [Safety checks](#safety-checks) · [Guided review](#guided-review) · [Approve for me](#approve-for-me) · [Turn guard and Rewind](#turn-guard-and-rewind) · [Restart fresh](#restart-fresh) · [Look after this PR](#look-after-this-pr) · [Pins](#pins) · [Worktree setup](#worktree-setup) · [Scheduled agents](#scheduled-agents) · [Someday and spare quota](#someday-and-spare-quota) · [Hand back](#hand-back) |
+| **Shipping** | [Repo trust](#repo-trust) · [The project check](#the-project-check) · [Verify and Commit](#verify-and-commit) · [Evidence under an answer](#evidence-under-an-answer) · [Proof lab](#proof-lab) · [Do the tests bite?](#do-the-tests-bite) · [Safety checks](#safety-checks) · [Guided review](#guided-review) · [Approve for me](#approve-for-me) · [Turn guard and Rewind](#turn-guard-and-rewind) · [Restart fresh](#restart-fresh) · [Look after this PR](#look-after-this-pr) · [Checked by Faro](#checked-by-faro) · [Pins](#pins) · [Worktree setup](#worktree-setup) · [Scheduled agents](#scheduled-agents) · [Someday and spare quota](#someday-and-spare-quota) · [Hand back](#hand-back) |
 | **Look** | [Effects on Auto](#effects-on-auto) |
 
 ### Starting work
@@ -675,7 +688,7 @@ flowchart TD
     E --> F["5 · A delegated subagent: the worker note<br/>do it yourself, claim files first, end with a faro-result block"]:::faro
     F --> G["6 · A main agent: faro_route, faro_delegate, faro_result, faro_council<br/>with Delegation tools on, not in plain chats"]:::faro
     G --> H["7 · Main agents and subagents: faro_claim and faro_board"]:::faro
-    H --> H2["7b · In a project: faro_context, with Context tool for agents<br/>the lead and its threads: faro_recall and faro_note, with Project memory"]:::faro
+    H --> H2["7b · In a project: faro_context, with Context tool for agents<br/>the lead and its threads: faro_recall and faro_note, with Project memory<br/>faro_why, with Provenance"]:::faro
     H2 --> I["8 · Environment: Claude's context budget,<br/>the worktree's ports"]:::faro
     I --> J["9 · Question kinds, with discipline on: your call, pick any, order, Draft<br/>with While it asks on Keep going: the default note and faro_ask"]:::faro
     J --> K["10 · A mission lead: its contract note and faro_milestone<br/>a Captain: never settle a taste call"]:::faro
@@ -940,7 +953,34 @@ flowchart TD
     T --> N["One note to each lead agent: the files and the other side's diff<br/>(120 lines, secrets masked), queued behind a running turn.<br/>main is never told; a branch is told to fit main"]:::agent
 ```
 
-Who merges first: main never moves, so the branch adapts; between two branches, a finished one goes before one still working, then the one with fewer changed lines. What was told is kept on the lead agent for 12 hours, so a restart doesn't tell it twice. A tree that takes over 30 s to read is skipped for 15 minutes. The radar sees text conflicts, not logic that breaks without one.
+Who merges first: main never moves, so the branch adapts; between two branches, a finished one goes before one still working, then the one with fewer changed lines. What was told is kept on the lead agent for 12 hours, so a restart doesn't tell it twice. A tree that takes over 30 s to read is skipped for 15 minutes. The radar sees text conflicts; logic that breaks without one is what [Breaks together](#breaks-together) checks.
+
+#### Breaks together
+
+Two branches can each pass their check, merge without a conflict and fail together. The radar already knows which pairs merge cleanly; this runs the check on the merge itself.
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    G["The radar: both sides changed since they forked,<br/>and git merges them cleanly"]:::faro --> T{"Check together: your tap on the Overview card or a clean pair,<br/>or Check clean merges together after turns (off)"}:::you
+    T --> CK{"A check Faro may run?<br/>the setting needs one that may run on its own"}
+    CK -->|no| NC["Not checked, and why"]:::quiet
+    CK -->|yes| M["The merge as a throwaway commit: merge-tree, then commit-tree, no ref<br/>a throwaway copy, the project check, one pair at a time through the lab's gate"]:::faro
+    M -->|passes| P["Passes together"]:::quiet
+    M -->|fails| AG{"Fails again?"}
+    AG -->|no| FL["Not checked: the check is flaky"]:::quiet
+    AG -->|yes| S["Each side alone, unless the run log<br/>already has that exact tree"]:::faro
+    S -->|both pass| B["Breaks together with …<br/>and the failing lines, secrets masked"]:::faro
+    S -->|a side fails| F["Fails on its own: that side"]:::quiet
+    B --> N{"Tell both: your tap"}:::you
+    N --> A["One note to each lead agent: the other branch, a clean merge that fails,<br/>the failing lines (120 at most, masked), queued behind a turn"]:::agent
+```
+
+A result belongs to that pair of states (the newest 20 are kept across a restart); once either side changes it reads "Checked before the last changes". The merge commit is an unreachable object that git's garbage collection removes; no branch, ref, index or file of yours changes. A pair takes at most about four runs of the check.
 
 #### Council rounds
 
@@ -1174,6 +1214,32 @@ flowchart TD
 
 What comes back to an agent is marked as earlier threads' words, to check against the code. Search matches words, not meaning, with no stemming. A project is its git repository (worktrees included); a folder without git is its own project.
 
+#### Which thread made it
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    A["A turn starts"]:::agent --> B["Faro notes where HEAD is, and the repository<br/>(on the agent too, for a daemon restart)"]:::faro
+    B --> C["The agent works and commits"]:::agent
+    C --> D["The turn ends, whatever its outcome"]:::agent
+    D --> E{"HEAD moved, Provenance on?"}
+    E -->|no| Z["Nothing recorded"]:::quiet
+    E -->|yes| F["The commits since, the newest 50,<br/>dated after the turn began"]:::faro
+    F --> G["A line each in faro-provenance.jsonl: thread, model, kind,<br/>what it was asked (masked), patch-id"]:::faro
+    G -.-> H["With Write a git note: a note under refs/notes/faro, local"]:::quiet
+    I["You: /why path:line, or a commit in the Overview"]:::you --> J["git blame"]:::faro
+    K["An agent: faro_why"]:::agent --> J
+    J --> L{"Recorded, by hash or by patch-id?<br/>(a rebased or cherry-picked copy)"}
+    L -->|yes| M["The thread, model and ask,<br/>and what that turn found, from project memory"]:::faro
+    L -->|no| N["The commit, not made in a Faro thread"]:::quiet
+```
+
+Two threads at work in one folder at once are both credited, and the answer says it can't tell which. A commit you make by hand while a turn runs is credited to that turn's thread; one made with the Overview's Commit button, outside any turn, isn't recorded. A squash merge makes a new patch, so it isn't found.
+
 ### Long work
 
 #### Contract and drift
@@ -1275,7 +1341,8 @@ flowchart TD
     D --> D2["A turn you started ends an outage wait<br/>and answers an open drift as Back to the plan"]:::faro
     D2 --> E["Mark the thread running in its group, start the turn clock"]:::faro
     E --> E2["The sidebar's glyph, the peek and the stall clock start reading its timeline"]:::faro
-    E2 --> F{"A UI task with preview in the trusted config?"}
+    E2 --> E3["Provenance: note where HEAD is<br/>How long: the usual time of turns like it on the agent, with five on record"]:::faro
+    E3 --> F{"A UI task with preview in the trusted config?"}
     F -->|yes| G["Before screenshot, if the URL answers within 1.5 s"]:::faro
     F -->|no| H
     G --> H{"Top-level agent, Turn guard on?"}
@@ -1306,6 +1373,7 @@ flowchart TD
     RC --> SCH{"A scheduled agent or a Someday run?"}
     SCH -->|yes| SS["Archive if nothing changed,<br/>else check and list in the digest"]:::faro
     R --> N13["1.13: an outcome for What worked for you, a line in project memory,<br/>the Rule of Two's legs, the proof lab if Prove after a turn is on,<br/>and the collision radar looks again 20 s later"]:::faro
+    R --> N14["1.14: how long it took, for How long; a clean pair checked together<br/>when Check clean merges together is on"]:::faro
     RC --> FP["The finish push"]:::push
     O -->|"failed, quota"| LM["Quota limit"]:::push
     O -->|"failed, other"| OU{"A vendor outage that Faro retries<br/>or hands on?"}
@@ -1313,7 +1381,7 @@ flowchart TD
     OU -->|no| FL{"Quiet finish?"}
     FL -->|no| FM["Failure mark, push: X failed,<br/>first error line, at its level"]:::push
     O -->|"failed or stopped"| QP["Queue pauses"]
-    E --> ALL["Any outcome: release a subagent's claims, count turns and minutes,<br/>the checkpoint into the ring of 10, linked tasks,<br/>council round, restart successor, arena, thread group"]:::faro
+    E --> ALL["Any outcome: release a subagent's claims, count turns and minutes,<br/>the checkpoint into the ring of 10, linked tasks,<br/>council round, restart successor, arena, thread group,<br/>the commits it made, for Why is this line here"]:::faro
     O -->|completed| UB["The usage line under the answer, the mission's budget,<br/>a nudge to report a milestone, folders outside the limits"]:::faro
     ALL --> GR{"Last thread of a group done?"}
     GR -->|yes| GP["Push: All 3 threads done, one line each"]:::push
@@ -2033,6 +2101,35 @@ flowchart TD
 
 The lab runs the check you see in the Checks tab when you tap; on its own (Prove the tests after a turn) only a check Faro may run by itself, from files you trusted. A newer turn drops an automatic proof. Your index, stash, branches and files stay as they were, and no copy is left behind.
 
+#### Do the tests bite?
+
+Passing tests prove little if they'd pass with the code broken too. On your tap, the lab breaks the change on purpose.
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    T["Do the tests bite? Last turn or Branch"]:::you --> P["The lines the change added in source files:<br/>not tests, docs, configs, comments, imports or strings"]:::faro
+    P --> M["Up to 6 small faults, one per line, spread over the files:<br/>a comparison, and/or, true/false, + and -, a condition turned, a number"]:::faro
+    M --> CP["One throwaway copy of your files now"]:::faro
+    CP --> B{"The check, unchanged"}
+    B -->|fails| NP["Nothing to probe: the check fails before any change"]:::quiet
+    B -->|passes| L["Each fault: write it, run the check, put the file back<br/>3x the clean run's time at most, about 15 min in all"]:::faro
+    L -->|"fails or hangs"| C["Caught"]:::faro
+    L -->|passes| S["Slipped through"]:::faro
+    L -->|"no longer compiles"| X["Not counted"]:::quiet
+    C --> V["Caught n of m, and the unchanged check once more:<br/>if it flips, Flaky"]:::faro
+    S --> V
+    V --> K["A card in the agent's chat; the copy is removed"]:::quiet
+    V --> TA{"Tell the agent: your tap"}:::you
+    TA --> AG["Add tests that fail on these changes,<br/>without changing the code they test"]:::agent
+```
+
+"The tests bite" when every fault was caught, "Some slipped through" or "The tests don't bite" otherwise. Faults left when the time runs out are "Not tried". A fault that changes nothing a test could see (an equivalent change) also slips through; Tell the agent asks it to say so instead of writing a test for it. Settings → Agents & Alerts → Proof lab → **Changes to try when probing the tests** (3 to 12, 6 by default). It runs only on your tap: the whole check runs for each fault, so it costs about eight times the check.
+
 #### Safety checks
 
 ```mermaid
@@ -2209,6 +2306,30 @@ flowchart TD
 
 A reason you give for keeping a skipped test (or a secret, hidden characters or a package) goes on the PR as a comment, and a merge past a hold says so in the thread and on the PR.
 
+#### Checked by Faro
+
+A pull request's description is the agent's word for how it was tested. Faro adds what it knows itself.
+
+```mermaid
+flowchart TD
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+
+    A["Open PR in the Overview, or a mission's Open draft PR"]:::you --> B{"Put what Faro checked in the pull request? (on)"}
+    B -->|no| O["As before"]:::quiet
+    B -->|yes| R["Read now, on the host: the check's run log, the proof lab,<br/>hard and safety checks, the radar's last look, the models"]:::faro
+    R --> C{"A run on these exact files?<br/>its fingerprint is the folder's now"}
+    C -->|yes| D["Check: passed (or failed) on these exact files"]:::faro
+    C -->|no| E["On an earlier version, flaky, or not run"]:::quiet
+    D --> K["A folded block, secrets masked:<br/>only the lines Faro knows, and when it read them"]:::faro
+    E --> K
+    K --> P["Open PR: the agent ends the description with it, unchanged<br/>a mission's draft: Faro puts it under the done-when list"]:::agent
+```
+
+The lines: the check on these exact files, whether the tests are proven, the hard checks and what was kept with a reason, the safety findings by file and line (never their values), conflicts with the other open branches, and which models worked on it. A line Faro can't vouch for is left out rather than guessed; a block with nothing to say isn't added. Pushes to an existing PR (its Fix actions) don't refresh it.
+
 #### Pins
 
 ```mermaid
@@ -2351,7 +2472,7 @@ Settings → Appearance names the reason Auto chose Lite. Full and Lite, picked 
 From GitHub, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.13.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.14.0
 ```
 
 Or from a checkout:
@@ -2461,6 +2582,7 @@ A worktree shares its repo's trust while its `.faro` files are the same as the m
 | `/branch [turn]` | A new thread on its own worktree, from before a turn: the last one, or the number the Overview panel shows. |
 | `/recall <words>` | Search what earlier threads of this project asked, found and decided. |
 | `/someday <task>` | Keep a task for when there's spare quota, with this workspace's folder. Starts nothing. |
+| `/why <path>[:line]` | Which thread made a line, what it was asked and what that turn found. |
 
 Command Center: Home, Swarm, Arena, Council, New project, Recall, Inbox, Process inbox, Mission Control, Next agent waiting, Next unread agent, Overview, Restart fresh, Toggle light / dark, Faro settings, and in a chat Ask on the side, Is this right?, Mission contract and Hand off to a fresh thread.
 
@@ -2639,6 +2761,9 @@ paseo-faro/
 │  ├─ track.ts            What worked for you: outcomes per model and kind
 │  ├─ harvest.ts, harvest-wire.ts   Someday and the quota that would expire
 │  ├─ taint.ts            Rule of Two: each agent's legs, the gate, the after-the-fact card
+│  ├─ together.ts         Breaks together: the merge as a commit, the check on it, each side alone
+│  ├─ provenance.ts, why-tool.ts   which thread made each commit, faro_why, /why
+│  ├─ ship.ts, eta.ts     Checked by Faro for a PR's description; how long turns like this one take
 │  ├─ events.ts           event hooks and the webhook
 │  ├─ visual.ts, pins.ts  before/after screenshots, pins drawn onto a PNG
 │  ├─ lastturn.ts         "Last turn": changes since the pre-turn checkpoint
@@ -2668,7 +2793,9 @@ paseo-faro/
 │  ├─ lab.ts, radar.ts, safety.ts, deps.ts, popular.ts, cochange.ts, memory.ts, track.ts, harvest.ts, taint.ts
 │  │                      1.13's pure logic: verdicts and the turn search, merge-tree output and merge order, secrets and
 │  │                      hidden characters, manifests and lookalikes, co-change, BM25, outcome smoothing, windows, the three legs
-│  ├─ *-contracts.ts      each 1.13 area's RPCs
+│  ├─ together.ts, provenance.ts, ship.ts, eta.ts, mutate.ts
+│  │                      1.14's pure logic: verdicts for a merge, records and blame, the PR block, median and p90, mutants
+│  ├─ *-contracts.ts      each 1.13 and 1.14 area's RPCs
 │  └─ pins.ts, pin-contracts.ts   pins on screenshots
 ├─ scripts/gen_themes.py  generates client/themes-data.ts
 ├─ assets/wallpapers/     the paintings and their small thumbnails
@@ -2676,7 +2803,7 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 84,000 lines of TypeScript, plus 20,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
+About 89,000 lines of TypeScript, plus 23,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
 
 ---
 
@@ -2685,7 +2812,7 @@ About 84,000 lines of TypeScript, plus 20,000 lines of tests. No runtime depende
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 80 suites with node --test, against the TypeScript sources
+npm test             # 98 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:
@@ -2717,6 +2844,9 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **What worked for you** (`~/.paseo/faro-track.json`) holds one line per turn that changed files: when, the provider and model, the kind of task and how it went. No text from the turn. The newest 4,000 from the last 180 days are kept.
 - **Project memory** (`~/.paseo/faro-memory.jsonl`) holds what each finished turn asked and found, the files it touched, notes agents left and council decisions, with secrets masked; the newest 5,000, up to 4 MB. No model reads it. Agents of the same project (or, when they ask for `everywhere`, of any project on the host) can search it. Settings → Project memory turns it off or forgets a project.
 - **Someday** (`~/.paseo/faro-someday.json`) keeps your tasks, their folders and their runs. With **Use quota that would expire** on (off by default), Faro starts a model by itself, on your own subscriptions, in a worktree, and never pushes.
+- **Provenance** (`~/.paseo/faro-provenance.jsonl`) holds one line per commit a thread made: its hash and patch-id, the thread, model, kind and the ask with secrets masked; the newest 20,000. **Write a git note** (off by default) adds a ref to your repository, `refs/notes/faro`, that Faro never pushes.
+- **How long** (`~/.paseo/faro-eta.json`) keeps the last 40 turn durations per project folder, kind of work and model. No text from the turns.
+- **Checked by Faro** goes into a pull request's description, so it leaves with the PR: file paths, branch names, the check's command and the reasons you gave for keeping a finding, secrets masked. Turn it off and Open PR sends the old prompt.
 - **The proof lab** makes its throwaway copies under your temp folder (`faro-lab-*`), removes each when it's done and sweeps leftovers when the daemon starts. Its run log (per folder: when, the check's exit, a fingerprint of the files) is in `~/.paseo/faro-state.json`.
 - **Check the registry**, only when you tap it on a new npm dependency, runs `npm view` and so sends that package name to npm's public registry. Nothing else in the safety checks uses the network.
 - No telemetry and no accounts. **Insights** are counters kept on your machine (`~/.paseo/faro-insights.json`) and never sent. Apart from the fonts and the optional decision model, Faro makes no network call of its own.
@@ -2733,7 +2863,10 @@ Client rules that keep it working on phones: React Native primitives only, every
 - **The collision radar** keeps "since when" in memory, so a daemon restart starts the clock again. Its throwaway commits are unreachable objects in your repo that git's normal garbage collection removes. It sees text conflicts only.
 - **Rule of Two** reads what an agent runs, not what a script it runs does: `python send.py` or an npm script adds no leg, and a subagent's answer read by its parent isn't counted as a stranger's words. Paseo's own permission prompt, outside Faro's card, has no hold.
 - **Someday** treats a run like a scheduled job: a permission prompt or a quota limit waits for you in its thread. It reads the quota windows Paseo reports; a plan that reports none is never harvested.
-- **The proof lab's copies** have your tracked files and ignored dependency folders, but not other ignored files or secrets (`.env`): a check that needs them comes out Inconclusive. **Stop** takes effect between runs; a run already going finishes or times out. Untracked files are in no older state, so Which turn broke it can't see them.
+- **The proof lab's copies** have your tracked files and ignored dependency folders, but not other ignored files or secrets (`.env`): a check that needs them comes out Inconclusive. **Stop** ends the run going at once, its whole process tree. Untracked files are in no older state, so Which turn broke it can't see them.
+- **Provenance** credits a thread with every commit in its folder during its turn, including one you made by hand; commits from the Overview's Commit button and those made before 1.14 aren't recorded, and a squash merge isn't found.
+- **Breaks together** runs in a clean copy without ignored files such as `.env`, so "Fails on its own" means "in a clean copy". After a daemon restart the setting waits for the next turn to check anything, and a break is told only on your tap.
+- **Checked by Faro** is written in English, and its proof line is taken as fresh from the run log, since a proof doesn't keep the tree it ran on.
 - **Project memory** matches words, not meaning: "redirect" won't find "redirects". Corrections are read only in your own top-level threads.
 - **Check the registry** covers npm only, through its public registry: a private registry isn't asked. The lookalike lists can flag a real package with a near name; keep it with a reason.
 - **Thread groups** live in the daemon's memory: a daemon restart mid-group loses its "all done" push.

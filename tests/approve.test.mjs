@@ -134,7 +134,7 @@ const actions = [{ id: "allow-once", behavior: "allow", label: "Allow once" }, {
   assert.equal(w.responses[1][1].behavior, "deny");
   // Secrets never leave: the judge sees the command masked.
   w.answer = { choice: "approve", confidence: 0.9 };
-  await a.handle(agent(), shell("j3", "deploy --token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", actions), true);
+  await a.handle(agent(), shell("j3", "deploy --token sk-" + "ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", actions), true);
   assert.ok(!w.judged.at(-1).includes("abcdefghijklmnopqrstuvwxyz0123456789"), "the key is masked before it is sent");
   assert.ok(!w.meta[A.APPROVALS_META].log.at(-1).cmd.includes("abcdefghijklmnopqrstuvwxyz0123456789"));
 

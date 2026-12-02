@@ -37,6 +37,8 @@ import { ThemeGallery } from "./home/ThemeGallery";
 import { ComposerIcon } from "./home/Chips";
 import { Headline, ModeCapsule, WhyLine, homeGlass, useFirstHome, useRise, withBold, type Why, type WhyPart } from "./home/Hero";
 import { HiveHow, HiveSize } from "./hive";
+import { SomedayButton } from "./someday";
+import { EtaLine } from "./eta";
 import { composerHost } from "./self";
 import { COUNCIL_STARTERS, HEADLINES, HOME_GLASS, KIND_PHRASE, MODES, PLACEHOLDERS, PLAN_FIRST, STARTERS, heroInk, type Mode } from "./home/constants";
 import { homeTop, insideRoot, riseOf } from "./home/fx";
@@ -147,7 +149,7 @@ function RecentRow({ agentRef, c, light, onOpen }: { agentRef: AgentRef; c: Colo
         {folderName(agent.cwd)}
       </Text>
       <Text numberOfLines={1} style={{ maxWidth: 170, color: g.ink3, fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>
-        {bucket === "running" ? t("working") : t(ago(agent.lastActivityAt))}
+        {bucket === "running" ? <EtaLine c={c} metadata={agent.metadata} working color={g.ink3} fallback={t("working")} /> : t(ago(agent.lastActivityAt))}
       </Text>
     </Pressable>
   );
@@ -1214,6 +1216,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 <Text numberOfLines={1} style={{ flex: 1, color: ink.color, opacity: 0.6, fontSize: 11.5, fontFamily: SANS }}>
                   {recentSummary}
                 </Text>
+                {/* Someday: the tasks waiting for spare quota, and a run still going. Nothing when there are none. */}
+                <SomedayButton c={c} hostId={host.id} onPress={() => openFaro("mission", { someday: "1", n: String(Date.now()) })} />
                 <Pressable accessibilityRole="button" accessibilityLabel={t("Open Mission Control")} hitSlop={6} onPress={() => openFaro("mission")}>
                   {(st) => (
                     <View style={[{ flexDirection: "row", alignItems: "center", gap: 4, opacity: (st as Hover).hovered ? 1 : 0.6 } as ViewStyle, LINK_FADE]}>

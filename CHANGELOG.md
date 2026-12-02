@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.14.0 — 2026-12-01
+
+Faro now checks the checks. It breaks an agent's change on purpose to see whether its tests notice, runs the project check on the merge of two branches that git merges without a conflict, remembers which thread wrote each commit and why, and puts what it verified itself into the pull request. Like 1.13, all of it runs on your machine with git and no model; nothing new pushes, merges or starts a model.
+
+### Proof lab
+- **Do the tests bite?** On your tap, the Checks tab breaks the change in a few small ways, one added line at a time (a `<` made `<=`, `&&` made `||`, a condition turned around, `true` made `false`, a number moved), in JavaScript and TypeScript, Python, Go, Rust and the C family, and runs the check on each in a throwaway copy. "Caught 5 of 6", each change that slipped through as `path:line` with before and after, **Tell the agent** for tests that fail on exactly those, and a card in the chat. The check must pass unchanged first; a fault that stops the code compiling isn't counted, a check that flips reads Flaky, and what the time budget leaves is Not tried. Settings → Proof lab → **Changes to try when probing the tests** (6 by default).
+- **Stop is immediate.** A lab run, and the process tree it started, ends when you tap Stop, for Prove, Which turn broke it and the probe alike.
+
+### Collision radar
+- **Breaks together.** A pair of branches that merges cleanly can still fail: **Check together** builds the merge as a throwaway commit (no branch, no ref), runs the project check on it in a copy and, when it fails twice, runs each side alone, so "Breaks together with …" is said only when both pass on their own. Otherwise "Fails on its own" or "Passes together". The Overview's radar card and a pair under **Clean merges** in Mission's strip both have it; **Tell both** sends each lead agent the failing lines. **Check clean merges together after turns** (off by default) does it by itself, once per pair of states, one pair at a time, through the lab's gate.
+
+### Why is this line here?
+- **Each commit a turn makes is recorded** on the host: the thread, its model, the kind of work and what it was asked, with a patch-id so a rebased or cherry-picked copy is still found (`~/.paseo/faro-provenance.jsonl`). Nothing in your repository changes, unless you turn on **Write a git note on each commit** (off), which adds a local note under `refs/notes/faro`.
+- **`faro_why`** gives agents the commit, thread, model, ask and what that turn found (from project memory) behind a line; **`/why <path>[:line]`** gives you the same, and the Overview's commits say "by Parser tests · Opus".
+
+### Shipping
+- **Checked by Faro.** Open PR, and a mission's draft PR, end the description with a folded block of what Faro itself knows: the check on these exact files (by the run's fingerprint, never an earlier version's pass), whether the tests are proven, hard and safety checks with what was kept and why, conflicts with other branches, and which models worked on it. Secrets masked, lines Faro can't vouch for left out. Settings → Agents & Alerts → **Pull requests and timing**.
+- **Usually about 6 min.** A working card in Mission Control, the peek and Home's recent rows say how long turns like this one took before (same project, kind of work and model, five at least; time waiting for your answer doesn't count), and "Taking longer than usual" past nine in ten of them.
+- **`faro_context` says when the check is flaky here**, so an agent doesn't chase a failure that isn't its own.
+
+### Fixes
+- Faro's own repository no longer holds its merge: fake keys in tests are built from two halves and invisible characters in the source are written as escapes.
+- Home shows **Someday** beside Mission Control when tasks are waiting.
+
 ## 1.13.0 — 2026-12-01
 
 Faro now checks what agents claim before you have to: it proves the tests they wrote in throwaway copies, sees two branches heading for a merge conflict while they're still being written, holds a merge on a leaked key or a package that doesn't exist, keeps for you the one request that would let an agent leak your keys, remembers what earlier threads found, learns which models work for you, and spends quota that would expire on tasks you kept for some day. All of it runs on your machine with git and no model, unless a line below says otherwise; nothing new pushes, merges or starts a model without your tap or a setting that is off by default.

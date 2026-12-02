@@ -42,6 +42,44 @@ export const radarCollision = z.object({
 });
 
 /**
+ * What the project's check said about the merge of two branches that git merges cleanly (1.14): the
+ * daemon builds the merge in a throwaway copy and runs the check there. `breaks` is the one worth
+ * a note: each side passes alone, the merged files fail.
+ */
+export const togetherResult = z.object({
+  verdict: z.enum(["breaks", "fails-alone", "passes", "not-checked"]),
+  /** `fails-alone`: which side fails by itself. A `not-checked` about one side: that side. */
+  side: z.enum(["a", "b", "both"]).nullable(),
+  /** Why it was not checked (a key of `NOT_CHECKED` in shared/together.ts). */
+  code: z.string().nullable(),
+  /** What went wrong when a copy or the merge could not be made, first line. */
+  detail: z.string().max(300),
+  command: z.string().max(300),
+  /** The end of the failing output, 120 lines at most, secrets masked. */
+  tail: z.string().max(4000),
+  at: z.string(),
+  runs: z.number(),
+});
+
+/** Two sides that merge cleanly and both changed something: what could be checked together, and what was. */
+export const radarTogether = z.object({
+  id: z.string(),
+  a: radarSide,
+  b: radarSide,
+  /** Epoch ms of each workspace side's latest activity (0 for main): which others the Overview tries first. */
+  aAt: z.number(),
+  bAt: z.number(),
+  /** What a tap would run (the project's check); null when there is none Faro may run here. */
+  command: z.string().nullable(),
+  state: z.enum(["idle", "queued", "running"]),
+  result: togetherResult.nullable(),
+  /** The result is about files one side has changed since: "Checked before the last changes". */
+  stale: z.boolean(),
+  /** Both sides were told about this result. */
+  told: z.boolean(),
+});
+
+/**
  * Which branches will conflict when they are merged, read with git on the daemon. `cwd` (optional)
  * is the workspace whose panel is open: its own state is read again if it is a minute old. A read
  * never waits for a slow repo: what is not known yet comes back as `computing`; ask again in a few seconds.
@@ -61,6 +99,8 @@ export const radarRead = defineRpc({
     computing: z.boolean(),
     /** Workspaces whose files could not be read quickly (a huge tree) and so were left out. */
     skipped: z.number(),
+    /** Pairs that merge cleanly, with what "Check together" found for them (1.14). */
+    together: z.array(radarTogether).max(80),
   }),
 });
 
@@ -76,6 +116,22 @@ export const radarTell = defineRpc({
   output: z.object({ message: z.string(), told: z.number(), queued: z.number() }),
 });
 
+/**
+ * "Check together" (1.14): build the merge of two branches that git merges cleanly, in a throwaway
+ * copy, and run the project's check on it; when it fails, run each side alone so the blame is honest.
+ * Give `id` for one pair (Mission's strip) or `workspaceId` for what the Overview tries: the default
+ * branch and up to three other workspaces that merge cleanly with it. The check is the one Faro
+ * detected on the daemon, never one sent from here. It runs in the background, one pair at a time;
+ * read the answer with `faro.radar.read`. A note about a pair that breaks goes through `faro.radar.tell`.
+ */
+export const radarCheckTogether = defineRpc({
+  name: "faro.radar.together",
+  input: z.object({ id: z.string().max(600).optional(), workspaceId: z.string().max(200).optional() }),
+  output: z.object({ ok: z.boolean(), message: z.string(), /** How many pairs were queued. */ started: z.number() }),
+});
+
 export type RadarView = z.output<typeof radarRead.output>;
 export type RadarCollision = z.output<typeof radarCollision>;
 export type RadarSide = z.output<typeof radarSide>;
+export type RadarTogether = z.output<typeof radarTogether>;
+export type TogetherResultView = z.output<typeof togetherResult>;

@@ -5,26 +5,33 @@
  * did, since when, and who should merge first, and offer "Tell both": one note to each agent, sent
  * only from your tap (or by the `radarTell` setting, which is off by default).
  *
- * The measuring is `server/radar.ts`; this file only reads it (every 20 s) and asks it to send.
+ * 1.14: a merge can be clean and still fail. A pair that git merges without a conflict can be checked
+ * together (a tap: the daemon builds the merge in a throwaway copy and runs the project's check on
+ * it). "Breaks together" shows beside the conflicts, in the warning tone but in its own words: the
+ * merge is clean, the check fails, and each side passes alone. Tell both works for it too.
+ *
+ * The measuring is `server/radar.ts` and `server/together.ts`; this file only reads it (every 20 s)
+ * and asks it to run or to send.
  */
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { KIND_WORDS, ageWords, minutesSince } from "../shared/radar";
-import { radarRead, radarTell, type RadarCollision, type RadarSide, type RadarView } from "../shared/radar-contracts";
+import { radarCheckTogether, radarRead, radarTell, type RadarCollision, type RadarSide, type RadarTogether, type RadarView, type TogetherResultView } from "../shared/radar-contracts";
+import { NOT_CHECKED, lastLines, needsCheck, pickFor, type NotChecked } from "../shared/together";
 import { useT, type Translate } from "./i18n";
 import { useTooltip } from "./motion";
 import { openAgent } from "./nav";
 import { MONO, SANS, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
-import { Button, Card, Enter, useEase, useNow } from "./ui";
+import { Button, Card, Enter, ring, useEase, useNow } from "./ui";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // ── What the daemon says ──────────────────────────────────────────────────────────────────────
 
-const NONE: RadarView = { enabled: false, needsGit: null, checked: 0, collisions: [], at: null, computing: false, skipped: 0 };
+const NONE: RadarView = { enabled: false, needsGit: null, checked: 0, collisions: [], at: null, computing: false, skipped: 0, together: [] };
 
 /**
  * The radar's state, by host. Every screen that asks shares one read; the daemon answers from its
@@ -37,22 +44,29 @@ export function useRadar(hostId: string, cwd?: string): RadarView {
     queryKey: ["faro-radar", hostId, cwd ?? ""],
     queryFn: () => read(cwd ? { cwd } : {}),
     // A first look takes a few seconds on a big repo: ask again soon, then settle.
-    refetchInterval: (query) => ((query.state.data as RadarView | undefined)?.computing ? 3_000 : 20_000),
+    // A check running in a copy is polled as fast as a first look: the answer is what the screen is waiting for.
+    refetchInterval: (query) => {
+      const view = query.state.data as RadarView | undefined;
+      return view?.computing || view?.together.some((p) => p.state !== "idle") ? 3_000 : 20_000;
+    },
     staleTime: 8_000,
     placeholderData: keepPreviousData,
   });
   return q.data ?? NONE;
 }
 
-/** Tell both sides of a collision, one at a time, with the toast. */
-function useTell(hostId: string): { busy: string | null; tell: (col: RadarCollision) => void } {
+/** What can be told: a collision, or a clean merge whose check fails. Both carry the two sides and an id the daemon knows. */
+type Tellable = { id: string; a: RadarSide; b: RadarSide };
+
+/** Tell both sides of a collision or of a break, one at a time, with the toast. */
+function useTell(hostId: string): { busy: string | null; tell: (col: Tellable) => void } {
   const t = useT();
   const toast = useToast();
   const tellRpc = useRpc(radarTell);
   const client = useQueryClient();
   const [busy, setBusy] = useState(null as string | null);
   const tell = useCallback(
-    (col: RadarCollision) => {
+    (col: Tellable) => {
       if (busy) return;
       setBusy(col.id);
       const askedFor = [col.a, col.b].filter((s) => !s.main).length;
@@ -65,7 +79,7 @@ function useTell(hostId: string): { busy: string | null; tell: (col: RadarCollis
           void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
         })
         .catch((e) => {
-          toast.error(errText(e));
+          toast.error(t(errText(e)));
           void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
         })
         .finally(() => setBusy(null));
@@ -73,6 +87,32 @@ function useTell(hostId: string): { busy: string | null; tell: (col: RadarCollis
     [busy, client, hostId, t, toast, tellRpc],
   );
   return { busy, tell };
+}
+
+/** "Check together": the daemon builds the merge and runs the check in the background; the screen polls the answer. */
+function useCheck(hostId: string): { busy: string | null; check: (key: string, input: { id?: string; workspaceId?: string }) => void } {
+  const t = useT();
+  const toast = useToast();
+  const rpc = useRpc(radarCheckTogether);
+  const client = useQueryClient();
+  const [busy, setBusy] = useState(null as string | null);
+  const check = useCallback(
+    (key: string, input: { id?: string; workspaceId?: string }) => {
+      if (busy) return;
+      setBusy(key);
+      rpc(input)
+        .then((r) => {
+          // The daemon's sentences are in the dictionary; one that isn't shows as written.
+          if (r.ok) toast.show(t(r.message));
+          else toast.error(t(r.message));
+          void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
+        })
+        .catch((e) => toast.error(t(errText(e))))
+        .finally(() => setBusy(null));
+    },
+    [busy, client, hostId, t, toast, rpc],
+  );
+  return { busy, check };
 }
 
 // ── Open or closed: one choice for the chip and the strip ─────────────────────────────────────
@@ -108,7 +148,7 @@ function sinceWords(iso: string, now: number, t: Translate): string {
 }
 
 /** The other side, from one workspace's point of view. */
-const otherOf = (col: RadarCollision, workspaceId: string): RadarSide => (col.a.workspaceId === workspaceId ? col.b : col.a);
+const otherOf = (col: { a: RadarSide; b: RadarSide }, workspaceId: string): RadarSide => (col.a.workspaceId === workspaceId ? col.b : col.a);
 
 /** Who merges first, as a hint: the branch moves when main is the other side. */
 function mergeHint(col: RadarCollision, t: Translate): { text: string; why: string } {
@@ -127,7 +167,7 @@ function sentence(col: RadarCollision, other: RadarSide, t: Translate): string {
   return more ? t("Will conflict with “{name}” in {file} and {n} more", { name: other.title, file, n: more }) : t("Will conflict with “{name}” in {file}", { name: other.title, file });
 }
 
-const canTell = (col: RadarCollision) => [col.a, col.b].some((s) => !s.main && !!s.agentId);
+const canTell = (col: Tellable) => [col.a, col.b].some((s) => !s.main && !!s.agentId);
 
 // ── Pieces ────────────────────────────────────────────────────────────────────────────────────
 
@@ -170,8 +210,8 @@ function SideTitle({ c, side, hostId }: { c: Colors; side: RadarSide; hostId: st
   );
 }
 
-/** "Tell both" (or "Tell it" against main), and "Told" once both have been. */
-function TellButton({ c, col, busy, onTell }: { c: Colors; col: RadarCollision; busy: boolean; onTell: () => void }) {
+/** "Tell both" (or "Tell it" against main), and "Told" once both have been. `breaks`: the note is about a clean merge whose check fails. */
+function TellButton({ c, col, busy, onTell, breaks = false }: { c: Colors; col: Tellable & { told: boolean }; busy: boolean; onTell: () => void; breaks?: boolean }) {
   const t = useT();
   if (col.told) {
     return (
@@ -189,7 +229,13 @@ function TellButton({ c, col, busy, onTell }: { c: Colors; col: RadarCollision; 
       variant="secondary"
       icon="MessagesSquare"
       label={branches > 1 ? t("Tell both") : t("Tell it")}
-      tip={canTell(col) ? t("Each agent gets a note naming the other branch, the files, and what the other changed in them. Nothing is sent until you tap.") : t("There is no thread here to tell.")}
+      tip={
+        !canTell(col)
+          ? t("There is no thread here to tell.")
+          : breaks
+            ? t("Each agent gets a note naming the other branch, saying the merge is clean but the check fails together, with the end of the failing output. Nothing is sent until you tap.")
+            : t("Each agent gets a note naming the other branch, the files, and what the other changed in them. Nothing is sent until you tap.")
+      }
       busy={busy}
       disabled={busy || !canTell(col)}
       onPress={onTell}
@@ -239,53 +285,306 @@ function StripRow({ c, col, hostId, busy, onTell }: { c: Colors; col: RadarColli
   );
 }
 
+// ── Breaks together (1.14) ────────────────────────────────────────────────────────────────────
+
+const isBreak = (p: RadarTogether) => p.result?.verdict === "breaks";
+
+/** How a side is named in a sentence: "main", or its title in quotes. */
+const named = (s: RadarSide, t: Translate) => (s.main ? "main" : `“${s.title || t("Untitled")}”`);
+
+/** Why a pair was not checked. The daemon sends a code; the words, and their translation, are here. */
+function whyNot(r: TogetherResultView, item: RadarTogether, t: Translate): string {
+  const code = r.code as NotChecked | null;
+  const side = r.side === "a" ? item.a : r.side === "b" ? item.b : null;
+  const base = code && code in NOT_CHECKED ? t(NOT_CHECKED[code], { name: side ? side.title || t("Untitled") : "" }) : t("The check couldn't be run.");
+  return r.detail && (code === "copy" || code === "merge") ? `${base} ${r.detail}` : base;
+}
+
+/** One pair's answer in a line: an icon, a tone and the words. `name`: the other side, when the line sits in a workspace's own card. */
+function status(c: Colors, item: RadarTogether, t: Translate, name?: string): { icon: string; tone: string; text: string } {
+  const r = item.result;
+  if (item.state !== "idle") return { icon: "RefreshCw", tone: c.foregroundMuted, text: name ? t("Checking the merge with {name}…", { name }) : t("Checking the merge…") };
+  if (!r) return { icon: "GitMerge", tone: c.foregroundMuted, text: name ? t("Merges cleanly with {name}", { name }) : t("Merges cleanly") };
+  if (r.verdict === "passes") return { icon: "CircleCheck", tone: c.statusSuccess, text: name ? t("Passes together with {name}", { name }) : t("Passes together") };
+  if (r.verdict === "fails-alone") {
+    const who = r.side === "both" ? null : r.side === "a" ? item.a : item.b;
+    return { icon: "CircleX", tone: c.statusWarning, text: who ? t("{name} fails the check on its own", { name: named(who, t) }) : t("Both fail the check on their own") };
+  }
+  const why = whyNot(r, item, t);
+  return { icon: "CircleAlert", tone: c.foregroundMuted, text: name ? t("Not checked with {name}: {why}", { name, why }) : t("Not checked: {why}", { why }) };
+}
+
+/** The failing output, folded until asked for: the last lines, in a quiet well. */
+function Output({ c, text }: { c: Colors; text: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const k = neutral(isLight(c.surface0));
+  if (!text) return null;
+  const label = open ? t("Hide the failing output") : t("Show the failing output");
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", opacity: (st as Hover).hovered ? 0.75 : 1 }) as ViewStyle}
+      >
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={13} color={c.foregroundMuted} />
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{label}</Text>
+      </Pressable>
+      {open ? (
+        <View style={{ paddingVertical: 8, paddingHorizontal: 10, borderRadius: 9, backgroundColor: k.code, ...ring(k.line2) }}>
+          <Text selectable style={{ color: c.foreground, fontSize: 11.5, lineHeight: 17, fontFamily: MONO }}>
+            {lastLines(text)}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** What a break says under its title: the merge is clean, the check fails; and, when it is, that the files have changed since. */
+function BreakBody({ c, item, busyTell, busyCheck, onTell, onCheck, extra }: { c: Colors; item: RadarTogether; busyTell: boolean; busyCheck: boolean; onTell: () => void; onCheck: () => void; extra?: ReactNode }) {
+  const t = useT();
+  const running = item.state !== "idle" || busyCheck;
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{t("The merge is clean, but the check fails on the merged files.")}</Text>
+      {item.stale ? <Text style={{ color: c.statusWarning, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{t("Checked before the last changes")}</Text> : null}
+      <Output c={c} text={item.result?.tail ?? ""} />
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>
+        {item.stale ? (
+          // A note about files that have changed since would say something the files no longer say: check again first.
+          <Button c={c} size="xs" variant="secondary" icon="RefreshCw" label={running ? t("Checking…") : t("Check again")} busy={running} disabled={!item.command} onPress={onCheck} />
+        ) : (
+          <TellButton c={c} col={item} busy={busyTell} onTell={onTell} breaks />
+        )}
+        {extra}
+      </View>
+    </View>
+  );
+}
+
+/** A break in Mission's strip: the two threads, and what is wrong with their merge. */
+function BreakStripRow({ c, item, hostId, busyTell, busyCheck, onTell, onCheck }: { c: Colors; item: RadarTogether; hostId: string; busyTell: boolean; busyCheck: boolean; onTell: () => void; onCheck: () => void }) {
+  const t = useT();
+  return (
+    <View style={{ gap: 6, paddingVertical: 8, paddingHorizontal: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, minHeight: 22 }}>
+        <Icon name="TriangleAlert" size={14} color={c.statusWarning} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}>
+          <SideTitle c={c} side={item.a} hostId={hostId} />
+          <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>↔</Text>
+          <SideTitle c={c} side={item.b} hostId={hostId} />
+        </View>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.statusWarning, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>
+          {t("Breaks together")}
+        </Text>
+      </View>
+      <View style={{ paddingLeft: 22 }}>
+        <BreakBody c={c} item={item} busyTell={busyTell} busyCheck={busyCheck} onTell={onTell} onCheck={onCheck} />
+      </View>
+    </View>
+  );
+}
+
+/** One clean pair in the strip's folded list: the two threads, its answer, and the tap that asks. */
+function CleanRow({ c, item, hostId, busy, onCheck }: { c: Colors; item: RadarTogether; hostId: string; busy: boolean; onCheck: () => void }) {
+  const t = useT();
+  const s = status(c, item, t);
+  const running = item.state !== "idle" || busy;
+  return (
+    <View style={{ gap: 4, paddingVertical: 6, paddingHorizontal: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, minHeight: 22 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}>
+          <SideTitle c={c} side={item.a} hostId={hostId} />
+          <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>↔</Text>
+          <SideTitle c={c} side={item.b} hostId={hostId} />
+        </View>
+        <View style={{ flex: 1 }} />
+        {needsCheck(item) || running ? <Button c={c} size="xs" variant="secondary" icon="ShieldCheck" label={running ? t("Checking…") : item.stale ? t("Check again") : t("Check together")} busy={running} disabled={!item.command} onPress={onCheck} /> : null}
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, paddingLeft: 2 }}>
+        <View style={{ paddingTop: 2 }}>
+          <Icon name={s.icon} size={12} color={s.tone} />
+        </View>
+        <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{item.stale && item.result ? `${s.text} · ${t("Checked before the last changes")}` : s.text}</Text>
+      </View>
+    </View>
+  );
+}
+
+const CLEAN_ROWS = 8;
+
+/**
+ * The pairs that merge without a conflict, folded under the conflicts: each with a tap that builds
+ * the merge in a throwaway copy and runs the project's check on it. Folded because most of the time
+ * there is nothing to say about them.
+ */
+function CleanGroup({ c, items, hostId, busy, onCheck }: { c: Colors; items: readonly RadarTogether[]; hostId: string; busy: string | null; onCheck: (item: RadarTogether) => void }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  if (!items.length) return null;
+  const running = items.some((i) => i.state !== "idle");
+  const label = t("Clean merges");
+  return (
+    <View style={{ gap: 2 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 30, paddingHorizontal: 8, opacity: (st as Hover).hovered ? 0.75 : 1 }) as ViewStyle}
+      >
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={13} color={c.foregroundMuted} />
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{label}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{items.length}</Text>
+        {running ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{`· ${t("Checking…")}`}</Text> : null}
+      </Pressable>
+      {open ? (
+        <>
+          {items.slice(0, CLEAN_ROWS).map((item) => (
+            <CleanRow key={item.id} c={c} item={item} hostId={hostId} busy={busy === item.id} onCheck={() => onCheck(item)} />
+          ))}
+          {items.length > CLEAN_ROWS ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 8, paddingBottom: 4, fontFamily: SANS }}>{t("and {n} more", { n: items.length - CLEAN_ROWS })}</Text> : null}
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+/** The command a card says it will run, cut so a long one can't take the card over. */
+const clip = (command: string) => (command.length > 70 ? `${command.slice(0, 69)}…` : command);
+
+/**
+ * In a workspace's Overview: how its merges with main and with the other active workspaces stand,
+ * one line each, and the tap that checks them. It says what it will run before it does.
+ */
+function TogetherCard({ c, items, workspaceId, busy, onCheck }: { c: Colors; items: readonly RadarTogether[]; workspaceId: string; busy: boolean; onCheck: () => void }) {
+  const t = useT();
+  const command = items.find((i) => i.command)?.command ?? null;
+  const running = items.some((i) => i.state !== "idle") || busy;
+  const ask = items.some(needsCheck);
+  return (
+    <Card c={c} padded={false} glow={false}>
+      <View style={{ gap: 6, paddingVertical: 11, paddingHorizontal: 14 }}>
+        {items.map((item) => {
+          const s = status(c, item, t, named(otherOf(item, workspaceId), t));
+          return (
+            <View key={item.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+              <View style={{ paddingTop: 2 }}>
+                <Icon name={s.icon} size={14} color={s.tone} />
+              </View>
+              <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, lineHeight: 18, fontFamily: SANS }}>
+                {item.stale && item.result ? `${s.text} · ${t("Checked before the last changes")}` : s.text}
+              </Text>
+            </View>
+          );
+        })}
+        {ask || running ? (
+          <View style={{ gap: 6, paddingLeft: 22, paddingTop: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <Button c={c} size="xs" variant="secondary" icon="ShieldCheck" label={running ? t("Checking…") : t("Check together")} busy={running} disabled={!command} onPress={onCheck} />
+            </View>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
+              {command ? t("Runs {command} on the merge in a throwaway copy. Your files and branches aren't touched.", { command: clip(command) }) : t("There is no check to run here.")}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </Card>
+  );
+}
+
+/** A break in a workspace's Overview: "Breaks together with “Add cache”", the failing output on expand, Tell both. */
+function BreakCard({ c, item, workspaceId, hostId, busyTell, busyCheck, onTell, onCheck }: { c: Colors; item: RadarTogether; workspaceId: string; hostId: string; busyTell: boolean; busyCheck: boolean; onTell: () => void; onCheck: () => void }) {
+  const t = useT();
+  const other = otherOf(item, workspaceId);
+  const open = other.agentId ? () => openAgent(other.agentId!, hostId) : null;
+  return (
+    <Card c={c} tone={c.statusWarning} padded={false} glow={false}>
+      <View style={{ gap: 6, paddingVertical: 11, paddingHorizontal: 14 }}>
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+          <View style={{ paddingTop: 1 }}>
+            <Icon name="TriangleAlert" size={15} color={c.statusWarning} />
+          </View>
+          <Text accessibilityRole="header" style={{ flex: 1, color: c.foreground, fontSize: 13, fontWeight: "500", lineHeight: 18, fontFamily: SANS }}>
+            {t("Breaks together with {name}", { name: named(other, t) })}
+          </Text>
+        </View>
+        <View style={{ paddingLeft: 23 }}>
+          <BreakBody
+            c={c}
+            item={item}
+            busyTell={busyTell}
+            busyCheck={busyCheck}
+            onTell={onTell}
+            onCheck={onCheck}
+            extra={open ? <Button c={c} size="xs" variant="ghost" icon="ArrowUpRight" label={other.main ? undefined : t("Open")} accessibilityLabel={t("Open {name}", { name: other.title })} onPress={open} /> : null}
+          />
+        </View>
+      </View>
+    </Card>
+  );
+}
+
 // ── Mission Control ───────────────────────────────────────────────────────────────────────────
 
 /**
  * The chip for the lanes' header: "Conflicts 2" in the warning colour while two branches will
- * conflict, a quiet "No conflicts" once at least two were compared and merge cleanly. Nothing while
- * the radar is off or has nothing to compare.
+ * conflict, "Breaks together 1" for a merge that is clean and fails its check (both, when both: the
+ * second with its own word), a quiet "No conflicts" once at least two were compared and merge
+ * cleanly. Nothing while the radar is off or has nothing to compare.
  */
 export function RadarChip({ c, hostId }: { c: Colors; hostId: string }) {
   const t = useT();
   const radar = useRadar(hostId);
   const n = radar.collisions.length;
-  const [open, toggle] = useRadarOpen(n > 0);
+  const nb = radar.together.filter(isBreak).length;
+  const [open, toggle] = useRadarOpen(n + nb > 0);
   const k = neutral(isLight(c.surface0));
   const ease = useEase("background-color, color", 140);
-  if (!radar.enabled || (!n && !radar.needsGit && radar.checked < 2)) return null;
-  const tone = n ? c.statusWarning : c.foregroundMuted;
-  const label = n ? t("Conflicts") : radar.needsGit ? t("Radar") : t("No conflicts");
+  if (!radar.enabled || (!n && !nb && !radar.needsGit && radar.checked < 2)) return null;
+  const tone = n || nb ? c.statusWarning : c.foregroundMuted;
+  const label = n ? t("Conflicts") : nb ? t("Breaks together") : radar.needsGit ? t("Radar") : t("No conflicts");
+  const said = [n ? t("Collision radar: {n} pairs of branches will conflict", { n }) : "", nb ? t("{n} clean merges fail the check together", { n: nb }) : ""].filter(Boolean);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={n ? t("Collision radar: {n} pairs of branches will conflict", { n }) : t("Collision radar: no conflicts")}
+      accessibilityLabel={said.length ? said.join(". ") : t("Collision radar: no conflicts")}
       accessibilityState={{ selected: open }}
       onPress={toggle}
       style={(st) => [{ flexDirection: "row", alignItems: "center", gap: 5, height: 24, paddingHorizontal: 9, borderRadius: 12, backgroundColor: open ? alpha(tone, 0.14) : (st as Hover).hovered ? k.hover : alpha(c.foreground, 0.05) } as ViewStyle, ease]}
     >
-      <Icon name={n ? "GitMerge" : "ShieldCheck"} size={12} color={tone} />
-      <Text numberOfLines={1} style={{ color: n || open ? tone : c.foreground, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>
+      <Icon name={n ? "GitMerge" : nb ? "TriangleAlert" : "ShieldCheck"} size={12} color={tone} />
+      <Text numberOfLines={1} style={{ color: n || nb || open ? tone : c.foreground, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>
         {label}
       </Text>
-      {n ? <Text style={{ color: tone, fontSize: 11.5, fontWeight: "600", fontVariant: ["tabular-nums"], fontFamily: SANS }}>{n}</Text> : null}
+      {n || nb ? <Text style={{ color: tone, fontSize: 11.5, fontWeight: "600", fontVariant: ["tabular-nums"], fontFamily: SANS }}>{n || nb}</Text> : null}
+      {n && nb ? <Text style={{ color: tone, fontSize: 11.5, fontFamily: SANS }}>{`· ${t("Breaks")} ${nb}`}</Text> : null}
     </Pressable>
   );
 }
 
 /**
- * The strip above the lanes: one row per collision, or one calm line when the branches that were
- * compared merge cleanly. Shown while there is something to say, until the chip closes it.
+ * The strip above the lanes: one row per collision, one per clean merge that breaks together, or one
+ * calm line when the branches that were compared merge cleanly; under them, folded, the pairs that
+ * merge without a conflict, each with a tap that checks the merge. Shown while there is something to
+ * say, until the chip closes it.
  */
 export function RadarStrip({ c, hostId }: { c: Colors; hostId: string }) {
   const t = useT();
   const radar = useRadar(hostId);
   const { busy, tell } = useTell(hostId);
+  const { busy: checking, check } = useCheck(hostId);
   const n = radar.collisions.length;
-  const [open] = useRadarOpen(n > 0);
+  const breaks = radar.together.filter(isBreak);
+  const clean = radar.together.filter((p) => !isBreak(p));
+  const [open] = useRadarOpen(n + breaks.length > 0);
   const k = neutral(isLight(c.surface0));
   if (!radar.enabled || !open) return null;
-  if (!n && !radar.needsGit && radar.checked < 2) return null;
+  if (!n && !breaks.length && !radar.needsGit && radar.checked < 2) return null;
   return (
     <Enter>
       <View style={{ gap: 2, marginBottom: 14, padding: 6, borderRadius: 16, backgroundColor: k.well }}>
@@ -294,14 +593,22 @@ export function RadarStrip({ c, hostId }: { c: Colors; hostId: string }) {
             <Icon name="CircleAlert" size={14} color={c.statusWarning} />
             <Text style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{t("Collision radar needs git 2.38 or newer.")}</Text>
           </View>
-        ) : n ? (
-          radar.collisions.map((col) => <StripRow key={col.id} c={c} col={col} hostId={hostId} busy={busy === col.id} onTell={() => tell(col)} />)
+        ) : n || breaks.length ? (
+          <>
+            {radar.collisions.map((col) => (
+              <StripRow key={col.id} c={c} col={col} hostId={hostId} busy={busy === col.id} onTell={() => tell(col)} />
+            ))}
+            {breaks.map((item) => (
+              <BreakStripRow key={item.id} c={c} item={item} hostId={hostId} busyTell={busy === item.id} busyCheck={checking === item.id} onTell={() => tell(item)} onCheck={() => check(item.id, { id: item.id })} />
+            ))}
+          </>
         ) : (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36, paddingHorizontal: 8 }}>
             <Icon name="CircleCheck" size={14} color={c.statusSuccess} />
             <Text style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{t("No conflicts between {n} branches", { n: radar.checked })}</Text>
           </View>
         )}
+        {radar.needsGit ? null : <CleanGroup c={c} items={clean} hostId={hostId} busy={checking} onCheck={(item) => check(item.id, { id: item.id })} />}
         {radar.skipped > 0 ? (
           <Text style={{ color: c.foregroundMuted, fontSize: 11.5, paddingHorizontal: 8, paddingBottom: 4, fontFamily: SANS }}>
             {radar.skipped === 1 ? t("1 workspace has too many changes to read quickly and was left out.") : t("{n} workspaces have too many changes to read quickly and were left out.", { n: radar.skipped })}
@@ -343,18 +650,28 @@ function CardRow({ c, col, workspaceId, hostId, busy, onTell }: { c: Colors; col
 
 /**
  * For a workspace's Overview: "Will conflict with “Add cache” in src/api/session.ts", with Tell
- * both. Nothing when the radar is off or this workspace conflicts with nobody.
+ * both; "Breaks together with “Add cache”" when the merge is clean and the check fails on it; and
+ * the merges that are clean, with "Check together" (main, and up to three other workspaces). Nothing
+ * when the radar is off or this workspace merges with nobody.
  */
 export function RadarCard({ c, cwd, workspaceId, hostId }: { c: Colors; cwd: string; workspaceId: string; hostId: string }) {
   const radar = useRadar(hostId, cwd);
   const { busy, tell } = useTell(hostId);
+  const { busy: checking, check } = useCheck(hostId);
   const mine = radar.collisions.filter((col) => col.a.workspaceId === workspaceId || col.b.workspaceId === workspaceId);
-  if (!radar.enabled || !mine.length) return null;
+  const picked = radar.enabled ? pickFor(radar.together, workspaceId) : [];
+  const breaks = radar.together.filter((p) => isBreak(p) && (p.a.workspaceId === workspaceId || p.b.workspaceId === workspaceId));
+  const rest = picked.filter((p) => !isBreak(p));
+  if (!radar.enabled || (!mine.length && !breaks.length && !rest.length)) return null;
   return (
     <View style={{ gap: 8 }}>
       {mine.map((col) => (
         <CardRow key={col.id} c={c} col={col} workspaceId={workspaceId} hostId={hostId} busy={busy === col.id} onTell={() => tell(col)} />
       ))}
+      {breaks.map((item) => (
+        <BreakCard key={item.id} c={c} item={item} workspaceId={workspaceId} hostId={hostId} busyTell={busy === item.id} busyCheck={checking === item.id} onTell={() => tell(item)} onCheck={() => check(item.id, { id: item.id })} />
+      ))}
+      {rest.length ? <TogetherCard c={c} items={rest} workspaceId={workspaceId} busy={checking === workspaceId} onCheck={() => check(workspaceId, { workspaceId })} /> : null}
     </View>
   );
 }

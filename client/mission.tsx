@@ -69,6 +69,7 @@ import { byNeedRank, kbAct, kbMove, kbStarts, peekKindOf, resolvedToday, statusL
 import { usePeeks, type PeekTarget } from "./peek";
 import { RadarChip, RadarStrip } from "./radar";
 import { SomedaySection } from "./someday";
+import { EtaLine } from "./eta";
 import { pulseOf } from "./pulse";
 import { stallOf } from "./stall";
 
@@ -621,6 +622,12 @@ const BoardCard = memo(function BoardCard({ agentRef, c, actions, threads, touch
         <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
           {gist}
         </Text>
+      ) : null}
+      {/* How long turns like this one usually take, from the ones that finished before (nothing until there are five). */}
+      {running ? (
+        <View style={{ marginTop: 3, paddingLeft: 18 }}>
+          <EtaLine c={c} metadata={agent.metadata} working />
+        </View>
       ) : null}
       {status ? <StatusLineView c={c} line={status} /> : null}
       {heavy ? <RestartHint c={c} agent={agent} actions={actions} /> : null}

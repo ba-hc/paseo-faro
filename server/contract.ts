@@ -220,6 +220,8 @@ export type ContractDeps = {
   helper?: typeof runHelper;
   /** Opens the draft PR, from your tap on "Open draft PR". */
   open?: typeof openDraftPr;
+  /** "Checked by Faro" for the end of the draft's description: what Faro itself ran and saw on the branch ("" when off or nothing is known). */
+  evidence?: (paseo: PaseoApi, cwd: string, agentId: string) => Promise<string>;
   now?: () => number;
 };
 
@@ -679,7 +681,9 @@ export class Contracts {
       // Never the branch everything merges into: a draft needs its own.
       if (head === upstream || head === "main" || head === "master") return { items: await this.evidence(paseo, agentId), message: `You're on ${head}: switch to a branch for this mission first.` };
       const items = await this.evidence(paseo, agentId);
-      const body = [`Mission: ${contract.goal}`, "", "Done when:", ...contract.doneWhen.map((d, i) => `- [${items[i]?.state === "ok" ? "x" : " "}] ${d.text}${items[i] ? ` — ${items[i]!.detail}` : ""}`)].join("\n");
+      // "Checked by Faro" under the mission's own list, when the setting is on and Faro knows something.
+      const proof = ((await this.deps.evidence?.(paseo, cwd, agentId).catch(() => "")) ?? "").trim();
+      const body = [`Mission: ${contract.goal}`, "", "Done when:", ...contract.doneWhen.map((d, i) => `- [${items[i]?.state === "ok" ? "x" : " "}] ${d.text}${items[i] ? ` — ${items[i]!.detail}` : ""}`), ...(proof ? ["", proof] : [])].join("\n");
       const made = await (this.deps.open ?? openDraftPr)({ cwd, base: upstream, head, title: `Mission: ${contract.goal}`.slice(0, 120), body, push: true });
       return { items, message: `Opened draft #${made.number}.`, url: made.url };
     }

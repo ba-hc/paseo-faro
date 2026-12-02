@@ -331,4 +331,63 @@ const probe = (ok, extra = {}) => ({ ok, timedOut: false, ms: 1200, output: ok ?
   assert.equal(faroSettings.schema.parse({ labProve: "auto" }).labProve, "auto");
 }
 
+// ── Do the tests bite? ──
+{
+  const out = (caught, slipped, broke = 0) => L.mutateOutcome({ caught, slipped, broke });
+  assert.deepEqual([out(6, 0).verdict, out(5, 1).verdict, out(1, 5).verdict, out(0, 3).verdict], ["bites", "some", "some", "none"]);
+  assert.equal(out(2, 0, 3).verdict, "bites", "a change that stopped the code compiling counts neither way");
+  assert.equal(out(0, 0, 2).why, L.mutateWhy.allBroke);
+  assert.deepEqual([out(0, 0).verdict, out(0, 0).why], ["inconclusive", L.mutateWhy.noTime]);
+  assert.equal(out(6, 0).why, L.mutateWhy.bites);
+  for (const v of ["bites", "some", "none", "fails-first", "no-mutants", "flaky", "inconclusive", "no-check"]) assert.ok(L.mutateTitle[v], v);
+  assert.equal(L.mutateTitle.bites, "The tests bite");
+  assert.equal(L.mutateTitle.some, "Some slipped through");
+  assert.equal(L.mutateTitle.none, "The tests don't bite");
+  // Only runs leave a card.
+  assert.deepEqual(["bites", "some", "none", "fails-first", "no-mutants", "flaky", "inconclusive", "no-check"].map((v) => L.ranMutate(v, 3)), [true, true, true, true, false, true, true, false]);
+  assert.equal(L.ranMutate("inconclusive", 0), false, "nothing was planned: nothing ran");
+  assert.deepEqual([L.MUTATE_META, L.MUTATE_KIND], ["faro.lab.mutate", "faro-mutate"]);
+
+  const slips = [
+    { path: "src/calc.js", line: 2, before: "exports.adult = (age) => age >= 18;", after: "exports.adult = (age) => age > 18;", op: "compare" },
+    { path: "src/calc.js", line: 1, before: "exports.max = (a, b) => (a > b ? a : b);", after: "exports.max = (a, b) => (a >= b ? a : b);", op: "compare" },
+  ];
+  const record = { at: "2026-12-01T10:00:00.000Z", scope: "turn", turn: 7, turnId: "t7", base: "abc123def456", command: "npm test", verdict: "some", why: L.mutateWhy.some, planned: 6, caught: 4, slipped: 2, broke: 0, untried: 0, secs: 3, slips, canTell: true };
+  const tell = L.mutateTell(record);
+  assert.match(tell, /broke your change in 6 small ways and ran `npm test` after each one/);
+  assert.match(tell, /These 2 passed anyway/);
+  assert.match(tell, /src\/calc\.js:2\n {2}- exports\.adult = \(age\) => age >= 18;\n {2}\+ exports\.adult = \(age\) => age > 18;/);
+  assert.match(tell, /fail on exactly these changes/);
+  assert.match(tell, /Don't change the code under test/);
+  assert.match(tell, /say so instead of adding a test/);
+  assert.doesNotMatch(tell, /\n\n\n/);
+  assert.match(L.mutateTell({ ...record, slipped: 1, caught: 5, slips: [slips[0]] }), /This one passed anyway/);
+  assert.match(L.mutateTell({ ...record, slipped: 14, slips }), /12 more not listed/, "more slipped than are listed");
+  assert.match(L.mutateTell({ ...record, verdict: "none", caught: 0, slipped: 2 }), /broke your change in 2 small ways/);
+  for (const v of ["bites", "fails-first", "no-mutants", "flaky", "inconclusive", "no-check"]) assert.equal(L.mutateTell({ ...record, verdict: v }), null, v);
+  assert.equal(L.mutateTell({ ...record, slips: [] }), null, "nothing to list");
+
+  // The result schema accepts what the daemon stores, and no more than the card can show.
+  assert.deepEqual(C.mutateRecord.parse(record), record);
+  assert.equal(C.mutateRecord.safeParse({ ...record, verdict: "wat" }).success, false);
+  assert.equal(C.mutateRecord.safeParse({ ...record, slips: Array(13).fill(slips[0]) }).success, false, "the card lists at most 12");
+  assert.equal(C.mutateRecord.safeParse({ ...record, slips: [{ ...slips[0], line: 0 }] }).success, false);
+  assert.deepEqual(C.mutateRecord.parse({ ...record, turn: null, turnId: null, verdict: "no-mutants", slips: [], canTell: false }).slips, []);
+  // The state and the job know the probe; an older daemon's state, with no `mutate`, still reads.
+  const job = { kind: "mutate", startedAt: "2026-12-01T10:00:00.000Z", step: { code: "mutant", n: 2, of: 6 }, stopping: false };
+  assert.equal(C.labJob.parse(job).kind, "mutate");
+  const state = { check: null, turns: 0, job: null, proof: null, bisect: null, flaky: null, runs: 0 };
+  assert.equal(C.labState.output.parse(state).mutate, undefined);
+  assert.equal(C.labState.output.parse({ ...state, mutate: record }).mutate.verdict, "some");
+  assert.equal(C.labMutate.name, "faro.lab.mutate");
+  assert.equal(C.labMutate.input.safeParse({ cwd: "/a", agentId: null, scope: "branch" }).success, true);
+  assert.equal(C.labMutate.input.safeParse({ cwd: "/a", scope: "everything" }).success, false);
+  assert.equal(C.labTell.input.safeParse({ agentId: "A", kind: "mutate" }).success, true);
+  // The setting: six by default, three to twelve.
+  const { faroSettings: settings } = await load("/shared/contracts.ts");
+  assert.equal(settings.schema.parse({}).labMutants, 6);
+  assert.deepEqual([3, 12].map((n) => settings.schema.parse({ labMutants: n }).labMutants), [3, 12]);
+  for (const bad of [2, 13, 4.5, "6"]) assert.equal(settings.schema.safeParse({ labMutants: bad }).success, false, String(bad));
+}
+
 console.log("lab: ok");

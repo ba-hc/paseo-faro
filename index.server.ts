@@ -121,6 +121,8 @@ import { registerReview } from "./server/review-wire";
 import { registerPeek } from "./server/peek";
 import { registerSafety } from "./server/safety-wire";
 import { CONTEXT_NOTE, contextTool } from "./server/context-tool";
+import { registerProvenance, provenance } from "./server/provenance";
+import { WHY_NOTE } from "./server/why-tool";
 import { readFile } from "node:fs/promises";
 import { normPath } from "./shared/path";
 import { registerComposer } from "./server/composer-wire";
@@ -138,6 +140,8 @@ import { registerHarvest } from "./server/harvest-wire";
 import { Taint } from "./server/taint";
 import { taintReset } from "./shared/taint-contracts";
 import { LEAKED_TITLE, LEAK_TITLE, completedBody, sentenceOf } from "./shared/taint";
+import { registerShip, radarHitsOf, type ShipWire } from "./server/ship";
+import { registerEta } from "./server/eta";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -753,6 +757,11 @@ export default function contribute(host: PluginServerContext) {
       }
       // end 1.13 tools
       // 1.14 tools
+      // 1.14 C: `faro_why` for agents that work in a project, while Provenance is on.
+      if (current?.provenance && current.routeTools && !plainChat) {
+        more.push(...provenanceWire.tools());
+        extra.push(WHY_NOTE);
+      }
       // end 1.14 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
@@ -1118,6 +1127,8 @@ export default function contribute(host: PluginServerContext) {
   // ── 1.12 D contract ──
   // The mission contract and its checker, drift and limits; the critic before Auto-Run; parallel
   // builds and split PRs; questions that don't block. Its `enforce` runs first in the permission hook above.
+  // 1.14 D: "Checked by Faro" for a mission's draft PR. The ship wire is registered further down and set here then.
+  let shipBlock: ShipWire["block"] | null = null;
   const contractWire = registerContract(server, {
     values: valuesOrNull,
     push: pushTo,
@@ -1125,6 +1136,7 @@ export default function contribute(host: PluginServerContext) {
     autorun,
     plainChat: (cwd, current) => inChatsFolder(cwd, current),
     paseo: () => lastPaseo,
+    evidence: async (paseo, cwd, agentId) => (shipBlock ? await shipBlock(paseo, cwd, agentId) : ""),
   });
 
   // ── 1.12 B attention ──
@@ -1166,7 +1178,7 @@ export default function contribute(host: PluginServerContext) {
   // ── 1.13 R collision radar ──
   // Which branches will conflict when merged, measured with local git; "Tell both" goes only on your tap
   // (or with the radarTell setting, off by default).
-  const radarWire = registerRadar(server, { values: valuesOrNull, paseo: () => lastPaseo });
+  const radarWire = registerRadar(server, { values: valuesOrNull, paseo: () => lastPaseo, gate: lab.gate });
   removers.push(() => radarWire.dispose());
   // end 1.13 R
 
@@ -1230,9 +1242,20 @@ export default function contribute(host: PluginServerContext) {
   // end 1.14 B
 
   // ── 1.14 C provenance ──
+  // Which thread made each commit: HEAD when a turn starts, the commits it made when it ends, kept in
+  // `faro-provenance.jsonl` (and, with "Write a git note", under refs/notes/faro: local, never pushed).
+  // `faro_why` for agents, "Why" and the commit rows for you. Nothing in your repository changes by default.
+  provenance.enable(join(faroHome, "faro-provenance.jsonl"));
+  const provenanceWire = registerProvenance(server, { values: valuesOrNull });
   // end 1.14 C
 
   // ── 1.14 D proof in the PR ──
+  // "Checked by Faro": `faro.ship.evidence` reads what Faro knows about a branch (the check on these exact files, the proof
+  // lab, hard checks and safety, the radar's last look, which models worked on it) for Open PR's description. Read-only.
+  const shipWire = registerShip(server, { values: valuesOrNull, radarFor: async (who) => radarHitsOf(radarWire.radar.state, who) });
+  shipBlock = shipWire.block;
+  // "Usually about 6 min": the last 40 durations per project, kind of work and model, on this computer (`faro-eta.json`).
+  const etaWire = registerEta(server, { values: valuesOrNull, file: join(faroHome, "faro-eta.json") });
   // end 1.14 D
 
   return () => {
@@ -1245,6 +1268,8 @@ export default function contribute(host: PluginServerContext) {
     interrupts.leak = null;
     // end 1.13 dispose
     // 1.14 dispose
+    etaWire.dispose();
+    provenanceWire.dispose();
     // end 1.14 dispose
     turnsWire.dispose();
     peeks.dispose();

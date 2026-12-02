@@ -32,6 +32,7 @@ import { usePulse } from "./pulse";
 import { stallOf } from "./stall";
 import { MONO, R, SANS, agentBucket, alpha, ago, folderName, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
 import { Button, DiffStat, Elapsed, Enter, useNow } from "./ui";
+import { EtaLine } from "./eta";
 
 // ── What every card on the board shares ───────────────────────────────────────────────────────
 
@@ -258,6 +259,7 @@ function WorkCard({ agentRef, c, touch, hostId, onOpen, onClose }: CardProps) {
     <View style={{ gap: 10 }}>
       <Head c={c} agent={agent} onOpen={() => onOpen(agent)} glyph={kind !== "mark" ? <StateGlyph kind={kind} c={c} seed={agentRef.id} look={look} /> : null} />
       <Summary c={c} agent={agent} />
+      {working ? <EtaLine c={c} metadata={agent.metadata} working size={12} /> : null}
       {working ? (
         <>
           <Transcript c={c} tail={tail} state={state} />
