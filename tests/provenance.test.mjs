@@ -344,7 +344,8 @@ test("a rebased or cherry-picked commit is still found, by its change", async ()
 
   // A cherry-pick onto a branch from the base, the same way.
   git(repo, "checkout", "-q", "-b", "pick", base);
-  git(repo, "cherry-pick", original);
+  // A later committer date: picked within the same second onto the same parent, git would make the very same commit.
+  GIT(repo, { GIT_COMMITTER_DATE: new Date(Date.now() + 5_000).toISOString() }, "cherry-pick", original);
   const picked = head(repo);
   assert.notEqual(picked, original);
   const rows = await W.commitThreads(repo, [picked.slice(0, 8)], deps);

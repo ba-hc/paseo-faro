@@ -22,6 +22,7 @@ Faro now answers four questions a reviewer asks once the checks are green: is it
 - The Changes and Checks tabs' cards are now rendered by the tests, under stand-ins for React Native, with answers made up from each call's own schema: every field filled, both ends of every choice, empty and filled lists, folded and open. None may throw, show text outside a `<Text>`, or make a list whose items have no key or share one.
 - **Written twice** no longer blames time when it stopped because the branch is large: "the branch is large or reading took too long".
 - The Checks tab's sections share one command well and one set of text styles instead of six copies (the duplicates Written twice found in Faro itself).
+- The tests pass on Linux and on Windows runners whose temp folder has a short 8.3 name, as CI found. A review path with a drive letter (`C:/…`) is refused on Linux too, and **Run** judges the agent's folder by the rules of the system its terminal runs on.
 - **Install from a checkout, with `npm ci --omit=dev`.** Since 1.12 Faro bundles Shiki and uFuzzy from its own `node_modules`, and a Git install doesn't run npm, so `paseo plugin install git:…` failed to build. The README now says so.
 - The reference lists every setting, including the two stores kept on each device (attention and Mission Control), every call and every agent tool, and corrects the `backdrop` default, the `graph` layout and which tools return structured content.
 

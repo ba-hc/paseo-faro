@@ -433,7 +433,9 @@ try {
     const gate = new Lab.LabGate(2);
     const a = gate.acquire(repo);
     assert.equal(typeof a, "function");
-    assert.match(gate.acquire(repo.toUpperCase()) ?? "", /already running in this repository/, "one job per repository");
+    // Another spelling of the same folder: its case on Windows, a trailing slash anywhere.
+    const same = process.platform === "win32" ? repo.toUpperCase() : `${repo}/`;
+    assert.match(gate.acquire(same) ?? "", /already running in this repository/, "one job per repository");
     const b = gate.acquire("/other/one");
     assert.equal(typeof b, "function");
     assert.match(gate.acquire("/third"), /busy with 2 jobs/, "two in all");
@@ -960,12 +962,13 @@ try {
     const base = head(repo);
     await put(repo, "src/calc.js", CALC);
     const ctl = new AbortController();
-    const began = Date.now();
     const job = Mutate.mutateWith({ cwd: repo, command: "node slow.js", base, max: 6, signal: ctl.signal });
     const pid = await waitFor("the check to start", () => readPid(pidFile));
+    // Timed from the stop, not from the start: making the copy under a loaded machine isn't what this measures.
+    const stopped = Date.now();
     ctl.abort();
     await assert.rejects(() => job, (e) => e instanceof Run.Stopped);
-    assert.ok(Date.now() - began < 30_000);
+    assert.ok(Date.now() - stopped < 15_000, "it ends soon after the stop");
     await waitFor("the process to be gone", () => !alive(pid), 10_000);
     assert.equal((await labCopies(repo)).length, 0);
     assert.equal(Lab.runsOf(repo).length, 0);

@@ -5,7 +5,7 @@
  * without that tap, a command that can't be undone needs a press and hold, and the command is
  * shown in full: it comes from model text, so Faro never runs it on its own.
  */
-import { isAbsolute } from "node:path";
+import { posix, win32 } from "node:path";
 import type { PaseoApi } from "./paseo";
 import { COMMANDS_KIND, type FaroValues } from "../shared/contracts";
 import { classifyCommand } from "../shared/interrupt";
@@ -65,6 +65,8 @@ export function createRuns(deps: RunDeps = { windows: process.platform === "win3
       await handle.refresh();
       const snap = handle.current();
       if (!snap) throw new Error("Agent not found.");
+      // The folder is judged by the rules of the system the terminal runs on.
+      const isAbsolute = deps.windows ? win32.isAbsolute : posix.isAbsolute;
       if (!snap.workspaceId || !snap.cwd || !isAbsolute(snap.cwd)) throw new Error("This agent has no folder to run in.");
       const risk = classifyCommand(command, snap.cwd).risk;
       if (risk === "destructive" && !input.held) throw new Error("That one can't be undone: press and hold to run it.");

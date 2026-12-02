@@ -627,10 +627,11 @@ try {
   assert.deepEqual(kept.filter(Boolean), [], "the test's own cleanup");
 
   // A name that is taken by case alone counts as taken on every system.
-  git(repo, "branch", "-q", wanted[0].toUpperCase().replace("FEATURE/BIG", "Feature/Big"), "main");
+  const upper = wanted[0].toUpperCase().replace("FEATURE/BIG", "Feature/Big");
+  git(repo, "branch", "-q", upper, "main");
   const cased = await live.call("faro.stack.make", { cwd: repo, head: state.head, names: wanted });
   assert.equal(cased.ok, false);
-  git(repo, "branch", "-q", "-D", "Feature/Big" + wanted[0].slice("feature/big".length));
+  git(repo, "branch", "-q", "-D", upper);
 
   // ── createStack on its own: refusals that change nothing ──
   const pieces = plan.pieces.map((p) => ({ n: p.n, title: p.title, paths: p.files.flatMap((f) => (f.was ? [f.path, f.was] : [f.path])) }));

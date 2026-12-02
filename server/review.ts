@@ -22,10 +22,10 @@ type Store = Record<string, Marks>;
 
 const stored = (): Store => ({ ...((faroState.get(STORE) as unknown as Store | undefined) ?? {}) });
 
-/** A safe repo-relative path: no climbing out, no absolute path, no option-looking name. */
+/** A safe repo-relative path: no climbing out, no absolute path (a drive letter counts, on every system), no option-looking name. */
 export function safePath(path: string): string | null {
   const p = path.replace(/\\/g, "/");
-  if (!p || p.length > 500 || isAbsolute(p) || p.startsWith("-") || p.split("/").includes("..") || p.includes("\u0000")) return null;
+  if (!p || p.length > 500 || isAbsolute(p) || /^[A-Za-z]:/.test(p) || p.startsWith("-") || p.split("/").includes("..") || p.includes("\u0000")) return null;
   return p;
 }
 
