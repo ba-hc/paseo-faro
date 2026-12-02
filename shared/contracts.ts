@@ -366,6 +366,14 @@ export const faroSettings = defineSettings({
     // end 1.15 C settings
     // 1.15 D settings (conflict preview)
     // end 1.15 D settings
+    // 1.16 A settings (new problems)
+    // end 1.16 A settings
+    // 1.16 B settings (affected tests)
+    // end 1.16 B settings
+    // 1.16 C settings (does it start)
+    // end 1.16 C settings
+    // 1.16 D settings (fragile files)
+    // end 1.16 D settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;

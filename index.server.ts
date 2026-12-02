@@ -773,6 +773,8 @@ export default function contribute(host: PluginServerContext) {
         extra.push(RIPPLE_NOTE);
       }
       // end 1.15 tools
+      // 1.16 tools
+      // end 1.16 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
       return {
@@ -943,6 +945,8 @@ export default function contribute(host: PluginServerContext) {
             // end 1.14 turn
             // 1.15 turn
             // end 1.15 turn
+            // 1.16 turn
+            // end 1.16 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
               if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
@@ -1294,6 +1298,18 @@ export default function contribute(host: PluginServerContext) {
   // ── 1.15 D conflict preview ──
   // end 1.15 D
 
+  // ── 1.16 A new problems ──
+  // end 1.16 A
+
+  // ── 1.16 B affected tests ──
+  // end 1.16 B
+
+  // ── 1.16 C does it start ──
+  // end 1.16 C
+
+  // ── 1.16 D fragile files ──
+  // end 1.16 D
+
   return () => {
     // 1.13 dispose
     safetyWire.dispose();
@@ -1311,6 +1327,8 @@ export default function contribute(host: PluginServerContext) {
     rippleWire.dispose();
     profileWire.dispose();
     // end 1.15 dispose
+    // 1.16 dispose
+    // end 1.16 dispose
     turnsWire.dispose();
     peeks.dispose();
     mission.dispose();
