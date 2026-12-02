@@ -416,6 +416,14 @@ export const faroSettings = defineSettings({
      */
     houseChecks: z.boolean().default(true),
     // end 1.17 D settings
+    // 1.18 A settings (benchmarks)
+    // end 1.18 A settings
+    // 1.18 B settings (written twice)
+    // end 1.18 B settings
+    // 1.18 C settings (settings the change needs)
+    // end 1.18 C settings
+    // 1.18 D settings (split into a stack)
+    // end 1.18 D settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;

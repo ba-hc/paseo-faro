@@ -152,6 +152,8 @@ import { registerProfile } from "./server/profile";
 import { registerFragile } from "./server/fragile";
 import { BREAKING_NOTE, registerBreaking } from "./server/breaking-tool"; // 1.17 C
 import { registerHouse } from "./server/house"; // 1.17 D
+// 1.18 imports
+// end 1.18 imports
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -807,6 +809,8 @@ export default function contribute(host: PluginServerContext) {
         extra.push(BREAKING_NOTE);
       }
       // end 1.17 tools
+      // 1.18 tools
+      // end 1.18 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
       return {
@@ -981,6 +985,8 @@ export default function contribute(host: PluginServerContext) {
             // end 1.16 turn
             // 1.17 turn
             // end 1.17 turn
+            // 1.18 turn
+            // end 1.18 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
               if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
@@ -1388,6 +1394,18 @@ export default function contribute(host: PluginServerContext) {
   const houseWire = registerHouse(server, { values: valuesOrNull, file: join(faroHome, "faro-house.jsonl") });
   // end 1.17 D
 
+  // ── 1.18 A benchmarks ──
+  // end 1.18 A
+
+  // ── 1.18 B written twice ──
+  // end 1.18 B
+
+  // ── 1.18 C settings the change needs ──
+  // end 1.18 C
+
+  // ── 1.18 D split into a stack ──
+  // end 1.18 D
+
   return () => {
     // 1.13 dispose
     safetyWire.dispose();
@@ -1413,6 +1431,8 @@ export default function contribute(host: PluginServerContext) {
     breakingWire.dispose();
     houseWire.dispose();
     // end 1.17 dispose
+    // 1.18 dispose
+    // end 1.18 dispose
     turnsWire.dispose();
     peeks.dispose();
     mission.dispose();

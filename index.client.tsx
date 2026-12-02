@@ -127,6 +127,10 @@ export default function contribute(client: PluginClientContext) {
     // ── 1.17 B ──
     // ── 1.17 C ──
     // ── 1.17 D ──
+    // ── 1.18 A ──
+    // ── 1.18 B ──
+    // ── 1.18 C ──
+    // ── 1.18 D ──
 
     // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses
     setAudioPlayer((source) => client.playAudio(source)),
