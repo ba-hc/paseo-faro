@@ -75,7 +75,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `discipline` | `true` | Append Faro's working rules to every agent. |
 | `autoJudge` | `true` | When every model in an arena finishes, start a read-only judge from another vendor. |
 | `bypassByDefault` | `false` | New agents without an explicit mode start in full access (Claude `bypassPermissions`, Codex `full-access`, OpenCode `build`). Claude's `default` (Always Ask) counts as no mode, since it's what Paseo sends when nothing was picked. Judges, council seats and critics never get full access: they start in Claude `default`, Codex `auto`, OpenCode `plan`. |
-| `claudeCompactAt` | `400` | Claude Code compacts at this many thousand tokens. `0` keeps its default. |
+| `claudeCompactAt` | `400` | Claude Code compacts at this many thousand tokens. `0` keeps its default. A Haiku session compacts at 90 at most, under its 100K price line. |
 | `claudeReadCap` | `10` | Largest single Read for Claude Code, in thousands of tokens. `0` keeps its default (25). |
 | `verifyResults` | `true` | Check a subagent's `faro-result` block against git and the project check before the parent reads it. |
 | `turnBudget` | `0` | One push when an agent passes this many turns (`0` = off). |

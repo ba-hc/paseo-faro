@@ -36,6 +36,9 @@ export type HiveGateKey = (typeof HIVE_GATES)[number];
 export const hiveGate = z.object({ k: z.enum(HIVE_GATES), n: z.number() });
 export type HiveGate = z.infer<typeof hiveGate>;
 
+/** Tokens and dollars, summed from models' usage totals (1.21); `usd` null when none reported a price. */
+const spendShape = z.object({ tokens: z.number(), usd: z.number().nullable() });
+
 export const hiveStep = z.object({
   text: z.string(),
   files: z.array(z.string()),
@@ -57,6 +60,8 @@ export const hiveStep = z.object({
    * failed, or handed to a model one tier up (HIVE_LADDER).
    */
   rung: z.enum(["first", "repair", "escalate"]).default("first"),
+  /** What its models (the cheap one, and one a tier up) spent on it so far (1.21). */
+  spend: spendShape.nullable().default(null),
 });
 export type HiveStep = z.infer<typeof hiveStep>;
 
@@ -86,8 +91,32 @@ export const hiveView = z.object({
   endedAt: z.string().nullable(),
   /** What the gates before the build said (1.20). Records from before read as none. */
   gates: z.array(hiveGate).default([]),
+  /**
+   * What the swarm's models spent so far, summed from each one's usage totals (1.21): null until one
+   * reported a turn; `usd` null when none reported a price. Records from before read as none.
+   */
+  spend: spendShape.nullable().default(null),
 });
 export type HiveView = z.infer<typeof hiveView>;
+export type HiveSpend = NonNullable<HiveView["spend"]>;
+
+/**
+ * The swarm's spend from its models' totals (null for one not read): null when none reported a
+ * turn; the dollars are what the models that report a price spent, null when none does.
+ */
+export function hiveSpend(totals: ReadonlyArray<{ tokens: number; usd: number | null } | null | undefined>): HiveSpend | null {
+  const seen = totals.filter((t): t is { tokens: number; usd: number | null } => !!t && t.tokens > 0);
+  if (!seen.length) return null;
+  const priced = seen.filter((t) => t.usd !== null);
+  return { tokens: seen.reduce((n, t) => n + t.tokens, 0), usd: priced.length ? priced.reduce((n, t) => n + (t.usd ?? 0), 0) : null };
+}
+
+/** A read that missed a model (a refresh failed) never makes the total go down. */
+export function laterSpend(before: HiveSpend | null, next: HiveSpend | null): HiveSpend | null {
+  if (!next) return before;
+  if (!before || next.tokens >= before.tokens) return next;
+  return before;
+}
 
 export const hiveStart = defineRpc({
   name: "faro.hive.start",
@@ -145,6 +174,7 @@ export function workerPrompt(task: string, plan: string, step: { index: number; 
     "## Your step",
     step.text,
     ...(step.files.length ? ["", `Edit only: ${step.files.join(", ")}. Another model may be editing anything else.`] : []),
+    "Read only what this step needs: start from its files and follow imports from there; don't survey the repo. Every file you read is paid for again on each turn.",
     "",
     check
       ? `Do only this step, then run \`${check}\` and fix what your change broke. Never skip, weaken or delete a test to make it pass. Don't commit, push or edit the plan: Faro commits for you.`

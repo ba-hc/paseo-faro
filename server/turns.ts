@@ -135,30 +135,46 @@ export async function sweepThreads(paseo: PaseoApi, hours: number, dryRun = fals
  * carrying up to ~950K tokens through every request; models also get worse well before that.
  * Telling it the window is smaller makes it compact there instead, and capping a single Read keeps
  * one huge file from filling the context. Both apply at the next session open.
+ *
+ * Haiku 5.5 is billed five times over for a whole request whose prompt passes 100K tokens ($0.10 →
+ * $0.50 in, $0.50 → $2.50 out; cache reads count), so a Haiku thread is told its window is 90K, at
+ * most, and compacts before the line (1.21). A long cheap swarm worker stays cheap.
  */
-export function claudeEnv(values: FaroValues | null): Record<string, string> {
+export const HAIKU_WINDOW_K = 90;
+export function claudeEnv(values: FaroValues | null, model?: string | null): Record<string, string> {
   if (!values) return {};
   const env: Record<string, string> = {};
-  if (values.claudeCompactAt > 0) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(values.claudeCompactAt * 1000);
+  const haiku = typeof model === "string" && /haiku/i.test(model);
+  const window = haiku ? Math.min(values.claudeCompactAt > 0 ? values.claudeCompactAt : HAIKU_WINDOW_K, HAIKU_WINDOW_K) : values.claudeCompactAt;
+  if (window > 0) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(window * 1000);
   if (values.claudeReadCap > 0) env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String(values.claudeReadCap * 1000);
   return env;
 }
 
 let claudeLike: { at: number; ids: Set<string> } | null = null;
+let claudeReading: Promise<Set<string>> | null = null;
 
-/** "claude" and every custom provider that extends it, read from the daemon config. */
+/**
+ * "claude" and every custom provider that extends it, read from the daemon config. Kept 5 minutes;
+ * after that the kept set answers at once and a fresh read runs behind it (an agent open never waits).
+ */
 export async function claudeProviders(paseo: PaseoApi): Promise<Set<string>> {
   if (claudeLike && Date.now() - claudeLike.at < 5 * 60_000) return claudeLike.ids;
-  const ids = new Set(["claude"]);
-  try {
-    const { config } = (await paseo.config.get()) as { config?: Record<string, any> };
-    const providers = config?.agents?.providers ?? config?.providers ?? {};
-    for (const [id, def] of Object.entries(providers as Record<string, { extends?: unknown }>)) {
-      if (def && def.extends === "claude") ids.add(id);
+  claudeReading ??= (async () => {
+    const ids = new Set(["claude"]);
+    try {
+      const { config } = (await paseo.config.get()) as { config?: Record<string, any> };
+      const providers = config?.agents?.providers ?? config?.providers ?? {};
+      for (const [id, def] of Object.entries(providers as Record<string, { extends?: unknown }>)) {
+        if (def && def.extends === "claude") ids.add(id);
+      }
+    } catch {
+      // The built-in provider is enough.
     }
-  } catch {
-    // The built-in provider is enough.
-  }
-  claudeLike = { at: Date.now(), ids };
-  return ids;
+    claudeLike = { at: Date.now(), ids };
+    return ids;
+  })().finally(() => {
+    claudeReading = null;
+  });
+  return claudeLike ? claudeLike.ids : claudeReading;
 }

@@ -723,6 +723,7 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   "The plan": "El plan",
   "after {steps}": "después de {steps}",
   Missed: "Fallidos",
+  Spent: "Gastado",
   Loading: "Cargando",
   Timeline: "Línea de tiempo",
   "Open step {n}: {text}": "Abrir el paso {n}: {text}",

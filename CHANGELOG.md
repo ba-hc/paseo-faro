@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.21.0 — 2026-12-02
+
+New agents open at once, and swarms show what they cost and teach the router which cheap model passes. No model spend is added.
+
+### Instant
+- **An agent opens in ~100 ms instead of ~1 s.** Every open waited on the daemon's usage read (`providers.listUsage`, 0.7–1.3 s in the daemon's own slow-request log) before Faro wrote its system prompt. The providers now come with the catalogue, which is quick, and the usage read runs behind it. The open hook's other reads (the check, the repo rules, the house checks, the files that break often, the workhorses) start together instead of one after another, and the prompt is still put together in the same fixed order, so the providers' prompt cache stays warm. Against a daemon as slow as the real one: cold 1,017 → 95 ms, and 906 → 3 ms once the usage is a minute old.
+- **Routes and pills never wait on quota.** The fleet is kept a minute as before; past that, a copy up to 15 minutes old answers at once and one fresh read runs behind it, however many ask. Only an explicit refresh waits. The running-agent count works the same way (8 s, then up to a minute). The first API Faro sees warms both, so the first route of the day doesn't wait either.
+- The list of Claude-based providers is kept the same way: past 5 minutes the kept list answers and a fresh one is read behind it.
+
+### Cheaper models, cheaper
+- **Haiku stays under its price line.** Haiku 5.5 bills a whole request at five times the price ($0.10 → $0.50 in, $0.50 → $2.50 out) once its prompt passes 100K tokens, cache reads included. A Haiku session is now told its window is 90K, at most, so it compacts before the line. A long swarm worker or delegated thread on Haiku stays at the low price.
+- **Claude's context budget reaches routed agents.** Faro opens a routed agent as `claude/<model>`, and the open hook's check for a Claude provider looked for plain `claude`, so the compaction window and read cap could miss agents Faro routed. It now matches the provider either way, as the usage meter already did.
+- **Workers read less.** A swarm worker is told to read only what its step needs, starting from its files and following imports, not to survey the repo: every file read is paid again on each turn.
+
+### Swarms that pay for themselves
+- **What it cost, on the card.** The swarm card's fourth number is now **Spent**: what the planner and every worker (and every model a tier up) have cost so far, summed from the totals Faro already writes on each agent at every turn's end. It updates after each step and once more 8 s after the swarm ends; a read that misses a model never lowers it. A swarm whose models report no price shows its tokens. Until the first turn reports, the number is Models, as before. Each step's row in the timeline adds what its models spent on it, so the step that ate the budget stands out.
+- **The router learns from Faro's gates, not the worker's word.** Each step gives the cheap model that built it a build outcome for **What worked for you**: verified when it passed Faro's gates (scope, hard checks, the project check), alone or after one more turn, failed when it didn't. The model a tier up gets one of its own. A swarm worker's own turn no longer counts, so nothing is counted twice. Over a few swarms the router's ±2 points steer the first pass to the cheap model that passes in your repos. **Learn from outcomes** off still stops it.
+
+### Where the rest of the second goes
+Measured on this machine, for the record: Paseo builds Faro from its two bundles each time the daemon starts or reloads it. Its worker parses every module of a bundle to check imports (~350 ms each) and minifies the app's (~400 ms): about 0.7 s for the app and 0.4 s for the daemon, then ~0.2 s to evaluate the daemon's. That time follows the amount of code, not its names or imports, so minifying or merging imports first gains nothing. Plugins are built one at a time, in the order of `~/.paseo/config.json`, after Paseo's own (~3.9 s).
+
 ## 1.20.0 — 2026-12-02
 
 Swarms finish sooner and cheap models can't weaken tests to get a step through. No model spend is added.

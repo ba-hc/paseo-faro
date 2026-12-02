@@ -374,10 +374,10 @@ For a task too big for one turn but made of parts: an endpoint, the screen that 
 
 1. **Plan.** Faro makes a worktree for the swarm, branched off the project, and starts a planner one tier down from a planning model. It writes `.faro/swarm.md`: 2 to 16 steps, each with the files it touches and the steps it waits for. Before any worker starts, Faro lints the plan: a step with no `files:`, steps that wait for each other in a circle, a path that isn't in the repo and whose folder isn't either. The planner, still warm, gets one turn to fix them, and its fix is kept only if fewer are left. Meanwhile the project check runs on the swarm's branch. If it fails there twice, the swarm stops before spending a step on it; if it fails once and then passes, the card says the check may be flaky. A plan where no two steps can run side by side says so: one agent would do it for less.
 2. **Build.** Steps roll. Each starts as soon as the steps it waits for are merged and no step at work touches its files, up to the swarm's width; a step with no files runs alone. A step never jumps an earlier one it shares files with, and a free slot goes to an earlier batch's step first, so the swarm never ends later than it would batch by batch. In simulation it ends 20–29% sooner on the usual plan shapes. Each step is routed as it starts and built by a cheap model in its own worktree, branched off the swarm's. Routing keeps a swarm's first pass on the fast tier (Haiku, Luna, DeepSeek Flash and their kind), even when a mid-tier model such as Sonnet is one of your workhorses, and spreads it across your subscriptions, so no single quota pays for all of it. Each step has a time budget: three times the median of the steps already finished, 10 minutes at least (45 before any has finished). Past it, Faro stops the turn and the gates below read what it left.
-3. **Check.** Each finished step goes through three gates in its worktree, cheapest first. **Scope:** what it changed against the files it named; a test beside a named file, a lockfile beside its manifest and new files in a named folder are fine. **Hard checks** on the step's own diff: a removed, skipped or loosened test, or something secret, stops the merge. Then **the project check**. A step that passes all three is committed and merged into the swarm's worktree at once, one merge at a time. A step that misses a gate or changes nothing goes up a ladder first. Its model gets one more turn with what the gate said; its context is still warm, so that costs little. If it still misses, a model one tier up takes over the same worktree, with what the first one left. At most 30% of a swarm's steps are handed up; past that, the plan or the lane is the problem. Every worker is told never to skip, weaken or delete a test to make it pass. A step that still fails, stops for a permission or an error, or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on. The end says how many were fixed after the check and how many by a stronger model.
+3. **Check.** Each finished step goes through three gates in its worktree, cheapest first. **Scope:** what it changed against the files it named; a test beside a named file, a lockfile beside its manifest and new files in a named folder are fine. **Hard checks** on the step's own diff: a removed, skipped or loosened test, or something secret, stops the merge. Then **the project check**. A step that passes all three is committed and merged into the swarm's worktree at once, one merge at a time. A step that misses a gate or changes nothing goes up a ladder first. Its model gets one more turn with what the gate said; its context is still warm, so that costs little. If it still misses, a model one tier up takes over the same worktree, with what the first one left. At most 30% of a swarm's steps are handed up; past that, the plan or the lane is the problem. Every worker is told never to skip, weaken or delete a test to make it pass, and to read only what its step needs. A Haiku worker compacts before 90K tokens, under the line past which Haiku bills the whole request five times over. A step that still fails, stops for a permission or an error, or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on. The end says how many were fixed after the check and how many by a stronger model.
 4. **Land.** The merged whole gets a last check and one notification: done, with gaps, or failed. Your branch is untouched and nothing is pushed. Review the swarm's worktree like any other: its Overview has the changes, Verify and Open a pull request.
 
-The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, Models) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a line for each gate that fired (the plan's lint, a check that fails or flakes on your branch, a plan that runs one step at a time); a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which archives the models at work and ends the swarm now. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
+The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, and Spent: what the planner and every worker have cost so far, summed from each one's own totals after every step; Models until the first turn reports) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a line for each gate that fired (the plan's lint, a check that fails or flakes on your branch, a plan that runs one step at a time); a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time, what its models spent on it and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which archives the models at work and ends the swarm now. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
 
 ### Contracts and questions
 
@@ -619,7 +619,7 @@ Paseo has no call that ties a usage report to a login, and Faro never reads a cr
 - **Pace alerts and routing log.** A push when a quota will run dry before it resets; settings list the last routing picks and why.
 - <a id="quota-limits"></a>**Quota limits.** When a turn hits a usage limit, a card offers **Continue on** another vendor's model, **Resume now** and, while a timer is armed, **Don't auto-resume**, and a push says so at its level, like a failure. With **Resume after quota reset** on and a known reset time, Faro sends "continue" a minute after the reset. **Hand off on quota** can move the work to another vendor at once. With other accounts named, the card offers your other account of the same vendor first, and paid credits come last and ask first. See [Accounts and credits](#accounts-and-credits).
 - **Unverified badge.** A quiet mark on answers that claim done without a check.
-- **Claude Code context.** Claude sessions compact at 400K tokens and cap single reads at 10K, so long sessions stay useful.
+- **Claude Code context.** Claude sessions compact at 400K tokens and cap single reads at 10K, so long sessions stay useful. Haiku sessions compact at 90K at most: past 100K prompt tokens Haiku 5.5 bills the whole request at five times the price.
 - **Full access by default.** Off unless you turn it on. Then new agents skip permission prompts unless you picked a mode (Claude's Always Ask counts as none, since Paseo sends it by default). Judges, council seats and critics always start in a mode that asks before edits and commands (Claude's Always Ask, OpenCode's Plan; Codex has no read-only mode in Paseo, so they get Auto, which keeps writes inside the folder).
 - **Auto-archive.** Off unless you turn it on: plain-folder workspaces idle for 3 days are archived. Delegated threads and council members quiet for 12 hours are archived either way. Never worktrees, never pinned, never deleted.
 - **Next agent.** `Ctrl+Shift+.` or `/next` opens the next agent waiting on you; `Ctrl+Shift+,` the next unread one.
@@ -719,7 +719,7 @@ flowchart TD
 
 #### What every agent gets
 
-As an agent opens, Faro appends to its system prompt, always in this order and with nothing time-dependent, so the providers' prompt cache stays warm.
+As an agent opens, Faro appends to its system prompt, always in this order and with nothing time-dependent, so the providers' prompt cache stays warm. The reads behind them (the check, the repo rules, the house checks, the workhorses) all start at once, and none waits on the daemon's usage read: an agent opens in about 100 ms.
 
 ```mermaid
 flowchart TD
@@ -734,7 +734,7 @@ flowchart TD
     F --> G["6 · A main agent: faro_route, faro_delegate, faro_result, faro_council<br/>with Delegation tools on, not in plain chats"]:::faro
     G --> H["7 · Main agents and subagents: faro_claim and faro_board"]:::faro
     H --> H2["7b · In a project: faro_context, with Context tool for agents<br/>the lead and its threads: faro_recall and faro_note, with Project memory<br/>faro_why, with Provenance · faro_ripple, faro_affected, faro_contract_changes and faro_similar_code, with their settings<br/>the files that break often here · the house checks by name, with Handle with care's note"]:::faro
-    H2 --> I["8 · Environment: Claude's context budget,<br/>the worktree's ports"]:::faro
+    H2 --> I["8 · Environment: Claude's context budget (Haiku: 90K at most),<br/>the worktree's ports"]:::faro
     I --> J["9 · Question kinds, with discipline on: your call, pick any, order, Draft<br/>with While it asks on Keep going: the default note and faro_ask"]:::faro
     J --> K["10 · A mission lead: its contract note and faro_milestone<br/>a Captain: never settle a taste call"]:::faro
     K --> L["11 · Crew rules from .faro/CREW.md, when the file is what you last saved"]:::faro
@@ -760,7 +760,8 @@ flowchart TD
     C -->|yes| KIND
     C -->|"no, or an error"| G2["Keeps the rules' guess"] --> KIND
     KIND --> L["Lanes: every model on every enabled, ready provider<br/>OpenCode: DeepSeek on Go only, unless you allow more"]
-    L --> SC["Score each lane, table below"]:::faro
+    L --> Q["Quota from the daemon's usage read: kept a minute;<br/>up to 15 min old it answers at once and a new read runs behind it"]:::quiet
+    Q --> SC["Score each lane, table below"]:::faro
     SC --> SO["Sort by score; for 2 or more picks, different vendors first"]
     SO --> EF["Effort for the kind, or a workhorse's fixed effort"]
     EF --> OK{"Top score above -5?"}
@@ -806,20 +807,21 @@ flowchart TD
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
 
-    T["A top-level turn ends"]:::agent --> E{"It changed files?"}
+    T["A top-level turn ends<br/>(not a swarm worker's)"]:::agent --> E{"It changed files?"}
     E -->|no| N["No outcome"]:::quiet
     E -->|yes| V["Its evidence: verified, failed,<br/>stale or unverified"]:::faro
     V --> O["One outcome: model, kind of task, signal<br/>~/.paseo/faro-track.json"]:::faro
     R["You restore the turn,<br/>or reject its before/after"]:::you --> B["A bad outcome for that model and kind<br/>(the restore's Undo takes it back)"]:::faro
     G["The guard catches a loop,<br/>or a thread fails and you're offered Escalate"]:::faro --> B
     B --> O
+    SW["A swarm step through Faro's gates:<br/>its cheap model, then a model a tier up"]:::faro -->|"passed: verified<br/>missed: failed"| O
     O --> W["Per model and kind: weighted by age (half-life 45 days),<br/>smoothed, against the kind's pooled rate"]:::faro
     W --> M{"Six turns or more?"}
     M -->|no| Z["No nudge"]:::quiet
     M -->|yes| P["Up to ±2 points on that lane,<br/>with its reason in the picker"]:::faro
 ```
 
-The kind is the one Faro routed the agent as, or, for an agent you started on a model yourself, the kind its first words suggest. Background helpers and turns that changed nothing don't count. **Learn from outcomes** off keeps the record but stops the nudge; **Forget the record** clears it.
+The kind is the one Faro routed the agent as, or, for an agent you started on a model yourself, the kind its first words suggest. Background helpers and turns that changed nothing don't count. A swarm's workers are judged by Faro's own gates instead of their own word: each step gives the cheap model that built it a build outcome (verified when it passed, alone or after one more turn; failed when it didn't), and the model a tier up one of its own, so the swarm's router learns which cheap model passes in your repos. **Learn from outcomes** off keeps the record but stops the nudge; **Forget the record** clears it.
 
 ### In the composer
 
@@ -1136,6 +1138,8 @@ flowchart TD
     G -->|"a miss, or no change"| RP["Same model, one more turn,<br/>with what the gate said"]:::agent
     RP --> G2{"Gates again"}
     G2 -->|"pass"| M
+    G2 -.->|"pass or miss"| LRN["The router learns: that cheap lane<br/>passed or missed a build step"]:::quiet
+    G3 -.->|"pass or miss"| LRN
     G2 -->|"a miss, under 30% handed up"| UP["A model one tier up takes the worktree"]:::agent
     UP --> G3{"Gates again"}
     G3 -->|"pass"| M
@@ -1148,6 +1152,7 @@ flowchart TD
     MORE -->|"yes"| S
     MORE -->|"no"| FC["Last check on the merged whole"]:::faro
     FC --> P["One push: done, with gaps, or failed"]:::push
+    M & SF -.-> SP["Spent: each model's totals summed on the card,<br/>once more 8 s after the end"]:::quiet
     P --> U["Review the swarm's worktree, open a PR"]:::you
     ST["Stop"]:::you --> AR["The models at work and the planner are archived;<br/>the swarm ends Stopped"]:::faro
 ```

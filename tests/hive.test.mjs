@@ -33,6 +33,8 @@ assert.match(noCheck, /check it the way the repo allows/);
 const long = H.workerPrompt("t".repeat(4000), "p".repeat(9000), { index: 0, text: "s", files: [] }, null);
 assert.ok(long.includes(`${"t".repeat(1500)}…`) && !long.includes("t".repeat(1501)));
 assert.ok(long.includes(`${"p".repeat(5000)}\n…`) && !long.includes("p".repeat(5001)));
+// 1.21: a cheap worker reads what its step needs, not the whole repo.
+assert.match(w, /Read only what this step needs/);
 console.log("ok: worker prompt");
 
 // 3. A step waits on a failed one: it is skipped, and says which.
@@ -146,3 +148,14 @@ assert.equal(presetName({ ...shape, hiveSize: undefined }, () => null), "Swarm �
 assert.equal(samePreset(shape, { ...shape, hiveSize: 6 }), true);
 assert.equal(samePreset(shape, { ...shape, hiveSize: 8 }), false);
 console.log("ok: home swarm");
+
+// 1.21: a swarm's spend, summed from its models' totals.
+assert.equal(H.hiveSpend([]), null);
+assert.equal(H.hiveSpend([null, { tokens: 0, usd: null }]), null, "nothing reported yet");
+assert.deepEqual(H.hiveSpend([{ tokens: 1200, usd: 0.02 }, null, { tokens: 800, usd: null }, { tokens: 1000, usd: 0.01 }]), { tokens: 3000, usd: 0.03 });
+assert.deepEqual(H.hiveSpend([{ tokens: 500, usd: null }]), { tokens: 500, usd: null }, "no price reported: tokens only");
+assert.deepEqual(H.laterSpend({ tokens: 3000, usd: 0.03 }, { tokens: 2000, usd: 0.02 }), { tokens: 3000, usd: 0.03 }, "a missed read never lowers it");
+assert.deepEqual(H.laterSpend({ tokens: 3000, usd: 0.03 }, { tokens: 4000, usd: 0.05 }), { tokens: 4000, usd: 0.05 });
+assert.deepEqual(H.laterSpend(null, null), null);
+assert.equal(H.hiveView.parse({ id: "h", task: "t", state: "done", message: "", size: 2, workspaceId: "w", cwd: "c", branch: null, planner: { agentId: null, model: null, state: "ok" }, steps: [], check: null, final: null, startedAt: "", endedAt: null }).spend, null, "records from before read as no spend");
+console.log("ok: swarm spend");

@@ -31,6 +31,8 @@ import {
   escalationsAllowed,
   hiveId,
   hiveLine,
+  hiveSpend,
+  laterSpend,
   ladderNote,
   lintGates,
   lintNeedsFix,
@@ -55,6 +57,8 @@ import {
 import { doomedSteps, planSteps, rollOrder, rollingStarts, wavesOf, type PlanStep } from "../shared/plan";
 import { pickConfig, type Pick } from "../shared/router";
 import { knownRun } from "../shared/together";
+import { trackLane } from "../shared/track";
+import { readUsageTotals } from "../shared/turns";
 import { stageTask } from "./autorun";
 import { runCheck, runnableCheck } from "./check";
 import { currentBranch, mergeBranch } from "./contract-build";
@@ -72,12 +76,16 @@ const LINT_FIX_MS = 10 * 60_000;
 const POLL_MS = 60_000;
 /** Kept so Overview can show a finished swarm; the oldest go first. */
 const KEEP = 20;
+/** The last tally waits this long after a swarm ends, so its last turns have written their totals. */
+const TALLY_DELAY_MS = 8_000;
 
 type Hive = HiveView & { projectId: string; root: string };
 
 /** Seconds since the swarm started: how long its planner has taken. */
 const sinceStart = (h: Hive): number => Math.max(0, Math.round((Date.now() - Date.parse(h.startedAt)) / 1000));
 export type HiveNotice = { title: string; body: string; key: string; agentId: string | null };
+/** What Faro's own look said about a lane's work on a step: the router learns from it (1.21). */
+export type HiveLearn = { lane: string; signal: "verified" | "failed"; agentId: string };
 
 type Created = { id: string; directory?: string | null; agents: { create(o: unknown): Promise<{ id: string }> } };
 /** How a worker's turn ended, as Paseo reports it. */
@@ -126,12 +134,69 @@ export class Hives {
   /** Each swarm's merges (and worktrees branched off it), one at a time. */
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly notify: (note: HiveNotice) => Promise<void>;
-  /** Tests: a turn's budget and how often it is looked at, instead of minutes. */
-  private readonly clock: { budget?: (finishedSecs: number[]) => number; pollMs?: number };
+  /** Tests: a turn's budget and how often it is looked at, and the last tally's wait, instead of minutes. */
+  private readonly clock: { budget?: (finishedSecs: number[]) => number; pollMs?: number; tallyMs?: number };
+  /** Each swarm's models (planner, workers, a tier up), for its spend: agent → its step (null for the planner). */
+  private readonly crew = new Map<string, Map<string, number | null>>();
+  /** Each swarm's tallies, one at a time, so an older read never lands after a newer one. */
+  private readonly tallies = new Map<string, Promise<void>>();
+  private readonly learn: ((outcome: HiveLearn) => void) | null;
 
-  constructor(notify: (note: HiveNotice) => Promise<void>, clock: { budget?: (finishedSecs: number[]) => number; pollMs?: number } = {}) {
+  constructor(
+    notify: (note: HiveNotice) => Promise<void>,
+    clock: { budget?: (finishedSecs: number[]) => number; pollMs?: number; tallyMs?: number } = {},
+    learn: ((outcome: HiveLearn) => void) | null = null,
+  ) {
     this.notify = notify;
     this.clock = clock;
+    this.learn = learn;
+  }
+
+  private join(id: string, agentId: string, step: number | null): void {
+    (this.crew.get(id) ?? this.crew.set(id, new Map()).get(id)!).set(agentId, step);
+  }
+
+  /**
+   * What the swarm's models spent, from the totals Faro writes on each one at every turn's end: one
+   * small read per model, after each step and once more when the swarm ends.
+   */
+  private tally(paseo: PaseoApi, id: string, delayMs = 0): Promise<void> {
+    const job = async () => {
+      if (delayMs > 0) await sleep(delayMs);
+      const crew = [...(this.crew.get(id) ?? [])];
+      if (!crew.length) return;
+      const reads = await Promise.all(
+        crew.map(([agentId]) =>
+          Promise.resolve()
+            .then(() => paseo.agents.ref(agentId).refresh())
+            .then((r) => readUsageTotals((r?.agent as { metadata?: Record<string, unknown> | null } | undefined)?.metadata))
+            .catch(() => null),
+        ),
+      );
+      const spend = hiveSpend(reads);
+      if (!spend) return;
+      const byStep = new Map<number, Array<(typeof reads)[number]>>();
+      crew.forEach(([, step], i) => {
+        if (step !== null) byStep.set(step, [...(byStep.get(step) ?? []), reads[i]]);
+      });
+      this.patch(id, (h) => ({
+        spend: laterSpend(h.spend ?? null, spend),
+        steps: h.steps.map((s, i) => (byStep.has(i) ? { ...s, spend: laterSpend(s.spend ?? null, hiveSpend(byStep.get(i)!)) } : s)),
+      }));
+    };
+    const next = (this.tallies.get(id) ?? Promise.resolve()).then(job).catch(() => undefined);
+    this.tallies.set(id, next);
+    return next;
+  }
+
+  /** What Faro's look said about a lane's turn on a step, for the router. Never once Stop was pressed. */
+  private judged(id: string, pick: Pick, agentId: string | null, ok: boolean): void {
+    if (!this.learn || !agentId || this.halted(id)) return;
+    try {
+      this.learn({ lane: trackLane(pick.lane.provider, pick.lane.model), signal: ok ? "verified" : "failed", agentId });
+    } catch {
+      // Learning is best effort.
+    }
   }
 
   private all(): Record<string, Hive> {
@@ -255,6 +320,7 @@ export class Hives {
       startedAt: new Date().toISOString(),
       endedAt: null,
       gates: [],
+      spend: null,
       projectId: input.projectId,
       root: input.cwd,
     };
@@ -267,6 +333,7 @@ export class Hives {
       metadata: { ...routeMeta(planPick, "plan"), [HIVE_META]: { id, role: "planner" } },
     });
     this.patch(id, (h) => ({ planner: { ...h.planner, agentId: planner.id } }));
+    this.join(id, planner.id, null);
     this.live.add(id);
     this.stops.delete(id);
     void this.run(paseo, values, id, planner.id)
@@ -281,6 +348,10 @@ export class Hives {
         this.escalated.delete(id);
         this.wakes.delete(id);
         this.queues.delete(id);
+        void this.tally(paseo, id, this.clock.tallyMs ?? TALLY_DELAY_MS).finally(() => {
+          this.crew.delete(id);
+          this.tallies.delete(id);
+        });
       });
     return { id, workspaceId: ws.id };
   }
@@ -363,7 +434,7 @@ export class Hives {
     if (left) await git(h0.cwd, ["commit", "-q", "-m", "Swarm: the planner's changes"], { timeout: COMMIT_TIMEOUT_MS }).catch(() => undefined);
     this.patch(id, (h) => ({
       planner: { ...h.planner, state: "ok", secs: sinceStart(h) },
-      steps: steps.map((s, i) => ({ text: s.text, files: s.files, needs: s.needs, wave: waves[i] ?? 1, state: "wait" as const, agentId: null, model: null, vendor: null, note: null, secs: null, at: null, rung: "first" as const })),
+      steps: steps.map((s, i) => ({ text: s.text, files: s.files, needs: s.needs, wave: waves[i] ?? 1, state: "wait" as const, agentId: null, model: null, vendor: null, note: null, secs: null, at: null, rung: "first" as const, spend: null })),
       gates,
       message: h0.check ? `Checking your branch before the workers start: ${h0.check}` : `${steps.length} steps.`,
     }));
@@ -412,6 +483,7 @@ export class Hives {
         }
       } finally {
         lanes.set(pick.lane.key, Math.max(0, (lanes.get(pick.lane.key) ?? 1) - 1));
+        void this.tally(paseo, id);
       }
     };
     for (;;) {
@@ -582,6 +654,8 @@ export class Hives {
       branch = await currentBranch(dir);
       // Where the step forked: its scope and its holds are read from here, not from your default branch.
       const fork = (await git(dir, ["rev-parse", "HEAD"]).catch(() => "")).trim() || null;
+      /** The agent on the step now, for what the router learns. */
+      let current: string | null = null;
       const begin = async (p: Pick, prompt: string, rung: HiveRung): Promise<Handle> => {
         const agent = await ws.agents.create({
           config: pickConfig(p),
@@ -591,6 +665,8 @@ export class Hives {
           metadata: { ...routeMeta(p, "build"), [HIVE_META]: { id, role: "worker", step: step.index, rung } },
         });
         const handle = paseo.agents.ref(agent.id) as unknown as Handle;
+        this.join(id, agent.id, step.index);
+        current = agent.id;
         // Stop came while it was being made: it goes with the rest.
         if (this.halted(id)) await handle.archive().catch(() => undefined);
         else this.step(id, step.index, { agentId: agent.id });
@@ -610,6 +686,8 @@ export class Hives {
         if (end.status !== "idle") return ended(end);
         v = await this.verdict(id, step, dir, fork, h.check);
       }
+      // The cheap lane's record: it passed Faro's look on its own (once more counts), or it didn't.
+      this.judged(id, pick, current, v.ok);
 
       // Rung 3: a model one tier up takes over the same worktree, within the swarm's share.
       let up: Pick | null = null;
@@ -623,6 +701,7 @@ export class Hives {
           end = await this.settle(id, handle);
           if (end.status !== "idle") return ended(end);
           v = await this.verdict(id, step, dir, fork, h.check);
+          this.judged(id, up, current, v.ok);
         }
       }
 
