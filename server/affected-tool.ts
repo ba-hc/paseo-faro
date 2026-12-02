@@ -19,6 +19,7 @@ import { branchChanges, changesIn, computeAffected, pathChanges, runAffectedWith
 import { checkCommand } from "./check";
 import { projectPath } from "./context-tool";
 import { checkpointAlive } from "./guard";
+import { gitTopOf } from "./git";
 import { LabGate, RUN_TIMEOUT_MS, repoTop } from "./lab";
 import { Stopped } from "./lab-run";
 import type { PaseoApi } from "./paseo";
@@ -285,7 +286,7 @@ export function registerAffected(server: PluginServerContext, deps: AffectedDeps
       if ((role && READ_ONLY_ROLES.has(role)) || kind === "explore" || kind === "quick") return false;
       if (!cwd || !isAbsolute(cwd)) return false;
       // A project is a git repository: a folder with no `.git` has no history to read changes from.
-      return !!(await repoTop(cwd));
+      return !!(await gitTopOf(cwd));
     },
     dispose() {
       disposed = true;

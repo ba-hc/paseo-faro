@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.19.0 — 2026-12-02
+
+Faro opens faster and does less while you work.
+
+### Opening
+- **Built before it ships.** Paseo builds a plugin from its folder each time the daemon starts or reloads it, and checks every import of every file as it goes. With Faro's ~600 files that took 27 s on Windows. The repository now carries Faro already built, one bundle for the app and one for the daemon, and Paseo's check sees a handful of imports: about a second. `npm run build` makes them, with Paseo's own esbuild version and settings, and a test fails when a bundle doesn't match the source.
+- **Install from Git again.** The bundles carry Shiki and uFuzzy, so `paseo plugin install git:ba-hc/paseo-faro --ref v1.19.0` works and a checkout needs no `npm ci`.
+- **A new agent starts at once.** The open hooks asked git three times whether the folder is a project (~200 ms on Windows). They now look for `.git` on disk, kept a minute: 7 ms the first time, 1–2 ms after.
+- The Spanish strings are put together the first time they're needed, and the diff colours' grammars (~600 KB) the first time a diff is coloured, not while the app starts.
+
+### While you work
+- **A streaming answer no longer re-measures the window.** Every token changed the page, and each change re-ran the screen mark (on the next frame) and Faro's full glass pass (every 350 ms). Changes inside the chat now get the bubble's own pass, and the full pass at most every 2 s.
+- **Nothing moves when nobody looks.** With the window hidden, in the background or untouched for a minute, Faro's looping animations hold their frame and the Dots beam stops drawing. The beam also rests on any screen but Home, where panes frost it over, and with Motion below Full.
+- **Faro's logo** breathes in CSS while agents work, instead of in JavaScript on every frame. **The braille spinners** write their glyph straight into the page, with no render, and the ASCII lighthouse rests while nobody looks.
+- The composer's beam turns only while you type in it, and it, the shimmer and Mission's flowing links repaint ~25 times a second instead of every frame.
+- **Fewer redraws.** Mission's "Blocked first" re-reads stalls off the render and redraws only when the set changes, not every 5 s. The PR card's clock ticks only while an archive countdown shows. Run cards and terminal rows skip a read that brought nothing new. A look that didn't change doesn't rebuild its stylesheet.
+- **The pulse.** While an answer streams, the daemon sends "last output" at most every 2 s instead of every 400 ms; a new tool or phase still goes at once. The rows show it in whole seconds.
+- **Git, once.** The Changes tab's cards poll together, and many started with the same git command. The same read, asked while it still runs, now shares that run: 28 processes become 16 for the Changes tab (~710 ms → ~470 ms) and 6 become 2 for the Checks tab.
+
 ## 1.18.0 — 2026-12-02
 
 Faro now answers four questions a reviewer asks once the checks are green: is it slower, did the agent paste code the repo already had, what does production need to know before this ships, and can a branch this big be reviewed at all. All of it runs on the host, from git and the repo's own benchmarks and check, with no model.

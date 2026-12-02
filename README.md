@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need, only as lo
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.18.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.19.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents. They were taken on Faro 1.11, so Home, the sidebar and the panels look different now.*
 
@@ -2870,16 +2870,13 @@ Settings → Appearance names the reason Auto chose Lite. Full and Lite, picked 
 
 ## Install
 
-From a checkout, on the machine that runs the Paseo daemon:
+On the machine that runs the Paseo daemon:
 
 ```bash
-git clone --branch v1.18.0 https://github.com/ba-hc/paseo-faro.git
-cd paseo-faro
-npm ci --omit=dev
-paseo plugin install "$PWD"
+paseo plugin install git:ba-hc/paseo-faro --ref v1.19.0
 ```
 
-Paseo builds Faro from this folder, including two libraries it bundles from `node_modules`: Shiki (code colours) and uFuzzy (search). A Git install (`paseo plugin install git:…`) doesn't run npm, so it fails to build. To update, check out the new tag, run `npm ci --omit=dev` again and `paseo plugin reload faro`.
+Or from a checkout, `paseo plugin install /absolute/path/to/paseo-faro`. Either way there is nothing to install with npm: the repository carries Faro already built, one file for the app and one for the daemon, with Shiki (code colours) and uFuzzy (search) inside. To update, install the new tag (or check it out) and `paseo plugin reload faro`.
 
 Then, in the app:
 
@@ -2998,10 +2995,10 @@ Paseo runs plugin code in two places: the **client** bundle inside every app (de
 ```mermaid
 flowchart LR
     subgraph App["Paseo app (each device)"]
-        C["index.client.tsx<br/>screens, sidebar view, panels,<br/>composer items, timeline cards, themes"]
+        C["client/main.tsx<br/>screens, sidebar view, panels,<br/>composer items, timeline cards, themes"]
     end
     subgraph Daemon["Paseo daemon"]
-        S["index.server.ts<br/>hooks, RPCs, agent tools,<br/>notifications, timers"]
+        S["server/main.ts<br/>hooks, RPCs, agent tools,<br/>notifications, timers"]
         AG["Agents: Claude Code, Codex, OpenCode"]
     end
     SH["shared/<br/>contracts, router, recap, levels, council"]
@@ -3035,8 +3032,8 @@ paseo-faro/
 ├─ paseo-plugin.json      manifest: id, name, Paseo >= 0.18
 ├─ OVERVIEW.md            the listing text shown in Paseo
 ├─ THIRD_PARTY_NOTICES.md the vendor marks (Lobe Icons, MIT)
-├─ index.client.tsx       registers every client contribution
-├─ index.server.ts        hooks, RPC handlers, agent tools, timers
+├─ index.client.tsx       re-exports client/faro.bundle.js, what Paseo builds for the app
+├─ index.server.ts        re-exports server/faro.bundle.js, what Paseo builds for the daemon
 ├─ client/
 │  ├─ home.tsx            Home: four modes, Auto routing, recent agents
 │  ├─ home/               Home's parts: hero and mode capsule, chips, backdrop, council setup, project selector, presets, theme dock, wand
@@ -3226,20 +3223,37 @@ paseo-faro/
 
 About 126,000 lines of TypeScript, plus 37,000 lines of tests. Two libraries are bundled into the client, Shiki and uFuzzy; React, React Native and zod come from Paseo.
 
+```mermaid
+flowchart LR
+    SRC["client/main.tsx, server/main.ts<br/>and everything they import"]:::you --> B["npm run build<br/>(esbuild, Paseo's settings)"]:::faro
+    B --> CB["client/faro.bundle.js<br/>server/faro.bundle.js<br/>(committed)"]:::faro
+    CB --> IX["index.client.tsx, index.server.ts<br/>re-export them"]:::faro
+    IX --> P["Paseo builds the plugin<br/>~1 s, a few imports to check"]:::agent
+    T["tests/bundle.test.mjs"]:::quiet -. fails when a bundle is out of date .-> CB
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+```
+
 ---
 
 ## Development
 
 ```bash
-npm install          # Shiki, uFuzzy and the types; Paseo bundles the plugin itself
+npm install          # esbuild, Shiki, uFuzzy and the types
+npm run build        # client/faro.bundle.js and server/faro.bundle.js, from client/main.tsx and server/main.ts
 npm run typecheck
-npm test             # 115 suites with node --test, against the TypeScript sources
+npm test             # 116 suites with node --test, against the TypeScript sources
 ```
+
+Paseo builds a plugin from its folder every time the daemon starts or reloads it, and it checks every import of every file on the way: with Faro's ~600 files that took 27 s on Windows. So Faro ships prebuilt. `index.client.tsx` and `index.server.ts` only re-export the two bundles, and Paseo's check sees a handful of imports. `scripts/build.mjs` uses Paseo's own esbuild version and settings. The bundles are committed, and `tests/bundle.test.mjs` fails when one doesn't match the source, so run `npm run build` after every change.
 
 Point a daemon at your checkout and reload after edits:
 
 ```bash
 paseo plugin install /absolute/path/to/paseo-faro
+npm run build -- --watch   # rebuilds on every save
 paseo plugin reload faro
 ```
 

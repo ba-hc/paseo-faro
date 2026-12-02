@@ -661,7 +661,7 @@ if (git) {
 
 // ── Wired where it should be, and nothing reaches out ──
 {
-  const index = await readFile(join(root, "index.server.ts"), "utf8");
+  const index = await readFile(join(root, "server", "main.ts"), "utf8");
   assert.match(index, /const fragileWire = registerFragile\(server\);/);
   assert.match(index, /if \(current && current\.fragileNote && fragileWire\.wants\(\{ role, kind, plainChat \}\)\) \{\s*const fragile = fragileWire\.note\(request\.cwd\);\s*if \(fragile\) extra\.push\(fragile\);/);
   assert.match(index, /fragileWire\.dispose\(\);/);

@@ -1,5 +1,5 @@
 import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { GitFile } from "../shared/contracts";
 import { run } from "./faro";
 
@@ -21,14 +21,65 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /** How long a commit may take: it runs the repo's own hooks (lint, tests), which can be slow. */
 export const COMMIT_TIMEOUT_MS = 10 * 60_000;
 
-export async function git(cwd: string, args: string[], opts: { timeout?: number } = {}): Promise<string> {
+const TOP_MS = 60_000;
+const tops = new Map<string, { at: number; top: string | null }>();
+
+/**
+ * The folder at or above `cwd` that holds `.git` (a folder, or a file in a linked worktree): what
+ * `git rev-parse --show-toplevel` answers for an ordinary checkout, read from the file system alone and
+ * kept a minute. For quick "is this a project?" questions on hot paths, such as opening an agent, where
+ * three git processes cost ~180 ms on Windows. Anything that runs git afterwards still finds out for itself.
+ */
+export async function gitTopOf(cwd: string, now = Date.now()): Promise<string | null> {
+  if (!cwd || !isAbsolute(cwd)) return null;
+  const hit = tops.get(cwd);
+  if (hit && now - hit.at < TOP_MS) return hit.top;
+  let top: string | null = null;
+  if (await stat(cwd).then((s) => s.isDirectory(), () => false)) {
+    for (let dir = resolve(cwd); ; ) {
+      if (await stat(join(dir, ".git")).then(() => true, () => false)) {
+        top = dir;
+        break;
+      }
+      const up = dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  if (tops.size >= 500) tops.clear();
+  tops.set(cwd, { at: now, top });
+  return top;
+}
+
+/**
+ * Git commands that only read. The same one asked again while it still runs (the Changes tab's cards
+ * poll together, and most start with `rev-parse`) gets that run's answer instead of a process of its
+ * own: it would have read the same repository at the same moment.
+ */
+const READS = new Set(["rev-parse", "status", "for-each-ref", "diff", "log", "ls-files", "show", "merge-base", "cat-file", "ls-tree", "symbolic-ref", "rev-list", "describe", "name-rev", "blame", "shortlog", "grep"]);
+const reading = new Map<string, Promise<string>>();
+
+export function git(cwd: string, args: string[], opts: { timeout?: number } = {}): Promise<string> {
+  const timeout = opts.timeout ?? 8000;
+  if (!READS.has(args[0] ?? "")) return runGit(cwd, args, timeout);
+  const key = `${timeout}\0${cwd}\0${args.join("\0")}`;
+  const running = reading.get(key);
+  if (running) return running;
+  const started = runGit(cwd, args, timeout).finally(() => {
+    if (reading.get(key) === started) reading.delete(key);
+  });
+  reading.set(key, started);
+  return started;
+}
+
+async function runGit(cwd: string, args: string[], timeout: number): Promise<string> {
   // Paths as they are (no octal escapes for "diseño.ts"), and no pager or colour. A read such as
   // `status` doesn't rewrite your index (or take its lock while you run git yourself).
   const { stdout } = await run("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], {
     cwd,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
     maxBuffer: 4 * 1024 * 1024,
-    timeout: opts.timeout ?? 8000,
+    timeout,
     windowsHide: true,
   });
   return stdout;

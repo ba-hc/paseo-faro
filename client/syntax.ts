@@ -5,24 +5,8 @@
  * .ts, .tsx, .js and .jsx). Web only: native keeps plain text with the changed words marked.
  * Anything Shiki can't read stays plain; nothing here can break a diff.
  */
-import { createHighlighterCoreSync, type HighlighterCore } from "@shikijs/core";
+import { createHighlighterCoreSync, type HighlighterCore, type LanguageRegistration, type ThemeRegistration } from "@shikijs/core";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
-import css from "@shikijs/langs/css";
-import docker from "@shikijs/langs/docker";
-import go from "@shikijs/langs/go";
-import json from "@shikijs/langs/json";
-import jsonc from "@shikijs/langs/jsonc";
-import markdown from "@shikijs/langs/markdown";
-import python from "@shikijs/langs/python";
-import rust from "@shikijs/langs/rust";
-import scss from "@shikijs/langs/scss";
-import shellscript from "@shikijs/langs/shellscript";
-import sql from "@shikijs/langs/sql";
-import toml from "@shikijs/langs/toml";
-import tsx from "@shikijs/langs/tsx";
-import yaml from "@shikijs/langs/yaml";
-import githubDark from "@shikijs/themes/github-dark-default";
-import githubLight from "@shikijs/themes/github-light-default";
 import { Platform } from "react-native";
 import { changedRanges, langOf, pairLines, type Lang, type Range } from "./diffwords";
 import type { DiffLine } from "./logic";
@@ -32,14 +16,45 @@ export type Seg = { text: string; color?: string; italic?: boolean; bold?: boole
 
 let highlighter: HighlighterCore | null | undefined;
 
+type Loaded<T> = { default: T };
+
+/**
+ * The grammars and themes, loaded the first time a diff is coloured. Each is ~600 KB of JSON in all,
+ * parsed when its module runs: as `require`, the bundle (scripts/build.mjs) runs it on this first
+ * call instead of while the app starts.
+ */
+function grammars(): { themes: ThemeRegistration[]; langs: LanguageRegistration[][] } {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const themes = [require("@shikijs/themes/github-dark-default") as Loaded<ThemeRegistration>, require("@shikijs/themes/github-light-default") as Loaded<ThemeRegistration>];
+  const langs = [
+    require("@shikijs/langs/tsx"),
+    require("@shikijs/langs/json"),
+    require("@shikijs/langs/jsonc"),
+    require("@shikijs/langs/css"),
+    require("@shikijs/langs/scss"),
+    require("@shikijs/langs/python"),
+    require("@shikijs/langs/go"),
+    require("@shikijs/langs/rust"),
+    require("@shikijs/langs/shellscript"),
+    require("@shikijs/langs/yaml"),
+    require("@shikijs/langs/toml"),
+    require("@shikijs/langs/sql"),
+    require("@shikijs/langs/markdown"),
+    require("@shikijs/langs/docker"),
+  ] as Array<Loaded<LanguageRegistration[]>>;
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  return { themes: themes.map((m) => m.default), langs: langs.map((m) => m.default) };
+}
+
 /** The one highlighter, or null where it can't be made (native, or an engine that refuses). */
 function getHighlighter(): HighlighterCore | null {
   if (highlighter !== undefined) return highlighter;
   if (Platform.OS !== "web") return (highlighter = null);
   try {
+    const { themes, langs } = grammars();
     highlighter = createHighlighterCoreSync({
-      themes: [githubDark, githubLight],
-      langs: [tsx, json, jsonc, css, scss, python, go, rust, shellscript, yaml, toml, sql, markdown, docker],
+      themes,
+      langs,
       // Forgiving: a pattern the browser's RegExp can't express is skipped, not fatal.
       engine: createJavaScriptRegexEngine({ forgiving: true }),
     });
