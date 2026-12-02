@@ -881,7 +881,9 @@ const files = (...parts) => HC.parseDiff(parts.join(""));
   // The words of the card and of the daemon's messages are translated, with the same placeholders.
   const index = await readFile(join(root, "server", "main.ts"), "utf8");
   assert.match(index, /const houseWire = registerHouse\(server, \{ values: valuesOrNull, file: join\(faroHome, "faro-house\.jsonl"\) \}\);/);
-  assert.match(index, /if \(current\?\.houseChecks\) \{\s*const house = await houseWire\.note\(\{ cwd: request\.cwd, role, kind, plainChat, checks: repo\?\.checks \}\);\s*if \(house\) extra\.push\(house\);/);
+  // 1.21: read while the open hook's other reads run, and put in its place in the prompt.
+  assert.match(index, /const houseP = current\?\.houseChecks\s*\? repoP\.then\(\(repo\) => houseWire\.note\(\{ cwd: request\.cwd, role, kind, plainChat, checks: repo\?\.checks \}\)\)/);
+  assert.match(index, /const house = await houseP;\s*if \(house\) extra\.push\(house\);/);
   assert.match(index, /houseWire\.dispose\(\);/);
   for (const file of ["shared/house.ts", "server/house.ts", "shared/house-contracts.ts", "client/house.tsx", "client/settings-house.tsx"]) {
     const text = await readFile(join(root, file), "utf8");

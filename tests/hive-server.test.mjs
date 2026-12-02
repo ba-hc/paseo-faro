@@ -60,6 +60,10 @@ function fakePaseo(behave) {
       log.archived.push(id);
       return { archivedAt: "now" };
     },
+    // What Faro's usage meter would have written on the agent by now (1.21 spend).
+    async refresh() {
+      return { agent: { id, metadata: { "faro.usage": { tokens: 1000, usd: 0.01 } } } };
+    },
   });
   const workspaces = {
     async create(o) {
@@ -233,6 +237,37 @@ const write = (dir, path, text) => {
   assert.deepEqual(log.reloads, [h.steps[0].agentId], "the slow turn was interrupted, not archived");
   assert.equal(log.archived.length, 0);
   console.log("ok: a turn past its budget is stopped and repaired");
+}
+
+// 5. The swarm's spend is summed from its models' totals, and the router learns from Faro's look at each step.
+{
+  const behave = ({ role, step, rung, dir }) => {
+    if (role === "planner") {
+      write(dir, ".faro/swarm.md", "- [ ] One (files: src/one.ts)\n- [ ] Two (files: src/two.ts)\n");
+      return idle;
+    }
+    if (step === 0) write(dir, "src/one.ts", "export const one = 1;\n");
+    // Step 2's cheap model changes nothing, twice; the model a tier up does it.
+    if (step === 1 && rung === "escalate") write(dir, "src/two.ts", "export const two = 2;\n");
+    return idle;
+  };
+  const { paseo, log } = fakePaseo(behave);
+  const learned = [];
+  const hives = new Hives(async () => undefined, { tallyMs: 10 }, (o) => learned.push(o));
+  const { workspaceId } = await hives.start(paseo, null, { cwd: repo, projectId: "p", task: "One and two", size: 2 });
+  const h = await until(() => hives.byWorkspace(workspaceId), (v) => ["done", "partial", "failed", "stopped"].includes(v?.state) && v.spend?.tokens === 4000);
+  assert.equal(h.state, "done", JSON.stringify(h.steps));
+  assert.deepEqual(h.steps.map((s) => s.rung), ["first", "escalate"]);
+  // The planner and three workers, 1,000 tokens and a cent each.
+  assert.equal(h.spend.tokens, 4000);
+  assert.ok(Math.abs(h.spend.usd - 0.04) < 1e-9, String(h.spend.usd));
+  // Each step its own share: step 2 paid for its cheap model and the one a tier up.
+  assert.deepEqual(h.steps.map((s) => s.spend?.tokens), [1000, 2000]);
+  const workers = log.created.filter((c) => c.role === "worker");
+  const lane = (agentId) => workers.find((w) => w.id === agentId).provider.toLowerCase();
+  const seen = learned.map((o) => [o.signal, workers.find((w) => w.id === o.agentId)?.rung, o.lane === lane(o.agentId)]).sort();
+  assert.deepEqual(seen, [["failed", "first", true], ["verified", "escalate", true], ["verified", "first", true]], JSON.stringify(learned));
+  console.log("ok: a swarm's spend is summed and the router learns from Faro's look");
 }
 
 try {

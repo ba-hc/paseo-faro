@@ -90,6 +90,11 @@ assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 10 }), {
 });
 assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0 }), {});
 assert.deepEqual(claudeEnv(null), {});
+// 1.21: Haiku is billed five times over past 100K prompt tokens, so its window is 90K at most, set or not.
+assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 0 }, "claude claude/claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "90000" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0 }, "claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "90000" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 60, claudeReadCap: 0 }, "claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "60000" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 0 }, "claude claude/claude-sonnet-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000" });
 ({ paseo } = fakePaseo({ config: { agents: { providers: { "claude-orq": { extends: "claude" }, "codex-lean": { extends: "codex" } } } } }));
 assert.deepEqual([...(await claudeProviders(paseo))].sort(), ["claude", "claude-orq"]);
 

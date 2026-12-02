@@ -81,7 +81,7 @@ import * as actions from "./actions";
 import { insights } from "./insights";
 import { doctor } from "./doctor";
 import { archiveWorktrees as archiveWorktreeSpaces, listWorktrees as listWorktreeSpaces } from "./worktrees";
-import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, routeNow, routingTools, setTrackSource } from "./fleet";
+import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, readProviders, routeNow, routingTools, setTrackSource, warmFleet } from "./fleet";
 import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "../shared/router";
 import { DISCIPLINE, DISCIPLINE_LITE, LITE_KINDS, ROLE_PROMPTS } from "./roles";
 import { projectConfig, rulesNote } from "./project";
@@ -120,6 +120,7 @@ import { registerAccounts } from "./accounts";
 import { Spend } from "./spend";
 import { RESULT_BLOCK_HELP } from "../shared/worker";
 import { nextTask, planProgress } from "../shared/plan";
+import { HIVE_META } from "../shared/hive";
 import { configureRepo as writeRepoConfig, trustPreview as readTrustPreview } from "./repofiles";
 import { turnChanges as readTurnChanges, turnFileDiff as readTurnFileDiff } from "./lastturn";
 import { registerReview } from "./review-wire";
@@ -227,7 +228,14 @@ export default function contribute(host: PluginServerContext) {
   let lastPaseo: PaseoApi | null = null;
   const remember = (context: unknown) => {
     const paseo = (context as { paseo?: PaseoApi } | null | undefined)?.paseo;
-    if (paseo) lastPaseo = paseo;
+    if (!paseo) return;
+    // 1.21: the first call that brings an API warms the quotas and the Claude-like providers behind it,
+    // so the first agent open or route after a daemon start finds them instead of waiting a second.
+    if (!lastPaseo) {
+      warmFleet(paseo);
+      void claudeProviders(paseo);
+    }
+    lastPaseo = paseo;
   };
   const wrap =
     (fn: (...args: never[]) => unknown) =>
@@ -443,8 +451,8 @@ export default function contribute(host: PluginServerContext) {
   async function workhorseNames(paseo: PaseoApi, current: FaroValues | null): Promise<string[]> {
     try {
       const prefs = prefsOf(current);
-      const fleet = await loadFleet(paseo);
-      return currentLanes(usableLanes(fleet.providers, prefs))
+      // Models only, no quotas: a new agent's prompt never waits for the daemon's slow usage read.
+      return currentLanes(usableLanes(await readProviders(paseo), prefs))
         .filter((l) => isWorkhorse(l, prefs.workhorses))
         .map((l) => {
           const effort = horseEffort(l, prefs.workhorses);
@@ -743,24 +751,45 @@ export default function contribute(host: PluginServerContext) {
       const kind = typeof request.metadata?.[ROUTE_META.kind] === "string" ? (request.metadata[ROUTE_META.kind] as string) : null;
       const plainChat = inChatsFolder(request.cwd, current);
       const lite = !role && (plainChat || (!!kind && LITE_KINDS.has(kind)));
+      const delegated = typeof request.metadata?.[DELEGATED_BY] === "string";
+      const worker = delegated || (!!role && WORKER_ROLES.has(role));
+      const withTools = !!current?.routeTools && !worker && !plainChat;
+      const inProject = !!current?.routeTools && !plainChat;
+      const gitAsk = { cwd: request.cwd, role, kind };
+      // 1.21: every read the prompt below needs starts here, at once, and the answers are put in the
+      // fixed order after. They used to run one after another: about 150 ms on a cold folder, and a
+      // second more whenever the quota copy was stale. None of them rejects, so none can go unhandled.
+      const no = Promise.resolve(false);
+      const checkP =
+        current?.discipline && role !== ROLE_COUNCIL && role !== ROLE_COUNCIL_CHAIR && !plainChat && kind !== "explore"
+          ? Promise.all([checkCommand(request.cwd).catch(() => null), fullCheckCommand(request.cwd).catch(() => null)])
+          : null;
+      const repoP = current && !plainChat ? projectConfig(request.cwd).catch(() => null) : Promise.resolve(null);
+      const claudeP = claudeProviders(paseo);
+      const horsesP = withTools ? workhorseNames(paseo, current) : Promise.resolve([] as string[]);
+      const affectedP = current?.affectedTool && inProject ? affectedWire.wants(gitAsk).catch(() => false) : no;
+      const houseP = current?.houseChecks
+        ? repoP.then((repo) => houseWire.note({ cwd: request.cwd, role, kind, plainChat, checks: repo?.checks })).catch(() => null)
+        : Promise.resolve(null);
+      const breakingP = current?.breakingTool && inProject ? breakingWire.wants(gitAsk).catch(() => false) : no;
+      const twiceP = current?.twiceTool && inProject ? twiceWire.wants(gitAsk).catch(() => false) : no;
       if (current?.discipline) extra.push(lite ? DISCIPLINE_LITE : DISCIPLINE);
       if (rolePrompt) extra.push(rolePrompt);
       // The project's own "done" command, so every agent in a workspace holds the same bar.
-      if (current?.discipline && role !== ROLE_COUNCIL && role !== ROLE_COUNCIL_CHAIR && !plainChat && kind !== "explore") {
-        const [check, full] = await Promise.all([checkCommand(request.cwd).catch(() => null), fullCheckCommand(request.cwd).catch(() => null)]);
+      if (checkP) {
+        const [check, full] = await checkP;
         if (check) extra.push(checkNote(check, full));
       }
       // The repo's own rules from .faro/config.json, for every agent that works in it.
-      const repo = current && !plainChat ? await projectConfig(request.cwd).catch(() => null) : null;
+      const repo = await repoP;
       if (repo?.rules.length) extra.push(rulesNote(repo.rules));
       // Claude Code's context budget: compact earlier and cap single reads (helpers too).
-      const env = { ...((await claudeProviders(paseo)).has(request.provider) ? claudeEnv(settings) : {}), ...portEnv(request.cwd) };
+      // The open request names no model: the lane Faro routed it to (every swarm worker has one) says whether it is a Haiku.
+      const modelHint = `${request.provider} ${typeof request.metadata?.[ROUTE_META.lane] === "string" ? request.metadata[ROUTE_META.lane] : ""}`;
+      const env = { ...((await claudeP).has(request.provider.split("/")[0] ?? request.provider) ? claudeEnv(settings, modelHint) : {}), ...portEnv(request.cwd) };
       const withEnv = Object.keys(env).length > 0;
-      const delegated = typeof request.metadata?.[DELEGATED_BY] === "string";
-      const worker = delegated || (!!role && WORKER_ROLES.has(role));
       if (current?.routeTools && delegated) extra.push(WORKER_NOTE);
-      const withTools = !!current?.routeTools && !worker && !plainChat;
-      if (withTools) extra.push(mainNote(await workhorseNames(paseo, current)));
+      if (withTools) extra.push(mainNote(await horsesP));
       // Claims for everyone who edits in a project: the lead and its subagents alike.
       const withClaims = !!current?.routeTools && !plainChat && (withTools || delegated);
       // 1.13: tools and notes for agents that work in a project (memory, context, ...). Each feature
@@ -794,7 +823,7 @@ export default function contribute(host: PluginServerContext) {
       // end 1.15 tools
       // 1.16 tools
       // 1.16 B: `faro_affected` for agents in a git project (not plain chats, council seats or read-only helpers), while its setting is on.
-      if (current?.affectedTool && current.routeTools && !plainChat && (await affectedWire.wants({ cwd: request.cwd, role, kind }))) {
+      if (await affectedP) {
         more.push(...affectedWire.tools());
         extra.push(AFFECTED_NOTE);
       }
@@ -808,13 +837,11 @@ export default function contribute(host: PluginServerContext) {
       // 1.17 tools
       // 1.17 D: one line naming the house checks (`checks` in the trusted .faro/config.json) for agents in a git project, while its
       // setting is on. Not for plain chats, council seats or other read-only helpers.
-      if (current?.houseChecks) {
-        const house = await houseWire.note({ cwd: request.cwd, role, kind, plainChat, checks: repo?.checks });
-        if (house) extra.push(house);
-      }
+      const house = await houseP;
+      if (house) extra.push(house);
       // 1.17 C: `faro_contract_changes` for agents in a git project (not plain chats, council seats or read-only helpers), while its
       // setting is on.
-      if (current?.breakingTool && current.routeTools && !plainChat && (await breakingWire.wants({ cwd: request.cwd, role, kind }))) {
+      if (await breakingP) {
         more.push(...breakingWire.tools());
         extra.push(BREAKING_NOTE);
       }
@@ -822,7 +849,7 @@ export default function contribute(host: PluginServerContext) {
       // 1.18 tools
       // 1.18 B: `faro_similar_code` for agents in a git project (not plain chats, council seats or read-only helpers), while its
       // setting is on.
-      if (current?.twiceTool && current.routeTools && !plainChat && (await twiceWire.wants({ cwd: request.cwd, role, kind }))) {
+      if (await twiceP) {
         more.push(...twiceWire.tools());
         extra.push(TWICE_NOTE);
       }
@@ -1031,7 +1058,9 @@ export default function contribute(host: PluginServerContext) {
             mission.afterTurn(agent, entries);
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
             // 1.13 turn: features that read a finished turn (entries and recap are already read).
-            if (current?.learnRouting !== false) void track.turn(paseo, agent, entries).catch((error) => console.error("Faro: track:", error));
+            // A swarm worker's record comes from Faro's own look at its step (server/hive.ts), so it isn't counted twice.
+            const hiveWorker = (agent.metadata?.[HIVE_META] as { role?: unknown } | undefined)?.role === "worker";
+            if (current?.learnRouting !== false && !hiveWorker) void track.turn(paseo, agent, entries).catch((error) => console.error("Faro: track:", error));
             // 1.13 R: the workspace whose agent just finished is read again for collisions (about 20 s later).
             radarWire.afterTurn(paseo, agent, current);
             // 1.13 P: with "Prove after turns" on, a turn that changed tests and code is proven in the background.

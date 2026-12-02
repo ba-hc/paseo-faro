@@ -35,26 +35,50 @@ import { projectConfig, type ProjectConfig } from "./project";
 export { DELEGATED_BY };
 
 const TTL_MS = 60_000;
+/**
+ * Past `TTL_MS`, a read answers at once from what is kept, up to this age, and refreshes behind it (1.21).
+ * The daemon's usage read takes about a second, and every agent open, route and composer pill used to
+ * wait for it whenever the copy was over a minute old. Quotas move slowly, and a call that must be exact
+ * (a limit hit, Doctor, Refresh) passes `force`.
+ */
+const STALE_MS = 15 * 60_000;
 const LOAD_TTL_MS = 8_000;
+/** Running agents a minute old still spread work well enough; a newer count is read behind it. */
+const LOAD_STALE_MS = 60_000;
 let load: { at: number; byProvider: Record<string, number> } | null = null;
+let loadPending: Promise<Record<string, number>> | null = null;
 
 /** Agents running right now per provider, so parallel work spreads across subscriptions. */
 export async function readLoad(paseo: PaseoApi): Promise<Record<string, number>> {
-  if (load && Date.now() - load.at < LOAD_TTL_MS) return load.byProvider;
-  const byProvider: Record<string, number> = {};
-  try {
-    const page = await paseo.agents.list();
-    for (const entry of page.entries) {
-      const a = entry.agent as { provider?: string; status?: string; archivedAt?: string | null };
-      if (a.status !== "running" || a.archivedAt || !a.provider) continue;
-      const plan = subscriptionOf(a.provider);
-      byProvider[plan] = (byProvider[plan] ?? 0) + 1;
-    }
-  } catch (error) {
-    console.error("Faro: agent load:", error);
+  const age = load ? Date.now() - load.at : Infinity;
+  if (load && age < LOAD_TTL_MS) return load.byProvider;
+  if (load && age < LOAD_STALE_MS) {
+    void refreshLoad(paseo);
+    return load.byProvider;
   }
-  load = { at: Date.now(), byProvider };
-  return byProvider;
+  return refreshLoad(paseo);
+}
+
+function refreshLoad(paseo: PaseoApi): Promise<Record<string, number>> {
+  loadPending ??= (async () => {
+    const byProvider: Record<string, number> = {};
+    try {
+      const page = await paseo.agents.list();
+      for (const entry of page.entries) {
+        const a = entry.agent as { provider?: string; status?: string; archivedAt?: string | null };
+        if (a.status !== "running" || a.archivedAt || !a.provider) continue;
+        const plan = subscriptionOf(a.provider);
+        byProvider[plan] = (byProvider[plan] ?? 0) + 1;
+      }
+    } catch (error) {
+      console.error("Faro: agent load:", error);
+    }
+    load = { at: Date.now(), byProvider };
+    return byProvider;
+  })().finally(() => {
+    loadPending = null;
+  });
+  return loadPending;
 }
 type Fleet = { providers: ProviderInfo[]; quotas: QuotaInfo[]; fetchedAt: string; at: number };
 let cache: Fleet | null = null;
@@ -68,16 +92,51 @@ async function catalogue(paseo: PaseoApi) {
   return paseo.providers.waitForReady({ timeoutMs: 20_000 }).catch(() => first);
 }
 
-/** Providers and usage, cached for a minute so routing never waits on every call. */
+/**
+ * Providers and usage, kept a minute; past that a copy up to 15 minutes old answers at once while a
+ * new one is read behind it, so routing never waits on the daemon's slow usage read. `force` waits.
+ */
 export async function readFleet(paseo: PaseoApi, force = false): Promise<Fleet> {
-  if (!force && cache && Date.now() - cache.at < TTL_MS) return cache;
+  const age = cache ? Date.now() - cache.at : Infinity;
+  if (!force && cache && age < TTL_MS) return cache;
+  if (!force && cache && age < STALE_MS) {
+    void refreshFleet(paseo).catch(() => undefined);
+    return cache;
+  }
+  return refreshFleet(paseo);
+}
+
+/** Warms the fleet (and the running count) behind the first call that brings an API, so the first route doesn't wait. */
+export function warmFleet(paseo: PaseoApi): void {
+  if (cache || pending) return;
+  void refreshFleet(paseo).catch(() => undefined);
+  void readLoad(paseo).catch(() => undefined);
+}
+
+/** The catalogue half of the read in flight: what a caller that needs no quotas waits for (about 40 ms, not a second). */
+let pendingProviders: Promise<ProviderInfo[]> | null = null;
+
+/**
+ * Just the models the host can run, for callers that don't weigh quotas (the workhorse line in a new
+ * agent's prompt). With nothing kept yet it waits for the catalogue only, never for the usage read.
+ */
+export async function readProviders(paseo: PaseoApi): Promise<ProviderInfo[]> {
+  if (cache) return (await readFleet(paseo)).providers;
+  if (!pending) void refreshFleet(paseo).catch(() => undefined);
+  return pendingProviders ?? (await readFleet(paseo)).providers;
+}
+
+function refreshFleet(paseo: PaseoApi): Promise<Fleet> {
   if (pending) return pending;
+  const snapshotP = catalogue(paseo).catch((error: unknown) => {
+    console.error("Faro: provider catalogue:", error);
+    return null;
+  });
+  // Keep the last good catalogue when a read fails.
+  pendingProviders = snapshotP.then((snapshot) => (!snapshot && cache ? cache.providers : providersFromSnapshot(snapshot?.entries)));
   pending = (async () => {
     const [snapshot, usage] = await Promise.all([
-      catalogue(paseo).catch((error: unknown) => {
-        console.error("Faro: provider catalogue:", error);
-        return null;
-      }),
+      snapshotP,
       paseo.providers.listUsage().catch((error: unknown) => {
         console.error("Faro: usage:", error);
         return null;
@@ -89,13 +148,13 @@ export async function readFleet(paseo: PaseoApi, force = false): Promise<Fleet> 
       fetchedAt: new Date().toISOString(),
       at: Date.now(),
     };
-    // Keep the last good catalogue when a read fails.
     if (!snapshot && cache) next.providers = cache.providers;
     if (!usage && cache) next.quotas = cache.quotas;
     cache = next;
     return next;
   })().finally(() => {
     pending = null;
+    pendingProviders = null;
   });
   return pending;
 }

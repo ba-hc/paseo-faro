@@ -14,6 +14,7 @@ import { HIVE_SIZES, hiveLine, hiveRead, hiveStop, type HiveStep, type HiveView 
 import { HOME_GLASS } from "./home/constants";
 import { homeGlass } from "./home/Hero";
 import { useT } from "./i18n";
+import { tokenText, usdText } from "../shared/turns";
 import { clockOf } from "./logic";
 import { Fold, useTooltip } from "./motion";
 import { ModelStack, PopIcon, RollNumber, Shake, SwapIn } from "./flair";
@@ -358,6 +359,8 @@ function StepRow({ c, step, index, look, onOpen, span, breathe }: { c: Colors; s
   const t = useT();
   const k = neutral(isLight(c.surface0));
   const time = step.secs != null ? clockOf(step.secs * 1000) : null;
+  // What its models spent on it (1.21): dollars when they report a price, else tokens.
+  const cost = step.spend ? (step.spend.usd !== null ? usdText(step.spend.usd) : t("{n} tokens", { n: tokenText(step.spend.tokens) })) : null;
   const files = step.files.length ? step.files.slice(0, 2).join(", ") + (step.files.length > 2 ? ` +${step.files.length - 2}` : "") : null;
   const after = step.needs.length && step.state === "wait" ? t("after {steps}", { steps: step.needs.map((n) => n + 1).join(", ") }) : null;
   const body = (hovered: boolean) => (
@@ -369,11 +372,11 @@ function StepRow({ c, step, index, look, onOpen, span, breathe }: { c: Colors; s
         <Text numberOfLines={2} style={{ color: step.state === "skipped" ? c.foregroundMuted : c.foreground, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>
           {step.text}
         </Text>
-        {step.model || time || after ? (
+        {step.model || time || cost || after ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
             {step.model ? <ModelMark c={c} vendor={step.vendor} model={step.model} size={11} /> : null}
             <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
-              {[named(step.model), time, after].filter(Boolean).join(" · ")}
+              {[named(step.model), time, cost, after].filter(Boolean).join(" · ")}
             </Text>
           </View>
         ) : null}
@@ -561,7 +564,10 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
               { key: "merged", label: t("Merged"), value: `${line.done}/${line.total}`, tone: line.done && line.done === line.total ? c.statusSuccess : undefined },
               { key: "work", label: t("Working"), value: String(line.running), tone: line.running ? c.accent : undefined },
               { key: "failed", label: t("Missed"), value: String(line.failed), tone: line.failed ? c.statusDanger : undefined },
-              { key: "models", label: t("Models"), value: String(models) },
+              // What it cost, once a model reported a turn (1.21); the header already shows who works.
+              hive.spend
+                ? { key: "spent", label: hive.spend.usd !== null ? t("Spent") : t("Tokens"), value: hive.spend.usd !== null ? usdText(hive.spend.usd) : tokenText(hive.spend.tokens) }
+                : { key: "models", label: t("Models"), value: String(models) },
             ]}
           />
         ) : null}
