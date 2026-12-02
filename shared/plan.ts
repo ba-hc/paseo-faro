@@ -114,20 +114,36 @@ export function wavesOf(steps: ReadonlyArray<{ needs: readonly number[] }>): num
   return memo;
 }
 
-const overlapPaths = (a: readonly string[], b: readonly string[]): boolean =>
+/** A path as plans write it, for comparing: forward slashes, no `./` in front, no `/` at the end. */
+export const planPath = (p: string): string => p.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+
+/** Two lists of paths share a file: the same path, or one inside the other's folder. */
+export const overlapPaths = (a: readonly string[], b: readonly string[]): boolean =>
   a.some((x) => {
-    const p = x.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const p = planPath(x);
     return b.some((y) => {
-      const q = y.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+      const q = planPath(y);
       return !!p && !!q && (p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`));
     });
   });
 
 /**
+ * `strict` (a swarm): a step that names no files may touch any file, so it runs alone. Without
+ * it, as for a contract's plan, a step with no files never clashes.
+ */
+export type BatchOpts = { strict?: boolean };
+
+/** Two steps that may not run at the same time: they share a path (or, strict, one names none). */
+export function stepsClash(a: { files: readonly string[] }, b: { files: readonly string[] }, strict = false): boolean {
+  if (strict && (!a.files.length || !b.files.length)) return true;
+  return overlapPaths(a.files, b.files);
+}
+
+/**
  * The order agents run in: wave by wave, at most `cap` at once, and never two on the same file in
  * one batch (the second waits for the next batch). Each batch is a list of step indexes.
  */
-export function planBatches(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, cap: number): number[][] {
+export function planBatches(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, cap: number, opts: BatchOpts = {}): number[][] {
   const waves = wavesOf(steps);
   const top = Math.max(0, ...waves);
   const width = Math.max(1, Math.floor(cap));
@@ -138,7 +154,7 @@ export function planBatches(steps: ReadonlyArray<{ needs: readonly number[]; fil
       const batch: number[] = [];
       const left: number[] = [];
       for (const i of rest) {
-        if (batch.length < width && !batch.some((j) => overlapPaths(steps[i]!.files, steps[j]!.files))) batch.push(i);
+        if (batch.length < width && !batch.some((j) => stepsClash(steps[i]!, steps[j]!, opts.strict))) batch.push(i);
         else left.push(i);
       }
       out.push(batch);
@@ -146,6 +162,156 @@ export function planBatches(steps: ReadonlyArray<{ needs: readonly number[]; fil
     }
   }
   return out;
+}
+
+// ── Rolling, not in batches (1.20) ───────────────────────────────────────────────────────────
+
+/**
+ * Steps that wait for each other in a circle, by index. `wavesOf` ignores such a wait; a scheduler
+ * that honoured it would wait forever. Pure, for the plan's lint.
+ */
+export function needsCycle(steps: ReadonlyArray<{ needs: readonly number[] }>): number[] {
+  const n = steps.length;
+  const reaches = (from: number, to: number): boolean => {
+    const seen = new Set<number>();
+    const stack = [...steps[from]!.needs];
+    while (stack.length) {
+      const d = stack.pop()!;
+      if (d === to) return true;
+      if (d < 0 || d >= n || seen.has(d)) continue;
+      seen.add(d);
+      stack.push(...steps[d]!.needs);
+    }
+    return false;
+  };
+  return [...Array(n).keys()].filter((i) => reaches(i, i));
+}
+
+/**
+ * The barrier order the rolling scheduler keeps to: each step's place (`rank`) and batch in
+ * `planBatches`, and the waits that count (`needs`: only those on a step of an earlier wave, so a
+ * wait in a circle is dropped the way `wavesOf` drops it, and nothing can wait forever).
+ */
+export type RollOrder = { rank: number[]; batch: number[]; needs: number[][]; strict: boolean };
+
+export function rollOrder(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, cap: number, opts: BatchOpts = {}): RollOrder {
+  const waves = wavesOf(steps);
+  const batches = planBatches(steps, cap, opts);
+  const rank: number[] = Array.from({ length: steps.length }, () => 0);
+  const batch: number[] = Array.from({ length: steps.length }, () => 0);
+  let r = 0;
+  for (const [b, list] of batches.entries()) {
+    for (const i of list) {
+      rank[i] = r++;
+      batch[i] = b;
+    }
+  }
+  const needs = steps.map((s, i) => [...new Set(s.needs)].filter((d) => d >= 0 && d < steps.length && d !== i && waves[d]! < waves[i]!));
+  return { rank, batch, needs, strict: !!opts.strict };
+}
+
+/** Where each step stands. `started`: running now, merged, or failed after it ran. `dead`: failed or skipped. */
+export type RollState = {
+  started: ReadonlySet<number>;
+  running: ReadonlySet<number>;
+  merged: ReadonlySet<number>;
+  dead: ReadonlySet<number>;
+};
+
+/**
+ * Steps that can never run because a step they wait for failed or was skipped. The runner marks
+ * them skipped (and runs this again, since a skip can doom another) before it starts anything.
+ */
+export function doomedSteps(order: RollOrder, state: RollState): number[] {
+  return order.needs.flatMap((needs, i) => (!state.started.has(i) && !state.dead.has(i) && needs.some((d) => state.dead.has(d)) ? [i] : []));
+}
+
+/**
+ * The steps to start now, in order. A step starts once every step it waits for is merged, when no
+ * running step shares a path with it, and while fewer than `cap` run. Two rules keep it from ever
+ * finishing later than the batches (`planBatches`) would, whatever the steps take:
+ * - it never jumps an unfinished step ahead of it in that order that shares a path with it;
+ * - it leaves a slot for every step of an earlier batch that hasn't started.
+ * Within those, a step no longer waits for the slowest of its batch. Pure, for tests.
+ */
+export function rollingStarts(steps: ReadonlyArray<{ files: readonly string[] }>, cap: number, state: RollState, order: RollOrder): number[] {
+  const width = Math.max(1, Math.floor(cap));
+  const byRank = [...steps.keys()].sort((a, b) => order.rank[a]! - order.rank[b]!);
+  const running = new Set(state.running);
+  const chosen = new Set<number>();
+  const waiting = (j: number) => !state.started.has(j) && !state.dead.has(j) && !chosen.has(j);
+  const unfinished = (j: number) => !state.merged.has(j) && !state.dead.has(j);
+  const out: number[] = [];
+  for (const i of byRank) {
+    if (running.size >= width) break;
+    if (!waiting(i)) continue;
+    if (!order.needs[i]!.every((d) => state.merged.has(d))) continue;
+    if ([...running].some((j) => stepsClash(steps[i]!, steps[j]!, order.strict))) continue;
+    if (byRank.some((j) => order.rank[j]! < order.rank[i]! && unfinished(j) && stepsClash(steps[i]!, steps[j]!, order.strict))) continue;
+    const held = byRank.filter((j) => order.batch[j]! < order.batch[i]! && waiting(j)).length;
+    if (running.size + 1 + held > width) continue;
+    out.push(i);
+    chosen.add(i);
+    running.add(i);
+  }
+  return out;
+}
+
+export type Schedule = { start: Array<number | null>; end: Array<number | null>; makespan: number };
+
+/** The swarm's run as `rollingStarts` plays it, for steps that take `dur` (and fail in `fails`). Pure, for tests and estimates. */
+export function rollingSchedule(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, cap: number, dur: readonly number[], opts: BatchOpts & { fails?: ReadonlySet<number> } = {}): Schedule {
+  const order = rollOrder(steps, cap, opts);
+  const start: Array<number | null> = steps.map(() => null);
+  const end: Array<number | null> = steps.map(() => null);
+  const started = new Set<number>();
+  const running = new Set<number>();
+  const merged = new Set<number>();
+  const dead = new Set<number>();
+  let t = 0;
+  for (;;) {
+    const state = { started, running, merged, dead };
+    for (let doom = doomedSteps(order, state); doom.length; doom = doomedSteps(order, state)) for (const i of doom) dead.add(i);
+    for (const i of rollingStarts(steps, cap, state, order)) {
+      started.add(i);
+      running.add(i);
+      start[i] = t;
+      end[i] = t + Math.max(0, dur[i] ?? 0);
+    }
+    if (!running.size) break;
+    t = Math.min(...[...running].map((i) => end[i]!));
+    for (const i of [...running]) {
+      if (end[i] !== t) continue;
+      running.delete(i);
+      if (opts.fails?.has(i)) dead.add(i);
+      else merged.add(i);
+    }
+  }
+  return { start, end, makespan: Math.max(0, ...end.map((e) => e ?? 0)) };
+}
+
+/** The same steps in batches, each waiting for the slowest of the one before (Faro before 1.20). Pure, for tests. */
+export function barrierSchedule(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, cap: number, dur: readonly number[], opts: BatchOpts & { fails?: ReadonlySet<number> } = {}): Schedule {
+  const order = rollOrder(steps, cap, opts);
+  const start: Array<number | null> = steps.map(() => null);
+  const end: Array<number | null> = steps.map(() => null);
+  const dead = new Set<number>();
+  let t = 0;
+  for (const batch of planBatches(steps, cap, opts)) {
+    let last = t;
+    for (const i of batch) {
+      if (order.needs[i]!.some((d) => dead.has(d))) {
+        dead.add(i);
+        continue;
+      }
+      start[i] = t;
+      end[i] = t + Math.max(0, dur[i] ?? 0);
+      last = Math.max(last, end[i]!);
+      if (opts.fails?.has(i)) dead.add(i);
+    }
+    t = last;
+  }
+  return { start, end, makespan: Math.max(0, ...end.map((e) => e ?? 0)) };
 }
 
 export type WaveSummary = { waves: number; widest: number; serial: number | null; parallel: number | null; saved: number | null };

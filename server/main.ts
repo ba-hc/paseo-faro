@@ -4,6 +4,9 @@ import type { PaseoApi } from "./paseo";
 import type { AgentToolDefinition, PluginServerContext } from "@getpaseo/plugin/server";
 import {
   ARENA_KIND,
+  JUDGE_META,
+  arenaJudge,
+  type ArenaWhy,
   COUNCIL_META,
   CWD_META,
   archiveWorktrees,
@@ -70,7 +73,8 @@ import {
 import * as faro from "./faro";
 import { excludeScratch, sharedGitSummary } from "./git";
 import { pushBody, pushTitle } from "../shared/push-i18n";
-import { Arenas, startJudge, type Arena } from "./arena";
+import { Arenas, arenaPrePass, judgeUnsure, readArena, startJudge, type Arena, type ArenaPick } from "./arena";
+import { latestExchange } from "./timeline";
 import { decideKind, resetDecider } from "./decider";
 import { Limits, isLimitError } from "./limits";
 import * as actions from "./actions";
@@ -836,6 +840,12 @@ export default function contribute(host: PluginServerContext) {
 
   // ── Arenas: when every model in a best-of-N run finishes, a judge compares them ──
   const arenas = new Arenas();
+  /** The push line when the check picked a candidate (1.20). */
+  const ARENA_PICKED: Record<ArenaWhy, string> = {
+    "only-pass": "Only one passes the check: Faro picked it, no judge needed.",
+    closest: "None passes the check: Faro picked the closest.",
+    same: "The ones that pass made the same change: Faro picked one.",
+  };
   async function settleArena(agent: Parameters<Arenas["track"]>[0], failed: boolean, paseo: PaseoApi) {
     if (typeof agent.metadata?.[SWARM_META.id] !== "string") return;
     const arena = await arenas.settle(paseo, agent, failed);
@@ -850,35 +860,77 @@ export default function contribute(host: PluginServerContext) {
     if (total === 0) return;
     fire({ event: "onArenaDone", cwd: arena.root ?? "", title: `Arena "${arena.title}" finished`, detail: `${total - errors} of ${total} finished.`, ok: errors === 0 });
     let judge: { agentId: string } | null = null;
+    let pick: ArenaPick | null = null;
     // A judge needs at least two finished attempts to compare.
     if (current?.autoJudge && total - errors >= 2) {
       try {
-        judge = await startJudge(paseo, arena, current);
-        if (judge) {
-          await paseo.agents
-            .ref(judge.agentId)
-            .timeline.append({ type: "plugin", id: `arena-${arena.id}`, kind: ARENA_KIND, version: 1, data: { swarmId: arena.id, title: arena.title } })
-            .catch((error: unknown) => console.error("Faro: arena card:", error));
+        // 1.20: what the check already decides needs no judge; the card keeps "Judge anyway".
+        const read = await readArena(arena);
+        pick = arenaPrePass(read.rows);
+        if (pick) {
+          arenas.remember(arena);
+          await appendArenaCard(paseo, pick.agentId, arena, pick);
+        } else {
+          judge = await startJudge(paseo, arena, current, { read });
+          if (judge) await appendArenaCard(paseo, judge.agentId, arena);
         }
       } catch (error) {
         console.error("Faro: judge:", error);
       }
     }
     if (!current?.notifySwarmDone || quietNow(current)) return;
+    const open = pick?.agentId ?? judge?.agentId ?? null;
     try {
       await notify({
         title: `Arena "${arena.title}" finished`,
-        body: [
-          `${total - errors} of ${total} finished.`,
-          judge ? "The judge is comparing them." : "Open it to compare.",
-        ].join(" "),
+        body: [`${total - errors} of ${total} finished.`, pick ? ARENA_PICKED[pick.why] : judge ? "The judge is comparing them." : "Open it to compare."].join(" "),
         key: `arena:${arena.id}`,
-        ...(judge ? { open: { type: "agent" as const, agentId: judge.agentId } } : {}),
+        ...(open ? { open: { type: "agent" as const, agentId: open } } : {}),
       });
     } catch (error) {
       console.error("Faro: arena notice:", error);
     }
   }
+  /** The arena card: in the judge's chat, or in the picked candidate's when the check decided. */
+  async function appendArenaCard(paseo: PaseoApi, agentId: string, arena: Arena, pick?: ArenaPick): Promise<void> {
+    await paseo.agents
+      .ref(agentId)
+      .timeline.append({ type: "plugin", id: `arena-${arena.id}`, kind: ARENA_KIND, version: 1, data: { swarmId: arena.id, title: arena.title, ...(pick ? { pick } : {}) } })
+      .catch((error: unknown) => console.error("Faro: arena card:", error));
+  }
+  /**
+   * A mid-tier judge that ended `CONFIDENCE: low` hands the arena to a max-tier one, once (1.20).
+   * From `agent.turn.after` for a completed turn of a judge.
+   */
+  async function judgeTurn(paseo: PaseoApi, agent: { id: string; metadata?: Record<string, unknown> | null }): Promise<void> {
+    const swarmId = agent.metadata?.["faro.arena"];
+    if (typeof swarmId !== "string" || agent.metadata?.[JUDGE_META.tier] !== "std" || agent.metadata?.[JUDGE_META.handed]) return;
+    if (!judgeUnsure((await latestExchange(paseo, agent.id)).answer)) return;
+    await paseo.agents.ref(agent.id).setMetadata({ [JUDGE_META.handed]: true });
+    const { arena } = await arenas.load(paseo, swarmId);
+    if (!arena) return;
+    const current = await valuesOrNull();
+    const next = await startJudge(paseo, arena, current, { escalate: true, after: agent.id });
+    if (!next) return;
+    await appendArenaCard(paseo, next.agentId, arena);
+    if (!current?.notifySwarmDone || quietNow(current)) return;
+    await notify({
+      title: `Arena "${arena.title}": a second judge`,
+      body: "The first judge wasn't sure. A stronger one is comparing them.",
+      key: `arena2:${arena.id}`,
+      open: { type: "agent" as const, agentId: next.agentId },
+    });
+  }
+  // "Judge anyway", on a card where the check decided: a judge after all, once.
+  server.handle(arenaJudge, async ({ swarmId }, { paseo }) => {
+    const { arena, judges } = await arenas.load(paseo, swarmId);
+    if (judges[0]) return { ok: true, agentId: judges[0], message: "A judge is already comparing them." };
+    if (!arena) return { ok: false, agentId: null, message: "This arena's candidates are gone." };
+    const judge = await startJudge(paseo, arena, await valuesOrNull());
+    if (!judge) return { ok: false, agentId: null, message: "No candidate is left to compare." };
+    await appendArenaCard(paseo, judge.agentId, arena);
+    return { ok: true, agentId: judge.agentId, message: "The judge is comparing them." };
+  });
 
   /** The composer has no cwd; the folder on the agent's metadata lets Tools find its repo. */
   function stampCwd(paseo: PaseoApi, agent: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null; background?: boolean }): void {
@@ -1009,6 +1061,8 @@ export default function contribute(host: PluginServerContext) {
             if (agent.metadata?.[SCHEDULE_META]) void schedules.settle(paseo, agent).catch((error) => console.error("Faro: schedule:", error));
             // 1.13 H: a Someday run is archived when it changed nothing, checked when it did.
             if (agent.metadata?.["faro.harvest"]) void harvestWire.settle(paseo, agent).catch((error) => console.error("Faro: harvest:", error));
+            // 1.20: a mid-tier judge that ended unsure hands the arena to a stronger one.
+            if (agent.metadata?.["faro.arena"]) void judgeTurn(paseo, agent).catch((error) => console.error("Faro: second judge:", error));
             if (!current || quietFinish(agent) || snoozedBefore) return;
             // A question needs you now; a plain finish can wait for the morning digest.
             const asks = asksUser(recap);

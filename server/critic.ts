@@ -14,7 +14,7 @@ import type { PaseoApi } from "./paseo";
 import type { FaroValues } from "../shared/contracts";
 import { applyFix, criticPrompt, openRisks, parseCritic, planTasks, type CriticNote } from "../shared/plan";
 import { normPath } from "../shared/path";
-import { laneLabel, pickConfig, type TaskKind } from "../shared/router";
+import { laneLabel, pickConfig, type TaskKind, type Tier } from "../shared/router";
 import { routeMeta, routeNow } from "./fleet";
 import { faroState } from "./state";
 import { latestExchange } from "./timeline";
@@ -31,6 +31,8 @@ export type HelperRun = {
   avoidVendors?: string[];
   /** Pin a lane, when the contract named its checker. */
   prefer?: string | null;
+  /** The highest tier it may use (1.20): reading a plan is a mid-tier job, not a max-tier one. */
+  ceiling?: Tier;
   timeoutMs?: number;
 };
 export type HelperResult = { text: string | null; label: string | null; error: string | null };
@@ -41,7 +43,7 @@ export const HELPER_TIMEOUT_MS = 4 * 60_000;
 export async function runHelper(paseo: PaseoApi, values: FaroValues | null, run: HelperRun): Promise<HelperResult> {
   let id: string | null = null;
   try {
-    const result = await routeNow(paseo, values, { kind: run.kind, avoidVendors: run.avoidVendors ?? [], ...(run.prefer ? { prefer: run.prefer } : {}) }, run.cwd);
+    const result = await routeNow(paseo, values, { kind: run.kind, avoidVendors: run.avoidVendors ?? [], ...(run.prefer ? { prefer: run.prefer } : {}), ...(run.ceiling ? { ceiling: run.ceiling } : {}) }, run.cwd);
     const pick = result.picks[0];
     if (!pick || pick.score <= -5) return { text: null, label: null, error: "No model has quota for a helper right now." };
     const options = {
@@ -162,6 +164,8 @@ export class Critics {
         prompt: criticPrompt(plan),
         title: "Critic · reading the plan",
         kind: "review",
+        // A plan is a few thousand tokens to read: a mid-tier model from another vendor reads it well.
+        ceiling: "std",
         avoidVendors: avoid,
       });
       const parsed = run.text ? parseCritic(run.text, planTasks(plan).length) : null;

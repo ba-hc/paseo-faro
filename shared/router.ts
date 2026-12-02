@@ -104,6 +104,12 @@ export type RouteRequest = {
   /** A swarm: one tier down from the kind's own, and the premium lanes only as a last resort. */
   cheap?: boolean;
   /**
+   * The highest tier this job may use (1.20): a critic reading a plan, or an arena judge before it
+   * says it is unsure, needs no max-tier model. Lanes above it are picked only when none at or
+   * below it has quota; a lane you pinned is never held back.
+   */
+  ceiling?: Tier;
+  /**
    * What worked for you (shared/track.ts): a nudge of at most two points per "provider/model|kind",
    * earned from your own verified and undone turns. Absent, routing is as before.
    */
@@ -570,9 +576,11 @@ export function healthByProvider(quotas: QuotaInfo[], now: number): Map<string, 
 
 // ── Ranking ───────────────────────────────────────────────────────────────────────────────────
 
-function pickEffort(lane: Lane, kind: TaskKind, strategy: Strategy): string | null {
+function pickEffort(lane: Lane, kind: TaskKind, strategy: Strategy, light = false): string | null {
   if (lane.thinkingOptions.length === 0) return null;
   const wanted = [...EFFORT[kind]];
+  // Under a ceiling below the kind's own tier, the job is a lighter one: medium first.
+  if (light) wanted.unshift("medium");
   // Saver thins the doing, not the thinking: a plan every worker follows, a review or a debug keep
   // their effort (a few thousand tokens), while builds, reads and quick jobs go light.
   if (strategy === "saver" && !PREMIUM_KINDS.has(kind)) wanted.unshift("low", "medium");
@@ -591,7 +599,11 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
   const horses = new Set(lanes.filter((l) => isWorkhorse(l, prefs.workhorses)).map((l) => l.key));
   const prefer = req.prefer?.trim().toLowerCase() || null;
   const avoid = new Set(req.avoidVendors ?? []);
-  const wantTier = shift(WANTED_TIER[req.kind], req.cheap ? "saver" : prefs.strategy, req.escalate);
+  const shifted = shift(WANTED_TIER[req.kind], req.cheap ? "saver" : prefs.strategy, req.escalate);
+  const ceiling = req.ceiling ? TIERS.indexOf(req.ceiling) : null;
+  const wantTier = ceiling !== null && TIERS.indexOf(shifted) > ceiling ? req.ceiling! : shifted;
+  const light = ceiling !== null && ceiling < TIERS.indexOf(WANTED_TIER[req.kind]);
+  const pinnedKeys = new Set<string>();
   const order = VENDOR_ORDER[req.kind];
   const reserve = prefs.reservePct / 100;
   const pinned = prefs.overrides[req.kind];
@@ -612,6 +624,7 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     const pin = pinned === lane.key || (pinned === lane.provider && !ultra) || asked;
     if (pin) {
       score += 20;
+      pinnedKeys.add(lane.key);
       reasons.push(asked ? "asked by the main agent" : "pinned in settings");
     } else if (ultra) {
       score -= 10;
@@ -731,22 +744,29 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
         }
       }
     }
-    const thinking = horseEffort(lane, prefs.workhorses) ?? pickEffort(lane, req.kind, prefs.strategy);
+    if (ceiling !== null && !pin && TIERS.indexOf(lane.tier) > ceiling) {
+      score -= 4;
+      reasons.push("more than this job needs");
+    }
+    const thinking = horseEffort(lane, prefs.workhorses) ?? pickEffort(lane, req.kind, prefs.strategy, light && !pin);
     return { lane, thinking, score: Math.round(score * 100) / 100, reasons, quota };
   });
 
   ranked.sort((a, b) => b.score - a.score);
+  // Under a ceiling, the lanes at or below it, unless none of them has quota.
+  const within = ceiling === null ? ranked : ranked.filter((p) => pinnedKeys.has(p.lane.key) || TIERS.indexOf(p.lane.tier) <= ceiling);
+  const pool = within.some((p) => p.score > -5) ? within : ranked;
   const count = Math.max(1, req.count ?? 1);
   const picks: Pick[] = [];
   const vendors = new Set<string>();
-  for (const p of ranked) {
+  for (const p of pool) {
     if (picks.length >= count) break;
     if (count > 1 && vendors.has(p.lane.vendor)) continue;
     picks.push(p);
     vendors.add(p.lane.vendor);
   }
   // Not enough vendors for an arena: fill with the next best lanes.
-  for (const p of ranked) {
+  for (const p of pool) {
     if (picks.length >= count) break;
     if (!picks.includes(p)) picks.push(p);
   }

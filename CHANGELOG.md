@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.20.0 — 2026-12-02
+
+Swarms finish sooner and cheap models can't weaken tests to get a step through. No model spend is added.
+
+### Swarms: rolling, with gates around the models
+- **Steps roll instead of waiting for the batch.** A swarm used to run its steps in batches, and a batch waited for its slowest step before the next one started. Now each step starts as soon as the steps it needs are merged, no step at work touches its files, and a slot is free; each is routed as it starts and merged the moment it passes, one merge at a time. A step never jumps an earlier one it shares files with, and a free slot goes to an earlier batch first, so a swarm never ends later than batch by batch. Property tests hold it to that over 1,500 random plans. On the usual plan shapes it ends 20–29% sooner in simulation. `planBatches` stays for the card and the ETA.
+- **The plan is linted before any worker starts.** A step with no `files:`, steps that wait for each other in a circle, a path that isn't in the repo and whose folder isn't either. The planner, still warm, gets one turn to fix them, and its fix is kept only if fewer are left. A step with no files runs alone.
+- **Your branch is checked first.** The project check runs on the swarm's branch while the planner works. If it fails there twice, the swarm stops before any step is spent on it; if it fails once and then passes, the card says the check may be flaky. A plan where no two steps can run side by side says so.
+- **Each step stays in its lane.** Before its check, a step's changes are compared with the files it named. A test beside a named file, a lockfile beside its manifest and new files in a named folder are fine; anything else goes back to its model with the list.
+- **Weakened tests don't merge.** The hard checks run on each step's own diff at merge: a removed, skipped or loosened test, a deleted test file, or something secret sends the step back up the ladder with what was found. A step that asks to remove tests may remove them, but never loosen an assertion.
+- **A time budget per step.** Three times the median of the steps already finished, 10 minutes at least (45 before any has finished). Past it Faro stops the turn, the gates read what it left, and the ladder takes over.
+- **Stop is immediate.** It archives the models at work and the planner and ends the swarm, instead of waiting for them to finish.
+
+### Arena: the check decides first
+- **No judge when the check already decides.** When exactly one candidate that changed something passes, Faro picks it. When every one fails, the closest, by failed tests and then the smaller diff. When the ones that pass made the same change, either. The arena card goes in the picked candidate's chat with why, the push says which one, and **Judge anyway** starts a judge if you want one.
+- **A mid-tier judge first.** Otherwise the judge starts on a mid-tier model and ends with `CONFIDENCE: high`, `medium` or `low`. Only a low one hands the arena to a max-tier judge, once.
+- **The critic's plan read** is held to a mid-tier model too. The router takes a ceiling: lanes above it are picked only when none at or below it has quota.
+
 ## 1.19.0 — 2026-12-02
 
 Faro opens faster, does less while you work, and every theme's text clears WCAG AA.

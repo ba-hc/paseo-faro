@@ -139,9 +139,9 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
   // Swarms: only from your tap on Home.
   server.handle(hiveStart, async (input, { paseo }) => hives.start(paseo, await deps.values(), input));
   server.handle(hiveRead, async ({ workspaceId }) => ({ hive: hives.byWorkspace(workspaceId) }));
-  server.handle(hiveStop, async ({ id }) => {
-    const ok = hives.stop(id);
-    return { ok, message: ok ? "Stopping after the models at work finish." : "This swarm isn't running." };
+  server.handle(hiveStop, async ({ id }, { paseo }) => {
+    const ok = await hives.stop(paseo, id);
+    return { ok, message: ok ? "Stopping: archiving the models at work." : "This swarm isn't running." };
   });
 
   // ── Hooks ──

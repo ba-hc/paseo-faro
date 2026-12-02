@@ -1,12 +1,13 @@
 import type { PaseoApi } from "./paseo";
-import { LABEL_ROLE, ROLE_JUDGE, SWARM_META, type FaroProfile, type FaroValues } from "../shared/contracts";
+import { JUDGE_META, LABEL_ROLE, ROLE_JUDGE, SWARM_META, type ArenaWhy, type FaroProfile, type FaroValues } from "../shared/contracts";
 import { laneLabel, pickConfig, vendorOf } from "../shared/router";
 import { readProfiles } from "./faro";
 import { routeMeta, routeNow } from "./fleet";
-import { gitSummary } from "./git";
+import { git, gitSummary } from "./git";
 import { runCheck, type CheckRun } from "./check";
 import { failureExcerpt } from "../shared/clean";
 import { inBatches } from "./batch";
+import { treeOf } from "./lab";
 
 /** One model's attempt in a best-of-N arena. `archived`: the user archived it before it finished. */
 type Candidate = {
@@ -65,6 +66,42 @@ const JUDGED_CAP = 500;
 export class Arenas {
   private arenas = new Map<string, Arena>();
   private judgedIds = new Set<string>();
+  /** Arenas Faro decided without a judge, kept for "Judge anyway" (the oldest go first). */
+  private decided = new Map<string, Arena>();
+
+  /** Keeps an arena Faro decided by its check, so "Judge anyway" finds its candidates. */
+  remember(arena: Arena): void {
+    this.decided.set(arena.id, arena);
+    if (this.decided.size > 50) this.decided.delete(this.decided.keys().next().value!);
+  }
+
+  /**
+   * An arena and its judges as the agent list has them, without touching what is tracked: for
+   * "Judge anyway" after a restart, and for a second judge when the first was unsure.
+   */
+  async load(paseo: PaseoApi, swarmId: string): Promise<{ arena: Arena | null; judges: string[] }> {
+    const kept = this.decided.get(swarmId);
+    const judges: string[] = [];
+    let arena: Arena | null = kept ? { ...kept, candidates: new Map(kept.candidates) } : null;
+    for (const agent of await this.listAll(paseo)) {
+      if (text(agent.metadata?.["faro.arena"]) === swarmId && !agent.archivedAt) judges.push(agent.id);
+      if (kept || text(agent.metadata?.[SWARM_META.id]) !== swarmId) continue;
+      const info = arenaOf(agent);
+      if (!info) continue;
+      arena ??= { ...info, candidates: new Map(), judged: true };
+      const status = agent.status ?? "";
+      arena.candidates.set(agent.id, {
+        agentId: agent.id,
+        workspaceId: agent.workspaceId ?? null,
+        cwd: agent.cwd,
+        provider: agent.provider,
+        model: agent.model ?? null,
+        title: agent.title ?? null,
+        state: agent.archivedAt ? "archived" : status === "running" || status === "initializing" ? "running" : status === "error" ? "failed" : "done",
+      });
+    }
+    return { arena, judges };
+  }
 
   /** Registers a new candidate. Returns null for agents outside any arena. */
   track(agent: AgentLike, state: Candidate["state"] = "running"): Arena | null {
@@ -228,14 +265,130 @@ export function checkLines(run: CheckRun | null): string[] {
   return [`   Check: FAIL (${why}, ${secs} s)`, excerpt];
 }
 
-/** Starts a read-only judge in the project's root folder that compares every candidate. */
+// ── Before a judge: what the check already decides (1.20) ─────────────────────────────────────
+
+/** How many tests a check's output says failed, from the summary lines test runners print; null when it says no number. Pure, for tests. */
+export function failedTests(output: string): number | null {
+  const counts: number[] = [];
+  // "3 failed" (jest, vitest, pytest, cargo), "3 failing" (mocha), "Tests: 3 failed", "3 tests failed".
+  for (const m of output.matchAll(/\b(\d+)\s+(?:tests?\s+)?(?:failed|failing|failures?)\b/gi)) counts.push(Number(m[1]));
+  // node:test and TAP: "# fail 3".
+  for (const m of output.matchAll(/^#\s*fail\s+(\d+)/gim)) counts.push(Number(m[1]));
+  // unittest: "FAILED (failures=2, errors=1)".
+  for (const m of output.matchAll(/FAILED\s*\(([^)]*)\)/g)) {
+    const f = Number(/failures=(\d+)/.exec(m[1]!)?.[1] ?? 0) + Number(/errors=(\d+)/.exec(m[1]!)?.[1] ?? 0);
+    if (f) counts.push(f);
+  }
+  // go test: one "--- FAIL:" per test.
+  const go = output.match(/^\s*--- FAIL:/gm)?.length ?? 0;
+  if (go) counts.push(go);
+  const real = counts.filter((n) => Number.isFinite(n));
+  return real.length ? Math.max(...real) : null;
+}
+
+/**
+ * One candidate as the pre-pass sees it: its check (`ok` null when none ran or it timed out),
+ * the failed tests it reports, how many lines it changed, and its files' tree id.
+ */
+export type ArenaRow = { agentId: string; ok: boolean | null; failed: number | null; size: number | null; tree: string | null };
+export type ArenaPick = { agentId: string; why: ArenaWhy };
+
+/**
+ * What the check already decides, so no judge is started (1.20):
+ * - exactly one candidate that changed something passes: that one;
+ * - every one fails: the closest, by failed tests, then by the smaller diff;
+ * - the ones that pass made the same change (one tree): either.
+ * Anything else, or any candidate whose check didn't run, goes to a judge. Pure, for tests.
+ */
+export function arenaPrePass(rows: ReadonlyArray<ArenaRow>): ArenaPick | null {
+  if (rows.length < 2 || rows.some((r) => r.ok === null)) return null;
+  const real = rows.filter((r) => r.size !== 0);
+  if (!real.length) return null;
+  const pass = real.filter((r) => r.ok);
+  if (pass.length === 1) return { agentId: pass[0]!.agentId, why: "only-pass" };
+  if (pass.length === 0) {
+    const big = Number.POSITIVE_INFINITY;
+    const ranked = [...real].sort((a, b) => (a.failed ?? big) - (b.failed ?? big) || (a.size ?? big) - (b.size ?? big));
+    const [best, next] = ranked;
+    if (!best || best.failed === null) return null;
+    if (next && next.failed === best.failed && next.size === best.size) return null;
+    return { agentId: best.agentId, why: "closest" };
+  }
+  if (pass.every((r) => r.tree && r.tree === pass[0]!.tree)) return { agentId: pass[0]!.agentId, why: "same" };
+  return null;
+}
+
+/** True when a judge's answer ends unsure ("CONFIDENCE: low"): a stronger judge takes a second look. Pure, for tests. */
+export function judgeUnsure(answer: string | null | undefined): boolean {
+  const all = [...(answer ?? "").matchAll(/\bconfidence\b\s*\**\s*[:：=-]\s*\**\s*`?\s*(high|medium|low)\b/gi)];
+  return all.length > 0 && all.at(-1)![1]!.toLowerCase() === "low";
+}
+
+/** Each candidate's check, summary, size and tree, read once: the pre-pass and the judge's brief share it. */
+export type ArenaRead = {
+  candidates: Candidate[];
+  checks: Array<CheckRun | null>;
+  summaries: Array<Awaited<ReturnType<typeof gitSummary>>>;
+  rows: ArenaRow[];
+  base: Awaited<ReturnType<typeof gitSummary>>;
+};
+
+/** Lines changed since the fork from the arena's root, untracked files included: the tree against the fork. */
+async function diffSize(cwd: string, rootHead: string | null, tree: string | null): Promise<number | null> {
+  if (!rootHead || !tree) return null;
+  try {
+    const fork = (await git(cwd, ["merge-base", "HEAD", rootHead])).trim();
+    if (!fork) return null;
+    const stat = await git(cwd, ["diff", "--numstat", fork, tree]);
+    return stat
+      .split("\n")
+      .map((l) => l.split("\t"))
+      .reduce((sum, [a, d]) => sum + (Number(a) || 0) + (Number(d) || 0), 0);
+  } catch {
+    return null;
+  }
+}
+
+/** The project's check in every worktree, on the daemon, two at a time, with each one's size and tree. */
+export async function readArena(arena: Arena): Promise<ArenaRead> {
+  // An archived candidate's worktree may be gone; the rest are compared.
+  const candidates = [...arena.candidates.values()].filter((c) => c.state !== "archived");
+  const base = await gitSummary(arena.root);
+  const rootHead = (await git(arena.root, ["rev-parse", "HEAD"]).catch(() => "")).trim() || null;
+  const checks = await inBatches(
+    candidates.map((c) => () => runCheck(c.cwd).catch((): CheckRun | null => null)),
+    2,
+  );
+  const summaries = await Promise.all(candidates.map((c) => gitSummary(c.cwd)));
+  const rows = await Promise.all(
+    candidates.map(async (c, i): Promise<ArenaRow> => {
+      const run = checks[i] ?? null;
+      const tree = await treeOf(c.cwd).catch(() => null);
+      return {
+        agentId: c.agentId,
+        ok: run?.command && !run.timedOut ? run.ok : null,
+        failed: run?.command && !run.ok ? failedTests(run.output) : run?.ok ? 0 : null,
+        size: await diffSize(c.cwd, rootHead, tree),
+        tree,
+      };
+    }),
+  );
+  return { candidates, checks, summaries, rows, base };
+}
+
+/**
+ * Starts a read-only judge in the project's root folder that compares every candidate. It starts on
+ * a mid-tier model (1.20) and says how sure it is; only when it says it is unsure does a max-tier
+ * judge (`escalate`) take a second look. `read`: the checks the pre-pass already ran.
+ */
 export async function startJudge(
   paseo: PaseoApi,
   arena: Arena,
   values: FaroValues | null = null,
+  opts: { read?: ArenaRead; escalate?: boolean; after?: string } = {},
 ): Promise<{ agentId: string; workspaceId: string; lane: string } | null> {
-  // An archived candidate's worktree may be gone; the judge compares the rest.
-  const candidates = [...arena.candidates.values()].filter((c) => c.state !== "archived");
+  const read = opts.read ?? (await readArena(arena));
+  const candidates = read.candidates;
   if (candidates.length === 0) return null;
   const usedVendors = new Set(candidates.map((c) => providerVendor(c.provider, c.model)));
 
@@ -243,13 +396,16 @@ export async function startJudge(
   let config: { provider: string; thinkingOptionId?: string } | null = null;
   let lane = "";
   let meta: Record<string, string> = {};
+  // "std": unsure, it hands over to a max-tier judge; "max": the last word; "profile": no router data.
+  let tier: "std" | "max" | "profile" = "profile";
   try {
-    const result = await routeNow(paseo, values, { kind: "review", avoidVendors: [...usedVendors] });
+    const result = await routeNow(paseo, values, { kind: "review", avoidVendors: [...usedVendors], ...(opts.escalate ? {} : { ceiling: "std" as const }) });
     const pick = result.picks[0];
     if (pick && pick.score > -5) {
       config = pickConfig(pick);
       lane = laneLabel(pick);
       meta = routeMeta(pick, "review");
+      tier = pick.lane.tier === "std" || pick.lane.tier === "fast" ? "std" : "max";
     }
   } catch (error) {
     console.error("Faro: judge routing failed, using profiles:", error);
@@ -262,16 +418,13 @@ export async function startJudge(
     lane = judge.name;
   }
 
-  const root = await gitSummary(arena.root);
-  // The project's check in every worktree, on the daemon, before the judge wakes: real PASS/FAIL
+  const root = read.base;
+  // The project's check ran in every worktree, on the daemon, before the judge wakes: real PASS/FAIL
   // instead of the judge spending turns running it, and candidates that don't build are flagged.
-  const checks = await inBatches(
-    candidates.map((c) => () => runCheck(c.cwd).catch((): CheckRun | null => null)),
-    2,
-  );
+  const checks = read.checks;
   const lines = await Promise.all(
     candidates.map(async (c, i) => {
-      const g = await gitSummary(c.cwd);
+      const g = read.summaries[i] ?? (await gitSummary(c.cwd));
       const branch = g.branch ? `branch \`${g.branch}\`` : "no branch";
       const state = c.state === "failed" ? " · failed" : "";
       return [
@@ -298,6 +451,9 @@ export async function startJudge(
     "",
     "## Task",
     arena.prompt || "(task text not saved)",
+    ...(opts.escalate ? ["", "A first judge compared them and wasn't sure. Look harder at what tells them apart."] : []),
+    "",
+    "End with one line, `CONFIDENCE: high`, `CONFIDENCE: medium` or `CONFIDENCE: low`: low when the rubric can't tell the best apart or you couldn't check what matters.",
   ].join("\n");
 
   const agent = {
@@ -305,7 +461,7 @@ export async function startJudge(
     prompt,
     title: `Judge · ${arena.title}`.slice(0, 70),
     labels: { [LABEL_ROLE]: ROLE_JUDGE },
-    metadata: { ...meta, "faro.role": ROLE_JUDGE, "faro.arena": arena.id },
+    metadata: { ...meta, "faro.role": ROLE_JUDGE, "faro.arena": arena.id, [JUDGE_META.tier]: tier, ...(opts.after ? { [JUDGE_META.after]: opts.after } : {}) },
   };
   try {
     const ws = await paseo.workspaces.create({

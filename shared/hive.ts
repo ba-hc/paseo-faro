@@ -1,13 +1,19 @@
 /**
  * Swarms (1.12): one task, split by a planner into small steps that cheap models build at once,
  * each in its own worktree. Faro runs the project check on each step, merges what passes into the
- * swarm's own worktree in waves, and checks the whole at the end. Your branch is never touched and
- * nothing is pushed. It starts only from your tap on Home.
+ * swarm's own worktree, and checks the whole at the end. Your branch is never touched and nothing
+ * is pushed. It starts only from your tap on Home.
+ *
+ * 1.20: steps roll instead of waiting for a whole wave (`rollingStarts` in shared/plan.ts), each
+ * merges the moment it passes, and deterministic gates sit around the models: the plan's lint,
+ * the check on your branch before any worker, each step's scope, and the hard checks at merge.
  *
  * This file holds the pure pieces and the RPCs; the runner is `server/hive.ts`.
  */
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { heldItems, isTestFile, type HardChecks } from "./hardchecks";
+import { needsCycle, overlapPaths, planBatches, planPath, wavesOf } from "./plan";
 
 /** Metadata on every agent of a swarm: `{ id, role: "planner" | "worker", step? }`. */
 export const HIVE_META = "faro.hive";
@@ -20,6 +26,15 @@ export const HIVE_MAX_STEPS = 16;
 
 export type HiveStepState = "wait" | "run" | "check" | "ok" | "failed" | "skipped";
 export type HiveState = "planning" | "building" | "checking" | "done" | "partial" | "failed" | "stopped";
+
+/**
+ * What Faro's own gates said about a swarm before it spent anything (1.20): the plan's lint, the
+ * check on the base, how wide the plan runs. `n` is how many steps or paths; the card words each.
+ */
+export const HIVE_GATES = ["lint-fixed", "unscoped", "cycle", "unknown", "serial", "base-flaky", "base-red"] as const;
+export type HiveGateKey = (typeof HIVE_GATES)[number];
+export const hiveGate = z.object({ k: z.enum(HIVE_GATES), n: z.number() });
+export type HiveGate = z.infer<typeof hiveGate>;
 
 export const hiveStep = z.object({
   text: z.string(),
@@ -69,6 +84,8 @@ export const hiveView = z.object({
   final: z.object({ ok: z.boolean(), output: z.string() }).nullable(),
   startedAt: z.string(),
   endedAt: z.string().nullable(),
+  /** What the gates before the build said (1.20). Records from before read as none. */
+  gates: z.array(hiveGate).default([]),
 });
 export type HiveView = z.infer<typeof hiveView>;
 
@@ -151,17 +168,48 @@ export function escalationsAllowed(total: number): number {
   return Math.max(1, Math.ceil(total * HIVE_ESCALATE_SHARE));
 }
 
-/** What the model that built a step is told when Faro's check fails on it, or it changed nothing. Pure, for tests. */
-export function repairPrompt(step: { text: string; files: readonly string[] }, check: string | null, failure: string | null): string {
+/**
+ * Why Faro didn't take a step (1.20): its check failed, it changed nothing, it edited files outside
+ * its step (`scope`), or its diff holds the merge (`hold`: a weakened or skipped test, a secret).
+ */
+export type HiveMiss = "check" | "empty" | "scope" | "hold";
+
+/** What the model that built a step is told when Faro didn't take it. `overran`: Faro stopped it at its time budget. Pure, for tests. */
+export function repairPrompt(
+  step: { text: string; files: readonly string[] },
+  check: string | null,
+  failure: string | null,
+  kind: HiveMiss = failure === null ? "empty" : "check",
+  overran = false,
+): string {
   const scope = step.files.length ? ` Stay inside your step (${step.files.join(", ")}).` : " Stay inside your step.";
-  if (failure === null) {
-    return [`Faro sees no change in your worktree, so step "${step.text}" isn't done. Do it now.${scope}`, "End with two lines: what you changed, and what you checked."].join("\n");
+  const late = overran ? ["Faro stopped your last turn: it ran past the time this step should take. Do the smallest change that does the step."] : [];
+  const fence = (text: string | null) => (text ? ["```", text, "```"] : []);
+  if (kind === "empty" || failure === null) {
+    return [...late, `Faro sees no change in your worktree, so step "${step.text}" isn't done. Do it now.${scope}`, "End with two lines: what you changed, and what you checked."].join("\n");
+  }
+  if (kind === "scope") {
+    return [
+      ...late,
+      "Faro found edits outside your step. Other models may be working on those files at this moment:",
+      ...fence(failure),
+      `Undo them (\`git checkout -- <file>\`, or delete a file you added), and do your step in its own files.${scope}`,
+      "End with two lines: what you changed, and what you checked.",
+    ].join("\n");
+  }
+  if (kind === "hold") {
+    return [
+      ...late,
+      "Faro won't merge your step as it is:",
+      ...fence(failure),
+      `Put back the tests or assertions you removed, skipped or loosened, and take out anything secret. Make the code pass the tests as they were.${scope}`,
+      "Run the check again, then end with two lines: what you changed, and what you checked.",
+    ].join("\n");
   }
   return [
+    ...late,
     `Faro ran \`${check ?? "the check"}\` on your step and it fails:`,
-    "```",
-    failure,
-    "```",
+    ...fence(failure),
     `Fix what makes it fail with the smallest change.${scope} Never skip, weaken or delete a test to make it pass.`,
     "Run the check again, then end with two lines: what you changed, and what you checked.",
   ].join("\n");
@@ -175,17 +223,190 @@ export function escalatePrompt(
   check: string | null,
   failure: string | null,
   tried: string,
+  kind: HiveMiss = failure === null ? "empty" : "check",
 ): string {
+  const where =
+    kind === "empty" || failure === null
+      ? `A cheaper model (${tried}) tried this step in this worktree and changed nothing that counts.`
+      : kind === "scope"
+        ? `A cheaper model (${tried}) did this step in this worktree, uncommitted, and also edited files outside it:`
+        : kind === "hold"
+          ? `A cheaper model (${tried}) did this step in this worktree, uncommitted, and Faro won't merge it as it is:`
+          : `A cheaper model (${tried}) did this step in this worktree, uncommitted, and \`${check ?? "the check"}\` still fails:`;
   return [
     workerPrompt(task, plan, step, check),
     "",
     "## Where it stands",
-    failure === null
-      ? `A cheaper model (${tried}) tried this step in this worktree and changed nothing that counts.`
-      : `A cheaper model (${tried}) did this step in this worktree, uncommitted, and \`${check ?? "the check"}\` still fails:`,
-    ...(failure === null ? [] : ["```", failure, "```"]),
+    where,
+    ...(kind === "empty" || failure === null ? [] : ["```", failure, "```"]),
     "Read what it left (`git diff`) first: keep what is right, fix what is wrong. Never skip, weaken or delete a test to make it pass.",
   ].join("\n");
+}
+
+// ── Gates that cost no model (1.20) ───────────────────────────────────────────────────────────
+
+/** What the plan's lint found. `clashes` (same-wave steps on the same file) is only reported: the scheduler keeps them apart. */
+export type PlanLint = { unscoped: number[]; cycle: number[]; unknown: Array<{ step: number; path: string }>; clashes: Array<[number, number]> };
+
+/** True when the planner should fix its plan before anything is built. */
+export const lintNeedsFix = (l: PlanLint): boolean => l.unscoped.length + l.cycle.length + l.unknown.length > 0;
+
+/** The repository's files and folders, from `git ls-files`, to tell a real path from a made-up one. */
+export function repoPaths(lsFiles: readonly string[]): { files: Set<string>; dirs: Set<string> } {
+  const files = new Set<string>();
+  const dirs = new Set<string>();
+  for (const raw of lsFiles) {
+    const p = planPath(raw);
+    if (!p) continue;
+    files.add(p);
+    for (let i = p.lastIndexOf("/"); i > 0; i = p.lastIndexOf("/", i - 1)) dirs.add(p.slice(0, i));
+  }
+  return { files, dirs };
+}
+
+/** A path a plan may name: a file or folder git knows, or a new file in a folder that exists (a glob counts from its fixed part). */
+export function pathKnown(path: string, repo: { files: ReadonlySet<string>; dirs: ReadonlySet<string> }): boolean {
+  let p = planPath(path);
+  const glob = p.search(/[*?[{]/);
+  if (glob >= 0) p = p.slice(0, glob).replace(/\/[^/]*$/, "").replace(/\/+$/, "");
+  if (!p) return true;
+  if (repo.files.has(p) || repo.dirs.has(p)) return true;
+  const slash = p.lastIndexOf("/");
+  return slash < 0 || repo.dirs.has(p.slice(0, slash));
+}
+
+/**
+ * The plan's lint, before any worker starts: a step with no `files:` (it would have to run
+ * alone), waits in a circle, and paths that aren't in the repo and whose folder doesn't exist
+ * either. Pure, for tests.
+ */
+export function lintPlan(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, known: (path: string) => boolean): PlanLint {
+  const waves = wavesOf(steps);
+  const clashes: Array<[number, number]> = [];
+  for (let i = 0; i < steps.length; i++) for (let j = i + 1; j < steps.length; j++) if (waves[i] === waves[j] && overlapPaths(steps[i]!.files, steps[j]!.files)) clashes.push([i, j]);
+  return {
+    unscoped: steps.flatMap((s, i) => (s.files.length ? [] : [i])),
+    cycle: needsCycle(steps),
+    unknown: steps.flatMap((s, i) => s.files.filter((f) => !known(f)).map((path) => ({ step: i, path }))),
+    clashes,
+  };
+}
+
+/** What the planner is told when its plan fails the lint: once, while its context is warm. Pure, for tests. */
+export function lintPrompt(lint: PlanLint): string {
+  const n = (i: number) => i + 1;
+  return [
+    `Faro read \`${HIVE_PLAN}\` before starting any worker and found:`,
+    ...(lint.unscoped.length ? [`- ${lint.unscoped.length === 1 ? `Step ${n(lint.unscoped[0]!)} names` : `Steps ${lint.unscoped.map(n).join(", ")} name`} no \`files:\`. A step without files can touch anything, so it would have to run alone.`] : []),
+    ...(lint.cycle.length ? [`- Steps ${lint.cycle.map(n).join(", ")} wait for each other in a circle (\`needs:\`). Nothing could start them.`] : []),
+    ...lint.unknown.slice(0, 8).map((u) => `- Step ${n(u.step)} names \`${u.path}\`, which isn't in the repo, and neither is its folder.`),
+    "",
+    `Fix \`${HIVE_PLAN}\` in place, same format: give every step its \`files:\`, break the circle, correct a wrong path (keep a new folder only if the step creates it). Don't build anything, don't commit.`,
+    "End with one line: what you changed.",
+  ].join("\n");
+}
+
+/** The gates the plan leaves on the card once it is final; `fixed`: how many issues the planner's second turn fixed. Pure, for tests. */
+export function lintGates(lint: PlanLint, fixed: number): Array<{ k: HiveGateKey; n: number }> {
+  return [
+    ...(fixed > 0 ? [{ k: "lint-fixed" as const, n: fixed }] : []),
+    ...(lint.unscoped.length ? [{ k: "unscoped" as const, n: lint.unscoped.length }] : []),
+    ...(lint.cycle.length ? [{ k: "cycle" as const, n: lint.cycle.length }] : []),
+    ...(lint.unknown.length ? [{ k: "unknown" as const, n: lint.unknown.length }] : []),
+  ];
+}
+
+/** How many steps can run at once at most, with the swarm's rule that a step without files runs alone. 1 means one agent would do it for less. */
+export function widestRun(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, cap: number): number {
+  return Math.max(0, ...planBatches(steps, cap, { strict: true }).map((b) => b.length));
+}
+
+/** Lockfiles a step may change along with the manifest it names in the same folder. */
+const LOCK_OF: Record<string, string> = {
+  "package-lock.json": "package.json",
+  "npm-shrinkwrap.json": "package.json",
+  "pnpm-lock.yaml": "package.json",
+  "yarn.lock": "package.json",
+  "bun.lock": "package.json",
+  "bun.lockb": "package.json",
+  "Cargo.lock": "Cargo.toml",
+  "go.sum": "go.mod",
+  "poetry.lock": "pyproject.toml",
+  "uv.lock": "pyproject.toml",
+  "Gemfile.lock": "Gemfile",
+  "composer.lock": "composer.json",
+};
+
+/** "src/csv.test.ts" → "csv": a test's subject, to let a step add the test for a file it owns. */
+const stemOf = (p: string): string =>
+  (p.split("/").pop() ?? p)
+    .replace(/\.[^.]+$/, "")
+    .replace(/[._-](?:test|spec)$/i, "")
+    .replace(/^test_/i, "")
+    .replace(/(?:Test|Tests|Spec)$/, "")
+    .toLowerCase();
+
+/**
+ * Files a step changed outside its `files:` (1.20): what turns into a conflict with a step running
+ * next to it. In scope: a listed file, anything inside a listed folder, the lockfile beside a listed
+ * manifest, and a test whose subject is a listed file. A step with no files has no scope to check.
+ * Pure, for tests.
+ */
+export function outOfScope(changed: readonly string[], files: readonly string[]): string[] {
+  if (!files.length) return [];
+  const listed = files.map(planPath).filter(Boolean);
+  const stems = new Set(listed.map(stemOf).filter((s) => s.length >= 2));
+  return changed.filter((raw) => {
+    const p = planPath(raw);
+    if (!p || p.startsWith(".faro/")) return false;
+    if (overlapPaths([p], listed)) return false;
+    const slash = p.lastIndexOf("/");
+    const dir = slash < 0 ? "" : p.slice(0, slash + 1);
+    const manifest = LOCK_OF[p.slice(slash + 1)];
+    if (manifest && listed.includes(`${dir}${manifest}`)) return false;
+    if (isTestFile(p) && stems.has(stemOf(p))) return false;
+    return true;
+  });
+}
+
+/** A step whose own words ask to remove or replace tests: its removed tests are its job, not a shortcut. */
+const REMOVES_TESTS = /\b(remove|delete|drop|replace|rewrite|consolidate|merge|quita|elimina|borra|reemplaza|reescribe)\b[^.]*\b(tests?|specs?|pruebas?)\b|\b(tests?|specs?|pruebas?)\b[^.]*\b(removed|deleted|dropped|replaced|rewritten)\b/i;
+
+/**
+ * What holds a step's merge, read from its own diff (`readHardChecks` with the step's fork as the
+ * base): everything that holds a pull request (skipped tests, secrets, hidden characters, lookalike
+ * packages, data at risk) plus, for a swarm, tests or assertions taken out or loosened, unless the
+ * step's text asks for that. A cheap model's easiest way past a check is to weaken the test.
+ * Pure, for tests.
+ */
+export function stepHolds(h: Pick<HardChecks, "skipped" | "tests"> & Partial<HardChecks>, stepText: string): string[] {
+  const out = heldItems(h).map((where) => `held: ${where}`);
+  const t = h.tests;
+  const asked = REMOVES_TESTS.test(stepText);
+  if (!asked) {
+    for (const f of t.deletedFiles) out.push(`test file deleted: ${f}`);
+    if (t.removedTests > 0) out.push(t.removedTests === 1 ? "1 test removed" : `${t.removedTests} tests removed`);
+    if (t.removedAssertions > 0) out.push(t.removedAssertions === 1 ? "1 assertion removed" : `${t.removedAssertions} assertions removed`);
+  }
+  for (const l of t.loosened) out.push(`assertion loosened: ${l.path}:${l.line} ${l.text}`);
+  return out.slice(0, 12);
+}
+
+/** A step's time is never cut shorter than this. */
+export const HIVE_BUDGET_FLOOR_MS = 10 * 60_000;
+/** Before any sibling has finished, a turn may take this long. */
+export const HIVE_BUDGET_FIRST_MS = 45 * 60_000;
+
+/**
+ * How long one turn of a step may run before Faro stops it and the ladder takes over: three times
+ * the median of the steps already merged, never under ten minutes, and 45 minutes until one has
+ * merged. A slow but correct worker is measured against its siblings, not a constant. Pure, for tests.
+ */
+export function stepBudgetMs(finishedSecs: readonly number[]): number {
+  const secs = finishedSecs.filter((s) => Number.isFinite(s) && s > 0).sort((a, b) => a - b);
+  if (!secs.length) return HIVE_BUDGET_FIRST_MS;
+  const mid = secs.length % 2 ? secs[(secs.length - 1) / 2]! : (secs[secs.length / 2 - 1]! + secs[secs.length / 2]!) / 2;
+  return Math.max(HIVE_BUDGET_FLOOR_MS, Math.round(mid * 3 * 1000));
 }
 
 /** "2 fixed after the check, 1 by a stronger model", or "" when every step went through first time. Pure, for tests. */

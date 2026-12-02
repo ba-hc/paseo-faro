@@ -102,3 +102,81 @@ console.log("ok: routed judge");
 assert.ok(ROLE_PROMPTS.judge && ROLE_PROMPTS.critic.includes("dropped") && DISCIPLINE.includes("(measured)"));
 assert.ok(ROLE_PROMPTS.captain.includes("faro_delegate") && ROLE_PROMPTS.judge.includes("Rubric"));
 console.log("ok: prompts present");
+
+// ── 1.20: what the check decides before any judge ──
+const { failedTests, arenaPrePass, judgeUnsure } = await import(pathToFileURL(root + "/server/arena.ts").href);
+const { JUDGE_META } = await import(pathToFileURL(root + "/shared/contracts.ts").href);
+const R = await import(pathToFileURL(root + "/shared/router.ts").href);
+
+// 7. Failed tests, from what runners print.
+assert.equal(failedTests("Tests: 3 failed, 12 passed, 15 total"), 3);
+assert.equal(failedTests("  2 passing\n  4 failing"), 4);
+assert.equal(failedTests("# tests 9\n# pass 7\n# fail 2"), 2);
+assert.equal(failedTests("FAILED (failures=2, errors=1)"), 3);
+assert.equal(failedTests("--- FAIL: TestA (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL"), 2);
+assert.equal(failedTests("error TS2322: Type 'string' is not assignable"), null);
+console.log("ok: failed tests read from the check");
+
+// 8. The pre-pass: one passes, all fail, the same change, and what still needs a judge.
+const row = (agentId, ok, failed, size, tree = agentId) => ({ agentId, ok, failed, size, tree });
+assert.deepEqual(arenaPrePass([row("a", true, 0, 40), row("b", false, 3, 30), row("c", false, 1, 10)]), { agentId: "a", why: "only-pass" });
+assert.deepEqual(arenaPrePass([row("a", false, 5, 40), row("b", false, 1, 90), row("c", false, 1, 30)]), { agentId: "c", why: "closest" }, "fewest failed, then the smaller diff");
+assert.deepEqual(arenaPrePass([row("a", true, 0, 40, "t1"), row("b", true, 0, 40, "t1"), row("c", false, 2, 9)]), { agentId: "a", why: "same" });
+assert.equal(arenaPrePass([row("a", true, 0, 40, "t1"), row("b", true, 0, 50, "t2")]), null, "two different passing changes: a judge");
+assert.equal(arenaPrePass([row("a", true, 0, 40), row("b", null, null, 30)]), null, "a check that didn't run: a judge");
+assert.equal(arenaPrePass([row("a", false, null, 40), row("b", false, null, 30)]), null, "failures with no count: a judge");
+assert.equal(arenaPrePass([row("a", false, 2, 30), row("b", false, 2, 30)]), null, "a full tie: a judge");
+assert.equal(arenaPrePass([row("a", true, 0, 40)]), null, "one candidate is not an arena");
+assert.deepEqual(arenaPrePass([row("a", true, 0, 0), row("b", true, 0, 25), row("c", false, 1, 12)]), { agentId: "b", why: "only-pass" }, "a candidate that changed nothing doesn't count");
+console.log("ok: pre-pass");
+
+// 9. A judge that ends unsure hands over; any other ending stays.
+assert.equal(judgeUnsure("B is best.\n\nCONFIDENCE: low"), true);
+assert.equal(judgeUnsure("**Confidence:** Low"), true);
+assert.equal(judgeUnsure("confidence was low at first.\nCONFIDENCE: high"), false, "the last one counts");
+assert.equal(judgeUnsure("CONFIDENCE: medium"), false);
+assert.equal(judgeUnsure("No confidence line."), false);
+assert.equal(judgeUnsure(null), false);
+console.log("ok: unsure judge");
+
+// 10. Under a ceiling, the router keeps to the lanes at or below it, and falls back when none fit.
+const lanes = R.providersFromSnapshot([
+  { provider: "claude", label: "Claude", status: "ready", enabled: true, models: [
+    { id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true, thinkingOptions: [{ id: "medium" }, { id: "high" }] },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", thinkingOptions: [{ id: "medium" }, { id: "high" }] },
+  ] },
+]);
+const prefs = { strategy: "balanced", reservePct: 10, overrides: {} };
+const free = R.route(lanes, [], prefs, { kind: "review", now: Date.now() });
+assert.equal(free.picks[0].lane.model, "claude-opus-5-5", "a review wants max");
+const capped = R.route(lanes, [], prefs, { kind: "review", ceiling: "std", now: Date.now() });
+assert.equal(capped.picks[0].lane.model, "claude-sonnet-5-5", "under a std ceiling: Sonnet");
+const opusOnly = R.providersFromSnapshot([{ provider: "claude", label: "Claude", status: "ready", enabled: true, models: [{ id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true, thinkingOptions: [{ id: "high" }] }] }]);
+assert.equal(R.route(opusOnly, [], prefs, { kind: "review", ceiling: "std", now: Date.now() }).picks[0].lane.model, "claude-opus-5-5", "no lane fits: the best there is");
+console.log("ok: router ceiling");
+
+// 11. The judge starts under a std ceiling and says so; escalated, it asks for max.
+const calls4 = [];
+const snap2 = [
+  { provider: "claude", label: "Claude", status: "ready", models: [{ id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true, thinkingOptions: [{ id: "high" }] }] },
+  { provider: "antigravity", label: "Antigravity", status: "ready", models: [
+    { id: "gemini-3-pro", label: "Gemini 3 Pro", thinkingOptions: [{ id: "medium" }, { id: "high" }] },
+    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", thinkingOptions: [{ id: "medium" }, { id: "high" }] },
+  ] },
+];
+const paseo4 = { ...paseo3,
+  providers: { snapshot: async () => ({ entries: snap2 }), listUsage: async () => ({ providers: [] }) },
+  workspaces: { create: async () => ({ id: "ws-j4", agents: { create: async (o) => { calls4.push(o); return { id: "agent-judge-" + calls4.length }; } } }) } };
+// The catalogue is cached for a minute: read this one now.
+await (await import(pathToFileURL(root + "/server/fleet.ts").href)).readFleet(paseo4, true);
+const mk = () => { const ar = new Arenas(); const cs = [cand("a", "claude"), cand("b", "claude"), cand("c", "claude")]; cs.forEach((x) => ar.track(x)); cs.slice(0, 2).forEach((x) => ar.finish(x, false)); return ar.finish(cs[2], false); };
+await startJudge(paseo4, mk());
+assert.equal(calls4[0].config.provider, "antigravity/gemini-4-hydrogen", "std first");
+assert.equal(calls4[0].metadata[JUDGE_META.tier], "std");
+assert.match(calls4[0].prompt, /CONFIDENCE: low/);
+await startJudge(paseo4, mk(), null, { escalate: true, after: "agent-judge-1" });
+assert.equal(calls4[1].config.provider, "antigravity/gemini-3-pro", "escalated: max");
+assert.equal(calls4[1].metadata[JUDGE_META.tier], "max");
+assert.equal(calls4[1].metadata[JUDGE_META.after], "agent-judge-1");
+assert.match(calls4[1].prompt, /wasn't sure/);
+console.log("ok: std judge, max on escalation");

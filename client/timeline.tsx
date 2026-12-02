@@ -10,6 +10,8 @@ import {
   ARENA_KIND,
   SWARM_META,
   arenaCard,
+  arenaJudge,
+  type ArenaWhy,
   CHOICES_KIND,
   COMPACTION_KIND,
   COUNCIL_KIND,
@@ -530,6 +532,13 @@ function arenaSummary(t: Translate, title: string, rows: ArenaFacts[], verdict: 
   ].join("\n");
 }
 
+/** Why Faro picked a candidate by the check, with no judge (1.20). */
+const ARENA_PICK_LINE: Record<ArenaWhy, string> = {
+  "only-pass": "Only this one passes the check: picked without a judge.",
+  closest: "None passes the check: this one came closest (fewest failed tests, then the smaller diff).",
+  same: "The ones that pass made the same change: either will do.",
+};
+
 /** Every model that took the arena, with its diff and state; a tap opens its worktree chat. */
 function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<typeof arenaCard>>) {
   const c = theme.colors;
@@ -538,13 +547,29 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
   const paseo = usePaseo();
   const settings = useSettings(faroSettings);
   const editor = settings.status === "ready" ? settings.values.editor : "vscode";
-  const { swarmId, title } = item.data;
+  const { swarmId, title, pick } = item.data;
   const candidates = useAgents({ where: (a) => a.metadata[SWARM_META.id] === swarmId, orderBy: ["createdAt", "asc"] });
-  // The card sits in the judge's chat: its last word is the verdict, when it has one.
-  const verdict = useAgent(agentId, (a) => {
+  // In the judge's chat, its last word is the verdict. With a pick, the card sits in the picked
+  // candidate's chat and that agent's recap is no verdict.
+  const recapLine = useAgent(agentId, (a) => {
     const r = readRecap(a.metadata);
     return r?.next ?? r?.gist ?? null;
   });
+  const verdict = pick ? t(ARENA_PICK_LINE[pick.why]) : recapLine;
+  // "Judge anyway": the check decided, you want a model's read too.
+  const judgeRpc = useRpc(arenaJudge);
+  const [judging, setJudging] = useState(false);
+  const judgeAnyway = () => {
+    setJudging(true);
+    void judgeRpc({ swarmId })
+      .then((r) => {
+        if (!r.ok) return toast.error(t(r.message));
+        toast.show(t(r.message));
+        if (r.agentId) openAgent(r.agentId);
+      })
+      .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
+      .finally(() => setJudging(false));
+  };
   const [copied, flashCopied] = useFlash();
   const [facts, setFacts] = useState<Record<string, ArenaFacts | null>>({});
   const onFacts = useCallback((id: string, f: ArenaFacts | null) => setFacts((m) => (JSON.stringify(m[id]) === JSON.stringify(f) ? m : { ...m, [id]: f })), []);
@@ -580,6 +605,12 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
           title={t("Arena · {title}", { title })}
           trailing={candidates.length ? <Effort c={c} ids={candidates.map((r) => r.id)} models={candidates.length} /> : null}
         />
+        {pick && candidates.length ? (
+          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, paddingHorizontal: 14, paddingBottom: 8 }}>
+            <Icon name="Scale" size={13} color={c.accent} />
+            <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>{t(ARENA_PICK_LINE[pick.why])}</Text>
+          </View>
+        ) : null}
         {candidates.length === 0 ? (
           <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 14, paddingBottom: 14, fontFamily: SANS }}>{t("The candidates were archived.")}</Text>
         ) : (
@@ -598,9 +629,21 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
             />
           ))
         )}
-        {rows.length ? (
+        {rows.length || (pick && candidates.length) ? (
           <CardFoot c={c}>
-            {copied ? (
+            {pick && candidates.length ? (
+              <Button
+                c={c}
+                size="sm"
+                variant="secondary"
+                icon="Gavel"
+                label={t("Judge anyway")}
+                busy={judging}
+                accessibilityLabel={t("Start a judge to compare the candidates anyway")}
+                onPress={judgeAnyway}
+              />
+            ) : null}
+            {!rows.length ? null : copied ? (
               <Tag c={c} tone={c.statusSuccess} icon="Check" label={t("Copied")} />
             ) : (
               <Button

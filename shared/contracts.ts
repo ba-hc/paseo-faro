@@ -535,7 +535,23 @@ export const COUNCIL_META = { state: "faro.council", id: "faro.council.id", chai
 /** Metadata Faro puts on swarm candidates so the daemon can judge them together. */
 /** The arena's scoreboard, at the top of the judge's chat. */
 export const ARENA_KIND = "faro-arena";
-export const arenaCard = z.object({ swarmId: z.string(), title: z.string() });
+/**
+ * Why Faro picked a candidate without a judge (1.20): the only one whose check passes, the closest
+ * when every check fails, or the passing ones made the same change.
+ */
+export const ARENA_WHY = ["only-pass", "closest", "same"] as const;
+export type ArenaWhy = (typeof ARENA_WHY)[number];
+/** The arena card: in the judge's chat, or, when Faro decided by the check (`pick`), in the picked candidate's. */
+export const arenaCard = z.object({ swarmId: z.string(), title: z.string(), pick: z.object({ agentId: z.string(), why: z.enum(ARENA_WHY) }).optional() });
+/** On a judge: its tier ("std" hands over to a max-tier judge when unsure, "max", "profile"), whether it did, and the judge before it. */
+export const JUDGE_META = { tier: "faro.judge.tier", handed: "faro.judge.handed", after: "faro.judge.after" } as const;
+
+/** "Judge anyway": a judge for an arena Faro decided by its check. */
+export const arenaJudge = defineRpc({
+  name: "faro.arena.judge",
+  input: z.object({ swarmId: z.string() }),
+  output: z.object({ ok: z.boolean(), agentId: z.string().nullable(), message: z.string() }),
+});
 
 export const SWARM_META = {
   id: "faro.swarm.id",
