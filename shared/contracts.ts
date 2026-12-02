@@ -388,6 +388,14 @@ export const faroSettings = defineSettings({
      */
     fragileNote: z.boolean().default(true),
     // end 1.16 D settings
+    // 1.17 A settings (build size)
+    // end 1.17 A settings
+    // 1.17 B settings (data at risk)
+    // end 1.17 B settings
+    // 1.17 C settings (breaking for clients)
+    // end 1.17 C settings
+    // 1.17 D settings (house checks)
+    // end 1.17 D settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;

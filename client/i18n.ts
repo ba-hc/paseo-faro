@@ -29,12 +29,16 @@ import { ES_PROBLEMS } from "./i18n/problems";
 import { ES_AFFECTED } from "./i18n/affected";
 import { ES_BOOT } from "./i18n/boot";
 import { ES_FRAGILE } from "./i18n/fragile";
+import { ES_SIZE } from "./i18n/size";
+import { ES_DATA } from "./i18n/data";
+import { ES_BREAKING } from "./i18n/breaking";
+import { ES_HOUSE } from "./i18n/house";
 
 export type Lang = "en" | "es";
 export type Vars = Readonly<Record<string, string | number>>;
 export type Translate = (en: string, vars?: Vars) => string;
 
-const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_LAB, ...ES_RADAR, ...ES_SAFETY, ...ES_MEMORY, ...ES_TRACK, ...ES_HARVEST, ...ES_TAINT, ...ES_WHY, ...ES_SHIP, ...ES_COVERAGE, ...ES_PROFILE, ...ES_RIPPLE, ...ES_PROBLEMS, ...ES_AFFECTED, ...ES_BOOT, ...ES_FRAGILE, ...ES_SETTINGS };
+const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_LAB, ...ES_RADAR, ...ES_SAFETY, ...ES_MEMORY, ...ES_TRACK, ...ES_HARVEST, ...ES_TAINT, ...ES_WHY, ...ES_SHIP, ...ES_COVERAGE, ...ES_PROFILE, ...ES_RIPPLE, ...ES_PROBLEMS, ...ES_AFFECTED, ...ES_BOOT, ...ES_FRAGILE, ...ES_SIZE, ...ES_DATA, ...ES_BREAKING, ...ES_HOUSE, ...ES_SETTINGS };
 
 export function translate(lang: Lang, en: string, vars?: Vars): string {
   const s = lang === "es" ? (ES[en] ?? en) : en;

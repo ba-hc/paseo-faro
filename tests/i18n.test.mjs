@@ -6,7 +6,7 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 // Every literal passed to t() on Faro's screens has its Spanish: a new string can't ship in English only.
-const dicts = await Promise.all(["common", "home", "inbox", "mission", "panel", "settings", "timeline", "lab", "radar", "safety", "memory", "track", "harvest", "taint", "why", "ship", "coverage", "profile", "ripple", "problems", "affected", "boot", "fragile"].map((f) => load(`/client/i18n/${f}.ts`)));
+const dicts = await Promise.all(["common", "home", "inbox", "mission", "panel", "settings", "timeline", "lab", "radar", "safety", "memory", "track", "harvest", "taint", "why", "ship", "coverage", "profile", "ripple", "problems", "affected", "boot", "fragile", "size", "data", "breaking", "house"].map((f) => load(`/client/i18n/${f}.ts`)));
 const ES = Object.assign({}, ...dicts.flatMap((m) => Object.values(m)));
 
 async function sources(dir) {

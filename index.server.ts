@@ -790,6 +790,8 @@ export default function contribute(host: PluginServerContext) {
         if (fragile) extra.push(fragile);
       }
       // end 1.16 tools
+      // 1.17 tools
+      // end 1.17 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
       return {
@@ -962,6 +964,8 @@ export default function contribute(host: PluginServerContext) {
             // end 1.15 turn
             // 1.16 turn
             // end 1.16 turn
+            // 1.17 turn
+            // end 1.17 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
               if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
@@ -1343,6 +1347,18 @@ export default function contribute(host: PluginServerContext) {
   const fragileWire = registerFragile(server);
   // end 1.16 D
 
+  // ── 1.17 A build size ──
+  // end 1.17 A
+
+  // ── 1.17 B data at risk ──
+  // end 1.17 B
+
+  // ── 1.17 C breaking for clients ──
+  // end 1.17 C
+
+  // ── 1.17 D house checks ──
+  // end 1.17 D
+
   return () => {
     // 1.13 dispose
     safetyWire.dispose();
@@ -1364,6 +1380,8 @@ export default function contribute(host: PluginServerContext) {
     affectedWire.dispose();
     fragileWire.dispose();
     // end 1.16 dispose
+    // 1.17 dispose
+    // end 1.17 dispose
     turnsWire.dispose();
     peeks.dispose();
     mission.dispose();
