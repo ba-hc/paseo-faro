@@ -1,7 +1,8 @@
 # Faro reference
 
-Everything Faro v1 registers, stores and exposes. For the tour, see the [README](../README.md).
+Everything Faro registers, stores and exposes. What each feature does: [Features](FEATURES.md). How each one runs: [Flows](FLOWS.md).
 
+- [Start here](#start-here): the settings you'll touch first, per device, per repo
 - [Settings](#settings)
 - [Agent tools](#agent-tools)
 - [Notifications](#notifications)
@@ -13,6 +14,98 @@ Everything Faro v1 registers, stores and exposes. For the tour, see the [README]
 - [Files Faro writes](#files-faro-writes)
 - [Composer templates and steers](#composer-templates-and-steers)
 - [Task kinds and tiers](#task-kinds-and-tiers)
+
+---
+
+## Start here
+
+The settings you'll touch first. Every setting is listed under [Settings](#settings) below.
+
+| Setting | Default | |
+|---|---|---|
+| Notify when needed | on | Permissions, plans, questions (mid-turn or at the end of a turn), failures and quota limits push. |
+| Notify when an agent finishes | on | The finish push: summary and next step. A turn that ends on a question follows Notify when needed. |
+| Digest | every 3 hours | Off, 1, 3, 6 or 12 hours. |
+| Quiet at night | on | 22:00 to 08:00 in your time zone: no digest, no finish pushes. |
+| Notify when threads finish | on | One push per group, plus council and arena results. |
+| Calm pushes | on | Finishes grouped over ~12 s; nothing goes to your phone while a Faro window has you. |
+| Quiet | off | Only urgent and critical break through; the rest wait in the inbox. |
+| Hold while I type or review | on | Notices wait for your next pause. Critical ones don't. |
+| Send to phone | when I'm away | Or always, or never. Passive notices never push. |
+| Pretend I'm away | off | Treat every window as away, to try phone notices from a desk. |
+| Don't ask about files a thread created | on | Edits and deletes of the thread's own files are allowed for you. A recursive delete still asks. |
+| Levels | see [Levels](FEATURES.md#levels) | Where each kind of notice starts. Destructive commands stay critical. |
+| Turn guard | on | Checkpoints for Rewind, Restore and Branch; cards for loops, stuck threads and overlapping edits. |
+| Auto by default | on | Faro picks the model on Home. |
+| Strategy | balanced | Or quality, or saver. |
+| Minimum reserve | 10% | Below it a subscription drops to the bottom. |
+| Delegation tools | on | `faro_delegate` and friends for the main agent. |
+| Faro discipline | on | Working rules for every agent. |
+| Full access by default | off | New agents skip permission prompts. Judges, councils and critics always ask. |
+| Archive idle workspaces | off | Plain folders idle for 3 days. |
+| Resume after quota reset | off | Sends "continue" a minute after the window resets. |
+| Theme | Sunset | Sixteen paintings, each light and dark. |
+| Background | Dots | Or the painting itself, soft colour fields, or plain. |
+| Hand off on quota | ask me | Or subagents only, or every agent: continue on another vendor at once. |
+| Commit with | fast model | Or the main agent. |
+| Restart fresh writes | the agent | Or a fast model, from the last messages and the diff. |
+| Seconds a steer waits before it is sent | 3 | 0 sends at once; up to 10. Settings → Composer. |
+| Offer an answer's commands | on | A Run card under answers that contain shell commands. Nothing runs until you tap. |
+| After you answer, open the next one | off | Opens the next agent that waits on you, with a few seconds to stay. |
+| While it asks | Wait for me | Or Keep going: the agent states a default and works on. Never before a push, merge, delete, migration or paid API. |
+| Use the default after | 5 min | 2 minutes, 5 minutes or never. Only with Keep going. |
+| Critic before Auto-Run | off | Another vendor reads the plan first, and an open risk holds the run. Starts a helper agent. |
+| Build plans in parallel | off | Or 2 or 3 at once, each step in its own worktree. Starts only when you tap it. |
+| Evidence under answers | on | What ran after an answer that changed files, and whether it proves the work. |
+| Allow Approve for me | off | Lets you switch it on per thread. Sends the command text, secrets masked, to the decision model. |
+| Transcript | Everything | Or Hide passing steps, or Zen. |
+| Cost of each answer | On hover | Or always, or never. |
+| Suggest the next prompt | on | The agent's Next line as a pill above the composer. |
+| A clock on the live step | on | "No output for 1:05" with a Nudge, after a minute of silence. |
+| Log model changes | on | A line in the chat when the model or account behind a thread changes. |
+| When a vendor is down | Off | Or Retry (6 tries) or Hand off at once. |
+| Other accounts first | Ask me | Or On their own, or Never. Only for accounts you named. |
+| Paid credits | Ask first | Or Never, or Allowed. Never spent without your tap unless Allowed. |
+
+### Per device
+
+On each device, not each host: **Sounds** (Chime, Knock or Off when it needs you; Bell, Drop or Off when it finishes; and a timed mute), **Also while Paseo has focus** (off), **Status companion** (When needed), **Motion** (Full), **Hold the list while you read** (on), **Offer to hold new tasks** (600 lines), and under Mission Control **A line on each card** (Live), **Look on hover** (on) and **Blocked first** (on). The **Chime** switch under Alerts is also per device, and sounds need it on.
+
+### Long work
+
+Under Long work, **Mission contract** decides whether Home's handshake starts on (Never, Always, or Over 30 min for a long brief), and **Check milestones with another vendor** and **Stop when it drifts** set the contract sheet's two toggles when it opens.
+
+### Per repo: `.faro/config.json`
+
+Once you trust a repo in the Overview panel, its `.faro/config.json` can set these. Every field is optional, and a malformed file is ignored.
+
+| Key | Since | What it sets |
+|---|---|---|
+| `check` | — | The project check: the command that says done. |
+| `fullCheck` | — | The fuller check to run before a pull request, when `check` is the quick one. |
+| `rules` | — | Added to the instructions of agents working there, up to 20. |
+| `route` | — | `overrides` and `workhorses` for the router. |
+| `snippets` | — | Snippets for Tools. |
+| `worktree` | 1.7 | Files to copy, setup and teardown commands, ports. |
+| `hooks` | 1.7 | Commands and a webhook on events such as a failed Verify. |
+| `preview` | 1.7 | The preview URL and a screenshot command. |
+| `coverage` | 1.15 | `{ "command": "npx --no-install vitest run --coverage", "report": "coverage/lcov.info" }`, the report relative to the folder. |
+| `problems` | 1.16 | Up to four type checker or linter commands. |
+| `boot` | 1.16 | `{ "command": "pnpm dev", "url": "http://localhost:$PORT/", "ready": "ready in", "seconds": 60, "paths": ["/", "/api/health"] }`. Only `command` is required; loopback addresses only. |
+| `size` | 1.17 | `{ "command": "pnpm build", "dirs": ["dist"] }`. |
+| `checks` | 1.17 | Up to 20 `{ "name", "pattern", "paths", "exclude", "message", "flags" }`, each a safe pattern of at most 200 characters. |
+| `bench` | 1.18 | `{ "command": "pnpm bench", "rounds": 5, "minChange": 5 }`. Only `command` is required. |
+
+```json
+{
+  "check": "pnpm test",
+  "worktree": { "copyFiles": [".env.local"], "setup": "pnpm install", "teardown": "docker compose down", "ports": true },
+  "hooks": { "onVerifyFail": "notify-send \"Faro\" \"$FARO_TITLE\"", "webhook": "https://discord.com/api/webhooks/…" },
+  "preview": { "url": "http://localhost:{port}/", "capture": "npx playwright screenshot {url} {out}" }
+}
+```
+
+A worktree shares its repo's trust while its `.faro` files are the same as the main checkout's (or it has none and reads the main checkout's), so a fresh worktree doesn't need trusting again; an edit in the worktree asks again. A check Faro detected itself (`package.json`, Makefile…) runs on its own (subagent results, Auto-Run, Arena, Schedules) when the repo's `.faro` files are trusted, or after you allow that command once for the repo. Copied paths must stay inside the repo; commands are one line each, and the trust card shows each one as it will run. A command that isn't one line of at most 400 characters without backticks is refused, never cut: it doesn't run, and Doctor names it.
 
 ---
 

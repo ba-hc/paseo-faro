@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.21.1 — 2026-12-02
+
+Faro's timers start on their own after a daemon restart, and the documentation is reorganised. No model spend is added.
+
+### Ready around the clock
+- **Timers no longer wait for someone to connect.** Paseo 0.18 gives a plugin its API only inside a hook or an RPC, so after a daemon restart the schedules, the PR watch, the digest, quota pace pushes and Someday harvesting waited for the first app to connect or the first agent to open or finish a turn. On a host left alone after a reboot, the first scheduled run waited for you. Now, when nothing has reached Faro 15 seconds after it loads, it opens a connection of its own to the local daemon, the way the `paseo` CLI does: the daemon's address from its pid file and the local credential in Paseo's home, both read through Paseo's own modules, so nothing is added to the bundle. The timers run on it until the first hook or RPC brings the plugin's API, then move over, and Faro's connection closes 30 seconds later. Only the timers use it: features that draw cards in a chat keep the plugin's own session, the only one Paseo lets append them. If this Paseo can't give Faro a connection, Faro tries five times, a minute apart, logs one line and starts the timers with the first activity, as before. Tested against a throwaway daemon with nothing connected: the timers started 15 s after Faro was ready and moved to the plugin's API on the first hook.
+- The plugin log says which happened: `timers started on a connection of their own`, `timers moved to the plugin's own API`, or `timers wait for the first activity`.
+
+### Documentation
+- **A short README.** It went from 3,390 lines to about 160: why Faro, what it does by area with links to the details, install, first steps, commands, how it's built (stack, size, layout), running it 24/7 and privacy.
+- **Every flow diagram in one place.** [docs/FLOWS.md](docs/FLOWS.md) has the big picture and 84 flows in 14 groups, with one colour legend and an index. Every diagram parses with Mermaid 11, the version GitHub renders.
+- **One document per topic:** [Features](docs/FEATURES.md), [Reference](docs/REFERENCE.md) (now with the settings and the per-repo `.faro/config.json` keys up front), [Architecture](docs/ARCHITECTURE.md), [Running Faro](docs/OPERATIONS.md) (install, update, running 24/7 with a systemd unit, health checks, known limits), [Faro and your data](docs/PRIVACY.md) and [Developing Faro](docs/DEVELOPMENT.md).
+
 ## 1.21.0 — 2026-12-02
 
 New agents open at once, and swarms show what they cost and teach the router which cheap model passes. No model spend is added.
