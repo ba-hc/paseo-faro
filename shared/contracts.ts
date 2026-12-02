@@ -345,6 +345,14 @@ export const faroSettings = defineSettings({
     /** "Usually about 6 min" on a working card, from the turns like it that finished before (kept on this computer, never sent). */
     eta: z.boolean().default(true),
     // end 1.14 D settings
+    // 1.15 A settings (diff coverage)
+    // end 1.15 A settings
+    // 1.15 B settings (turn profile)
+    // end 1.15 B settings
+    // 1.15 C settings (ripple)
+    // end 1.15 C settings
+    // 1.15 D settings (conflict preview)
+    // end 1.15 D settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;

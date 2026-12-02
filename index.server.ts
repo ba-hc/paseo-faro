@@ -763,6 +763,8 @@ export default function contribute(host: PluginServerContext) {
         extra.push(WHY_NOTE);
       }
       // end 1.14 tools
+      // 1.15 tools
+      // end 1.15 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
       return {
@@ -931,6 +933,8 @@ export default function contribute(host: PluginServerContext) {
             // end 1.13 turn
             // 1.14 turn
             // end 1.14 turn
+            // 1.15 turn
+            // end 1.15 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
               if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
@@ -1258,6 +1262,18 @@ export default function contribute(host: PluginServerContext) {
   const etaWire = registerEta(server, { values: valuesOrNull, file: join(faroHome, "faro-eta.json") });
   // end 1.14 D
 
+  // ── 1.15 A diff coverage ──
+  // end 1.15 A
+
+  // ── 1.15 B turn profile ──
+  // end 1.15 B
+
+  // ── 1.15 C ripple ──
+  // end 1.15 C
+
+  // ── 1.15 D conflict preview ──
+  // end 1.15 D
+
   return () => {
     // 1.13 dispose
     safetyWire.dispose();
@@ -1271,6 +1287,8 @@ export default function contribute(host: PluginServerContext) {
     etaWire.dispose();
     provenanceWire.dispose();
     // end 1.14 dispose
+    // 1.15 dispose
+    // end 1.15 dispose
     turnsWire.dispose();
     peeks.dispose();
     mission.dispose();
