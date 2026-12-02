@@ -3222,7 +3222,7 @@ paseo-faro/
 │  └─ pins.ts, pin-contracts.ts   pins on screenshots
 ├─ scripts/gen_themes.py  generates client/themes-data.ts
 ├─ assets/wallpapers/     the paintings and their small thumbnails
-├─ tests/                 node --test suites, no framework
+├─ tests/                 node --test suites, no framework; the cards render under stand-ins for React Native
 └─ docs/                  reference and screenshots
 ```
 
@@ -3235,7 +3235,7 @@ About 126,000 lines of TypeScript, plus 37,000 lines of tests. No runtime depend
 ```bash
 npm install          # types only: Paseo bundles the plugin itself
 npm run typecheck
-npm test             # 114 suites with node --test, against the TypeScript sources
+npm test             # 115 suites with node --test, against the TypeScript sources
 ```
 
 Point a daemon at your checkout and reload after edits:

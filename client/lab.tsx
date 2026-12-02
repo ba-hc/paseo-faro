@@ -28,6 +28,7 @@ import { cardsEnabled } from "./nav";
 import { MONO, R, SANS, T, isLight, neutral, type Colors } from "./tokens";
 import { offerUndo } from "./undo";
 import { Button, Elapsed, Label, Segmented, Tag, ring, soft } from "./ui";
+import { note } from "./well";
 
 type Proof = z.output<typeof proofRecord>;
 type Bisect = z.output<typeof bisectRecord>;
@@ -80,9 +81,6 @@ function stepText(t: Translate, step: { code: string; n: number; of: number }): 
       return t("Making a copy of the repo");
   }
 }
-
-/** A sentence of explanation under a label. */
-const note = (c: Colors) => ({ color: c.foregroundMuted, fontSize: T.small, lineHeight: 18, fontFamily: SANS });
 
 /** The last lines of a run, in a quiet well. */
 function Tail({ c, label, text }: { c: Colors; label: string; text: string }) {

@@ -22,7 +22,7 @@ export const ES_TWICE: Readonly<Record<string, string>> = {
   "Tell the agent: ask it to reuse the code that is already here or say why both are needed": "Avisar al agente: le pide que reutilice el código que ya existe o que diga por qué hacen falta los dos",
   "Asks it to reuse the code that is already here, or to say why both are needed. It goes in at the end of the turn if the agent is working.": "Le pide que reutilice el código que ya existe, o que diga por qué hacen falta los dos. Si el agente está trabajando, entra al terminar el turno.",
   "Partial: repo too large, so only part of its code was compared.": "Parcial: el repositorio es demasiado grande, así que solo se comparó una parte de su código.",
-  "Partial: reading took too long, so some repeats may not be shown.": "Parcial: la lectura tardó demasiado, así que puede que falten algunas repeticiones.",
+  "Partial: the branch is large or reading took too long, so some repeats may not be shown.": "Parcial: la rama es grande o la lectura tardó demasiado, así que puede que falten algunas repeticiones.",
   "The lines this branch adds, compared with the code where it forked, read from git on this computer; nothing leaves your machine. This never holds a merge.": "Las líneas que añade esta rama, comparadas con el código del punto donde se bifurcó, leídas de git en este equipo; nada sale de tu máquina. Esto nunca retiene una fusión.",
   // Settings
   "Give agents faro_similar_code": "Dar a los agentes faro_similar_code",

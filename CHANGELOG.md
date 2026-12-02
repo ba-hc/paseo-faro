@@ -18,6 +18,12 @@ Faro now answers four questions a reviewer asks once the checks are green: is it
 ### Shipping
 - **Checked by Faro** adds the benchmarks (on these exact files), new code repeating old code, and the settings a change starts reading (names only, never your `.env`). Its flow now lists every line it can add.
 
+### Polish
+- The Changes and Checks tabs' cards are now rendered by the tests, under stand-ins for React Native, with answers made up from each call's own schema: every field filled, both ends of every choice, empty and filled lists, folded and open. None may throw, show text outside a `<Text>`, or make a list whose items have no key or share one.
+- **Written twice** no longer blames time when it stopped because the branch is large: "the branch is large or reading took too long".
+- The Checks tab's sections share one command well and one set of text styles instead of six copies (the duplicates Written twice found in Faro itself).
+- The reference lists every setting, including the two stores kept on each device (attention and Mission Control), every call and every agent tool, and corrects the `backdrop` default, the `graph` layout and which tools return structured content.
+
 ## 1.17.0 — 2026-12-02
 
 Faro now reads the changes that hurt people outside the diff: the migration that drops a column in production, the API field a mobile app still reads, the library that doubles the download, and the rule your team keeps repeating in review. All of it on the host, from git and the repo's own build, with no model.

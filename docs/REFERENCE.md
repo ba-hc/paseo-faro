@@ -61,6 +61,12 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `harvestDaily` | `6` | Runs Faro starts by itself in 24 hours. 1–20. Run now isn't counted. |
 | `learnRouting` | `true` | Learn from outcomes: Auto nudges a model up or down (±2 points at most) by how its turns of a kind went for you. Needs six turns of that kind. |
 | `autoResume` | `false` | When an agent hits a quota limit, send "continue" once the window resets. |
+| `autoHandoff` | `"off"` | Unattended: when an agent runs out of quota, hand it to another vendor with quota at once instead of waiting for a click or the reset. `subagents` does it only for delegated threads and other child agents, `all` for every agent. Council seats, judges and pinned threads never move. |
+| `otherAccounts` | `"ask"` | When a thread runs out and another login of the same plan has quota: `ask` offers it on the card, `own` moves on its own, `never`. Council seats and pinned threads never move on their own. |
+| `paidCredits` | `"ask"` | Paid credits (an API login): `ask` confirms on the card first, `never` doesn't offer them, `allowed` lets an unattended hand-off use them as a last resort. |
+| `accounts` | `[]` | Logins you named, up to 12: `{ provider, name, kind }`, a provider on this host (such as `claude-work` beside `claude`), what to call it, and whether it draws on a `plan` or on paid `credits`. Names and provider ids only: Faro never reads a key. |
+| `outage` | `"off"` | When a vendor's API is down or overloaded: `retry` waits and tries again (10 s, 20 s, 40 s, up to 6 tries, then it asks you), `handoff` continues on another vendor at once, `off` only shows a card with the buttons. A try sends "continue" to the agent, so it's off by default. |
+| `logSwitches` | `true` | A line in the chat when the model or account of a thread changes: from, to, why, and what it costs to read the context again. |
 
 ### Agents
 
@@ -92,6 +98,15 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `prEvidence` | `true` | Open PR (and a mission's draft PR) ends the description with "Checked by Faro". Off sends the old prompt. |
 | `eta` | `true` | "Usually about 6 min" on working cards, from the turns like it that finished before. |
 | `radarTell` | `"off"` | When two branches will conflict: `off` (the Tell both button is yours) or `tell` (each lead agent gets one note when the conflict appears; it wakes the agent). |
+| `evidenceCards` | `true` | Under each final answer that changed files, a card says what actually ran (checks, screenshots) and whether it proves the work. Verified appears only for a check that passed after the last edit. |
+| `approveForMe` | `false` | Lets you turn on Approve for me for a thread: a decision model answers its routine permission requests, blocks risky ones and leaves the rest to you. It sends the command text (secrets masked) to that model, so it's off by default; it needs the decision model in Routing and pauses after three blocks in a row. |
+| `commitWith` | `"fast"` | Who commits from the Overview panel: `fast`, a short-lived fast model that sees only the diff, or `lead`, the main agent. |
+| `restartDistill` | `"agent"` | Who writes the progress file on Restart fresh: the `agent` itself, or a `fast` model from its last messages and the diff. |
+| `contractWhen` | `"never"` | When Home offers a mission contract before long work: `long` (when it looks over 30 minutes), `always` or `never`. You confirm before it starts. |
+| `checkMilestones` | `true` | A checker from another vendor reads each milestone against the contract. Only for missions with a contract. |
+| `stopOnDrift` | `true` | A mission that leaves its contract pauses and asks. Only for missions with a contract. |
+| `askMode` | `"wait"` | While an agent asks: `wait` for you, or `go`, which has it state a default and keep working, and gives it `faro_ask`. |
+| `askDefaultAfter` | `5` | With `askMode` on `go`, the stated defaults stand after this many minutes (`0` = never). 0–30. Never before push, merge, delete, migrations or paid APIs. |
 
 ### Workbench
 
@@ -107,6 +122,13 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `dataHolds` | `true` | A migration, schema change or reset in the branch that drops, truncates, deletes everything, retypes or renames data holds the merge until you remove it or keep it with a reason. Off: listed, never held. |
 | `safetyHolds` | `true` | A secret, hidden characters or a lookalike package in the branch's diff hold the merge until kept with a reason. Off: listed, never held. |
 | `schedules` | `[]` | Up to 20 `{ id, name, cwd, prompt, days (0 = Sunday), time "HH:MM", kind, enabled }`. |
+| `criticBeforeAutorun` | `false` | Another vendor reads the plan before Auto-Run starts, and an open risk holds the run. It starts a helper agent, so it's off by default. |
+| `parallelBuild` | `0` | Build plans in parallel: `0` is off; 2 or 3 is how many agents build at once, each in its own worktree. It starts only when you tap Build in parallel. 0–3. |
+| `steerHold` | `3` | Seconds a steer sent from Faro's composer waits before it goes, so you can cancel or edit it. `0` sends at once. 0–10. |
+| `runBlocks` | `true` | A card under an answer lists its shell commands with a Run button. It runs only when you tap it. |
+| `openNext` | `false` | After you answer a card, open the next agent that waits on you, with a few seconds to stay where you are. |
+| `presets` | `[]` | Up to 12 Home launch setups you saved: mode, model or arena line-up, council size and toggles. |
+| `snippets` | `[]` | Up to 40 prompts of your own, saved from the composer's Tools sheet: `{ id, label, text, steer }`. A `steer` one goes before the draft. |
 
 ### Workspaces
 
@@ -124,12 +146,23 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 |---|---|---|
 | `chatCards` | `true` | Draw Faro's chat cards: threads, plans, compaction, choices. |
 | `chromePolish` | `true` | Restyle the desktop chat, composer and chrome: floating composer, tinted bubbles, calmer prose, quiet tool rows. |
-| `backdrop` | `"painting"` | Behind the app: the theme's painting under glass, soft colour `fields`, or `plain`. |
+| `backdrop` | `"dots"` | Behind the app: the theme's painting as `dots`, the `painting` itself under glass, soft colour `fields` from it, or `plain`. |
 | `glass` | `"medium"` | How much of the painting shows through: `high`, `medium`, `low`. |
 | `atmosphere` | `"vivid"` | Colour fields when the backdrop is `fields`: `off`, `soft`, `vivid`. |
 | `grain` | `true` | Film grain over painted themes. |
 | `wallpaperPath` | `""` | Your own PNG, JPEG or WebP instead of the theme's painting (up to 8 MB). |
 | `wallpaperOpacity` | `0.06` | Opacity of that image. 0.02–0.4. |
+| `dim` | `0.08` | Darkens the backdrop so text stays calm. 0–0.8, a third of it in light themes. |
+| `fineScreen` | `true` | A fine screen of dots over the painting and the colour fields. Greyed out with the `dots` and `plain` backdrops. |
+| `effects` | `"auto"` | `light` drops blur, grain and looping motion; `full` keeps them; `auto` picks `light` on a modest machine. |
+| `listBy` | `"time"` | The sidebar's threads by `time` (Today, Yesterday, Earlier) or by `project`. |
+| `dense` | `true` | A dense sidebar: one line per thread, no preview. |
+| `intro` | `true` | The wordmark intro when the app opens. |
+| `lookVersion` | `0` | Which look release last moved these settings on. Faro sets it: below 2, the first open changes a `painting` backdrop to `dots` and sets it to 2. |
+| `density` | `"full"` | The transcript: `full` shows every step, `quiet` only the steps that failed, `zen` your message and the answer plus failures. Approvals and errors always show. |
+| `costShow` | `"hover"` | Tokens, price and speed under each answer: `hover` (when you point at it), `always` or `never`. The price is the provider's own figure, so some models show none. |
+| `suggestNext` | `true` | The agent's own "Next:" line offered as your next message. |
+| `stallClock` | `true` | A clock on a working thread that says "No output for 1:05", with a Nudge. |
 
 ### Per device
 
@@ -138,10 +171,41 @@ Stored on each device (`faro-device`, scope `device`).
 | Key | Default | Meaning |
 |---|---|---|
 | `collapsed` | `[]` | Collapsed sidebar groups. |
-| `missionLayout` | `"board"` | Mission Control as columns (`board`), a `list`, or the agent `tree`. |
+| `missionLayout` | `"board"` | Mission Control as columns (`board`), a `list`, the agent `tree`, or the `graph` of who messaged whom (replayable, copied as Mermaid). |
 | `language` | `"en"` | Faro's interface language: `en` or `es`. Agents' text is never translated. |
 | `chime` | `false` | A soft tone when an agent asks or finishes while Paseo isn't focused. Quiet at night with Quiet at night; at most one per 12 s with Calm pushes. |
 | `settingsTab` | `"appearance"` | The Settings tab you were on. |
+| `sideChrome` | `true` | Faro draws the sidebar's top and foot (web): the Faro menu, New thread, Settings and the quota pill. |
+
+### Attention (per device)
+
+Stored on each device (`faro-attention`, scope `device`). A store written by an older Faro reads its missing keys as these defaults.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `motion` | `"full"` | `full`: every effect; `calm`: no loops; `reduced`: fades only. |
+| `soundNeeds` | `"chime"` | The sound when an agent needs you: `chime`, `knock` or `off`. |
+| `soundDone` | `"bell"` | The sound when an agent finishes: `bell`, `drop` or `off`. |
+| `soundFocused` | `false` | Sounds also play while Paseo has focus. |
+| `soundHere` | `true` | While focused, stay quiet for the thread you are looking at. |
+| `muteChoice` | `"off"` | A timed mute: `off`, `1h`, `2h` or until `morning`. |
+| `muteUntil` | `0` | When that mute ends (epoch ms); one that ran out reads as off. |
+| `holdList` | `true` | Rows stay put while the pointer is over the list; the new order waits behind a pill. |
+| `island` | `"needed"` | The status island in the workspace header: `always`, only when something needs you (`needed`), or `off`. |
+| `brake` | `600` | Home offers to hold a new task once you owe this many lines of review (0 to 5000; 0 turns it off). |
+| `queue` | `[]` | Tasks held until the review load drops (up to 12): the text and Home's setup. |
+
+### Mission Control (per device)
+
+Stored on each device (`faro-mission`, scope `device`).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `peek` | `true` | Resting on a card shows its live transcript, its ask or its finish without opening it. |
+| `blockedFirst` | `true` | Failures, limits and stopped threads go to the top. |
+| `line` | `"live"` | A line on each working card saying what it is doing now, read from its stream with no model (`live`), or `off`. |
+| `sameFiles` | `false` | Cards that touch the same files are listed above the lanes, with a Coordinate button. |
+| `brief` | `true` | The Captain's brief is open (`false`: folded). |
 
 ---
 
@@ -165,10 +229,12 @@ Given to every interactive, top-level agent when `routeTools` is on. Subagents, 
 | `faro_affected` | `paths?` | The test files that reach the given files (or the agent's uncommitted and branch changes) through imports, one chain each, the command that runs just those, or "run everything" with the reason. |
 | `faro_ripple` | `paths?` | Public functions the change removed, renamed or gave a different number of required parameters, and the uses of their old shape still in tracked files (20 each, with a total). |
 | `faro_why` | `path` (relative to the project), `line?` | The commit behind the line, the thread and model that made it, what it was asked and what that turn found; without a line, the file's last five commits. With `provenance` on. |
+| `faro_ask` | `questions` (1–5), each with `kind?` (`one`, `many`, `rank` or `draft`; default `one`), `header` (the question), `why?`, `options?` (up to 8, each `label`, `detail?`, `but?`; none for `draft`), `default?` (an option index from 0, indexes for `many`, an order for `rank`, or the draft's text), `taste?` (the user's call: no default) and `lean?` (`option`, `why?`; stays hidden until the user asks) | A note that the questions were sent, telling the agent to keep working on the defaults it stated; the answers, or a note that its defaults stand after `askDefaultAfter` minutes, reach it later as a message. A taste call stays open. A question with no header, or none of the options its kind needs, comes back as an error. With `askMode` on `go`: interactive agents that aren't delegated threads, council members, judges or critics, and not in the quick chats folder. |
+| `faro_milestone` | `n` (1–12, the milestone's number in the contract), `status` (`start`, `done` or `blocked`), `evidence?` (up to 600 characters; needed for `done`: a command and what it printed, a file or a log) | Where the mission stands: a finished milestone goes to the checker when the contract says so, with a note to carry on; the last one says Faro is writing the evidence report. `done` with no evidence, or a number the contract doesn't have, is an error. If you stopped the mission it says to stop and summarise; if it's paused on a drift, to wait. Only for the lead of a mission that has a contract. |
 
 Delegated agents are asked to end with a `faro-result` block: `{"status", "files", "check", "checkPassed", "blockers"}`. With `verifyResults` on, `faro_delegate` (with `wait`) and `faro_result` prepend `Faro verified: <status> (it said …)` and notes: `UNVERIFIED` when there is no block, or DONE with no change for writing kinds (build, debug, ui, quick); `DONE_WITH_CONCERNS` when Faro's own run of the check fails; files listed but unchanged, or changed but unlisted. `structuredContent.verified` carries the status.
 
-Each tool returns its report both as text and inside `structuredContent.report`, because some clients show the model only the structured part.
+`faro_route`, `faro_delegate`, `faro_result` and `faro_council` return their report both as text and inside `structuredContent.report`, because some clients (Claude Code among them) show the model only the structured part when both exist. The other tools return text only.
 
 Reviews default to avoiding the author's vendor. Subagents start in the same workspace with the caller as parent, so they show as threads.
 
@@ -248,7 +314,7 @@ Client → daemon, all under `faro.*`.
 | `faro.why.commits`, `faro.why.line` | Which thread made each of these commits; the `/why` answer for a path and line. |
 | `faro.ship.evidence` | The "Checked by Faro" block for a folder and its lead agent, read now. |
 | `faro.taint.reset` | Rule of Two: start tracking an agent's legs over (its card's Reset tracking). |
-| `faro.someday.list`, `.add`, `.remove`, `.run`, `faro.harvest.status` | The Someday list (waiting and done, with runs), add a task with its folder, remove one, run one now; and the quota right now in words, with today's runs. |
+| `faro.someday.list`, `faro.someday.add`, `faro.someday.remove`, `faro.someday.run`, `faro.harvest.status` | The Someday list (waiting and done, with runs), add a task with its folder, remove one, run one now; and the quota right now in words, with today's runs. |
 | `faro.affected.read`, `faro.affected.run`, `faro.affected.stop`, `faro.affected.tell` | Tests for this change: the test files that reach the last turn's or the branch's changes, with chains and the command; run that command once in a copy; stop it; send the list to the agent. |
 | `faro.problems.state`, `faro.problems.run`, `faro.problems.stop`, `faro.problems.tell` | New problems for a folder: the tools and where each was found, the last comparison, the run going; compare the old code and your files for the last turn or the branch, each in a copy; stop at once; send the new problems to the agent. |
 | `faro.boot.state`, `faro.boot.run`, `faro.boot.stop`, `faro.boot.tell` | Does it start? for a folder: the start command and where it came from, the last start, the run going; start the app from a copy (and the base on a failure); stop it and everything it started; send the verdict and error lines to the agent. |
@@ -263,7 +329,7 @@ Client → daemon, all under `faro.*`.
 | `faro.coverage.state`, `faro.coverage.run`, `faro.coverage.stop`, `faro.coverage.tell` | Lines no test ran for a folder: the command it would run and where it was found, the last result and the run going; measure the last turn or the branch in a copy; stop at once; send the lines that never ran to the agent. |
 | `faro.lab.state`, `faro.lab.prove`, `faro.lab.bisect`, `faro.lab.mutate`, `faro.lab.stop`, `faro.lab.tell` | The proof lab for a folder (the latest proof, search and probe, runs going, flaky files); prove the tests of the last turn or the branch; find the turn that broke the check; break the change in small ways to see whether the tests catch it; stop the run going at once; send a verdict's note to the agent (`kind` `prove`, `bisect` or `mutate`). |
 | `faro.safety.keep`, `faro.safety.registry`, `faro.safety.agent-files` | Keep a secret, hidden characters or a dependency with a reason (or let it hold again); ask npm's registry about one package (your tap); scan the agent instruction files at HEAD. |
-| `faro.memory.search`, `.note`, `.forget`, `.forget-project`, `.stats`, `.suggestions`, `.dismiss-suggestion` | Recall: search, add a note, forget one record or a project, counts and size, and corrections said in two threads, offered for CREW.md. |
+| `faro.memory.search`, `faro.memory.note`, `faro.memory.forget`, `faro.memory.forget-project`, `faro.memory.stats`, `faro.memory.suggestions`, `faro.memory.dismiss-suggestion` | Recall: search, add a note, forget one record or a project, counts and size, and corrections said in two threads, offered for CREW.md; `faro.memory.dismiss-suggestion` marks one "Not a rule", so it and any like it never come back. |
 | `faro.radar.read`, `faro.radar.tell` | The collision radar's state (pairs that will conflict, their files, kind, age and merge order; `cwd` asks for that workspace to be read again when its state is a minute old), and Tell both for one collision. |
 | `faro.track.table`, `faro.track.forget` | What worked for you: the scoreboard per model and kind (turns, good, bad, nudge, reason) and the number of outcomes; forget clears them. |
 | `faro.limit-action` | Act on a limit card: hand off to another vendor, resume now, or stop the auto-resume. |
@@ -296,6 +362,41 @@ Client → daemon, all under `faro.*`.
 | `faro.trust-preview` | The text of exactly the `.faro` files the trust hash covers (16 KB each), for Inspect files; whether the repo has a config and the check Faro found. |
 | `faro.configure-repo` | Write a starting `.faro/config.json` (detected check, empty lists) and trust it. Refuses when the file exists or an untrusted `.faro/check` is there. |
 | `faro.turn-changes`, `faro.turn-file-diff` | Files changed since the main agent's pre-turn checkpoint, and one file's diff against it, for Last turn. The checkpoint must be a commit id for the same folder. |
+| `faro.verify` | Verify without a model: run the project check on the host. A pass is recorded on the agent and costs nothing; a failure sends the command and the lines that matter to `agentId`. With no check found and an agent given, it asks the agent to verify. |
+| `faro.quick-commit` | Commit with a short-lived fast agent that gets only the diff and the repo's recent messages, started under the main agent. `noModel` when no fast model has quota. Overview's Commit uses it while `commitWith` is `fast`. |
+| `faro.attach`, `faro.attach-search`, `faro.project-tools` | For the composer: the current diff or the last failed check's output as text (`what`: `diff` or `failure`); a search over other threads' recaps for the + menu; and what the repo's `.faro/config.json` adds to the Tools sheet (snippets), whether a failed check is on file and how many files changed. |
+| `faro.composer-who` | Find the agent a composer belongs to from the tag the composer wrote, stamp the agent with its own id and clear the tag. |
+| `faro.steer`, `faro.steer-act` | A message sent while a turn runs: an `interrupt` goes at once; a `steer` waits `steerHold` seconds on the daemon when `hold` is set, so you can cancel or edit it. Sent while a turn runs, either leaves a small "Steered" or "Interrupted" line in the chat. `faro.steer-act`: `now` sends the held steer, `cancel` drops it and returns its text for the composer. |
+| `faro.btw-ask`, `faro.btw-check`, `faro.btw-claims`, `faro.btw-close` | Side chat and Is this right?: a cheap read-only helper answers a question about the thread and changes nothing; the same helper, from another vendor when there is one, rules on one claim (`right`, `partly` or `wrong`, with evidence); the last answer's sentences to pick a claim from; archive the helper when the panel closes. |
+| `faro.run`, `faro.run-read` | Run one of the shell commands an answer offers, in a terminal in the agent's folder (a command that can't be undone needs `held`), and read that terminal's latest lines and exit code. |
+| `faro.contract.draft`, `faro.contract.start` | Mission contract: a starting contract for a goal, drafted by a planner that reads the project or, when none can, a plain skeleton, with the checkers you could pick; write `.faro/mission.md` and start the lead with the contract you confirmed. Nothing runs before the start. |
+| `faro.contract.limit`, `faro.contract.drift`, `faro.contract.evidence` | A running mission: lift or restore one limit; answer a drift card with `back` (steer it back to the plan), `allow` (allow what it did and update the contract) or `stop`; the evidence report, per done-when item: `read` builds it now, `proof` asks the agent to prove an item, `confirm` confirms the ones that are yours (and any left, with `all`), `pr` opens a draft PR. |
+| `faro.contract.plan`, `faro.contract.critic`, `faro.contract.build`, `faro.contract.split` | The plan in `.faro/plan.md` as steps in waves, with the critic and the parallel build as they stand; the critic from another vendor on that plan (`read`, `run`, `apply` or `ignore` one note, `gate-fix` or `gate-as-is` to start the Auto-Run it held); build the plan in waves, each step in its own worktree (`start` or `stop`, with `parallelBuild` on); split what was built into draft PRs, `stack` or `one` (`preview` plans it without touching anything). |
+| `faro.ask.answer` | On a set of questions asked with `faro_ask` (`at` says which): `answer` with your values (`before` marks a taste call you chose before seeing the agent's lean), `defaults` keeps the agent's defaults now, `save` keeps a draft, `reopen` opens a closed set again. On a lettered question, `keep` sends its default. |
+| `faro.hive.start`, `faro.hive.read`, `faro.hive.stop` | Swarm: a planner splits one task into steps that cheap models build at once, each in its own worktree, checked and merged into the swarm's own worktree in waves. Start one on your tap (`size`: how many build at once, 2–8); read the swarm whose worktree a workspace is, or none; stop it once the models at work finish. |
+| `faro.accounts` | The logins you named in `accounts`, with what each reports (plan, share left, reset time, balance, threads running on it), and the providers on the host you could still name. `force` reads usage again. |
+| `faro.limit-options`, `faro.limit-continue` | For a thread a quota limit stopped: what it may continue on inside its own vendor (another account, paid credits) under `otherAccounts` and `paidCredits`, and the other vendor the card's Continue on would use; continue it on another `account` or on `paid` credits (needs `confirmed` unless `paidCredits` is `allowed`). |
+| `faro.budget-act` | On a mission's budget card: `keep` carries on past 80 %, `more` raises the budget by half, `stop` ends the mission now. |
+| `faro.outage-act` | On a vendor-down card: `retry` now, `handoff` to another vendor, or `cancel` the automatic tries. |
+| `faro.switch-log` | The composer reports a model change on a running thread; with `logSwitches` on, Faro adds the line to the chat. |
+| `faro.turns-list`, `faro.turn-restore`, `faro.turn-branch` | The last ten turns Faro kept checkpoints for (what you asked, files edited, commits since, whether restored); put the tracked files back as they were before a turn, or `undo` the last restore, and hand your prompt back to the composer (the files as they are now are saved as a stash; it needs `force` while another agent works in the folder); a new thread on the same model from a turn's checkpoint, in its own worktree and branch, with a note of what was asked. |
+| `faro.handoff-prepare`, `faro.handoff-start` | The handoff sheet: what it opens with, read without a model (goal, what's done, what's next, the files changed, the models that could take it); then start the new thread from the sheet as you edited it. The old thread stays as it was. |
+| `faro.approve.set`, `faro.approve.resume` | Turn Approve for me on or off for one thread (on only while `approveForMe` is on); turn it back on after it paused itself. |
+| `faro.review.hard-checks`, `faro.review.keep-skip` | Every hard check of the branch, read from git with no model: skipped or focused tests, tests removed or loosened, CI config touched or weakened, duplicate helpers, and the safety and data-at-risk findings (with `agentId`, also files that agent edited without reading); keep a skipped test with your reason, which goes to the PR as a comment, or let its hold back on (`undo`). |
+| `faro.review.marks`, `faro.review.mark` | Which of these files you marked viewed and which changed since; mark one viewed as it is now, take the mark back or note that its diff was opened (`what`: `view`, `unview` or `open`). |
+| `faro.review.look`, `faro.review.since`, `faro.review.since-diff` | Since I looked: note that you entered or left the Changes tab, list the files changed since you last looked, and one file's diff since then. |
+| `faro.review.start`, `faro.review.read`, `faro.review.finding`, `faro.review.assumption` | Guided review: start a reviewer from another vendor on the branch's diff (only you start one); the review as it stands (running, ready, failed; stops, findings and reading order); `fix` findings, mark them `invalid` or let them back in (`open`); mark a plan's assumption not true, which denies the plan so the agent replans around it. |
+| `faro.pr.read`, `faro.pr.fix`, `faro.pr.merge`, `faro.pr.care` | The branch's PR with each failing check and review comment on its own, what holds the merge and the care it is under; send one failing check, one comment or all that are open to the agent (queued for the end of its turn while it works); squash-merge, held while something is undecided and `anyway` on your second tap; Look after this PR: `on`, `off`, `set` (what CI, a review and the timer do, `timerMin`, `autoMerge`, `archiveOnMerge`), `check` now, `cancel-archive`. |
+| `faro.visual-pins`, `faro.visual-pins-send`, `faro.visual-fresh` | Pins on a before/after card: keep the card's pins on the agent; send them with the marked frames and notes; take a fresh screenshot of the running page as a third frame. |
+| `faro.mission.prs` | The pull request of each folder's branch, for Mission cards, read with `gh` at most once a minute or two per folder and never for `main`; `pending` counts those still being read, so ask again in a few seconds. |
+| `faro.mission.overlaps`, `faro.mission.coordinate` | Threads that edited the same files in the same folder in the last half hour; send both a note with the other's files. |
+| `faro.mission.events`, `faro.mission.note`, `faro.mission.tail` | The newest log events, oldest first (`kind` `decision`: only what Faro did without you); record a message you sent from Mission; what a working thread did this turn, with what you asked and its last steps (up to 12), secrets masked. |
+| `faro.crew.read`, `faro.crew.write`, `faro.crew.reread` | A project's `.faro/CREW.md`: its rules and whether the file differs from what you last saved; save the rules and mark them as yours, so new and resumed threads read them; reopen the project's idle threads so they read the file now. |
+| `faro.link.list`, `faro.link.add`, `faro.link.remove`, `faro.link.start` | Linked tasks (Then…): list them; start a task when a given thread finishes; remove one; start one now. Nothing starts before then or before your tap. |
+| `faro.worktrees`, `faro.worktrees-archive` | Worktree workspaces with their git state (changed files, commits ahead, merged, idle days, whether archiving loses nothing); archive the ones given, checking each again first and skipping any that isn't safe. |
+| `faro.insights` | What Faro saved over the last `days` (1–28, default 7), as counts: delegations (and how many went to workhorses), checks run without a model, quota handoffs, fast commits and distills, council skips. |
+| `faro.doctor` | A one-second audit of the setup, with no model: Faro's settings, git, agent CLIs, quotas, the decision model's key, paintings, and for a folder (`cwd`) its project check, repo config and repo trust. |
+| `faro.peek`, `faro.pulse` | Subscriptions, not calls. `faro.peek` (`agentId`): what a working thread is doing now, its phase, running tool, last output and last three steps, sent when it opens and again each time the thread moves (at most twice a second). `faro.pulse`: every working thread's phase, running tool and last output, for the sidebar's glyphs and the stall line, sent whole when anything changes. |
 
 ---
 

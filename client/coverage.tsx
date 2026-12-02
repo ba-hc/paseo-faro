@@ -19,6 +19,7 @@ import { Skeleton } from "./flair";
 import { useT, type Translate } from "./i18n";
 import { MONO, SANS, T, alpha, isLight, neutral, type Colors } from "./tokens";
 import { Button, Elapsed, Label, LinkButton, Segmented, Tag, ring, soft } from "./ui";
+import { Well, meta, note } from "./well";
 
 /** Files that show before "Show all". */
 const FILES_SHOWN = 8;
@@ -48,27 +49,6 @@ function stepText(t: Translate, step: { code: string }): string {
     default:
       return t("Making a copy of the repo");
   }
-}
-
-/** A sentence of explanation under a label. */
-const note = (c: Colors) => ({ color: c.foregroundMuted, fontSize: T.small, lineHeight: 18, fontFamily: SANS });
-const meta = (c: Colors) => ({ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: SANS });
-
-/** A command or a few lines of output, in a quiet well. */
-function Well({ c, label, text, prompt }: { c: Colors; label?: string; text: string; prompt?: boolean }) {
-  const k = neutral(isLight(c.surface0));
-  if (!text) return null;
-  return (
-    <View style={{ gap: 4 }}>
-      {label ? <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{label}</Text> : null}
-      <View style={{ flexDirection: "row", gap: 8, paddingVertical: 7, paddingHorizontal: 11, borderRadius: 9, backgroundColor: k.code, ...ring(k.line2) }}>
-        {prompt ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: MONO }}>$</Text> : null}
-        <Text selectable style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: MONO }}>
-          {text}
-        </Text>
-      </View>
-    </View>
-  );
 }
 
 /** How the new lines split: ran, never ran, not measured. */

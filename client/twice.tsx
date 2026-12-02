@@ -211,7 +211,7 @@ export function TwiceCard({ c, cwd, hostId, agentId }: { c: Colors; cwd: string;
         </View>
       ) : null}
 
-      {data.capped ? <Text style={muted}>{t("Partial: repo too large, so only part of its code was compared.")}</Text> : data.partial ? <Text style={muted}>{t("Partial: reading took too long, so some repeats may not be shown.")}</Text> : null}
+      {data.capped ? <Text style={muted}>{t("Partial: repo too large, so only part of its code was compared.")}</Text> : data.partial ? <Text style={muted}>{t("Partial: the branch is large or reading took too long, so some repeats may not be shown.")}</Text> : null}
       <Text style={muted}>{t("The lines this branch adds, compared with the code where it forked, read from git on this computer; nothing leaves your machine. This never holds a merge.")}</Text>
     </View>
   );
