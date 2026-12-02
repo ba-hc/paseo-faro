@@ -8,7 +8,7 @@ How to build, test and release Faro from a checkout. How the pieces fit together
 npm install          # esbuild, Shiki, uFuzzy and the types
 npm run build        # client/faro.bundle.js and server/faro.bundle.js, from client/main.tsx and server/main.ts
 npm run typecheck
-npm test             # 120 suites with node --test, against the TypeScript sources
+npm test             # 121 suites with node --test, against the TypeScript sources
 ```
 
 Paseo builds a plugin from its folder every time the daemon starts or reloads it, and it checks every import of every file on the way: with Faro's ~600 files that took 27 s on Windows. So Faro ships prebuilt. `index.client.tsx` and `index.server.ts` only re-export the two bundles, and Paseo's check sees a handful of imports. `scripts/build.mjs` uses Paseo's own esbuild version and settings. The bundles are committed, and `tests/bundle.test.mjs` fails when one doesn't match the source, so run `npm run build` after every change.

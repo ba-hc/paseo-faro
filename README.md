@@ -4,7 +4,7 @@
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.21.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
+**v1.21.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
 
 <sub>Screenshots come from a demo host with made-up projects, taken on Faro 1.11. Home, the sidebar and the panels look different now.</sub>
 
@@ -41,7 +41,7 @@ Everything above, area by area: **[Features](docs/FEATURES.md)**. How each piece
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.21.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.21.1
 ```
 
 There is nothing to build and nothing to install with npm: the repository carries Faro prebuilt. Then, in the app:
@@ -90,7 +90,7 @@ Every command and keyboard shortcut is listed in [Features → Commands and keys
 | Shared (`shared/`) | Pure TypeScript used by both sides: Zod contracts, the router, the recap parser, levels, plan and diff readers |
 | Build | esbuild 0.25 with Paseo's own settings produces two committed bundles; TypeScript 5.9 typechecks |
 | Bundled libraries | Shiki (diff colours, daemon side), uFuzzy (search, app side) |
-| Tests | 120 `node:test` suites against the TypeScript sources; CI on Ubuntu and Windows |
+| Tests | 121 `node:test` suites against the TypeScript sources; CI on Ubuntu and Windows |
 | Agents | Claude Code, Codex and OpenCode (DeepSeek, Gemini and others through OpenCode); optional Gemini Decision 1 to name unclear tasks |
 
 About 128,000 lines of TypeScript (app 59K, daemon 33K, shared 35K) and 39,000 lines of tests.
@@ -114,7 +114,7 @@ It is one package on purpose. Paseo loads a plugin from one folder with one app 
 
 ## Running it 24/7
 
-Faro runs inside the Paseo daemon, so it is up whenever the daemon is. The desktop app's daemon stops with the app. For agents that work overnight, run a standalone daemon as a service that starts at boot and restarts on its own (on Linux, a systemd user unit with linger), and connect every device to it. Faro keeps its state on disk and picks it up after a restart. [Running Faro](docs/OPERATIONS.md#running-it-247) has a unit file, what survives a restart, and the one thing that waits for the first activity after one.
+Faro runs inside the Paseo daemon, so it is up whenever the daemon is. The desktop app's daemon stops with the app. For agents that work overnight, run a standalone daemon as a service that starts at boot and restarts on its own (on Linux, a systemd user unit with linger), and connect every device to it. Faro keeps its state on disk and picks it up after a restart, and its timers (schedules, the PR watch, the digest, Someday) start on their own, with no app connected. [Running Faro](docs/OPERATIONS.md#running-it-247) has a unit file and what survives a restart.
 
 ## Privacy
 

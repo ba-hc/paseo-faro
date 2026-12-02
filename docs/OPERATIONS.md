@@ -17,7 +17,7 @@ How to install Faro, keep it up to date, run it around the clock and know where 
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.21.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.21.1
 ```
 
 Or from a checkout: `paseo plugin install /absolute/path/to/paseo-faro`. Either way there is nothing to install with npm. The repository carries Faro already built, one file for the app and one for the daemon. The app's file includes uFuzzy (search) and the daemon's includes Shiki (code colours).
@@ -79,7 +79,13 @@ Make sure the unit's `PATH` reaches your agent CLIs (`claude`, `codex`, `opencod
 - Faro asks again about files a thread created before the restart.
 - The collision radar starts its "since when" clock again.
 
-**Timers start on the first activity.** Paseo gives a plugin no API until something calls it. So after a daemon restart, Faro's timers wait for the first thing that reaches Faro, such as an app connecting or any agent opening or finishing a turn. That covers schedules, the PR watch, the digest, Someday harvesting and the idle-workspace sweep. On a host where an app or an agent is always about, you won't notice. On a host left alone right after a reboot, the first scheduled run waits until someone connects.
+**Timers start on their own.** Paseo 0.18 gives a plugin its API only inside a hook or an RPC, never at load. So when nothing has reached Faro 15 seconds after it loads (no app connected, no agent at work), Faro opens a connection of its own to the local daemon, the way the `paseo` CLI does: the address from the daemon's pid file and the local credential in Paseo's home, both read through Paseo's own modules. The schedules, the PR watch, the digest, quota pace pushes and Someday harvesting run on it from the first minute. The first hook or RPC brings the plugin's own API, and the timers move to it; Faro's connection closes 30 seconds later. A host left alone right after a reboot runs its first scheduled job on time. The plugin log says which happened:
+
+- `Faro: timers started on a connection of their own, until the first hook.`
+- `Faro: timers moved to the plugin's own API.`
+- `Faro: timers wait for the first activity (…)`: this Paseo couldn't give Faro a connection (five tries, a minute apart). The timers start with the first activity, as before 1.21.1.
+
+The idle-workspace sweep isn't a timer: it runs, throttled, when Faro is called.
 
 **Load time.** Each daemon start or plugin reload compiles Faro: about 2.5 s on a fast Windows machine and about 4 s on a small Linux VPS. Paseo compiles plugins one at a time, in the order of `plugins` in `~/.paseo/config.json`, after its own. Listing `faro` first makes it ready before the others.
 

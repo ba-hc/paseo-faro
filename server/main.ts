@@ -165,6 +165,14 @@ import { registerEnvs } from "./envs"; // 1.18 C
 import { registerTwice } from "./twice"; // 1.18 B
 import { TWICE_NOTE } from "./twice-tool"; // 1.18 B
 import { registerStack } from "./stack"; // 1.18 D
+import { BootLink, hostRequire, openBootApi } from "./boot-link"; // 1.21.1
+
+/** 1.21.1: how long after load Faro waits for a hook before opening its own connection for the timers. */
+const BOOT_DELAY_MS = 15_000;
+const BOOT_RETRY_MS = 60_000;
+const BOOT_TRIES = 5;
+/** How long the boot connection stays open after the plugin's API arrives, for a timer run in flight. */
+const BOOT_GRACE_MS = 30_000;
 // end 1.18 imports
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
@@ -226,14 +234,42 @@ export default function contribute(host: PluginServerContext) {
   // from the latest hook or RPC. Every handler records it, so a daemon restart followed by any
   // activity (a panel poll, an agent opening) wakes them, not only the few that used to.
   let lastPaseo: PaseoApi | null = null;
+  // 1.21: the first API (a hook's, or the boot connection's) warms the quotas and the Claude-like providers
+  // behind it, so the first agent open or route after a daemon start finds them instead of waiting a second.
+  let warmed = false;
+  const warm = (paseo: PaseoApi) => {
+    if (warmed) return;
+    warmed = true;
+    warmFleet(paseo);
+    void claudeProviders(paseo);
+  };
+  // 1.21.1: with nothing reaching Faro a few seconds after it loads, the timers get a local connection of
+  // their own (server/boot-link.ts), closed once a hook or RPC brings the plugin's API.
+  const load = hostRequire();
+  const boot = load
+    ? new BootLink(() => openBootApi(load), {
+        delayMs: BOOT_DELAY_MS,
+        retryMs: BOOT_RETRY_MS,
+        maxTries: BOOT_TRIES,
+        hasPlugin: () => lastPaseo !== null,
+        onOpen: warm,
+        log: (line) => console.log(line),
+      })
+    : null;
+  /** What the timers run on: the plugin's own API from the latest hook or RPC, else the boot connection. */
+  const timerPaseo = () => {
+    if (!lastPaseo) return boot?.paseo ?? null;
+    // A handler that set the API without going through remember() still retires the boot connection.
+    if (boot?.paseo) boot.release(BOOT_GRACE_MS);
+    return lastPaseo;
+  };
+  boot?.start();
   const remember = (context: unknown) => {
     const paseo = (context as { paseo?: PaseoApi } | null | undefined)?.paseo;
     if (!paseo) return;
-    // 1.21: the first call that brings an API warms the quotas and the Claude-like providers behind it,
-    // so the first agent open or route after a daemon start finds them instead of waiting a second.
     if (!lastPaseo) {
-      warmFleet(paseo);
-      void claudeProviders(paseo);
+      warm(paseo);
+      boot?.release(BOOT_GRACE_MS);
     }
     lastPaseo = paseo;
   };
@@ -545,7 +581,7 @@ export default function contribute(host: PluginServerContext) {
   });
   const pace = new PaceWatch();
   const digestTimer = setInterval(() => {
-    const paseo = lastPaseo;
+    const paseo = timerPaseo();
     if (!paseo) return;
     reconcileWaits(paseo);
     // A council whose member died without ending its turn moves on instead of waiting forever.
@@ -687,7 +723,7 @@ export default function contribute(host: PluginServerContext) {
   // Schedules every minute; the PR watch every other minute.
   let minute = 0;
   const minuteTimer = setInterval(() => {
-    const paseo = lastPaseo;
+    const paseo = timerPaseo();
     if (!paseo) return;
     minute++;
     void valuesOrNull()
@@ -1565,6 +1601,7 @@ export default function contribute(host: PluginServerContext) {
     unsubscribeSettings();
     clearInterval(digestTimer);
     clearInterval(minuteTimer);
+    void boot?.stop();
     calm.dispose();
     interrupts.dispose();
     limits.dispose();

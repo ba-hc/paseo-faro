@@ -40,6 +40,8 @@ Which Paseo hook drives which flow:
 | every 15 seconds | outage retries armed again after a daemon restart |
 | every minute | [scheduled agents](FLOWS.md#scheduled-agents), PR snoozes, [Look after this PR](FLOWS.md#look-after-this-pr) (each PR is read at most every 100 seconds) |
 
+The 10-minute and 1-minute timers have no context of their own: they use the API from the latest hook or RPC. After a daemon restart with nothing reaching Faro for 15 seconds, `server/boot-link.ts` opens a local connection for them the way the `paseo` CLI does, until the first hook brings the plugin's API ([Running Faro → Running it 24/7](OPERATIONS.md#running-it-247)). Features that draw cards in a chat never use it: Paseo lets only a plugin's own session append timeline items.
+
 ```
 paseo-faro/
 ├─ paseo-plugin.json      manifest: id, name, Paseo >= 0.18
@@ -118,6 +120,7 @@ paseo-faro/
 │  ├─ nav.ts              client state shared across surfaces
 │  └─ web.ts              the only file that touches the DOM (desktop and web polish)
 ├─ server/
+│  ├─ boot-link.ts        the timers' own local connection after a daemon restart, until the first hook
 │  ├─ fleet.ts            provider catalogue, usage, agent tools
 │  ├─ turns.ts            recap and choices after each turn, sweeps
 │  ├─ done.ts             the "finished" push and who stays quiet
