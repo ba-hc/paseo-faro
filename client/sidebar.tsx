@@ -16,7 +16,7 @@ import { Icon, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/u
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, LayoutAnimation, Platform, Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { autoSweep, faroDevice, faroSettings, readScenery, readWallpaper, reportPresence, routeTask, wallpaperKey, type RoutePickOut } from "../shared/contracts";
-import { EASE, MONO, R, SANS, agentBucket, alpha, byActivity, hairline, isLight, isListed, isStepped, markFor, neutral, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, agentBucket, alpha, byActivity, hairline, isLight, isListed, isStepped, markFor, neutral, workspaceBucket, workspaceUnread, type Colors, type Hover } from "./tokens";
 import { readRecap, waitsOnAnswer } from "../shared/recap";
 import { DRIFT_LABEL, readDrift } from "../shared/contract";
 import { openCount, readSet } from "../shared/contract-ask";
@@ -54,7 +54,7 @@ import { fuzzy, splitByRanges, type Matcher, type Range } from "./fuzzy";
 import { ChimeWatcher } from "./chime";
 import { AttentionWatcher } from "./notice";
 import { openFaro, openHomeOnProject, setCardsEnabled, setRefOpener, setThisHost, useCoarsePointer, useThisHost } from "./nav";
-import { SIDE_MARK, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, narrowSideOnce, stickyHead, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
+import { BOOT_IN_MS, SIDE_MARK, ensureMotionCss, activeFaroTheme, applyAtmosphere, applyChrome, applySideChrome, applyScenery, narrowSideOnce, stickyHead, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "./web";
 import { useStageHeld } from "./stage";
 import { FaroIntro } from "./intro";
 import { useQueryClient } from "@tanstack/react-query";
@@ -568,7 +568,7 @@ function Monogram({ name, size = 16 }: { name: string; size?: number }) {
 // ── Boot: the list slides in once ─────────────────────────────────────────────────────────────
 
 /** How long a row takes to slide in, and how long after the list first fills rows still do. */
-const BOOT_MS = 550;
+const BOOT_MS = BOOT_IN_MS;
 const BOOT_WINDOW_MS = 900;
 /** The list slid in once this session; switching views and back doesn't replay it. */
 let booted = false;
@@ -591,36 +591,51 @@ function useBoot(ready: boolean): boolean {
 /** Each header's and row's place in the list while it boots (null after): the stagger's order. */
 const BootContext = createContext<ReadonlyMap<string, number> | null>(null);
 
+type BootNode = {
+  setAttribute(k: string, v: string): void;
+  removeAttribute(k: string): void;
+  addEventListener?: (type: "animationend", fn: (e: { target: unknown }) => void) => void;
+  style?: { setProperty?: (k: string, v: string) => void };
+};
+
+/**
+ * Web: a ref that slides a row in with a CSS animation (web.ts, `faro-boot`) after `delay`: no
+ * React state, no frame callbacks, nothing per row once it is in. The mark comes off when it ends.
+ */
+function bootRef(delay: number): (node: unknown) => void {
+  let done = false;
+  return (node) => {
+    const el = node as BootNode | null;
+    if (!el?.setAttribute || done) return;
+    done = true;
+    ensureMotionCss();
+    el.style?.setProperty?.("--faro-delay", `${delay}ms`);
+    el.setAttribute("data-faro-boot", "");
+    const off = () => el.removeAttribute("data-faro-boot");
+    el.addEventListener?.("animationend", (e) => {
+      if (e.target === el) off();
+    });
+    // A row that never painted (scrolled away, hidden) loses the mark too.
+    setTimeout(off, delay + BOOT_MS + 400);
+  };
+}
+
 /**
  * Slides its child in from 10px left, 26ms after the one above it, the first time the list shows.
- * Decided once when it mounts, so a row never replays it. Web runs it as a CSS transition (the
+ * Decided once when it mounts, so a row never replays it. Web runs it as a CSS animation (the
  * compositor's work); phones on the native driver. Still with reduced motion.
  */
 function BootIn({ id, children }: { id: string | null; children: ReactNode }) {
   const order = useContext(BootContext);
   const reduce = useReducedMotion();
   const [delay] = useState(() => (reduce || !order || id === null ? null : bootDelay(order.get(id) ?? -1)));
-  const [lit, setLit] = useState(delay === null);
-  const [settled, setSettled] = useState(delay === null);
   const v = useRef(new Animated.Value(delay === null ? 1 : 0)).current;
+  const webRef = useMemo(() => (WEB && delay !== null ? bootRef(delay) : undefined), [delay]);
   useEffect(() => {
-    if (delay === null) return;
-    if (!WEB) {
-      const anim = Animated.timing(v, { toValue: 1, duration: BOOT_MS, delay, easing: Easing.bezier(0.2, 0.8, 0.2, 1), useNativeDriver: true });
-      anim.start();
-      return () => anim.stop();
-    }
-    // One frame hidden first, so the browser has a start value to transition from.
-    let second = 0;
-    const first = requestAnimationFrame(() => {
-      second = requestAnimationFrame(() => setLit(true));
-    });
-    const done = setTimeout(() => setSettled(true), delay + BOOT_MS + 60);
-    return () => {
-      cancelAnimationFrame(first);
-      cancelAnimationFrame(second);
-      clearTimeout(done);
-    };
+    if (delay === null || WEB) return;
+    const anim = Animated.timing(v, { toValue: 1, duration: BOOT_MS, delay, easing: Easing.bezier(0.2, 0.8, 0.2, 1), useNativeDriver: true });
+    anim.start();
+    return () => anim.stop();
   }, [delay, v]);
   if (id === null) return <>{children}</>;
   if (!WEB) {
@@ -628,18 +643,7 @@ function BootIn({ id, children }: { id: string | null; children: ReactNode }) {
       <Animated.View style={delay === null ? undefined : { opacity: v, transform: [{ translateX: v.interpolate({ inputRange: [0, 1], outputRange: [-10, 0] }) }] }}>{children}</Animated.View>
     );
   }
-  const slide =
-    delay === null || settled
-      ? undefined
-      : ({
-          opacity: lit ? 1 : 0,
-          transform: [{ translateX: lit ? 0 : -10 }],
-          transitionProperty: "opacity, transform",
-          transitionDuration: `${BOOT_MS}ms`,
-          transitionDelay: `${delay}ms`,
-          transitionTimingFunction: EASE,
-        } as unknown as ViewStyle);
-  return <View style={slide}>{children}</View>;
+  return <View ref={webRef as never}>{children}</View>;
 }
 
 /** Rows that change places glide there on phones (web has no layout animation without measuring). */

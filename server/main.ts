@@ -119,6 +119,7 @@ import { configureRepo as writeRepoConfig, trustPreview as readTrustPreview } fr
 import { turnChanges as readTurnChanges, turnFileDiff as readTurnFileDiff } from "./lastturn";
 import { registerReview } from "./review-wire";
 import { registerPeek } from "./peek";
+import { registerSyntax } from "./syntax"; // 1.19
 import { registerSafety } from "./safety-wire";
 import { CONTEXT_NOTE, contextTool } from "./context-tool";
 import { registerProvenance, provenance } from "./provenance";
@@ -1208,6 +1209,7 @@ export default function contribute(host: PluginServerContext) {
 
   // ── 1.12 B attention ──
   const peeks = registerPeek(server);
+  registerSyntax(server);
 
   // ── 1.12 G pins + accounts ──
   // Pins on the before/after card: kept on the agent, sent with the marked frames, a fresh shot to pin on.

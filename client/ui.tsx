@@ -568,6 +568,18 @@ export function PulseDot({ color, size = 5 }: { color: string; size?: number }) 
  * An on/off switch: a 40 × 20 track and a capsule thumb that springs across and stretches while
  * you hold it. On is the accent.
  */
+/**
+ * Web: a pill thumb glides by CSS on the same spring the phones run (motion.tsx SPRING.pill), as a
+ * transform and a width: no JavaScript per frame, and no left to lay out again on every frame.
+ */
+let pillMove: ViewStyle | null = null;
+// Built on first use: motion.tsx and this file import each other, so SPRING isn't there yet at load.
+const PILL_MOVE = (): ViewStyle => {
+  if (pillMove) return pillMove;
+  const css = springCss(SPRING.pill.stiffness, SPRING.pill.damping, SPRING.pill.mass);
+  return (pillMove = { transitionProperty: "transform, width", transitionDuration: `${css.ms}ms`, transitionTimingFunction: css.easing } as unknown as ViewStyle);
+};
+
 export function Switch({ c, value, onChange, label, disabled }: { c: Colors; value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
   const reduce = useReducedMotion();
   const h = hv(c);
@@ -577,6 +589,7 @@ export function Switch({ c, value, onChange, label, disabled }: { c: Colors; val
   const x = useRef(new Animated.Value(target.x)).current;
   const w = useRef(new Animated.Value(target.width)).current;
   useEffect(() => {
+    if (WEB) return;
     if (reduce) {
       x.setValue(target.x);
       w.setValue(target.width);
@@ -606,18 +619,37 @@ export function Switch({ c, value, onChange, label, disabled }: { c: Colors; val
         const track = value ? (hovered ? blend(c.accent, "#000000", 0.88) : c.accent) : hovered ? h.trackHover : h.track;
         return (
           <View style={[{ width: 40, height: 20, borderRadius: 10, backgroundColor: track, opacity: disabled ? 0.5 : 1 } as ViewStyle, ease]}>
-            <Animated.View
-              style={{
-                position: "absolute",
-                top: 2,
-                left: x,
-                width: w,
-                height: 16,
-                borderRadius: 8,
-                backgroundColor: "#FFFFFF",
-                ...edge("0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.12), 0 0 1px 0 rgba(0, 0, 0, 0.06)"),
-              }}
-            />
+            {WEB ? (
+              <View
+                style={[
+                  {
+                    position: "absolute",
+                    top: 2,
+                    left: 0,
+                    width: target.width,
+                    height: 16,
+                    borderRadius: 8,
+                    backgroundColor: "#FFFFFF",
+                    transform: [{ translateX: target.x }],
+                    ...edge("0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.12), 0 0 1px 0 rgba(0, 0, 0, 0.06)"),
+                  },
+                  reduce ? null : PILL_MOVE(),
+                ]}
+              />
+            ) : (
+              <Animated.View
+                style={{
+                  position: "absolute",
+                  top: 2,
+                  left: x,
+                  width: w,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: "#FFFFFF",
+                  ...edge("0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.12), 0 0 1px 0 rgba(0, 0, 0, 0.06)"),
+                }}
+              />
+            )}
           </View>
         );
       }}
@@ -749,6 +781,8 @@ export function Segmented<K extends string>({
       w.setValue(box.w);
       return;
     }
+    // Web glides by CSS (PILL_MOVE), from the second placement on.
+    if (WEB) return;
     const anim = Animated.parallel([
       Animated.spring(x, { toValue: box.x, ...SPRING.pill, useNativeDriver: false }),
       Animated.spring(w, { toValue: box.w, ...SPRING.pill, useNativeDriver: false }),
@@ -771,10 +805,20 @@ export function Segmented<K extends string>({
       }}
     >
       {box ? (
-        <Animated.View
-          pointerEvents="none"
-          style={{ position: "absolute", top: 3, bottom: 3, left: x, width: w, borderRadius: R.chip, backgroundColor: h.thumb, ...edge(h.thumbShadow) }}
-        />
+        WEB ? (
+          <View
+            pointerEvents="none"
+            style={[
+              { position: "absolute", top: 3, bottom: 3, left: 0, width: box.w, transform: [{ translateX: box.x }], borderRadius: R.chip, backgroundColor: h.thumb, ...edge(h.thumbShadow) },
+              placed.current && !reduce ? PILL_MOVE() : null,
+            ]}
+          />
+        ) : (
+          <Animated.View
+            pointerEvents="none"
+            style={{ position: "absolute", top: 3, bottom: 3, left: x, width: w, borderRadius: R.chip, backgroundColor: h.thumb, ...edge(h.thumbShadow) }}
+          />
+        )
       ) : null}
       {options.map((o, i) => {
         const on = o.key === value;
@@ -1338,12 +1382,28 @@ export function DiffStat({ c, add, del, size = 12, bar }: { c: Colors; add: numb
 /** A thin progress bar whose fill glides to each new value. */
 export function Progress({ c, value, color }: { c: Colors; value: number; color?: string }) {
   const pct = Math.max(0, Math.min(1, value));
-  const fill = useGlide(pct);
   return (
     <View style={{ height: 4, borderRadius: 2, backgroundColor: neutral(isLight(c.surface0)).line, overflow: "hidden" }}>
-      <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: color ?? c.accent }]} />
+      <GlideFill to={pct} style={{ height: 4, borderRadius: 2, backgroundColor: color ?? c.accent }} />
     </View>
   );
+}
+
+/** Easing.out(Easing.cubic), the curve useGlide runs, for CSS. */
+const GLIDE_EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
+
+/**
+ * A bar's fill that glides to `to` (0 to 1): full width, scaled from the left edge. Web: a CSS
+ * transition on the transform, the compositor's work with nothing per frame; phones: useGlide.
+ */
+export function GlideFill({ to, ms = 420, style }: { to: number; ms?: number; style?: ViewStyle | Array<ViewStyle | null | false | undefined> }) {
+  const reduce = useReducedMotion();
+  const v = useGlide(to, ms, !WEB);
+  if (WEB) {
+    const glide = reduce ? null : ({ transitionProperty: "transform", transitionDuration: `${ms}ms`, transitionTimingFunction: GLIDE_EASE } as unknown as ViewStyle);
+    return <View style={[{ width: "100%", transform: [{ scaleX: to }], transformOrigin: "left" } as ViewStyle, glide, style]} />;
+  }
+  return <Animated.View style={[glideFill(v), style]} />;
 }
 
 /**
@@ -1358,10 +1418,11 @@ export function glideFill(v: Animated.Value): Animated.WithAnimatedObject<ViewSt
  * An animated value that eases to `target` whenever it changes (instantly with reduced motion).
  * Drive a transform with it (see `glideFill`): it runs on the native driver.
  */
-export function useGlide(target: number, duration = 420): Animated.Value {
+export function useGlide(target: number, duration = 420, live = true): Animated.Value {
   const reduce = useReducedMotion();
   const v = useRef(new Animated.Value(target)).current;
   useEffect(() => {
+    if (!live) return;
     if (reduce) {
       v.setValue(target);
       return;
@@ -1369,7 +1430,7 @@ export function useGlide(target: number, duration = 420): Animated.Value {
     const anim = Animated.timing(v, { toValue: target, duration, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER });
     anim.start();
     return () => anim.stop();
-  }, [reduce, v, target, duration]);
+  }, [reduce, v, target, duration, live]);
   return v;
 }
 
@@ -1689,10 +1750,38 @@ export function Loading({ c, label }: { c: Colors; label?: string }) {
   );
 }
 
+type OnceNode = {
+  setAttribute(k: string, v: string): void;
+  removeAttribute(k: string): void;
+  addEventListener?: (type: "animationend", fn: (e: { target: unknown }) => void) => void;
+  animate?: (frames: Array<Record<string, string | number>>, opts: { duration: number; easing?: string }) => unknown;
+};
+
+/**
+ * Web: a ref that plays one of web.ts's CSS animations once on the node it gets, and takes the mark
+ * off when it ends, so a node React moves (a list reordering) never plays it again.
+ */
+function playOnce(name: string, ms: number): (node: unknown) => void {
+  let done = false;
+  return (node) => {
+    const el = node as OnceNode | null;
+    if (!el?.setAttribute || done) return;
+    done = true;
+    ensureMotionCss();
+    el.setAttribute(name, "");
+    const off = () => el.removeAttribute(name);
+    el.addEventListener?.("animationend", (e) => {
+      if (e.target === el) off();
+    });
+    setTimeout(off, ms + 400);
+  };
+}
+
 /** Gives its child a small double hop each time `when` turns true: a glance-able "look at me". */
 export function Hop({ when, children }: { when: boolean; children: ReactNode }) {
   const reduce = useReducedMotion();
   const v = useRef(new Animated.Value(0)).current;
+  const node = useRef<OnceNode | null>(null);
   // Only a change to `when` is news. Mounting already true (a group opened, a view switched) stays
   // still, so agents that have waited for hours don't all jump at once.
   const prev = useRef(when);
@@ -1700,6 +1789,21 @@ export function Hop({ when, children }: { when: boolean; children: ReactNode }) 
     const rose = when && !prev.current;
     prev.current = when;
     if (!rose || reduce) return;
+    if (WEB) {
+      // The same two hops for the compositor: up 3px and down with a bounce, a pause, then 1.5px.
+      node.current?.animate?.(
+        [
+          { transform: "translateY(0px)", offset: 0, easing: "cubic-bezier(0.25, 0.46, 0.45, 0.94)" },
+          { transform: "translateY(-3px)", offset: 0.2, easing: "cubic-bezier(0.55, 0.085, 0.68, 0.53)" },
+          { transform: "translateY(0px)", offset: 0.457 },
+          { transform: "translateY(0px)", offset: 0.543, easing: "cubic-bezier(0.25, 0.46, 0.45, 0.94)" },
+          { transform: "translateY(-1.5px)", offset: 0.743, easing: "cubic-bezier(0.55, 0.085, 0.68, 0.53)" },
+          { transform: "translateY(0px)", offset: 1 },
+        ],
+        { duration: 700 },
+      );
+      return;
+    }
     const up = (h: number) =>
       Animated.sequence([
         Animated.timing(v, { toValue: h, duration: 140, easing: Easing.out(Easing.quad), useNativeDriver: NATIVE_DRIVER }),
@@ -1709,6 +1813,7 @@ export function Hop({ when, children }: { when: boolean; children: ReactNode }) 
     anim.start();
     return () => anim.stop();
   }, [when, reduce, v]);
+  if (WEB) return <View ref={node as never}>{children}</View>;
   return <Animated.View style={{ transform: [{ translateY: v }] }}>{children}</Animated.View>;
 }
 
@@ -1716,7 +1821,10 @@ export function Hop({ when, children }: { when: boolean; children: ReactNode }) 
 export function StatusSquare({ color, size = 7 }: { color: string; size?: number }) {
   const reduce = useReducedMotion();
   const v = useRef(new Animated.Value(reduce ? 1 : 0)).current;
+  // Web: a CSS pop (web.ts, `faro-pop`) instead of a spring run in JavaScript for every square that appears.
+  const [webRef] = useState(() => (WEB && !reduce ? playOnce("data-faro-pop", 520) : undefined));
   useEffect(() => {
+    if (WEB) return;
     if (reduce) {
       v.setValue(1);
       return;
@@ -1725,6 +1833,7 @@ export function StatusSquare({ color, size = 7 }: { color: string; size?: number
     anim.start();
     return () => anim.stop();
   }, [reduce, v]);
+  if (WEB) return <View ref={webRef as never} style={{ width: size, height: size, borderRadius: 1.5, backgroundColor: color }} />;
   return (
     <Animated.View
       style={{

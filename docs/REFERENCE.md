@@ -303,6 +303,7 @@ Client → daemon, all under `faro.*`.
 | `faro.sweep` | Archive idle plain-folder workspaces, or list them with `dryRun`. |
 | `faro.auto-sweep` | Run the sweep if it's due. The sidebar calls it when the app opens, so it also re-sends wait marks. |
 | `faro.git-summary` | Branch, upstream, ahead/behind, changed files, commits and the project check for a folder. |
+| `faro.syntax.tokens` | Syntax colours for pieces of code (each hunk's old and new side), by language and light or dark: lines of runs and one palette, from Shiki on the daemon. Up to 400,000 characters a call; past that, plain. |
 | `faro.wallpaper-key`, `faro.wallpaper` | The custom wallpaper, as a cache key and a data URL. |
 | `faro.fleet` | Providers the host can run and the quota left on each subscription. |
 | `faro.route` | Faro's pick for a task, with reasons and runners-up. |

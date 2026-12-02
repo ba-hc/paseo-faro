@@ -1,6 +1,6 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { EASE_FLUID, EASE_OUT, MONO, R, SANS, SPRING_CSS, SPRING_MOVE_CSS, alpha, channels, isLight, isStepped, markFor, neutral, setDarkLook, setStepped } from "./tokens";
+import { EASE, EASE_FLUID, EASE_OUT, MONO, R, SANS, SPRING_CSS, SPRING_MOVE_CSS, alpha, channels, isLight, isStepped, markFor, neutral, setDarkLook, setStepped } from "./tokens";
 import { monogram } from "./logic";
 import { FARO_THEMES, pairOf, themeByKey, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 import { startHalftone, type Halftone } from "./halftone";
@@ -228,6 +228,8 @@ export function setTitleBadge(count: number): void {
 // ── Motion ────────────────────────────────────────────────────────────────────────────────────
 
 const MOTION_ID = "faro-motion";
+/** How long a sidebar row takes to slide in at boot (sidebar.tsx). */
+export const BOOT_IN_MS = 550;
 export const PIXEL_ORDER = [0, 1, 2, 5, 4, 3];
 export const PIXEL_MS = 1100;
 /** The Faro copies in this window that drew a looping dot or loader; the last one out removes the rules. */
@@ -241,6 +243,13 @@ function motionCss(): string {
 [data-faro-pulse] { animation: faro-pulse 1.5s ease-in-out infinite; will-change: opacity; }
 [data-faro-px] { opacity: 0.25; animation: faro-px ${PIXEL_MS}ms linear infinite; }
 ${steps}
+/* The sidebar's rows the first time the list shows: each slides in from 10px left, 26ms after the
+   one above it (sidebar.tsx BootIn). The mark comes off when it ends, so a row that moves never replays it. */
+@keyframes faro-boot { from { opacity: 0; transform: translateX(-10px); } }
+[data-faro-boot] { animation: faro-boot ${BOOT_IN_MS}ms ${EASE} backwards; animation-delay: var(--faro-delay, 0ms); }
+/* A status square pops in when it appears (ui.tsx StatusSquare); a waiting row hops twice (Bounce). */
+@keyframes faro-pop { 0% { opacity: 0; transform: scale(0.3); } 30% { opacity: 1; } 55% { transform: scale(1.14); } 80% { transform: scale(0.97); } 100% { opacity: 1; transform: scale(1); } }
+[data-faro-pop] { animation: faro-pop 520ms ${EASE_OUT} backwards; }
 /* Faro's logo while agents work: the beam dims and narrows and comes back, 3.2s a cycle (art.tsx). */
 @keyframes faro-logo { 0%, 100% { opacity: 1; transform: scaleX(1); } 50% { opacity: 0.45; transform: scaleX(0.78); } }
 [data-faro-logo] { animation: faro-logo 3.2s cubic-bezier(0.32, 0.72, 0, 1) infinite; will-change: opacity, transform; }
@@ -303,7 +312,7 @@ ${steps}
 :root[data-faro-morph]::view-transition-new(*):only-child { animation-duration: 220ms; animation-delay: 90ms; animation-fill-mode: both; }
 ${ASLEEP_CSS}
 @media (prefers-reduced-motion: reduce) {
-  [data-faro-pulse], [data-faro-logo] { animation: none; }
+  [data-faro-pulse], [data-faro-logo], [data-faro-boot], [data-faro-pop] { animation: none; }
   [data-faro-px] { animation: none; opacity: 0.6; }
   [data-faro-flow] { animation: none; }
   [data-faro-glyph] { animation: none; }

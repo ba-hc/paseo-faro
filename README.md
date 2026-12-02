@@ -443,7 +443,7 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 - **Rewind turn**: tracked files go back to how they were before the main agent's last turn, from a silent `git stash create` checkpoint; what was there is kept as a stash first;
 - **Review in place**: tap any line of a file's diff to leave a note. Notes collect in a bar above the files and go to the agent as **one** message, each with `file:line`, the hunk around it and your note. Unsent notes are kept on this device;
 - **Keep** and **Undo** per change in a diff. A decision follows the change when the agent edits other parts of the file and lapses when the change itself is rewritten. An Undo goes to the agent as a note with your next review message; nothing is reverted on the host;
-- **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine: no WebAssembly and nothing fetched. They arrive just after the diff opens; on a phone the changed words are marked without colours.
+- **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine, run by the daemon: no WebAssembly, nothing fetched, and nothing heavy in the app. They arrive just after the diff opens, on a phone too, and a diff seen before is coloured at once.
 - **Callers not updated**, **Handle with care**, **Breaking for clients**, **House checks**, **Written twice** and **Settings the change needs**, under the hard checks, when they have something to say. See [Callers not updated](#callers-not-updated), [Handle with care](#handle-with-care), [Breaking for clients](#breaking-for-clients), [House checks](#house-checks), [Written twice](#written-twice) and [Settings the change needs](#settings-the-change-needs);
 - **Split into a stack**, on a big branch: a plan of small local branches, each checked in a copy and made only on your tap. See [Split into a stack](#split-into-a-stack);
 - latest commits, each with the thread that made it when Faro recorded one ("by Parser tests · Opus", which opens it); tap a commit to copy its hash. See [Why is this line here?](#why-is-this-line-here)
@@ -2876,7 +2876,7 @@ On the machine that runs the Paseo daemon:
 paseo plugin install git:ba-hc/paseo-faro --ref v1.19.0
 ```
 
-Or from a checkout, `paseo plugin install /absolute/path/to/paseo-faro`. Either way there is nothing to install with npm: the repository carries Faro already built, one file for the app and one for the daemon, with Shiki (code colours) and uFuzzy (search) inside. To update, install the new tag (or check it out) and `paseo plugin reload faro`.
+Or from a checkout, `paseo plugin install /absolute/path/to/paseo-faro`. Either way there is nothing to install with npm: the repository carries Faro already built, one file for the app and one for the daemon, with uFuzzy (search) in the app's and Shiki (code colours) in the daemon's. To update, install the new tag (or check it out) and `paseo plugin reload faro`.
 
 Then, in the app:
 
@@ -3067,7 +3067,7 @@ paseo-faro/
 │  ├─ changes.tsx, review.tsx, tour.tsx   Changes in reading order, hard checks, the guided review
 │  ├─ evidence.tsx, proofs.tsx, approve.tsx   evidence under an answer, claims and how sure, Approve for me
 │  ├─ workbench.tsx       panel sections: worktree, Auto-Run, claims, review diff, handover
-│  ├─ syntax.ts, diffwords.ts   syntax colours for diffs (Shiki) and the words that changed
+│  ├─ syntax.ts, diffwords.ts   a diff's hunks sent for colours and laid back on their lines, and the words that changed
 │  ├─ fuzzy.ts            fuzzy search for filters (uFuzzy) and the letters that matched
 │  ├─ contract.tsx, contract-sheet.tsx, contract-plan.tsx, contract-ask.tsx, contract-wire.tsx
 │  │                      the contract, its sheet, the plan card, questions that don't block
@@ -3124,7 +3124,8 @@ paseo-faro/
 │  ├─ rewind.ts           the ring of the last ten turns: Restore and Branch from here
 │  ├─ log.ts              the in-memory log ring for Recent logs
 │  ├─ state.ts            small daemon state that survives restarts
-│  ├─ git.ts              git summary for the panel
+│  ├─ git.ts              git summary for the panel; one run for the same read asked twice
+│  ├─ syntax.ts           diff colours: Shiki on its JavaScript engine, answers kept by content
 │  ├─ roles.ts            discipline and role prompts
 │  ├─ faro.ts             profiles, folders, auto-archive
 │  ├─ waiting.ts          mirrors pending permissions, plans and questions
@@ -3221,7 +3222,7 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 126,000 lines of TypeScript, plus 37,000 lines of tests. Two libraries are bundled into the client, Shiki and uFuzzy; React, React Native and zod come from Paseo.
+About 126,000 lines of TypeScript, plus 37,000 lines of tests. Two libraries are bundled: uFuzzy into the app, Shiki into the daemon; React, React Native and zod come from Paseo.
 
 ```mermaid
 flowchart LR

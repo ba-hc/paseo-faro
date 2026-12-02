@@ -9,13 +9,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { autorunAction, handBack, readClaims, worktreeSetup, worktreeStatus } from "../shared/contracts";
+import { syntaxTokens } from "../shared/syntax-contracts";
 import { useT } from "./i18n";
 import { allDecided, changeHunks, hunkStateOf, undoNote, type ChangeHunk, type HunkDecision, type HunkState } from "../shared/hunks";
 import { diffLines, editorUrl, excerptAround, reviewMessage, type DiffLine, type ReviewNote } from "./logic";
 import { Chevron, Collapse, Fold, useTooltip } from "./motion";
 import { openAgent } from "./nav";
 import { MONO, R, SANS, ago, alpha, isLight, type Colors, type Hover } from "./tokens";
-import { diffSegments, hasSegments } from "./syntax";
+import { diffPieces, diffSegments } from "./syntax";
 import { Button, Chip, IconButton, InlineInput, Label, Loading, PixelLoader, Progress, Sheen, Tag, listGlass, useEase } from "./ui";
 import { openExternal } from "./web";
 
@@ -391,14 +392,28 @@ export function ReviewDiff({
   const t = useT();
   const lines = useMemo(() => diffLines(diff), [diff]);
   const light = isLight(c.surface0);
-  // Changed words are marked at once; syntax colours arrive once the diff has folded open, so the
-  // fold never waits on a grammar (a diff seen before has them from the start).
-  const [colours, setColours] = useState(false);
+  // Changed words are marked at once. The syntax colours come from the daemon (server/syntax.ts),
+  // asked for at once and laid in once the diff has folded open, so the fold never redraws midway;
+  // colours kept from before show from the start.
+  const pieces = useMemo(() => diffPieces(lines, path), [lines, path]);
+  const colourRpc = useRpc(syntaxTokens);
+  const coloured = useQuery({
+    queryKey: ["faro-syntax", pieces?.key ?? "", light],
+    queryFn: () => colourRpc({ lang: pieces!.lang, light, pieces: pieces!.texts }),
+    enabled: !!pieces,
+    staleTime: Infinity,
+    gcTime: 10 * 60_000,
+    retry: 0,
+  });
+  const keptAtOpen = useRef<boolean | null>(null);
+  if (keptAtOpen.current === null) keptAtOpen.current = coloured.data !== undefined;
+  const [unfolded, setUnfolded] = useState(false);
   useEffect(() => {
-    const id = setTimeout(() => setColours(true), 200);
+    const id = setTimeout(() => setUnfolded(true), 200);
     return () => clearTimeout(id);
   }, []);
-  const segs = useMemo(() => diffSegments(lines, path, light, colours || hasSegments(lines, path, light)), [lines, path, light, colours]);
+  const colours = keptAtOpen.current || unfolded ? (coloured.data ?? null) : null;
+  const segs = useMemo(() => diffSegments(lines, pieces, colours), [lines, pieces, colours]);
   const changes = useMemo(() => (hunks && canReview ? changeHunks(path, lines) : []), [hunks !== undefined, canReview, path, lines]);
   const states: HunkState[] = changes.map((h) => hunkStateOf(h, path, notes, hunks?.decisions ?? {}));
   const decided = allDecided(states);

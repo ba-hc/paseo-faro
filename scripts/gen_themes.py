@@ -2,8 +2,9 @@
 
 Run: python scripts/gen_themes.py client/themes-data.ts
 
-The seven themes Faro already shipped keep their exact colours. Every other variant is a neutral
-base tinted toward the painting, the way the prototype tints one glass over each painting.
+The seven themes Faro already shipped keep their surfaces. Every other variant is a neutral base
+tinted toward the painting, the way the prototype tints one glass over each painting. Then every
+theme's text is pushed toward the ink until it reads on every surface it sits on (readable()).
 """
 import itertools, json, math, sys
 
@@ -87,12 +88,64 @@ def lum(c):
 def contrast(a, b):
     x, y = sorted((lum(a), lum(b)), reverse=True)
     return (x + 0.05) / (y + 0.05)
+# WCAG 2.2 AA where text sits. Muted text is body text (4.5:1) on every surface, the selected and
+# hovered rows and the sunken wells included; faint text (hints, times) is 3:1 on the planes it is
+# used on; the accent is text too (links, the active tab), so 4.5:1 on the planes and 3:1 (a
+# control's edge) on the wells, which also leaves white on an accent button at 4.5:1.
+TEXT_ON = ["background", "sidebar", "sidebarHover", "sidebarSelected", "raised", "control", "surface3", "surface4"]
+PLANES = ["background", "sidebar", "sidebarHover", "raised", "control"]
+RULES = [
+    ("mutedForeground", 4.6, TEXT_ON),
+    ("foregroundExtraMuted", 3.05, PLANES + ["sidebarSelected"]),
+    ("accent", 4.55, ["background", "sidebar", "raised"]),
+    ("accent", 3.05, ["control", "surface3", "sidebarSelected"]),
+    ("ring", 3.05, ["background", "raised"]),
+]
+def oklch(c):
+    """sRGB hex to OKLCH (Björn Ottosson's OKLab, in polar form)."""
+    def lin(v):
+        v /= 255
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(v) for v in hx(c))
+    l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+    A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    return L, math.hypot(A, B), math.atan2(B, A)
+def from_oklch(L, C, h):
+    """OKLCH back to hex; chroma comes down until the colour fits sRGB, so the hue never shifts."""
+    def rgb(C):
+        A, B = C * math.cos(h), C * math.sin(h)
+        l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3
+        m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3
+        s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3
+        lin = (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+        return lin
+    while C > 0 and not all(-1e-4 <= v <= 1 + 1e-4 for v in rgb(C)):
+        C -= 0.002
+    def enc(v):
+        v = max(0.0, min(1.0, v))
+        return 255 * (v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055)
+    return tohex([enc(v) for v in rgb(max(C, 0))])
+
+# Colours with a hue (the accent, the focus ring) move in lightness alone, keeping their chroma: an
+# orange deepens to a burnt orange instead of greying to brown. Greys just lean toward the ink.
+HUED = {"accent", "ring"}
 def readable(c):
-    """Faint text at least 3.1:1 on the background, muted text 4.6:1: pushed toward the ink until so."""
-    ink = "#000000" if lum(c["background"]) > 0.2 else "#FFFFFF"
-    for k, need in (("foregroundExtraMuted", 3.1), ("mutedForeground", 4.6)):
-        while contrast(c[k], c["background"]) < need:
-            c[k] = mix(c[k], ink, .04)
+    """Each text colour pushed toward the ink, a little at a time, until it clears every surface."""
+    dark_ink = lum(c["background"]) > 0.2
+    ink = "#000000" if dark_ink else "#FFFFFF"
+    for k, need, on in RULES:
+        if k in HUED:
+            L, C, h = oklch(c[k])
+            while min(contrast(c[k], c[s]) for s in on) < need and 0.02 < L < 0.98:
+                L += -0.004 if dark_ink else 0.004
+                c[k] = from_oklch(L, C, h)
+            continue
+        while min(contrast(c[k], c[s]) for s in on) < need:
+            c[k] = mix(c[k], ink, .02)
     return c
 
 ORDER = ["background", "sidebar", "sidebarHover", "sidebarSelected", "raised", "control", "surface3", "surface4", "border", "foreground", "mutedForeground", "foregroundExtraMuted", "accent", "ring"]
@@ -127,7 +180,7 @@ for key, name, tagline, display, sw, acc in FAMILIES:
                 if all(math.dist(hx(colors["background"]), o) >= 4.5 for o in taken) or f > 3:
                     break
                 f += 0.08
-        colors = readable(dict(colors)) if tkey not in SHIPPED else colors
+        colors = readable(dict(colors))
         if tkey in SHIPPED_ATMOS:
             atmos = SHIPPED_ATMOS[tkey]
         elif key == "grafito":

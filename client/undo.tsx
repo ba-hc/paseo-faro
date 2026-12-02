@@ -27,6 +27,12 @@ const NATIVE_DRIVER = !WEB;
 /** The fluid curve cards come in and settle on; the quick one they leave on. */
 const FLUID = Easing.bezier(0.32, 0.72, 0, 1);
 const LET_GO = Easing.bezier(0.4, 0, 1, 1);
+/** The same two curves for the browser, which runs the toasts with no JavaScript per frame. */
+const FLUID_CSS = "cubic-bezier(0.32, 0.72, 0, 1)";
+const LET_GO_CSS = "cubic-bezier(0.4, 0, 1, 1)";
+
+type WebAnimation = { onfinish: (() => void) | null };
+type Animatable = { animate?: (frames: Array<Record<string, string>>, opts: { duration: number; easing: string; fill?: string }) => WebAnimation };
 /** A card's height until it has been measured (a one-line toast). */
 const CARD_GUESS = 84;
 
@@ -208,17 +214,27 @@ export function useAnswered(): ReadonlySet<string> {
 /** The 2px line under a toast that runs out with its window, and stops while the stack is held. */
 function Drain({ c, job, paused }: { c: Colors; job: Live; paused: boolean }) {
   const v = useRef(new Animated.Value(1)).current;
+  // Web: the Web Animations API runs the line out on the compositor; held, it stops where it is.
+  const el = useRef<{ animate?: (frames: Array<Record<string, string>>, opts: { duration: number; easing: string; fill: string }) => { cancel(): void } } | null>(null);
+  const shown = timeLeft(job.left, job.resumedAt, Date.now()) / (job.ms ?? UNDO_MS);
   useEffect(() => {
     const left = timeLeft(job.left, job.resumedAt, Date.now());
-    v.setValue(left / (job.ms ?? UNDO_MS));
+    const from = left / (job.ms ?? UNDO_MS);
+    if (WEB) {
+      if (paused) return;
+      const a = el.current?.animate?.([{ transform: `scaleX(${from})` }, { transform: "scaleX(0)" }], { duration: left, easing: "linear", fill: "forwards" });
+      return () => a?.cancel();
+    }
+    v.setValue(from);
     if (paused) return;
     const anim = Animated.timing(v, { toValue: 0, duration: left, easing: Easing.linear, useNativeDriver: NATIVE_DRIVER });
     anim.start();
     return () => anim.stop();
   }, [job, paused, v]);
+  const line = { height: 2, width: "100%", backgroundColor: c.foregroundMuted, transformOrigin: "left" } as ViewStyle;
   return (
     <View style={{ height: 2, marginTop: 10, borderRadius: 1, overflow: "hidden", backgroundColor: neutral(isLight(c.surface0)).line }}>
-      <Animated.View style={[{ height: 2, width: "100%", backgroundColor: c.foregroundMuted, transformOrigin: "left" } as ViewStyle, { transform: [{ scaleX: v }] }]} />
+      {WEB ? <View ref={el as never} style={[line, { transform: [{ scaleX: shown }] }]} /> : <Animated.View style={[line, { transform: [{ scaleX: v }] }]} />}
     </View>
   );
 }
@@ -291,9 +307,25 @@ function ToastCard({ c, job, slot, gone, front, paused, onGone, onHeight, onHove
   const fade = useRef(new Animated.Value(slot.opacity)).current;
   // The blur is on only while it comes in or goes out: a resting filter would soften the text.
   const [soft, setSoft] = useState(WEB && !reduce);
+  // Web: the card's inner layer comes in and goes out by the Web Animations API (blur included,
+  // which in JavaScript repainted every frame); its slot glides by a CSS transition.
+  const inner = useRef<Animatable | null>(null);
+  const kept = useRef(slot);
+  if (!gone) kept.current = slot;
+  const at = kept.current;
 
   useEffect(() => {
     if (reduce) return;
+    if (WEB) {
+      inner.current?.animate?.(
+        [
+          { opacity: "0", transform: "translateY(14px) scale(0.96)", filter: "blur(6px)" },
+          { opacity: "1", transform: "none", filter: "blur(0px)" },
+        ],
+        { duration: 550, easing: FLUID_CSS, fill: "backwards" },
+      );
+      return;
+    }
     const anim = Animated.timing(enter, { toValue: 1, duration: 550, easing: FLUID, useNativeDriver: NATIVE_DRIVER });
     anim.start(({ finished }) => {
       if (finished) setSoft(false);
@@ -303,7 +335,7 @@ function ToastCard({ c, job, slot, gone, front, paused, onGone, onHeight, onHove
   }, []);
 
   useEffect(() => {
-    if (gone) return;
+    if (gone || WEB) return;
     if (reduce) {
       y.setValue(slot.y);
       scale.setValue(slot.scale);
@@ -325,7 +357,18 @@ function ToastCard({ c, job, slot, gone, front, paused, onGone, onHeight, onHove
       onGone(job.id);
       return;
     }
-    setSoft(WEB);
+    if (WEB) {
+      const a = inner.current?.animate?.(
+        [
+          { opacity: "1", transform: "none", filter: "blur(0px)" },
+          { opacity: "0", transform: "translateX(26px) scale(0.97)", filter: "blur(2px)" },
+        ],
+        { duration: 220, easing: LET_GO_CSS, fill: "forwards" },
+      );
+      if (a) a.onfinish = () => onGone(job.id);
+      else onGone(job.id);
+      return;
+    }
     Animated.timing(leave, { toValue: 1, duration: 220, easing: LET_GO, useNativeDriver: NATIVE_DRIVER }).start(() => onGone(job.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gone]);
@@ -350,17 +393,9 @@ function ToastCard({ c, job, slot, gone, front, paused, onGone, onHeight, onHove
 
   const verb = t(undoVerb(job.label));
   const label = t(job.label);
-  return (
-    <Animated.View
-      pointerEvents={gone ? "none" : "box-none"}
-      onLayout={(e) => onHeight(job.id, e.nativeEvent.layout.height)}
-      style={[
-        // Scaled about its top edge, so the cards behind peek out above the front one.
-        { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: slot.z, transformOrigin: "50% 0%" } as ViewStyle,
-        { opacity: motion.opacity, transform: [{ translateX: motion.translateX }, { translateY: motion.translateY }, { scale: motion.scale }] },
-        soft ? ({ filter: motion.blur } as unknown as ViewStyle) : null,
-      ]}
-    >
+  // Scaled about its top edge, so the cards behind peek out above the front one.
+  const place = { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: slot.z, transformOrigin: "50% 0%" } as ViewStyle;
+  const body = (
       <Pressable
         accessibilityRole="alert"
         accessibilityLabel={job.detail ? `${label}: ${job.detail}` : label}
@@ -400,6 +435,34 @@ function ToastCard({ c, job, slot, gone, front, paused, onGone, onHeight, onHove
           <Drain c={c} job={job} paused={paused} />
         </View>
       </Pressable>
+  );
+  if (WEB) {
+    const glide = reduce
+      ? null
+      : ({ transitionProperty: "transform, opacity", transitionDuration: "450ms, 300ms", transitionTimingFunction: `${FLUID_CSS}, ease` } as unknown as ViewStyle);
+    return (
+      <View
+        pointerEvents={gone ? "none" : "box-none"}
+        onLayout={(e) => onHeight(job.id, e.nativeEvent.layout.height)}
+        style={[place, { opacity: at.opacity, transform: [{ translateY: at.y }, { scale: at.scale }] }, glide]}
+      >
+        <View ref={inner as never} pointerEvents="box-none" style={{ transformOrigin: "50% 0%" } as ViewStyle}>
+          {body}
+        </View>
+      </View>
+    );
+  }
+  return (
+    <Animated.View
+      pointerEvents={gone ? "none" : "box-none"}
+      onLayout={(e) => onHeight(job.id, e.nativeEvent.layout.height)}
+      style={[
+        place,
+        { opacity: motion.opacity, transform: [{ translateX: motion.translateX }, { translateY: motion.translateY }, { scale: motion.scale }] },
+        soft ? ({ filter: motion.blur } as unknown as ViewStyle) : null,
+      ]}
+    >
+      {body}
     </Animated.View>
   );
 }
