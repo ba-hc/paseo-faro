@@ -176,9 +176,13 @@ export class Sandbox {
     return runShell(this.runDir, command, { timeoutMs, keep: 256 * 1024, tail: 6000, ...(signal ? { signal } : {}) });
   }
 
-  /** The id of what is in the copy now (untracked files included). */
+  /**
+   * The id of what is in the copy now (untracked files included), comparable with `treeOf` on your folder. The
+   * dependency links are left out: git ignores them in your folder as folders, but on Linux and macOS they are
+   * symlinks here, and a `node_modules/` pattern only matches a folder.
+   */
   tree(): Promise<string | null> {
-    return treeOf(this.runDir);
+    return treeOf(this.runDir, undefined, this.links.map((l) => relative(this.dir, l).split(sep).join("/")));
   }
 
   /** Removes the copy: links first, then the worktree, then git's record of it. Safe to call twice. */
@@ -282,9 +286,10 @@ export async function cleanStale(opts: { now?: number; tmp?: string; maxAgeMs?: 
  * An id for everything git would see in the folder, untracked files included: `git add -A` into a
  * private copy of the index, then `git write-tree`. Your real index is only read, never written;
  * the objects it makes are ordinary loose blobs that git collects later. Null outside a
- * repository or when it takes too long. Two folders with the same files have the same id.
+ * repository or when it takes too long. Two folders with the same files have the same id. `skip` lists paths
+ * from the repository's top to leave out (a copy's links into your folder).
  */
-export async function treeOf(cwd: string, timeout = 60_000): Promise<string | null> {
+export async function treeOf(cwd: string, timeout = 60_000, skip: readonly string[] = []): Promise<string | null> {
   if (!isAbsolute(cwd)) return null;
   const tmpIndex = join(tmpdir(), `faro-idx-${randomBytes(6).toString("hex")}`);
   try {
@@ -296,6 +301,9 @@ export async function treeOf(cwd: string, timeout = 60_000): Promise<string | nu
     const base = ["-c", "core.quotepath=false", "-c", "color.ui=false"];
     const opts = { cwd, env, maxBuffer: 4 * 1024 * 1024, timeout, windowsHide: true };
     await run("git", [...base, "add", "-A"], opts);
+    // Taken out of the private index afterwards: naming a path git ignores in `add` (even to exclude it) is an error.
+    const only = skip.filter((p) => p && !p.startsWith("..") && !isAbsolute(p));
+    if (only.length) await run("git", [...base, "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...only.map((p) => `:(top,literal)${p}`)], opts);
     const { stdout } = await run("git", [...base, "write-tree"], opts);
     const id = String(stdout).trim();
     return /^[0-9a-f]{40,64}$/i.test(id) ? id : null;
