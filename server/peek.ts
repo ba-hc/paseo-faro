@@ -240,7 +240,7 @@ type Handle = (() => void) & { ready?: Promise<void> };
 export class Pulses {
   private readonly live = new Map<string, Live>();
   private readonly watching = new Map<string, Handle>();
-  private readonly changed = new Set<() => void>();
+  private readonly changed = new Set<(onlyOutput: boolean) => void>();
   private listeners = 0;
   private readonly now: () => string;
 
@@ -252,16 +252,19 @@ export class Pulses {
     return Object.fromEntries([...this.live].map(([id, l]) => [id, pulseOf(l)]));
   }
 
-  /** `fn` runs when anything changed (the caller throttles). Returns the cleanup. */
-  onChange(fn: () => void): () => void {
+  /**
+   * `fn` runs when anything changed (the caller throttles); `onlyOutput` when all that moved is when a
+   * thread last said something (an answer streaming in). Returns the cleanup.
+   */
+  onChange(fn: (onlyOutput: boolean) => void): () => void {
     this.changed.add(fn);
     return () => {
       this.changed.delete(fn);
     };
   }
 
-  private emit(): void {
-    for (const fn of Array.from(this.changed)) fn();
+  private emit(onlyOutput = false): void {
+    for (const fn of Array.from(this.changed)) fn(onlyOutput);
   }
 
   /** A turn began. Only watched while somebody listens. */
@@ -305,9 +308,11 @@ export class Pulses {
         if (!ev) return;
         const next = reduceEvent(this.live.get(id) ?? null, ev, ev.timestamp ?? this.now());
         if (next === null) this.unwatch(id);
-        else if (next !== this.live.get(id)) {
+        else {
+          const was = this.live.get(id);
+          if (next === was) return;
           this.live.set(id, next);
-          this.emit();
+          this.emit(!!was && was.phase === next.phase && was.tool === next.tool && was.toolSince === next.toolSince && was.callId === next.callId);
         }
       }) as unknown as Handle;
     } catch (error) {
@@ -355,6 +360,11 @@ async function runningIds(paseo: PaseoApi): Promise<string[]> {
 
 /** How soon after a change the pulse is sent: bursts of stream events become one message. */
 const PULSE_GAP_MS = 400;
+/**
+ * The same when only "last output" moved, a token at a time: the rows show it in whole seconds and
+ * the stall at a minute, so every 2 s is plenty, and each send redraws the streaming rows.
+ */
+const PULSE_OUTPUT_GAP_MS = 2_000;
 
 /** Serves `faro.peek` and `faro.pulse`, and starts and stops the pulse's watches from the turn hooks. */
 export function registerPeek(server: PluginServerContext): { dispose(): void } {
@@ -364,12 +374,20 @@ export function registerPeek(server: PluginServerContext): { dispose(): void } {
   });
   server.handle(watchPulse, (_input, { paseo, push, signal }) => {
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let due = 0;
     const send = () => {
       timer = null;
       void push({ agents: pulses.snapshot() }).catch(() => undefined);
     };
-    const off = pulses.onChange(() => {
-      if (!timer) timer = setTimeout(send, PULSE_GAP_MS);
+    const off = pulses.onChange((onlyOutput) => {
+      const at = Date.now() + (onlyOutput ? PULSE_OUTPUT_GAP_MS : PULSE_GAP_MS);
+      // A send already due sooner covers this; a real change (a tool, a phase) brings a later one forward.
+      if (timer) {
+        if (due <= at) return;
+        clearTimeout(timer);
+      }
+      due = at;
+      timer = setTimeout(send, at - Date.now());
     });
     const stop = pulses.listen(paseo, () => runningIds(paseo));
     signal.addEventListener(

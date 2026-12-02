@@ -619,6 +619,6 @@ export const ES_HOME: Readonly<Record<string, string>> = {
   Land: "Aterrizar",
   "A planner one tier down splits the task into small steps, with their files and what each waits for.": "Un planificador un nivel más barato divide la tarea en pasos pequeños, con sus archivos y lo que espera cada uno.",
   "Up to {count} cheap models at once, each in its own worktree, spread across your subscriptions.": "Hasta {count} modelos baratos a la vez, cada uno en su worktree, repartidos entre tus suscripciones.",
-  "Each step runs the project check; Faro commits it and merges it into the swarm's worktree.": "Cada paso pasa la comprobación del proyecto; Faro lo commitea y lo fusiona en el worktree del enjambre.",
+  "Each step runs the project check. A miss gets one more turn, then a model a tier up; what passes is merged into the swarm's worktree.": "Cada paso pasa la comprobación del proyecto. Si falla, su modelo tiene un turno más y luego pasa a un modelo un nivel arriba; lo que pasa se fusiona en el worktree del enjambre.",
   "The whole gets a last check and one notification. Your branch is untouched and nothing is pushed.": "El conjunto recibe una última comprobación y un solo aviso. Tu rama no se toca y no se hace push de nada.",
 };

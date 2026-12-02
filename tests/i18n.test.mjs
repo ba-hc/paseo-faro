@@ -20,7 +20,7 @@ async function sources(dir) {
   return out;
 }
 
-const files = [...(await sources(join(root, "client"))), join(root, "index.client.tsx")];
+const files = await sources(join(root, "client"));
 const CALL = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
 const missing = new Map();
 let seen = 0;

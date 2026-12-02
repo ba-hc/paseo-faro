@@ -45,7 +45,7 @@ import {
 import { isMarkedRead, markAgentsRead, openFaro, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { enterSends, monogram } from "./logic";
 import { useT, type Translate } from "./i18n";
-import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, edgeFade, liquid, morph, morphMark, raised, useArm, useEase, useFlip, useNow, useReducedMotion, DiffStat, Elapsed } from "./ui";
+import { Button, Enter, IconButton, Kbd, Loading, PixelLoader, Segmented, Sheen, backdrop, dataAttr, edge, edgeFade, liquid, morph, morphMark, raised, useArm, useEase, useFlip, useReducedMotion, DiffStat, Elapsed } from "./ui";
 import { AgentGlyph, AgentTree, FoldButton, MessageGraph, SectionLabel, StateDot, agentMatches, dotState, useFluid } from "./graph";
 import { fuzzyHas } from "./fuzzy";
 import { useDraft } from "./draft";
@@ -1048,20 +1048,33 @@ function KeyHint({ c, board, bottom }: { c: Colors; board: boolean; bottom: numb
   );
 }
 
-/** Threads that have gone quiet while they work, for "Blocked first": the stream's own read, five seconds apart. */
+const NONE_STALLED: ReadonlySet<string> = new Set();
+
+/**
+ * Threads that have gone quiet while they work, for "Blocked first": the stream's own read, five
+ * seconds apart. The read runs off the render: the screen redraws only when the set itself changes.
+ */
 function useStalled(enabled: boolean): ReadonlySet<string> {
-  const now = useNow(5_000, enabled);
   const working = useAgents({ where: (a) => enabled && isListed(a) && !isCaptain(a) && agentBucket(a) === "running", groupBy: (a) => `${a.id}|${a.backgroundWork?.count ?? 0}` });
-  return useMemo(() => {
-    const out = new Set<string>();
-    for (const g of working) {
-      const [id, bg] = String(g.key).split("|");
-      const p = pulseOf(id);
-      const s = stallOf({ working: true, known: !!p, lastOutputAt: p?.lastOutputAt ?? null, tool: p?.tool ?? null, toolSince: p?.toolSince ?? null, backgroundWork: Number(bg) || 0, now });
-      if (s?.kind === "stuck") out.add(id!);
-    }
-    return out;
-  }, [working, now]);
+  const [stalled, setStalled] = useState<ReadonlySet<string>>(NONE_STALLED);
+  useEffect(() => {
+    const read = () => {
+      const out = new Set<string>();
+      const now = Date.now();
+      for (const g of enabled ? working : []) {
+        const [id, bg] = String(g.key).split("|");
+        const p = pulseOf(id);
+        const s = stallOf({ working: true, known: !!p, lastOutputAt: p?.lastOutputAt ?? null, tool: p?.tool ?? null, toolSince: p?.toolSince ?? null, backgroundWork: Number(bg) || 0, now });
+        if (s?.kind === "stuck") out.add(id!);
+      }
+      setStalled((was) => (was.size === out.size && [...out].every((id) => was.has(id)) ? was : out.size ? out : NONE_STALLED));
+    };
+    read();
+    if (!enabled) return;
+    const timer = setInterval(read, 5_000);
+    return () => clearInterval(timer);
+  }, [enabled, working]);
+  return stalled;
 }
 
 export function MissionScreen({ theme, layout, navigation, params, host }: PluginScreenProps) {

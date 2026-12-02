@@ -406,14 +406,22 @@ function StepRow({ c, step, index, look, onOpen, span, breathe }: { c: Colors; s
  */
 function hiveMessage(h: HiveView, t: ReturnType<typeof useT>): string {
   const line = hiveLine(h.steps);
+  // The ladder (shared/hive.ts): how many steps a second turn or a stronger model saved.
+  const ok = h.steps.filter((s) => s.state === "ok");
+  const fixed = ok.filter((s) => s.rung === "repair").length;
+  const up = ok.filter((s) => s.rung === "escalate").length;
+  const saved = [fixed ? t("{count} fixed after the check", { count: fixed }) : "", up ? t("{count} by a stronger model", { count: up }) : ""].filter(Boolean).join(", ");
+  const ladder = (text: string) => (saved ? `${text.replace(/\.$/, "")} (${saved}).` : text);
   if (h.state === "failed" || h.state === "stopped" || h.message.startsWith("Stopping")) return t(h.message);
   if (h.state === "planning") return t("The planner is splitting the task.");
   if (h.state === "checking") return h.check ? t("Checking the merged work: {command}", { command: h.check }) : t("Checking the merged work.");
-  if (h.state === "done") return t(h.check ? "All {total} steps merged and the check passes." : "All {total} steps merged. The repo has no check Faro may run: review it.", { total: line.total });
+  if (h.state === "done") return ladder(t(h.check ? "All {total} steps merged and the check passes." : "All {total} steps merged. The repo has no check Faro may run: review it.", { total: line.total }));
   if (h.state === "partial") {
-    return h.final && !h.final.ok
-      ? t("{done} of {total} merged, but the check fails on the whole.", { done: line.done, total: line.total })
-      : t("{done} of {total} merged; {failed} didn't make it.", { done: line.done, total: line.total, failed: line.failed });
+    return ladder(
+      h.final && !h.final.ok
+        ? t("{done} of {total} merged, but the check fails on the whole.", { done: line.done, total: line.total })
+        : t("{done} of {total} merged; {failed} didn't make it.", { done: line.done, total: line.total, failed: line.failed }),
+    );
   }
   return line.running
     ? t(line.running === 1 ? "1 cheap model at work, in its own worktree." : "{count} cheap models at work, each in its own worktree.", { count: line.running })
@@ -660,7 +668,7 @@ export function HiveSize({ c, size, onSize, narrow }: { c: Colors; size: number;
 const HOW: ReadonlyArray<{ icon: string; title: string; text: string }> = [
   { icon: "Map", title: "Plan", text: "A planner one tier down splits the task into small steps, with their files and what each waits for." },
   { icon: "Hexagon", title: "Build", text: "Up to {count} cheap models at once, each in its own worktree, spread across your subscriptions." },
-  { icon: "FlaskConical", title: "Check", text: "Each step runs the project check; Faro commits it and merges it into the swarm's worktree." },
+  { icon: "FlaskConical", title: "Check", text: "Each step runs the project check. A miss gets one more turn, then a model a tier up; what passes is merged into the swarm's worktree." },
   { icon: "GitMerge", title: "Land", text: "The whole gets a last check and one notification. Your branch is untouched and nothing is pushed." },
 ];
 

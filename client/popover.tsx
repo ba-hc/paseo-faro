@@ -1,9 +1,9 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, Modal, Platform, Pressable, Text, View, useWindowDimensions, type ViewStyle } from "react-native";
 import { SPRING } from "./motion";
 import { placePopover, type Rect } from "./overlays";
-import { EASE_OUT, R, SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { EASE_OUT, R, SANS, T, alpha, isLight, neutral, springCss, type Colors, type Hover } from "./tokens";
 import { edge, useReducedMotion } from "./ui";
 import { anchorRect } from "./web";
 
@@ -26,6 +26,15 @@ const NATIVE_DRIVER = !WEB;
 const LET_GO = Easing.bezier(0.4, 0, 1, 1);
 const CLOSE_MS = 120;
 const SHEET_CLOSE_MS = 200;
+/** The open spring and the let-go curve for the browser: on web the panel animates with no JavaScript per frame. */
+let popSpring: { ms: number; easing: string } | null = null;
+// Built on first open: motion.tsx sits in an import cycle with ui.tsx, so SPRING may not be there at load.
+const POP_SPRING = () => (popSpring ??= springCss(SPRING.popover.stiffness, SPRING.popover.damping, SPRING.popover.mass));
+const LET_GO_CSS = "cubic-bezier(0.4, 0, 1, 1)";
+
+/** The DOM node a View renders on web, for the Web Animations API. */
+type WebAnimation = { cancel(): void; onfinish: (() => void) | null };
+type Animatable = { animate?: (frames: Array<Record<string, string>>, opts: { duration: number; easing: string; fill?: string }) => WebAnimation };
 /** The panel's padding: rows sit 6 in from its edge. */
 export const POP_PAD = 6;
 
@@ -96,6 +105,22 @@ export function Popover({
   const [measured, setMeasured] = useState(false);
   const v = useRef(new Animated.Value(0)).current;
   const sheet = compact || !rect;
+  // Web: the panel and the sheet's dim, and what plays on them now.
+  const panelEl = useRef<Animatable | null>(null);
+  const dimEl = useRef<Animatable | null>(null);
+  const playing = useRef<WebAnimation[]>([]);
+  const play = (frames: (el: "panel" | "dim") => Array<Record<string, string>>, opts: { duration: number; easing: string; fill?: string }): WebAnimation | null => {
+    for (const a of playing.current) a.cancel();
+    playing.current = [];
+    let main: WebAnimation | null = null;
+    for (const [which, ref] of [["panel", panelEl], ["dim", dimEl]] as const) {
+      const a = ref.current?.animate?.(frames(which), opts);
+      if (!a) continue;
+      playing.current.push(a);
+      if (which === "panel") main = a;
+    }
+    return main;
+  };
 
   // Open: mount, then find the anchor. Close: play the exit, then unmount.
   useEffect(() => {
@@ -110,13 +135,30 @@ export function Popover({
       });
     } else if (mounted) {
       setClosing(true);
-      Animated.timing(v, { toValue: 0, duration: reduce ? 0 : sheet ? SHEET_CLOSE_MS : CLOSE_MS, easing: LET_GO, useNativeDriver: NATIVE_DRIVER }).start(({ finished }) => {
-        if (!finished || !live) return;
+      const gone = () => {
+        if (!live) return;
         setMounted(false);
         // The next open measures again before it springs, so it never starts from a stale spot.
         setRect(null);
         setMeasured(false);
-      });
+      };
+      if (WEB) {
+        // A menu fades and shrinks a little where it is; a sheet sinks 28px.
+        const away = sheet ? "translateY(28px)" : "scale(0.97)";
+        const a = reduce
+          ? null
+          : play((el) => (el === "dim" ? [{ opacity: "1" }, { opacity: "0" }] : [{ opacity: "1", transform: "none" }, { opacity: "0", transform: away }]), {
+              duration: sheet ? SHEET_CLOSE_MS : CLOSE_MS,
+              easing: LET_GO_CSS,
+              fill: "forwards",
+            });
+        if (a) a.onfinish = gone;
+        else gone();
+      } else {
+        Animated.timing(v, { toValue: 0, duration: reduce ? 0 : sheet ? SHEET_CLOSE_MS : CLOSE_MS, easing: LET_GO, useNativeDriver: NATIVE_DRIVER }).start(({ finished }) => {
+          if (finished) gone();
+        });
+      }
     }
     return () => {
       live = false;
@@ -151,8 +193,12 @@ export function Popover({
 
   // Once it knows where it goes, it springs open (stiff and well damped: no wobble, just life).
   const placed = compact || measured;
+  const frame = !sheet && rect ? placePopover(rect, win, { width, maxHeight, align }) : null;
+  const from = frame?.from ?? "bottom";
+  // A menu drops 4px into place from its anchor's side; a sheet rises from the bottom edge.
+  const shift = sheet ? 28 : from === "top" ? -4 : 4;
   useEffect(() => {
-    if (!open || !placed) return;
+    if (WEB || !open || !placed) return;
     if (reduce) {
       v.setValue(1);
       return;
@@ -161,11 +207,20 @@ export function Popover({
     anim.start();
     return () => anim.stop();
   }, [open, placed, reduce, v]);
-
-  const frame = !sheet && rect ? placePopover(rect, win, { width, maxHeight, align }) : null;
-  const from = frame?.from ?? "bottom";
-  // A menu drops 4px into place from its anchor's side; a sheet rises from the bottom edge.
-  const shift = sheet ? 28 : from === "top" ? -4 : 4;
+  // Web: the spring as a CSS linear() curve, started before the first paint so it never flashes.
+  useLayoutEffect(() => {
+    if (!WEB || !open || !placed || !mounted) return;
+    if (reduce) {
+      play(() => [], { duration: 0, easing: "linear" });
+      return;
+    }
+    play((el) => (el === "dim" ? [{ opacity: "0" }, { opacity: "1" }] : [{ opacity: "0", transform: `translateY(${shift}px) scale(${sheet ? 1 : 0.96})` }, { opacity: "1", transform: "none" }]), {
+      duration: POP_SPRING().ms,
+      easing: POP_SPRING().easing,
+      fill: "backwards",
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, placed, reduce, mounted]);
   const motion = useMemo(
     () => ({
       opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0, 1], extrapolate: "clamp" }),
@@ -192,22 +247,42 @@ export function Popover({
         onPress={onClose}
         style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
       >
-        {sheet ? <Animated.View style={{ flex: 1, backgroundColor: light ? "rgba(20, 24, 36, 0.18)" : "rgba(0, 0, 0, 0.4)", opacity: motion.opacity }} /> : null}
+        {sheet ? (
+          WEB ? (
+            <View ref={dimEl as never} style={{ flex: 1, backgroundColor: light ? "rgba(20, 24, 36, 0.18)" : "rgba(0, 0, 0, 0.4)", opacity: placed ? 1 : 0 }} />
+          ) : (
+            <Animated.View style={{ flex: 1, backgroundColor: light ? "rgba(20, 24, 36, 0.18)" : "rgba(0, 0, 0, 0.4)", opacity: motion.opacity }} />
+          )
+        ) : null}
       </Pressable>
-      <Animated.View
+      <PopPanel
+        web={WEB}
+        panelRef={panelEl}
         accessibilityViewIsModal
         accessibilityLabel={label}
         style={[
           { position: "absolute", borderRadius: sheet ? R.float + 4 : R.control + POP_PAD, overflow: "hidden", ...popSurface(c) } as ViewStyle,
           place,
           origin,
-          { opacity: motion.opacity, transform: [{ translateY: motion.translateY }, { scale: motion.scale }] },
+          WEB ? { opacity: placed ? 1 : 0 } : { opacity: motion.opacity, transform: [{ translateY: motion.translateY }, { scale: motion.scale }] },
         ]}
       >
         {children}
-      </Animated.View>
+      </PopPanel>
     </Modal>
   );
+}
+
+/** The panel: a plain View on web (the Web Animations API moves it), an Animated one on phones. */
+function PopPanel({ web, panelRef, children, ...rest }: { web: boolean; panelRef: { current: Animatable | null }; children: ReactNode } & Record<string, unknown>) {
+  if (web) {
+    return (
+      <View ref={panelRef as never} {...(rest as object)}>
+        {children}
+      </View>
+    );
+  }
+  return <Animated.View {...(rest as object)}>{children}</Animated.View>;
 }
 
 // ── Rows ──────────────────────────────────────────────────────────────────────────────────────

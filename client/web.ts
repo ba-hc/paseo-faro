@@ -1,9 +1,10 @@
 import { Linking, Platform } from "react-native";
 import type { Colors } from "./tokens";
-import { EASE_FLUID, EASE_OUT, MONO, R, SANS, SPRING_CSS, SPRING_MOVE_CSS, alpha, channels, isLight, isStepped, markFor, neutral, setDarkLook, setStepped } from "./tokens";
+import { EASE, EASE_FLUID, EASE_OUT, MONO, R, SANS, SPRING_CSS, SPRING_MOVE_CSS, alpha, channels, isLight, isStepped, markFor, neutral, setDarkLook, setStepped } from "./tokens";
 import { monogram } from "./logic";
 import { FARO_THEMES, pairOf, themeByKey, themeForSurface, type FaroTheme, type FaroThemeKey } from "./themes";
 import { startHalftone, type Halftone } from "./halftone";
+import { getMotionSetting, subscribeMotionSetting } from "./motion-mode";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface FaroStyle {
@@ -227,6 +228,8 @@ export function setTitleBadge(count: number): void {
 // ── Motion ────────────────────────────────────────────────────────────────────────────────────
 
 const MOTION_ID = "faro-motion";
+/** How long a sidebar row takes to slide in at boot (sidebar.tsx). */
+export const BOOT_IN_MS = 550;
 export const PIXEL_ORDER = [0, 1, 2, 5, 4, 3];
 export const PIXEL_MS = 1100;
 /** The Faro copies in this window that drew a looping dot or loader; the last one out removes the rules. */
@@ -240,11 +243,21 @@ function motionCss(): string {
 [data-faro-pulse] { animation: faro-pulse 1.5s ease-in-out infinite; will-change: opacity; }
 [data-faro-px] { opacity: 0.25; animation: faro-px ${PIXEL_MS}ms linear infinite; }
 ${steps}
+/* The sidebar's rows the first time the list shows: each slides in from 10px left, 26ms after the
+   one above it (sidebar.tsx BootIn). The mark comes off when it ends, so a row that moves never replays it. */
+@keyframes faro-boot { from { opacity: 0; transform: translateX(-10px); } }
+[data-faro-boot] { animation: faro-boot ${BOOT_IN_MS}ms ${EASE} backwards; animation-delay: var(--faro-delay, 0ms); }
+/* A status square pops in when it appears (ui.tsx StatusSquare); a waiting row hops twice (Bounce). */
+@keyframes faro-pop { 0% { opacity: 0; transform: scale(0.3); } 30% { opacity: 1; } 55% { transform: scale(1.14); } 80% { transform: scale(0.97); } 100% { opacity: 1; transform: scale(1); } }
+[data-faro-pop] { animation: faro-pop 520ms ${EASE_OUT} backwards; }
+/* Faro's logo while agents work: the beam dims and narrows and comes back, 3.2s a cycle (art.tsx). */
+@keyframes faro-logo { 0%, 100% { opacity: 1; transform: scaleX(1); } 50% { opacity: 0.45; transform: scaleX(0.78); } }
+[data-faro-logo] { animation: faro-logo 3.2s cubic-bezier(0.32, 0.72, 0, 1) infinite; will-change: opacity, transform; }
 /* Mission's tree: light runs along the links of agents at work. */
 @keyframes faro-flow-x { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @keyframes faro-flow-y { from { background-position: 0 0; } to { background-position: 0 -200%; } }
-[data-faro-flow="x"] { background-size: 200% 100% !important; animation: faro-flow-x 1.6s linear infinite; }
-[data-faro-flow="y"] { background-size: 100% 200% !important; animation: faro-flow-y 2s linear infinite; }
+[data-faro-flow="x"] { background-size: 200% 100% !important; animation: faro-flow-x 1.6s steps(32) infinite; }
+[data-faro-flow="y"] { background-size: 100% 200% !important; animation: faro-flow-y 2s steps(40) infinite; }
 /* The sidebar's state glyphs: thinking, compacting, waiting, and the ring a settled thread sheds. */
 @keyframes faro-thk { 0%, 70%, 100% { opacity: 0.3; transform: translateY(0); } 35% { opacity: 1; transform: translateY(-2.5px); } }
 @keyframes faro-cmp-a { 0%, 100% { transform: translateX(-3px); opacity: 0.5; } 45%, 60% { transform: translateX(1px); opacity: 1; } }
@@ -297,8 +310,9 @@ ${steps}
 /* What leaves goes quickly; what arrives waits for the rest to start moving, so the two never read on top of each other. */
 :root[data-faro-morph]::view-transition-old(*):only-child { animation-duration: 110ms; }
 :root[data-faro-morph]::view-transition-new(*):only-child { animation-duration: 220ms; animation-delay: 90ms; animation-fill-mode: both; }
+${ASLEEP_CSS}
 @media (prefers-reduced-motion: reduce) {
-  [data-faro-pulse] { animation: none; }
+  [data-faro-pulse], [data-faro-logo], [data-faro-boot], [data-faro-pop] { animation: none; }
   [data-faro-px] { animation: none; opacity: 0.6; }
   [data-faro-flow] { animation: none; }
   [data-faro-glyph] { animation: none; }
@@ -313,6 +327,7 @@ ${steps}
  */
 export function ensureMotionCss(): void {
   if (!isWeb()) return;
+  watchLoops();
   const users = motionUsers();
   const el = document.getElementById(MOTION_ID);
   if (users.has(OWNER) && el) return;
@@ -378,6 +393,12 @@ export function flipList(node: unknown): () => void {
   };
 }
 
+/** This copy's hold on the awake watcher, while it draws loops or the chrome (their CSS pauses asleep). */
+let loopsAwake: (() => void) | null = null;
+const watchLoops = (): void => {
+  loopsAwake ??= onAwakeChange(() => undefined);
+};
+
 function releaseMotion(): void {
   const users = motionUsers();
   users.delete(OWNER);
@@ -441,6 +462,8 @@ function restoreLook(): void {
 export function releaseLook(): void {
   if (!isWeb()) return;
   releaseMotion();
+  loopsAwake?.();
+  loopsAwake = null;
   const owners = lookOwners();
   owners.delete(OWNER);
   chromeState = null;
@@ -856,9 +879,10 @@ export function applyChrome(c: Colors | null, glassy = false, lite = false): voi
 
   ensureFonts();
   installGlow();
+  watchLoops();
   const style = existing ?? document.createElement("style");
   style.id = CHROME_ID;
-  style.textContent = `${LOOK_MARK}
+  const css = `${LOOK_MARK}
 :root { --faro-bubble-glass: ${k.bubble}; }
 html, body {
   -webkit-font-smoothing: antialiased;
@@ -905,10 +929,11 @@ html, body {
   mask-composite: exclude;
   opacity: 0;
   transition: opacity 600ms ${EASE_FLUID};
-  animation: faro-beam 6s linear infinite;
 }
-[data-faro-beam]::after { opacity: .9; }
-[data-testid="message-input-root"]:focus-within::after, [data-faro-beam]:focus-within::after { opacity: 1; animation-duration: 3.6s; }
+/* The beam turns only where it shows: in the composer you type in, and round a card that asks for it.
+   Stepped, ~25 repaints a second: a conic gradient through a mask is repainted, not composited. */
+[data-faro-beam]::after { opacity: .9; animation: faro-beam 6s steps(150) infinite; }
+[data-testid="message-input-root"]:focus-within::after, [data-faro-beam]:focus-within::after { opacity: 1; animation: faro-beam 3.6s steps(90) infinite; }
 [data-testid="message-input-root"] textarea { font-size: 14px !important; line-height: 20px !important; letter-spacing: -0.006em; }
 [data-testid="message-input-root"] textarea::placeholder { color: ${c.foregroundMuted}; opacity: .85; }
 
@@ -961,7 +986,7 @@ html, body {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent !important;
-  animation: faro-shimmer 2.2s linear infinite;
+  animation: faro-shimmer 2.2s steps(44) infinite;
 }
 
 /* ── Cards in the stream: a raised sheet with a hairline ── */
@@ -1060,7 +1085,11 @@ ${
 [data-testid="command-center-panel"] { background-color: ${light ? "#FCFCFC" : "#232328"} !important; }`
     : ""
 }
+${ASLEEP_CSS}
 `;
+  // The same look again (equal colours in a new object): no new sheet to parse, no full pass.
+  if (existing && existing.textContent === css) return;
+  style.textContent = css;
   if (!existing) document.head.appendChild(style);
   lastBubble = "";
   lastRuleCount = -1;
@@ -1449,6 +1478,10 @@ function markScreen(main: FaroElement): void {
         ? "inbox"
         : "chat";
   if (main.getAttribute(SCREEN) !== screen) main.setAttribute(SCREEN, screen);
+  if (screen !== backdropScreen) {
+    backdropScreen = screen;
+    holdBackdrop();
+  }
 }
 
 /** A navigator on the main pane's path: the box that holds its screens, and the one showing. */
@@ -1639,6 +1672,8 @@ let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSync = 0;
 let lastBubbleScan = 0;
+let chatTimer: ReturnType<typeof setTimeout> | null = null;
+let lastChat = 0;
 
 /** A DOM read that may fail while React moves the page: null then, and the next change tries again. */
 function attempt<T>(read: () => T): T | null {
@@ -1700,17 +1735,58 @@ function scheduleSync(): void {
 /** The window's resize events, where there is a window (tests have only a document). */
 const resizeTarget = () => globalThis as unknown as Partial<{ addEventListener(t: "resize", fn: () => void): void; removeEventListener(t: "resize", fn: () => void): void }>;
 
-/** A class change can give an element a new background: forget what was decided about it. */
+/** Where an answer streams in. What changes in there is the chat's own: it moves neither the screen nor the panes. */
+const CHAT_SCROLL = '[data-testid="agent-chat-scroll"]';
+/**
+ * While only the chat changes (an answer streaming in, a token at a time), the full pass runs at most
+ * this often: it still catches a stylesheet rule the chat brought (the bubble's) or a layer it added.
+ */
+const CHAT_FULL_MS = 2_000;
+
+/** The chat's own pass: a bubble you just sent gets its glass. At most every 350 ms, on a frame. */
+function runChat(): void {
+  chatTimer = null;
+  if (!chromeState && !sceneryState) return;
+  lastChat = Date.now();
+  if (sceneryState) safely(() => markBubbles(getComputedStyle(document.documentElement)));
+  if (lastChat - lastSync >= CHAT_FULL_MS) scheduleSync();
+}
+
+function scheduleChat(): void {
+  // A full pass on its way does this too.
+  if (chatTimer || syncTimer) return;
+  const raf = (globalThis as { requestAnimationFrame?: (fn: () => void) => number }).requestAnimationFrame;
+  chatTimer = setTimeout(
+    () => {
+      if (raf) raf(runChat);
+      else runChat();
+    },
+    Math.max(0, SYNC_MIN_MS - (Date.now() - lastChat)),
+  );
+}
+
+/**
+ * A class change can give an element a new background: forget what was decided about it. A batch
+ * that only touched the chat gets the chat's pass; anything else, the screen mark and the full pass.
+ */
 function onMutations(records?: ArrayLike<FaroMutation>): void {
+  let outside = !records;
   if (records) {
+    let last: FaroElement | null = null;
     for (const r of Array.from(records)) {
-      if (r.type !== "attributes") continue;
-      layersSeen.delete(r.target);
-      bubblesSeen.delete(r.target);
+      if (r.type === "attributes") {
+        layersSeen.delete(r.target);
+        bubblesSeen.delete(r.target);
+      }
+      if (outside || r.target === last) continue;
+      last = r.target;
+      if (!r.target.closest?.(CHAT_SCROLL)) outside = true;
     }
   }
-  scheduleScreen();
-  scheduleSync();
+  if (outside) {
+    scheduleScreen();
+    scheduleSync();
+  } else scheduleChat();
 }
 
 /** After a resize every width verdict is measured again. */
@@ -1739,10 +1815,11 @@ function syncLoop(): void {
     if (observer) resizeTarget().removeEventListener?.("resize", onResize);
     observer = null;
     headObserver = null;
-    for (const t of [syncTimer, bubbleTimer, reclaimTimer]) if (t) clearTimeout(t);
+    for (const t of [syncTimer, bubbleTimer, reclaimTimer, chatTimer]) if (t) clearTimeout(t);
     syncTimer = null;
     bubbleTimer = null;
     reclaimTimer = null;
+    chatTimer = null;
   }
 }
 
@@ -1784,6 +1861,120 @@ export type AtmosphereConfig = {
 let halftone: Halftone | null = null;
 let halftoneOpts: { image: string; light: boolean; accent: string; still: boolean } | null = null;
 
+// ── Awake: someone is looking ──
+// The window visible, in front, and touched in the last minute. Asleep, Faro's looping animations
+// hold their frame (:root[data-faro-asleep] in the CSS) and the Dots beam rests: a loop nobody sees
+// still costs a repaint, or a WebGL frame, every frame.
+
+/** Past this long with no touch, the loops rest until the next one. */
+const AWAKE_IDLE_MS = 60_000;
+const ASLEEP_ATTR = "data-faro-asleep";
+/** What the CSS of every looping element holds while asleep. */
+const ASLEEP_CSS = `:root[${ASLEEP_ATTR}] :is([data-faro-pulse], [data-faro-logo], [data-faro-px], [data-faro-flow], [data-faro-glyph], [data-faro-ping], [data-faro-wave], [data-faro-lane], [data-faro-sk], [data-faro-shimmer], [data-testid="turn-working-indicator"] div[dir="auto"]),
+:root[${ASLEEP_ATTR}] :is([data-testid="message-input-root"], [data-faro-beam])::after { animation-play-state: paused !important; }`;
+
+type Awake = { asleep: boolean; inputAt: number; listeners: Set<() => void>; stop: (() => void) | null };
+/** One watcher per window, shared by the Faro copies in it (one per host). */
+const awake = () => shared<Awake>("__faroAwake", () => ({ asleep: false, inputAt: Date.now(), listeners: new Set(), stop: null }));
+const focusDoc = () => (globalThis as { document?: FocusDoc }).document;
+const focusWin = () => globalThis as unknown as Partial<FocusWin>;
+
+/** Nobody is looking: the window hidden or in the background, or untouched for a minute. */
+export function pageAsleep(): boolean {
+  return awake().asleep;
+}
+
+function refreshAwake(): void {
+  const a = awake();
+  const doc = focusDoc();
+  const asleep = doc?.visibilityState === "hidden" || doc?.hasFocus?.() === false || Date.now() - a.inputAt > AWAKE_IDLE_MS;
+  if (asleep === a.asleep) return;
+  a.asleep = asleep;
+  if (isWeb()) {
+    if (asleep) document.documentElement.setAttribute(ASLEEP_ATTR, "");
+    else document.documentElement.removeAttribute(ASLEEP_ATTR);
+  }
+  for (const listener of Array.from(a.listeners)) listener();
+}
+
+/** Calls `listener` whenever asleep flips, watching the window while anyone listens. Returns the unsubscribe. */
+function onAwakeChange(listener: () => void): () => void {
+  const a = awake();
+  a.listeners.add(listener);
+  if (!a.stop) {
+    const doc = focusDoc();
+    const win = focusWin();
+    // Going idle has no event of its own: one timer to the minute's end, set again from the last
+    // touch when it fires early (no clock ticking, and nothing per pointer move but a timestamp).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      refreshAwake();
+      clearTimeout(timer);
+      if (!a.asleep) timer = setTimeout(check, Math.max(1000, AWAKE_IDLE_MS - (Date.now() - a.inputAt) + 50));
+    };
+    const onInput = () => {
+      a.inputAt = Date.now();
+      if (a.asleep) check();
+    };
+    win.addEventListener?.("focus", check);
+    win.addEventListener?.("blur", check);
+    doc?.addEventListener?.("visibilitychange", check);
+    for (const type of INPUT_EVENTS) win.addEventListener?.(type, onInput);
+    a.stop = () => {
+      clearTimeout(timer);
+      win.removeEventListener?.("focus", check);
+      win.removeEventListener?.("blur", check);
+      doc?.removeEventListener?.("visibilitychange", check);
+      for (const type of INPUT_EVENTS) win.removeEventListener?.(type, onInput);
+    };
+    check();
+  }
+  return () => {
+    a.listeners.delete(listener);
+    if (a.listeners.size) return;
+    a.stop?.();
+    a.stop = null;
+    a.asleep = false;
+    if (isWeb()) document.documentElement.removeAttribute(ASLEEP_ATTR);
+  };
+}
+
+// ── When the Dots move ──
+// The beam is a full-window WebGL frame ~30 times a second, and every frosted pane over it is blurred
+// again each frame. So it only turns where it can be seen: Home on screen (other screens frost it
+// over), someone looking (above), Motion on Full. Otherwise it holds still where it is.
+
+/** The screen in the main pane (markScreen); null until known, which holds nothing back. */
+let backdropScreen: string | null = null;
+/** What the halftone was last told. */
+let backdropHeld: boolean | null = null;
+let backdropUnwatch: (() => void) | null = null;
+
+function backdropPaused(): boolean {
+  if (getMotionSetting() !== "full") return true;
+  if (backdropScreen !== null && backdropScreen !== "home") return true;
+  return pageAsleep();
+}
+
+/** Pauses or wakes the beam, when that changed. */
+function holdBackdrop(): void {
+  if (!halftone) return;
+  const paused = backdropPaused();
+  if (paused === backdropHeld) return;
+  backdropHeld = paused;
+  halftone.update({ paused });
+}
+
+/** What pauses and wakes the beam, for as long as a halftone runs. */
+function watchBackdrop(): () => void {
+  const unAwake = onAwakeChange(holdBackdrop);
+  const unMotion = subscribeMotionSetting(holdBackdrop);
+  return () => {
+    unAwake();
+    unMotion();
+  };
+}
+
 /** The Dots backdrop: started, updated or stopped to match the config. Lite keeps it still. */
 function syncHalftone(config: AtmosphereConfig | null): void {
   const image = config?.kind === "dots" ? (config.image ?? null) : null;
@@ -1791,11 +1982,16 @@ function syncHalftone(config: AtmosphereConfig | null): void {
     halftone?.stop();
     halftone = null;
     halftoneOpts = null;
+    backdropUnwatch?.();
+    backdropUnwatch = null;
+    backdropHeld = null;
     return;
   }
   const next = { image, light: config.light, accent: config.accent ?? "#888888", still: config.lite || motionOff() };
   if (!halftone) {
-    halftone = startHalftone({ image: next.image, light: next.light, accent: next.accent, reducedMotion: next.still });
+    backdropUnwatch ??= watchBackdrop();
+    backdropHeld = backdropPaused();
+    halftone = startHalftone({ image: next.image, light: next.light, accent: next.accent, reducedMotion: next.still, paused: backdropHeld });
     halftoneOpts = next;
     if (document.getElementById(HALFTONE_ID)) layer(HALFTONE_ID);
     return;

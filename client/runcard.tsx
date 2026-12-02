@@ -42,6 +42,9 @@ type Run = { terminalId: string; lines: string[]; exit: number | null; alive: bo
 /** Runs by agent and command, so a card scrolled out of view and back keeps its output. */
 const runs = new Map<string, Run>();
 const runKey = (agentId: string, command: string) => `${agentId}\n${command}`;
+/** The same output and state: a read that brought nothing new doesn't redraw the card. */
+const sameRun = (a: Run, b: Run) =>
+  a.terminalId === b.terminalId && a.exit === b.exit && a.alive === b.alive && a.lines.length === b.lines.length && a.lines.every((l, i) => l === b.lines[i]);
 const WEB = Platform.OS === "web";
 
 type Command = z.output<typeof commandsCard>["commands"][number];
@@ -81,8 +84,11 @@ function CommandRow({ c, agentId, cmd }: { c: Colors; agentId: string; cmd: Comm
         .then((r) => {
           if (off) return;
           const next = { terminalId: run.terminalId, ...r };
-          runs.set(key, next);
-          setRun(next);
+          setRun((was) => {
+            if (was && sameRun(was, next)) return was;
+            runs.set(key, next);
+            return next;
+          });
         })
         .catch(() => undefined);
     }, 1_000);

@@ -11,6 +11,7 @@ import { ASCII_CYCLE, ASCII_FRAME_MS, lighthouseFrame } from "./lighthouse";
 import { faroLogoSvg, markOf, markSvg } from "./logos";
 import { R, SANS, T, alpha, isLight, type Colors, type Hover } from "./tokens";
 import { edge, useEase, useReducedMotion } from "./ui";
+import { ensureMotionCss, pageAsleep } from "./web";
 
 const WEB = Platform.OS === "web";
 const NATIVE_DRIVER = !WEB;
@@ -60,6 +61,34 @@ export function VendorMark({ vendor, model, size, color, solid = false }: { vend
 /** The prototype's breath: down to .45 and .78 wide and back, 3.2s a cycle, on its ease. */
 const BEAM_EASE = Easing.bezier(0.32, 0.72, 0, 1);
 const BEAM_HALF_MS = 1600;
+/** On web the beam breathes in CSS (web.ts, `faro-logo`): Animated would run it frame by frame in JavaScript. */
+const LOGO_ATTR = "data-faro-logo";
+const SETTLE_MS = 400;
+
+type BeamNode = {
+  setAttribute(k: string, v: string): void;
+  removeAttribute(k: string): void;
+  hasAttribute(k: string): boolean;
+  animate?: (frames: Array<Record<string, string>>, opts: { duration: number; easing: string }) => unknown;
+};
+type StyleRead = (el: unknown) => { opacity: string; transform: string };
+
+/** Web: the beam breathes while `pulse`; when work ends it eases back from where it was. */
+function breatheWeb(node: BeamNode | null, pulse: boolean, reduce: boolean): void {
+  if (!node?.setAttribute) return;
+  if (pulse) {
+    ensureMotionCss();
+    node.setAttribute(LOGO_ATTR, "");
+    return;
+  }
+  if (!node.hasAttribute(LOGO_ATTR)) return;
+  const read = (globalThis as { getComputedStyle?: StyleRead }).getComputedStyle;
+  const from = read ? read(node) : null;
+  const at = from ? { opacity: from.opacity, transform: from.transform } : null;
+  node.removeAttribute(LOGO_ATTR);
+  if (reduce || !at || !node.animate) return;
+  node.animate([at, { opacity: "1", transform: "none" }], { duration: SETTLE_MS, easing: "cubic-bezier(0.33, 1, 0.68, 1)" });
+}
 
 /**
  * Faro's logo: a dark rounded square, a beam of light both ways and the lamp. While `busy` the
@@ -83,14 +112,19 @@ export function FaroLogo({ size = 22, busy = false }: { size?: number; busy?: bo
     [v],
   );
   const pulse = busy && !reduce;
+  const beam = useRef<BeamNode | null>(null);
   useEffect(() => {
+    if (WEB) {
+      breatheWeb(beam.current, pulse, reduce);
+      return;
+    }
     if (!pulse) {
       if (reduce) {
         v.setValue(0);
         return;
       }
       // Work done: the beam eases back to full rather than snapping.
-      const settle = Animated.timing(v, { toValue: 0, duration: 400, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER });
+      const settle = Animated.timing(v, { toValue: 0, duration: SETTLE_MS, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE_DRIVER });
       settle.start();
       return () => settle.stop();
     }
@@ -110,9 +144,15 @@ export function FaroLogo({ size = 22, busy = false }: { size?: number; busy?: bo
       <View pointerEvents="none" style={layer}>
         <Icon icon={layers.tile} size={size} />
       </View>
-      <Animated.View pointerEvents="none" style={[layer, beamStyle]}>
-        <Icon icon={layers.beam} size={size} />
-      </Animated.View>
+      {WEB ? (
+        <View ref={beam as never} pointerEvents="none" style={layer}>
+          <Icon icon={layers.beam} size={size} />
+        </View>
+      ) : (
+        <Animated.View pointerEvents="none" style={[layer, beamStyle]}>
+          <Icon icon={layers.beam} size={size} />
+        </Animated.View>
+      )}
       <View pointerEvents="none" style={layer}>
         <Icon icon={layers.lamp} size={size} />
       </View>
@@ -141,6 +181,8 @@ const beacon: Source = (() => {
       subs.add(fn);
       if (!id) {
         id = setInterval(() => {
+          // Nobody looking (web.ts): the beam holds where it is.
+          if (WEB && pageAsleep()) return;
           frame = (frame + 1) % ASCII_CYCLE;
           for (const s of subs) s();
         }, ASCII_FRAME_MS);

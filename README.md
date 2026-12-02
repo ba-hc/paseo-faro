@@ -6,7 +6,7 @@ Agents tell you when they finish, what they found and what they need, only as lo
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.18.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
+**v1.19.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · MIT
 
 *Screenshots come from a demo host with three made-up projects and real agents. They were taken on Faro 1.11, so Home, the sidebar and the panels look different now.*
 
@@ -373,8 +373,8 @@ The same task goes to 2–4 models, each in its own worktree. When the last one 
 For a task too big for one turn but made of parts: an endpoint, the screen that calls it, its tests, its docs. Home's **Swarm** tab (also the Command Center and `/swarm <task>`) takes the task in a git project and how many models build at once: 3, 4 (the default), 6 or 8.
 
 1. **Plan.** Faro makes a worktree for the swarm, branched off the project, and starts a planner one tier down from a planning model. It writes `.faro/swarm.md`: 2 to 16 steps, each with the files it touches and the steps it waits for.
-2. **Build.** The steps run in batches as wide as the swarm. Each is built by a cheaper model in its own worktree, branched off the swarm's. Routing keeps a swarm off the max tier and spreads it across your subscriptions, so no single quota pays for all of it.
-3. **Check.** Each finished step runs the project check in its worktree; Faro commits it and merges it into the swarm's worktree. A step that fails its check, stops for a permission, changes nothing or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on.
+2. **Build.** The steps run in batches as wide as the swarm. Each is built by a cheap model in its own worktree, branched off the swarm's. Routing keeps a swarm's first pass on the fast tier (Haiku, Luna, DeepSeek Flash and their kind), even when a mid-tier model such as Sonnet is one of your workhorses, and spreads it across your subscriptions, so no single quota pays for all of it.
+3. **Check.** Each finished step runs the project check in its worktree; Faro commits it and merges it into the swarm's worktree. A step that fails its check or changes nothing goes up a ladder first. Its model gets one more turn with what the check said; its context is still warm, so that costs little. If it still fails, a model one tier up takes over the same worktree, with what the first one left. At most 30% of a swarm's steps are handed up; past that, the plan or the lane is the problem. Every worker is told never to skip, weaken or delete a test to make it pass. A step that still fails, stops for a permission or an error, or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on. The end says how many were fixed after the check and how many by a stronger model.
 4. **Land.** The merged whole gets a last check and one notification: done, with gaps, or failed. Your branch is untouched and nothing is pushed. Review the swarm's worktree like any other: its Overview has the changes, Verify and Open a pull request.
 
 The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, Models) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends the swarm after the models at work finish. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
@@ -443,7 +443,7 @@ A tab in the Explorer of every workspace, with three tabs inside: **Overview**, 
 - **Rewind turn**: tracked files go back to how they were before the main agent's last turn, from a silent `git stash create` checkpoint; what was there is kept as a stash first;
 - **Review in place**: tap any line of a file's diff to leave a note. Notes collect in a bar above the files and go to the agent as **one** message, each with `file:line`, the hunk around it and your note. Unsent notes are kept on this device;
 - **Keep** and **Undo** per change in a diff. A decision follows the change when the agent edits other parts of the file and lapses when the change itself is rewritten. An Undo goes to the agent as a note with your next review message; nothing is reverted on the host;
-- **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine: no WebAssembly and nothing fetched. They arrive just after the diff opens; on a phone the changed words are marked without colours.
+- **Diffs in colour, with the words that changed.** A file's diff is coloured by its language (TypeScript and JavaScript, JSON, CSS and SCSS, Python, Go, Rust, shell, YAML, TOML, SQL, Markdown and Dockerfiles) in GitHub's light or dark palette, to match the theme. In a line that replaced another, only the words that changed are marked, as GitHub and Delta mark them. The colours come from Shiki on its JavaScript engine, run by the daemon: no WebAssembly, nothing fetched, and nothing heavy in the app. They arrive just after the diff opens, on a phone too, and a diff seen before is coloured at once.
 - **Callers not updated**, **Handle with care**, **Breaking for clients**, **House checks**, **Written twice** and **Settings the change needs**, under the hard checks, when they have something to say. See [Callers not updated](#callers-not-updated), [Handle with care](#handle-with-care), [Breaking for clients](#breaking-for-clients), [House checks](#house-checks), [Written twice](#written-twice) and [Settings the change needs](#settings-the-change-needs);
 - **Split into a stack**, on a big branch: a plan of small local branches, each checked in a copy and made only on your tap. See [Split into a stack](#split-into-a-stack);
 - latest commits, each with the thread that made it when Faro recorded one ("by Parser tests · Opus", which opens it); tap a commit to copy its hash. See [Why is this line here?](#why-is-this-line-here)
@@ -1112,12 +1112,20 @@ flowchart TD
     PF -->|"2 to 16 steps, files and needs"| B["Next batch, as wide as the swarm"]:::faro
     B --> SK{"Every step it needs merged?"}
     SK -->|"no"| SKIP["Skipped: step n didn't make it"]
-    SK -->|"yes"| R["Router with cheap on:<br/>off the max tier, across subscriptions"]:::faro
+    SK -->|"yes"| R["Router with cheap on:<br/>the fast tier only, across subscriptions"]:::faro
     R --> W1["Cheap model in its own worktree"]:::agent
     R --> W2["Cheap model in its own worktree"]:::agent
     W1 & W2 --> CK["The project check in the step's worktree"]:::faro
     CK -->|"passes, or no check Faro may run"| M["Commit, merge into the swarm's worktree"]:::faro
-    CK -->|"fails, a permission, no change"| SF["Step failed, with why"]
+    CK -->|"fails, or no change"| RP["Same model, one more turn,<br/>with what the check said"]:::agent
+    RP --> CK2{"Check again"}
+    CK2 -->|"passes"| M
+    CK2 -->|"still fails, under 30% handed up"| UP["A model one tier up takes the worktree"]:::agent
+    UP --> CK3{"Check again"}
+    CK3 -->|"passes"| M
+    CK3 -->|"fails"| SF["Step failed, with why"]
+    CK2 -->|"still fails, share used"| SF
+    W1 & W2 -->|"a permission, an error"| SF
     M -->|"conflict"| SF
     M & SF & SKIP --> MORE{"Batches left and not stopped?"}
     MORE -->|"yes"| B
@@ -2870,16 +2878,13 @@ Settings → Appearance names the reason Auto chose Lite. Full and Lite, picked 
 
 ## Install
 
-From a checkout, on the machine that runs the Paseo daemon:
+On the machine that runs the Paseo daemon:
 
 ```bash
-git clone --branch v1.18.0 https://github.com/ba-hc/paseo-faro.git
-cd paseo-faro
-npm ci --omit=dev
-paseo plugin install "$PWD"
+paseo plugin install git:ba-hc/paseo-faro --ref v1.19.0
 ```
 
-Paseo builds Faro from this folder, including two libraries it bundles from `node_modules`: Shiki (code colours) and uFuzzy (search). A Git install (`paseo plugin install git:…`) doesn't run npm, so it fails to build. To update, check out the new tag, run `npm ci --omit=dev` again and `paseo plugin reload faro`.
+Or from a checkout, `paseo plugin install /absolute/path/to/paseo-faro`. Either way there is nothing to install with npm: the repository carries Faro already built, one file for the app and one for the daemon, with uFuzzy (search) in the app's and Shiki (code colours) in the daemon's. To update, install the new tag (or check it out) and `paseo plugin reload faro`.
 
 Then, in the app:
 
@@ -2998,10 +3003,10 @@ Paseo runs plugin code in two places: the **client** bundle inside every app (de
 ```mermaid
 flowchart LR
     subgraph App["Paseo app (each device)"]
-        C["index.client.tsx<br/>screens, sidebar view, panels,<br/>composer items, timeline cards, themes"]
+        C["client/main.tsx<br/>screens, sidebar view, panels,<br/>composer items, timeline cards, themes"]
     end
     subgraph Daemon["Paseo daemon"]
-        S["index.server.ts<br/>hooks, RPCs, agent tools,<br/>notifications, timers"]
+        S["server/main.ts<br/>hooks, RPCs, agent tools,<br/>notifications, timers"]
         AG["Agents: Claude Code, Codex, OpenCode"]
     end
     SH["shared/<br/>contracts, router, recap, levels, council"]
@@ -3035,8 +3040,8 @@ paseo-faro/
 ├─ paseo-plugin.json      manifest: id, name, Paseo >= 0.18
 ├─ OVERVIEW.md            the listing text shown in Paseo
 ├─ THIRD_PARTY_NOTICES.md the vendor marks (Lobe Icons, MIT)
-├─ index.client.tsx       registers every client contribution
-├─ index.server.ts        hooks, RPC handlers, agent tools, timers
+├─ index.client.tsx       re-exports client/faro.bundle.js, what Paseo builds for the app
+├─ index.server.ts        re-exports server/faro.bundle.js, what Paseo builds for the daemon
 ├─ client/
 │  ├─ home.tsx            Home: four modes, Auto routing, recent agents
 │  ├─ home/               Home's parts: hero and mode capsule, chips, backdrop, council setup, project selector, presets, theme dock, wand
@@ -3070,7 +3075,7 @@ paseo-faro/
 │  ├─ changes.tsx, review.tsx, tour.tsx   Changes in reading order, hard checks, the guided review
 │  ├─ evidence.tsx, proofs.tsx, approve.tsx   evidence under an answer, claims and how sure, Approve for me
 │  ├─ workbench.tsx       panel sections: worktree, Auto-Run, claims, review diff, handover
-│  ├─ syntax.ts, diffwords.ts   syntax colours for diffs (Shiki) and the words that changed
+│  ├─ syntax.ts, diffwords.ts   a diff's hunks sent for colours and laid back on their lines, and the words that changed
 │  ├─ fuzzy.ts            fuzzy search for filters (uFuzzy) and the letters that matched
 │  ├─ contract.tsx, contract-sheet.tsx, contract-plan.tsx, contract-ask.tsx, contract-wire.tsx
 │  │                      the contract, its sheet, the plan card, questions that don't block
@@ -3127,7 +3132,8 @@ paseo-faro/
 │  ├─ rewind.ts           the ring of the last ten turns: Restore and Branch from here
 │  ├─ log.ts              the in-memory log ring for Recent logs
 │  ├─ state.ts            small daemon state that survives restarts
-│  ├─ git.ts              git summary for the panel
+│  ├─ git.ts              git summary for the panel; one run for the same read asked twice
+│  ├─ syntax.ts           diff colours: Shiki on its JavaScript engine, answers kept by content
 │  ├─ roles.ts            discipline and role prompts
 │  ├─ faro.ts             profiles, folders, auto-archive
 │  ├─ waiting.ts          mirrors pending permissions, plans and questions
@@ -3224,22 +3230,39 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 126,000 lines of TypeScript, plus 37,000 lines of tests. Two libraries are bundled into the client, Shiki and uFuzzy; React, React Native and zod come from Paseo.
+About 126,000 lines of TypeScript, plus 37,000 lines of tests. Two libraries are bundled: uFuzzy into the app, Shiki into the daemon; React, React Native and zod come from Paseo.
+
+```mermaid
+flowchart LR
+    SRC["client/main.tsx, server/main.ts<br/>and everything they import"]:::you --> B["npm run build<br/>(esbuild, Paseo's settings)"]:::faro
+    B --> CB["client/faro.bundle.js<br/>server/faro.bundle.js<br/>(committed)"]:::faro
+    CB --> IX["index.client.tsx, index.server.ts<br/>re-export them"]:::faro
+    IX --> P["Paseo builds the plugin<br/>~1 s, a few imports to check"]:::agent
+    T["tests/bundle.test.mjs"]:::quiet -. fails when a bundle is out of date .-> CB
+    classDef you fill:#fde68a,stroke:#b45309,color:#111
+    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
+    classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
+    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
+```
 
 ---
 
 ## Development
 
 ```bash
-npm install          # Shiki, uFuzzy and the types; Paseo bundles the plugin itself
+npm install          # esbuild, Shiki, uFuzzy and the types
+npm run build        # client/faro.bundle.js and server/faro.bundle.js, from client/main.tsx and server/main.ts
 npm run typecheck
-npm test             # 115 suites with node --test, against the TypeScript sources
+npm test             # 116 suites with node --test, against the TypeScript sources
 ```
+
+Paseo builds a plugin from its folder every time the daemon starts or reloads it, and it checks every import of every file on the way: with Faro's ~600 files that took 27 s on Windows. So Faro ships prebuilt. `index.client.tsx` and `index.server.ts` only re-export the two bundles, and Paseo's check sees a handful of imports. `scripts/build.mjs` uses Paseo's own esbuild version and settings. The bundles are committed, and `tests/bundle.test.mjs` fails when one doesn't match the source, so run `npm run build` after every change.
 
 Point a daemon at your checkout and reload after edits:
 
 ```bash
 paseo plugin install /absolute/path/to/paseo-faro
+npm run build -- --watch   # rebuilds on every save
 paseo plugin reload faro
 ```
 

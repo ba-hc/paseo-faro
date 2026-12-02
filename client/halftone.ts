@@ -23,6 +23,13 @@ export type HalftoneOptions = {
   reducedMotion: boolean;
   /** Where the beam turns from, in CSS px (the sidebar logo's centre). */
   logo?: { x: number; y: number } | null;
+  /**
+   * Hold the frame on screen: the beam stops where it is, the cursor lifts nothing, a change lands at
+   * once, and nothing is drawn until something changes. False again, the beam carries on from there.
+   * For when nobody sees it move: another screen's frosted pane over it, the window in the background,
+   * an idle minute (each moving frame also makes the browser blur every pane over it again).
+   */
+  paused?: boolean;
 };
 
 export type Halftone = {
@@ -613,10 +620,16 @@ function create(initial: HalftoneOptions): Halftone | null {
 
 /** The running backdrop: its state, its loop, its listeners, and the handle that drives them. */
 function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Halftone {
-  const opts: HalftoneOptions = { ...initial, logo: initial.logo ?? null };
+  const opts: HalftoneOptions = { ...initial, logo: initial.logo ?? null, paused: initial.paused === true };
   const motionQuery = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
   /** The OS setting wins over the caller's: someone who asked their system for less motion gets it. */
   const isStill = (): boolean => opts.reducedMotion || motionQuery?.matches === true;
+  /** Nothing moves: still, or paused. */
+  const isHeld = (): boolean => isStill() || opts.paused === true;
+  // A pause stops the beam's clock: when it began, and the time paused before it.
+  let heldAt = opts.paused ? performance.now() : -1;
+  let heldFor = 0;
+  const beamNow = (now: number): number => (heldAt >= 0 ? heldAt : now) - heldFor;
 
   // The canvas
   let pxPerCss = 1;
@@ -654,13 +667,13 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
     const still = isStill();
     let progress = 1;
     if (change) {
-      progress = still ? 1 : blendProgress(now - change.start, change.ripple);
+      progress = isHeld() ? 1 : blendProgress(now - change.start, change.ripple);
       if (progress >= 1) finishChange();
     }
     const from = change ? change.from : shown;
     const to = change ? change.to : shown;
     let bloom = 1;
-    if (bloomAt >= 0 && !still) bloom = bloomProgress(now - bloomAt);
+    if (bloomAt >= 0 && !isHeld()) bloom = bloomProgress(now - bloomAt);
     if (bloom >= 1) bloomAt = -1;
     const logo = opts.logo ?? DEFAULT_LOGO;
     const u = gpu.u;
@@ -670,7 +683,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
     gl.uniform2f(u.M, mouseX * pxPerCss, mouseY * pxPerCss);
     gl.uniform2f(u.O, originX, originY);
     gl.uniform2f(u.PV, logo.x * pxPerCss, logo.y * pxPerCss);
-    gl.uniform1f(u.T, beamClock(now, still));
+    gl.uniform1f(u.T, beamClock(beamNow(now), still));
     gl.uniform1f(u.CELL, cell);
     gl.uniform1f(u.SC, pxPerCss);
     gl.uniform1f(u.TR, progress);
@@ -692,7 +705,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
   function frame(now: number): void {
     raf = 0;
     if (stopped) return;
-    if (isStill()) return draw(now);
+    if (isHeld()) return draw(now);
     if (document.hidden) return;
     if (frameDue(now, last)) {
       last = now;
@@ -729,7 +742,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
     const now = performance.now();
     const ripple = takeRipple(now);
     if (to === shown && darkTo === dark && !ripple) return;
-    if (isStill()) {
+    if (isHeld()) {
       shown = to;
       dark = darkTo;
     } else {
@@ -748,7 +761,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
   function firstLight(slot: number): void {
     shown = slot;
     dark = opts.light ? 0 : 1;
-    bloomAt = isStill() ? -1 : performance.now();
+    bloomAt = isHeld() ? -1 : performance.now();
     draw(performance.now());
     canvas.style.opacity = "1";
     schedule();
@@ -812,13 +825,14 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
     mouseX = e.clientX;
     mouseY = e.clientY;
     // Moving, the loop picks it up. Still, the cursor lifts the dots all the same: one frame per move.
-    if (isStill()) schedule();
+    // Paused, nothing: the dots are under a pane, or nobody is looking.
+    if (isStill() && !opts.paused) schedule();
   };
   const onPointerOut: PointerListener = (e) => {
     if (e.relatedTarget) return; // still inside the window
     mouseX = OFF;
     mouseY = OFF;
-    if (isStill()) schedule();
+    if (isStill() && !opts.paused) schedule();
   };
   const onVisibility = () => {
     if (!document.hidden) schedule();
@@ -872,7 +886,16 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
     if (o.accent !== undefined) opts.accent = o.accent;
     if (o.reducedMotion !== undefined) opts.reducedMotion = o.reducedMotion;
     if ("logo" in o) opts.logo = o.logo ?? null;
-    if (isStill()) {
+    if (o.paused !== undefined && o.paused !== opts.paused) {
+      const now = performance.now();
+      if (o.paused) heldAt = now;
+      else if (heldAt >= 0) {
+        heldFor += now - heldAt;
+        heldAt = -1;
+      }
+      opts.paused = o.paused;
+    }
+    if (isHeld()) {
       finishChange();
       bloomAt = -1;
     }
@@ -884,7 +907,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
   }
 
   function ripple(x: number, y: number): void {
-    if (stopped || isStill()) return;
+    if (stopped || isHeld()) return;
     originX = x / Math.max(1, window.innerWidth);
     originY = y / Math.max(1, window.innerHeight);
     const now = performance.now();

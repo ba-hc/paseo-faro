@@ -122,7 +122,6 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
   const [allThreads, setAllThreads] = useState(false);
   /** A mode changed on screen, shown at once while the daemon saves it. */
   const [draft, setDraft] = useState<Partial<CareModes>>({});
-  const now = useNow(1000, true);
   const k = neutral(isLight(c.surface0));
   const q = useQuery({
     queryKey: ["faro-pr", hostId, cwd],
@@ -131,6 +130,8 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
     refetchInterval: (query) => (query.state.data?.checks.pending || query.state.data?.watching || query.state.data?.care ? 30_000 : 120_000),
     retry: false,
   });
+  // The clock ticks only for the archive countdown: a panel with nothing counting down doesn't redraw every second.
+  const now = useNow(1000, !!q.data?.care?.archiveAt);
   // What the thread says about itself: the fixes queued behind its turn, what it waits on, whether it works.
   const queuedKey = useAgent(leadId ?? "", (a) => [...queuedFixKeys(a.metadata as Record<string, unknown> | null | undefined, readQueue(a.metadata as Record<string, unknown> | null | undefined).items)].sort().join("\n")) ?? "";
   const queued = new Set(queuedKey ? queuedKey.split("\n") : []);

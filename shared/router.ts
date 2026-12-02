@@ -169,8 +169,10 @@ export function tierOf(id: string, label = ""): Tier {
   const bare = id.slice(id.lastIndexOf("/") + 1);
   const s = `${bare} ${label}`.toLowerCase();
   if (/fable|astra|ultra/.test(s)) return "ultra";
-  if (/haiku|luna|mini|nano|flash|lite|small|spark/.test(s)) return "fast";
-  if (/opus|\bsol\b|-sol|neon|\bpro\b|-pro|large/.test(s)) return "max";
+  // "mini" as a word: inside "gemini" or "minimax" it says nothing about the price.
+  if (/haiku|luna|\bmini\b|nano|flash|lite|small|spark/.test(s)) return "fast";
+  // Gemini 4's Carbon and Argon list at Opus's price; a "Max" model (Qwen Max) is the big one.
+  if (/opus|\bsol\b|-sol|neon|carbon|argon|\bpro\b|-pro|large|\bmax\b/.test(s)) return "max";
   return "std";
 }
 
@@ -571,7 +573,9 @@ export function healthByProvider(quotas: QuotaInfo[], now: number): Map<string, 
 function pickEffort(lane: Lane, kind: TaskKind, strategy: Strategy): string | null {
   if (lane.thinkingOptions.length === 0) return null;
   const wanted = [...EFFORT[kind]];
-  if (strategy === "saver") wanted.unshift("low", "medium");
+  // Saver thins the doing, not the thinking: a plan every worker follows, a review or a debug keep
+  // their effort (a few thousand tokens), while builds, reads and quick jobs go light.
+  if (strategy === "saver" && !PREMIUM_KINDS.has(kind)) wanted.unshift("low", "medium");
   if (strategy === "quality") wanted.unshift("high", "xhigh");
   for (const id of wanted) if (lane.thinkingOptions.includes(id)) return id;
   return lane.defaultThinking ?? null;
@@ -613,7 +617,9 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       score -= 10;
       reasons.push("bills extra credits: pin it in settings to use it");
     }
-    const horse = horses.has(lane.key);
+    // A swarm's first pass keeps to the fast tier: a workhorse above it (Sonnet, by default) carried
+    // a third of a "cheap" swarm's steps and most of its spend. An escalation lifts the ceiling.
+    const horse = horses.has(lane.key) && !(req.cheap && !req.escalate && lane.tier !== "fast");
     if (workKind && horses.size > 0) {
       // The user's workhorses carry building, exploring and quick jobs; the rest is overflow.
       if (horse) {
@@ -637,9 +643,18 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       if (lane.tier === "max") {
         score -= 3;
         reasons.push("a swarm keeps to cheaper models");
+      } else if (req.escalate) {
+        // A step a cheap model failed goes one tier up, not to another cheap model.
+        if (lane.tier === "fast") {
+          score -= 4;
+          reasons.push("a cheap model already tried this");
+        }
       } else if (lane.tier === "fast") {
         score += 1;
         reasons.push("cheap and fast");
+      } else {
+        score -= 1;
+        reasons.push("a swarm's first pass keeps to fast models");
       }
     }
     const gap = Math.abs(TIERS.indexOf(lane.tier) - TIERS.indexOf(wantTier));

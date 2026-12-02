@@ -59,6 +59,16 @@ assert.equal(R.tierOf("claude-sonnet-5-5"), "std");
 assert.equal(R.tierOf("claude-haiku-5-5"), "fast");
 assert.equal(R.tierOf("gpt-6.1-sol"), "max");
 assert.equal(R.tierOf("gpt-6.1-mini"), "fast");
+// "mini" inside a name is not a small model: every Gemini lane and MiniMax read as fast before.
+assert.equal(R.tierOf("gemini-4-carbon", "Gemini 4 Carbon"), "max");
+assert.equal(R.tierOf("gemini-4-argon"), "max");
+assert.equal(R.tierOf("gemini-4-neon"), "max");
+assert.equal(R.tierOf("gemini-4-hydrogen", "Gemini 4 Hydrogen"), "std");
+assert.equal(R.tierOf("gemini-3.8-flash", "Gemini 3.8 Flash"), "fast");
+assert.equal(R.tierOf("gemini-3.5-flash-lite"), "fast");
+assert.equal(R.tierOf("opencode-go/minimax-m3", "MiniMax M3"), "std");
+assert.equal(R.tierOf("opencode-go/qwen3.8-max", "Qwen3.8 Max"), "max");
+assert.equal(R.tierOf("opencode-go/qwen3.8-flash", "Qwen3.8 Flash"), "fast");
 assert.equal(R.vendorOf("opencode", "anthropic/claude-sonnet-5-5"), "anthropic");
 assert.equal(R.vendorOf("codex", null), "openai");
 console.log("ok: tiers and vendors");
@@ -111,6 +121,15 @@ r = top(q, { kind: "build", escalate: true });
 assert.equal(r.picks[0].lane.tier, "max", "third attempt steps up");
 r = top(q, { kind: "build" }, prefs({ strategy: "saver" }));
 assert.equal(r.picks[0].lane.tier, "fast");
+// Saver lowers the effort of a build, never of a plan or a review: every worker follows the plan.
+let keptEffort = 0;
+for (const kind of ["plan", "review", "debug"]) {
+  const saved = top(q, { kind }, prefs({ strategy: "saver" })).picks[0];
+  if (!saved.lane.thinkingOptions.includes("high")) continue;
+  assert.equal(saved.thinking, "high", `${kind} keeps its effort in saver`);
+  keptEffort++;
+}
+assert.ok(keptEffort >= 2, "the fixture offers high effort on the lanes picked");
 console.log("ok: pins, escalation, strategy");
 
 // 8. Unavailable CLIs are named
@@ -283,6 +302,16 @@ const arena13 = R.route(fleet13, q, prefs(horses), { kind: "build", count: 3, no
 assert.deepEqual(arena13, ["anthropic", "deepseek", "openai"]);
 // No workhorses configured → the old vendor policy.
 assert.equal(R.route(fleet13, q, prefs(), { kind: "build", now: NOW }).picks[0].lane.vendor, "openai");
+// A swarm's first pass keeps to the fast tier, Sonnet a workhorse or not; a failed step goes one tier up.
+const swarmPicks = (req) => R.route(fleet13, q, prefs(horses), { kind: "build", cheap: true, now: NOW, ...req }).picks;
+assert.equal(swarmPicks({})[0].lane.key, "opencode/opencode-go/deepseek-v4.1-flash");
+const spread = swarmPicks({ count: 3 });
+assert.deepEqual(spread.slice(0, 2).map((p) => p.lane.tier), ["fast", "fast"], "the two cheap vendors lead");
+assert.equal(spread[2].lane.key, "claude/claude-sonnet-5-5", "Sonnet only fills a third vendor, last");
+assert.ok(spread[2].score < spread[1].score && spread[2].reasons.includes("a swarm's first pass keeps to fast models"));
+const up = swarmPicks({ escalate: true })[0];
+assert.equal(up.lane.tier, "std", "one tier up: not the cheap model that failed, not a premium one");
+assert.ok(swarmPicks({ escalate: true, count: 2 }).find((p) => p.lane.tier === "fast").reasons.includes("a cheap model already tried this"));
 console.log("ok: workhorses, load spreading, OpenCode scope, prefer");
 
 // 14. VPS providers: custom wrappers and pooled usage sources count against their plan.

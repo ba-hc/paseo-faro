@@ -5,8 +5,10 @@
  *    planning model) that writes `.faro/swarm.md`;
  * 2. the plan's steps in batches as wide as the swarm, each built by a cheap model in its own
  *    worktree branched off the swarm's, spread across subscriptions;
- * 3. each finished step checked in its worktree, committed and merged into the swarm's worktree;
- *    a step whose step it needs failed is skipped, the others carry on;
+ * 3. each finished step checked in its worktree, committed and merged into the swarm's worktree. A
+ *    step that misses goes up a ladder first (shared/hive.ts HiveRung): one more turn for its model
+ *    with what the check said, then a model one tier up in the same worktree. Only then is it
+ *    failed, and a step that needs it is skipped; the others carry on;
  * 4. the check on the merged whole, and one push.
  *
  * Nothing touches your branch, nothing is pushed, and Stop ends it after the batch that is running.
@@ -16,7 +18,23 @@ import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
 import { LABEL_ROLE, ROLE_HIVE, type FaroValues } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
-import { HIVE_MAX_STEPS, HIVE_META, HIVE_PLAN, blockedBy, hiveId, hiveLine, plannerPrompt, workerPrompt, type HiveStep, type HiveView } from "../shared/hive";
+import {
+  HIVE_MAX_STEPS,
+  HIVE_META,
+  HIVE_PLAN,
+  blockedBy,
+  escalatePrompt,
+  escalationsAllowed,
+  hiveId,
+  hiveLine,
+  ladderNote,
+  plannerPrompt,
+  repairPrompt,
+  workerPrompt,
+  type HiveRung,
+  type HiveStep,
+  type HiveView,
+} from "../shared/hive";
 import { planBatches, planSteps, wavesOf } from "../shared/plan";
 import { pickConfig, type Pick } from "../shared/router";
 import { stageTask } from "./autorun";
@@ -39,10 +57,22 @@ const sinceStart = (h: Hive): number => Math.max(0, Math.round((Date.now() - Dat
 export type HiveNotice = { title: string; body: string; key: string; agentId: string | null };
 
 type Created = { id: string; directory?: string | null; agents: { create(o: unknown): Promise<{ id: string }> } };
+/** How a worker's turn ended, as Paseo reports it. */
+type TurnEnd = { status: string; error?: string | null };
+/** What Faro sees in a step's worktree once its model stops. */
+type Verdict = { ok: true } | { ok: false; failure: string | null; note: string };
+
+/** "… merged (2 fixed after the check, 1 by a stronger model)." */
+const withLadder = (message: string, steps: ReadonlyArray<HiveStep>): string => {
+  const extra = ladderNote(steps);
+  return extra ? `${message.replace(/\.$/, "")} (${extra}).` : message;
+};
 
 export class Hives {
   private readonly live = new Set<string>();
   private readonly stops = new Set<string>();
+  /** Steps of each running swarm handed a tier up so far, against escalationsAllowed. */
+  private readonly escalated = new Map<string, number>();
   private readonly notify: (note: HiveNotice) => Promise<void>;
 
   constructor(notify: (note: HiveNotice) => Promise<void>) {
@@ -151,6 +181,7 @@ export class Hives {
       .finally(() => {
         this.live.delete(id);
         this.stops.delete(id);
+        this.escalated.delete(id);
       });
     return { id, workspaceId: ws.id };
   }
@@ -181,7 +212,7 @@ export class Hives {
     this.patch(id, (h) => ({
       state: "building",
       planner: { ...h.planner, state: "ok", secs: sinceStart(h) },
-      steps: steps.map((s, i) => ({ text: s.text, files: s.files, needs: s.needs, wave: waves[i] ?? 1, state: "wait" as const, agentId: null, model: null, vendor: null, note: null, secs: null, at: null })),
+      steps: steps.map((s, i) => ({ text: s.text, files: s.files, needs: s.needs, wave: waves[i] ?? 1, state: "wait" as const, agentId: null, model: null, vendor: null, note: null, secs: null, at: null, rung: "first" as const })),
       message: `${steps.length} steps in ${Math.max(...waves)} wave${Math.max(...waves) === 1 ? "" : "s"}.`,
     }));
 
@@ -203,7 +234,7 @@ export class Hives {
       this.patch(id, { message: `Batch ${b + 1} of ${batches.length}: ${go.length} model${go.length === 1 ? "" : "s"} at once.` });
       const picks = await this.cheapPicks(paseo, values, h0.root, go.length);
       if (!picks.length) throw new Error("No cheap model has quota left for the swarm.");
-      const results = await Promise.all(go.map((i, j) => this.build(paseo, id, plan, steps[i]!, picks[j % picks.length]!)));
+      const results = await Promise.all(go.map((i, j) => this.build(paseo, values, id, plan, steps[i]!, picks[j % picks.length]!)));
       for (const [j, i] of go.entries()) {
         const r = results[j]!;
         if (!r.ok || !r.branch) {
@@ -226,10 +257,10 @@ export class Hives {
       this.patch(id, { state: "checking", message: `Checking the merged work: ${hive.check}` });
       const run = await runCheck(hive.cwd).catch((e: unknown) => ({ ok: false, output: e instanceof Error ? e.message : String(e), command: null }));
       this.patch(id, { final: { ok: run.ok, output: failureExcerpt(run.output ?? "", 1200) } });
-      if (!run.ok) return this.finish(id, "partial", `${line.done} of ${line.total} merged, but the check fails on the whole.`, plannerId);
+      if (!run.ok) return this.finish(id, "partial", withLadder(`${line.done} of ${line.total} merged, but the check fails on the whole.`, hive.steps), plannerId);
     }
-    if (line.failed) return this.finish(id, "partial", `${line.done} of ${line.total} merged; ${line.failed} didn't make it.`, plannerId);
-    return this.finish(id, "done", hive.check ? `All ${line.total} steps merged and the check passes.` : `All ${line.total} steps merged. The repo has no check Faro may run: review it.`, plannerId);
+    if (line.failed) return this.finish(id, "partial", withLadder(`${line.done} of ${line.total} merged; ${line.failed} didn't make it.`, hive.steps), plannerId);
+    return this.finish(id, "done", withLadder(hive.check ? `All ${line.total} steps merged and the check passes.` : `All ${line.total} steps merged. The repo has no check Faro may run: review it.`, hive.steps), plannerId);
   }
 
   private async finish(id: string, state: Hive["state"], message: string, agentId: string | null = null): Promise<void> {
@@ -239,62 +270,117 @@ export class Hives {
     await this.notify({ title, body: `${h.task.split("\n")[0]!.slice(0, 60)}: ${message}`.slice(0, 200), key: `hive:${id}:${state}`, agentId });
   }
 
-  /** The cheap lanes to spread a batch over: one per vendor, best first. */
+  /**
+   * The cheap lanes to spread a batch over: one per vendor, best first, and only the fast ones when
+   * any has quota. Asking for three vendors used to pull a mid-tier model in for a third of the steps.
+   */
   private async cheapPicks(paseo: PaseoApi, values: FaroValues | null, cwd: string, n: number): Promise<Pick[]> {
     const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: Math.min(3, Math.max(1, n)) }, cwd);
-    return r.picks.filter((p) => p.score > -5);
+    const usable = r.picks.filter((p) => p.score > -5);
+    const fast = usable.filter((p) => p.lane.tier === "fast");
+    return fast.length ? fast : usable;
   }
 
-  /** One step: a worktree off the swarm's, a cheap model, the check, a commit. */
-  private async build(paseo: PaseoApi, id: string, plan: string, step: { index: number; text: string; files: string[] }, pick: Pick): Promise<{ ok: boolean; branch: string | null }> {
+  /** Waits out a worker's turn; a long one is waited again, unless the swarm is being stopped. */
+  private async settle(id: string, handle: { waitForFinish(ms: number): Promise<TurnEnd> }, first?: Promise<TurnEnd>): Promise<TurnEnd> {
+    let end = await (first ?? handle.waitForFinish(WORKER_WAIT_MS));
+    while (end.status === "timeout" && !this.stops.has(id)) end = await handle.waitForFinish(WORKER_WAIT_MS);
+    return end;
+  }
+
+  /** Faro's own look at a step's worktree: the check (a check it may not run counts as none), then whether anything changed. */
+  private async verdict(id: string, index: number, dir: string, check: string | null): Promise<Verdict> {
+    if (check) {
+      this.step(id, index, { state: "check" });
+      const run = await runCheck(dir);
+      if (!run.ok && run.command) return { ok: false, failure: failureExcerpt(run.output, 2500), note: `The check failed: ${failureExcerpt(run.output, 300).split("\n")[0] ?? ""}` };
+    }
+    const { staged } = await stageTask(dir);
+    return staged ? { ok: true } : { ok: false, failure: null, note: "It changed nothing." };
+  }
+
+  /**
+   * One step: a worktree off the swarm's, a cheap model, Faro's check, a commit. A miss goes up the
+   * ladder before it fails: the same model once more with what Faro saw, then a model a tier up
+   * (within the swarm's share). A permission wait, an error or a stop ends it at once: no rung fixes those.
+   */
+  private async build(
+    paseo: PaseoApi,
+    values: FaroValues | null,
+    id: string,
+    plan: string,
+    step: { index: number; text: string; files: string[] },
+    pick: Pick,
+  ): Promise<{ ok: boolean; branch: string | null }> {
     const h = this.all()[id]!;
     const started = Date.now();
     const secs = () => Math.round((Date.now() - started) / 1000);
-    this.step(id, step.index, { state: "run", model: pick.lane.model ?? pick.lane.provider, vendor: pick.lane.vendor, note: null, at: new Date(started).toISOString() });
+    const named = (p: Pick) => p.lane.model ?? p.lane.provider;
+    this.step(id, step.index, { state: "run", model: named(pick), vendor: pick.lane.vendor, note: null, rung: "first", at: new Date(started).toISOString() });
+    let branch: string | null = null;
+    const ended = (end: TurnEnd) => {
+      const note = end.status === "permission" ? "It waits for a permission: answer it in its chat." : `It stopped: ${(end.error ?? end.status).split("\n")[0]!.slice(0, 140)}`;
+      this.step(id, step.index, { state: "failed", note, secs: secs() });
+      return { ok: false, branch };
+    };
     try {
       const ws = (await paseo.workspaces.create({ source: { kind: "worktree", cwd: h.cwd, projectId: h.projectId, action: "branch-off" }, title: `⬡ ${step.index + 1} · ${step.text}`.slice(0, 70) } as never)) as unknown as Created;
       const dir = ws.directory;
       if (!dir) throw new Error("Its worktree has no folder.");
-      const branch = await currentBranch(dir);
-      const agent = await ws.agents.create({
-        config: pickConfig(pick),
-        prompt: workerPrompt(h.task, plan, step, h.check),
-        title: `⬡ ${step.text}`.slice(0, 70),
-        labels: { [LABEL_ROLE]: ROLE_HIVE },
-        metadata: { ...routeMeta(pick, "build"), [HIVE_META]: { id, role: "worker", step: step.index } },
-      });
-      this.step(id, step.index, { agentId: agent.id });
-      const handle = paseo.agents.ref(agent.id);
-      let end = await handle.waitForFinish(WORKER_WAIT_MS);
-      while (end.status === "timeout" && !this.stops.has(id)) end = await handle.waitForFinish(WORKER_WAIT_MS);
-      if (end.status === "permission") {
-        this.step(id, step.index, { state: "failed", note: "It waits for a permission: answer it in its chat.", secs: secs() });
-        return { ok: false, branch };
+      branch = await currentBranch(dir);
+      const begin = async (p: Pick, prompt: string, rung: HiveRung) => {
+        const agent = await ws.agents.create({
+          config: pickConfig(p),
+          prompt,
+          title: `⬡ ${step.text}`.slice(0, 70),
+          labels: { [LABEL_ROLE]: ROLE_HIVE },
+          metadata: { ...routeMeta(p, "build"), [HIVE_META]: { id, role: "worker", step: step.index, rung } },
+        });
+        this.step(id, step.index, { agentId: agent.id });
+        return paseo.agents.ref(agent.id);
+      };
+
+      // Rung 1: the cheap model, from the plan.
+      let handle = await begin(pick, workerPrompt(h.task, plan, step, h.check), "first");
+      let end = await this.settle(id, handle);
+      if (end.status !== "idle") return ended(end);
+      let v = await this.verdict(id, step.index, dir, h.check);
+
+      // Rung 2: the same model once more, its context still warm, with what Faro saw.
+      if (!v.ok && !this.stops.has(id)) {
+        this.step(id, step.index, { state: "run", rung: "repair", note: v.failure === null ? "It changed nothing: asked once more." : "The check failed: it's fixing that." });
+        end = await this.settle(id, handle, handle.run(repairPrompt(step, h.check, v.failure), { timeoutMs: WORKER_WAIT_MS }));
+        if (end.status !== "idle") return ended(end);
+        v = await this.verdict(id, step.index, dir, h.check);
       }
-      if (end.status !== "idle") {
-        this.step(id, step.index, { state: "failed", note: `It stopped: ${(end.error ?? end.status).split("\n")[0]!.slice(0, 140)}`, secs: secs() });
-        return { ok: false, branch };
-      }
-      if (h.check) {
-        this.step(id, step.index, { state: "check" });
-        const run = await runCheck(dir);
-        // A check the worktree may not run counts as no check, not as a failure.
-        if (!run.ok && run.command) {
-          this.step(id, step.index, { state: "failed", note: `The check failed: ${failureExcerpt(run.output, 300).split("\n")[0] ?? ""}`, secs: secs() });
-          return { ok: false, branch };
+
+      // Rung 3: a model one tier up takes over the same worktree, within the swarm's share.
+      let up: Pick | null = null;
+      if (!v.ok && !this.stops.has(id) && (this.escalated.get(id) ?? 0) < escalationsAllowed(h.steps.length)) {
+        const r = await routeNow(paseo, values, { kind: "build", cheap: true, escalate: true, count: 2 }, h.root).catch(() => null);
+        up = r?.picks.find((p) => p.score > -5 && p.lane.key !== pick.lane.key) ?? null;
+        if (up) {
+          this.escalated.set(id, (this.escalated.get(id) ?? 0) + 1);
+          this.step(id, step.index, { state: "run", rung: "escalate", model: named(up), vendor: up.lane.vendor, note: `${named(pick)} missed: handed one tier up.` });
+          handle = await begin(up, escalatePrompt(h.task, plan, step, h.check, v.failure, named(pick)), "escalate");
+          end = await this.settle(id, handle);
+          if (end.status !== "idle") return ended(end);
+          v = await this.verdict(id, step.index, dir, h.check);
         }
       }
-      const { staged } = await stageTask(dir);
-      if (staged) await git(dir, ["commit", "-q", "-m", `Swarm step ${step.index + 1}: ${step.text}`.slice(0, 200)], { timeout: COMMIT_TIMEOUT_MS });
-      else {
-        this.step(id, step.index, { state: "failed", note: "It changed nothing.", secs: secs() });
+
+      if (!v.ok) {
+        this.step(id, step.index, { state: "failed", note: v.note, secs: secs() });
         return { ok: false, branch };
       }
-      this.step(id, step.index, { secs: secs() });
+      await git(dir, ["commit", "-q", "-m", `Swarm step ${step.index + 1}: ${step.text}`.slice(0, 200)], { timeout: COMMIT_TIMEOUT_MS });
+      const rung = this.all()[id]?.steps[step.index]?.rung ?? "first";
+      const note = rung === "repair" ? "Fixed after Faro's check." : rung === "escalate" && up ? `Done by ${named(up)} after ${named(pick)} missed.` : null;
+      this.step(id, step.index, { secs: secs(), note });
       return { ok: true, branch };
     } catch (error) {
       this.step(id, step.index, { state: "failed", note: error instanceof Error ? error.message.split("\n")[0]!.slice(0, 200) : String(error), secs: secs() });
-      return { ok: false, branch: null };
+      return { ok: false, branch };
     }
   }
 }

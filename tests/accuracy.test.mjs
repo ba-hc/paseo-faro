@@ -102,6 +102,7 @@ if (hasGit) {
   assert.equal(d.body.split("\n").filter((l) => l.includes("Nightly")).length, 2, "a run not yet checked isn't listed");
   assert.equal(flowOf({ metadata: { "faro.schedule": { id: "s1" } } }), "schedule");
   assert.equal(flowOf({ metadata: { "faro.autorun": "/work/app" } }), "auto-run");
+  assert.equal(flowOf({ labels: { "faro/role": "hive" } }), "swarm", "a swarm's agents are not booked as chat");
   console.log("ok: schedules in the digest");
 }
 

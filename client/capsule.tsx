@@ -116,7 +116,8 @@ function TerminalRow({ c, terminal }: { c: Colors; terminal: TerminalRef }) {
       paseo.terminals
         .ref(terminal)
         .capture({ start: -40, stripAnsi: true })
-        .then((r) => alive.current && setScreen(r.lines))
+        // The same screen again doesn't redraw the row.
+        .then((r) => alive.current && setScreen((was) => (was.length === r.lines.length && was.every((l, i) => l === r.lines[i]) ? was : r.lines)))
         .catch(() => alive.current && setGone(true));
     void read();
     const timer = setInterval(() => void read(), 2_000);

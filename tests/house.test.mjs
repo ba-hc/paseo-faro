@@ -879,7 +879,7 @@ const files = (...parts) => HC.parseDiff(parts.join(""));
   assert.ok(C2.houseNote.input.safeParse({ cwd: "/p", notes: [{ ...note, line: null }] }).success);
   assert.ok(!C2.houseAccept.input.safeParse({ cwd: "/p", key: "k" }).success, "withCheck is said either way");
   // The words of the card and of the daemon's messages are translated, with the same placeholders.
-  const index = await readFile(join(root, "index.server.ts"), "utf8");
+  const index = await readFile(join(root, "server", "main.ts"), "utf8");
   assert.match(index, /const houseWire = registerHouse\(server, \{ values: valuesOrNull, file: join\(faroHome, "faro-house\.jsonl"\) \}\);/);
   assert.match(index, /if \(current\?\.houseChecks\) \{\s*const house = await houseWire\.note\(\{ cwd: request\.cwd, role, kind, plainChat, checks: repo\?\.checks \}\);\s*if \(house\) extra\.push\(house\);/);
   assert.match(index, /houseWire\.dispose\(\);/);

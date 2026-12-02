@@ -43,6 +43,8 @@ export function flowOf(agent: { parentAgentId?: string | null; labels?: Readonly
   if (m["faro.schedule"] != null) return "schedule";
   if (m["faro.harvest"] != null) return "someday";
   if (typeof m["faro.council.id"] === "string" || role === "council" || role === "council-chair") return "council";
+  // A swarm of cheap models (Home → Swarm): its planner and workers, booked apart from chat.
+  if (role === "hive") return "swarm";
   if (typeof m["faro.swarm.id"] === "string" || role === "swarm" || role === "judge") return "arena";
   if (role === "critic") return "critic";
   if (role === "captain") return "captain";

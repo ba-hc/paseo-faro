@@ -13,7 +13,7 @@ import { breakingRead, breakingTell } from "../shared/breaking-contracts";
 import { breakingText, onlyPaths, signatureOf, tellText } from "../shared/breaking";
 import { READ_ONLY_ROLES, type FaroValues } from "../shared/contracts";
 import { redactSecrets } from "../shared/redact";
-import { git } from "./git";
+import { gitTopOf } from "./git";
 import { readBreaking } from "./breaking";
 import { fixDepsOf } from "./review-wire";
 
@@ -108,7 +108,7 @@ export function registerBreaking(server: PluginServerContext, deps: BreakingDeps
       if ((role && READ_ONLY_ROLES.has(role)) || kind === "explore" || kind === "quick") return false;
       if (!cwd || !isAbsolute(cwd)) return false;
       // A project is a git repository: a folder with no `.git` has no history to compare with.
-      return (await git(cwd, ["rev-parse", "--show-toplevel"]).then(() => true, () => false));
+      return !!(await gitTopOf(cwd));
     },
     dispose() {
       // The handlers live as long as the daemon's plugin does; there is nothing of its own to stop.

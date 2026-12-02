@@ -1,7 +1,7 @@
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, Markdown, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useState } from "react";
-import { Animated, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import { COUNCIL_META, COUNCIL_RETRY_META, councilAction, type councilCard, type councilStep } from "../shared/contracts";
 import { readCouncil, shifted, type CouncilMember, type CouncilRound, type CouncilStage, type CouncilState } from "../shared/council";
@@ -11,7 +11,7 @@ import { useT, type Translate } from "./i18n";
 import { Chevron, Collapse, useFlash } from "./motion";
 import { openAgent, openAgentRef } from "./nav";
 import { R, SANS, T, agentBucket, alpha, hairline, isLight, neutral, type Colors, type Hover } from "./tokens";
-import { Button, Card, CardFoot, CardHeader, Dot, Elapsed, Enter, IconButton, PixelLoader, Sigil, Tag, glideFill, useEase, useGlide } from "./ui";
+import { Button, Card, CardFoot, CardHeader, Dot, Elapsed, Enter, GlideFill, IconButton, PixelLoader, Sigil, Tag, useEase } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
 
@@ -68,11 +68,10 @@ function Stepper({ c, stage, unanimous }: { c: Colors; stage: CouncilStage; unan
 
 function Confidence({ c, value }: { c: Colors; value: number }) {
   const t = useT();
-  const fill = useGlide(value / 100);
   return (
     <View accessibilityLabel={t("Confidence {pct}%", { pct: value })} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
       <View style={{ width: 34, height: 4, borderRadius: 2, backgroundColor: neutral(isLight(c.surface0)).line, overflow: "hidden" }}>
-        <Animated.View style={[glideFill(fill), { height: 4, borderRadius: 2, backgroundColor: c.foreground, opacity: 0.6 }]} />
+        <GlideFill to={value / 100} style={{ height: 4, borderRadius: 2, backgroundColor: c.foreground, opacity: 0.6 }} />
       </View>
       <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontVariant: ["tabular-nums"], minWidth: 26, fontFamily: SANS }}>{`${value}%`}</Text>
     </View>

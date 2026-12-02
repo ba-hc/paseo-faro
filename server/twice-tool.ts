@@ -11,7 +11,7 @@ import { z } from "zod";
 import { READ_ONLY_ROLES } from "../shared/contracts";
 import { redactSecrets } from "../shared/redact";
 import { similarText } from "../shared/twice";
-import { git } from "./git";
+import { gitTopOf } from "./git";
 import type { SimilarAnswer, SimilarInput } from "./twice";
 
 /** The one static line added to an agent's instructions while the tool is on. */
@@ -68,7 +68,7 @@ export function twiceTool(deps: TwiceToolDeps): TwiceToolWire {
       if ((role && READ_ONLY_ROLES.has(role)) || kind === "explore" || kind === "quick") return false;
       if (!cwd || !isAbsolute(cwd)) return false;
       // A project is a git repository: a folder with no `.git` has no history to compare with.
-      return git(cwd, ["rev-parse", "--show-toplevel"]).then(() => true, () => false);
+      return !!(await gitTopOf(cwd));
     },
     dispose() {
       // The handlers live as long as the daemon's plugin does; there is nothing of its own to stop.

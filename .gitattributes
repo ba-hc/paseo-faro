@@ -1,0 +1,4 @@
+# Built by `npm run build` from client/ and server/ (scripts/build.mjs). Same bytes on every system,
+# no line diff in reviews: tests/bundle.test.mjs checks they match the source.
+client/faro.bundle.js -text -diff linguist-generated=true
+server/faro.bundle.js -text -diff linguist-generated=true

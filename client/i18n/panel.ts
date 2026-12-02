@@ -754,6 +754,8 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   "{count} cheap models at work, each in its own worktree.": "{count} modelos baratos trabajando, cada uno en su worktree.",
   "All {total} steps merged and the check passes.": "Los {total} pasos fusionados y la comprobación pasa.",
   "All {total} steps merged. The repo has no check Faro may run: review it.": "Los {total} pasos fusionados. El repo no tiene una comprobación que Faro pueda ejecutar: revísalo.",
+  "{count} fixed after the check": "{count} arreglados tras la comprobación",
+  "{count} by a stronger model": "{count} por un modelo más fuerte",
   // ── 1.12 Overview foot (more.tsx) ──
   Checked: "Comprobado",
   "Notes on lines": "Notas en líneas",

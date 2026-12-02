@@ -42,10 +42,12 @@ export type Lang = "en" | "es";
 export type Vars = Readonly<Record<string, string | number>>;
 export type Translate = (en: string, vars?: Vars) => string;
 
-const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_LAB, ...ES_RADAR, ...ES_SAFETY, ...ES_MEMORY, ...ES_TRACK, ...ES_HARVEST, ...ES_TAINT, ...ES_WHY, ...ES_SHIP, ...ES_COVERAGE, ...ES_PROFILE, ...ES_RIPPLE, ...ES_PROBLEMS, ...ES_AFFECTED, ...ES_BOOT, ...ES_FRAGILE, ...ES_SIZE, ...ES_DATA, ...ES_BREAKING, ...ES_HOUSE, ...ES_BENCH, ...ES_TWICE, ...ES_ENVS, ...ES_STACK, ...ES_SETTINGS };
+/** The Spanish table, put together the first time it is asked for: an English window never builds it. */
+let es: Readonly<Record<string, string>> | null = null;
+const ES = (): Readonly<Record<string, string>> => (es ??= { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_LAB, ...ES_RADAR, ...ES_SAFETY, ...ES_MEMORY, ...ES_TRACK, ...ES_HARVEST, ...ES_TAINT, ...ES_WHY, ...ES_SHIP, ...ES_COVERAGE, ...ES_PROFILE, ...ES_RIPPLE, ...ES_PROBLEMS, ...ES_AFFECTED, ...ES_BOOT, ...ES_FRAGILE, ...ES_SIZE, ...ES_DATA, ...ES_BREAKING, ...ES_HOUSE, ...ES_BENCH, ...ES_TWICE, ...ES_ENVS, ...ES_STACK, ...ES_SETTINGS });
 
 export function translate(lang: Lang, en: string, vars?: Vars): string {
-  const s = lang === "es" ? (ES[en] ?? en) : en;
+  const s = lang === "es" ? (ES()[en] ?? en) : en;
   return vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s;
 }
 

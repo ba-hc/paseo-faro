@@ -37,6 +37,11 @@ export const hiveStep = z.object({
   secs: z.number().nullable(),
   /** When a model started on it (ISO), for the card's timeline; null before it starts. */
   at: z.string().nullable().default(null),
+  /**
+   * How far it had to go: built on the first pass, fixed by the same model after Faro's check
+   * failed, or handed to a model one tier up (HIVE_LADDER).
+   */
+  rung: z.enum(["first", "repair", "escalate"]).default("first"),
 });
 export type HiveStep = z.infer<typeof hiveStep>;
 
@@ -125,10 +130,70 @@ export function workerPrompt(task: string, plan: string, step: { index: number; 
     ...(step.files.length ? ["", `Edit only: ${step.files.join(", ")}. Another model may be editing anything else.`] : []),
     "",
     check
-      ? `Do only this step, then run \`${check}\` and fix what your change broke. Don't commit, push or edit the plan: Faro commits for you.`
+      ? `Do only this step, then run \`${check}\` and fix what your change broke. Never skip, weaken or delete a test to make it pass. Don't commit, push or edit the plan: Faro commits for you.`
       : "Do only this step and check it the way the repo allows (a test, a build, running it). Don't commit, push or edit the plan: Faro commits for you.",
     "End with two lines: what you changed, and what you checked.",
   ].join("\n");
+}
+
+/**
+ * A step that misses goes up a ladder before it counts as failed: one more turn for the cheap model
+ * that built it, with what Faro's check said (its context is warm, so it costs little), then one
+ * model a tier up in the same worktree. A blind retry pays more everywhere; this pays only where a
+ * real check said the cheap model missed.
+ */
+export type HiveRung = "first" | "repair" | "escalate";
+/** At most this share of a swarm's steps may go a tier up: past it the plan or the lane is the problem. */
+export const HIVE_ESCALATE_SHARE = 0.3;
+
+/** How many steps of a swarm of `total` may be handed a tier up. Pure, for tests. */
+export function escalationsAllowed(total: number): number {
+  return Math.max(1, Math.ceil(total * HIVE_ESCALATE_SHARE));
+}
+
+/** What the model that built a step is told when Faro's check fails on it, or it changed nothing. Pure, for tests. */
+export function repairPrompt(step: { text: string; files: readonly string[] }, check: string | null, failure: string | null): string {
+  const scope = step.files.length ? ` Stay inside your step (${step.files.join(", ")}).` : " Stay inside your step.";
+  if (failure === null) {
+    return [`Faro sees no change in your worktree, so step "${step.text}" isn't done. Do it now.${scope}`, "End with two lines: what you changed, and what you checked."].join("\n");
+  }
+  return [
+    `Faro ran \`${check ?? "the check"}\` on your step and it fails:`,
+    "```",
+    failure,
+    "```",
+    `Fix what makes it fail with the smallest change.${scope} Never skip, weaken or delete a test to make it pass.`,
+    "Run the check again, then end with two lines: what you changed, and what you checked.",
+  ].join("\n");
+}
+
+/** The same step for a model one tier up, in the worktree the cheaper one left. Pure, for tests. */
+export function escalatePrompt(
+  task: string,
+  plan: string,
+  step: { index: number; text: string; files: readonly string[] },
+  check: string | null,
+  failure: string | null,
+  tried: string,
+): string {
+  return [
+    workerPrompt(task, plan, step, check),
+    "",
+    "## Where it stands",
+    failure === null
+      ? `A cheaper model (${tried}) tried this step in this worktree and changed nothing that counts.`
+      : `A cheaper model (${tried}) did this step in this worktree, uncommitted, and \`${check ?? "the check"}\` still fails:`,
+    ...(failure === null ? [] : ["```", failure, "```"]),
+    "Read what it left (`git diff`) first: keep what is right, fix what is wrong. Never skip, weaken or delete a test to make it pass.",
+  ].join("\n");
+}
+
+/** "2 fixed after the check, 1 by a stronger model", or "" when every step went through first time. Pure, for tests. */
+export function ladderNote(steps: ReadonlyArray<{ state: HiveStepState; rung?: HiveRung }>): string {
+  const ok = steps.filter((s) => s.state === "ok");
+  const repaired = ok.filter((s) => s.rung === "repair").length;
+  const escalated = ok.filter((s) => s.rung === "escalate").length;
+  return [repaired ? `${repaired} fixed after the check` : "", escalated ? `${escalated} by a stronger model` : ""].filter(Boolean).join(", ");
 }
 
 /** Steps that can't run because a step they need failed or was skipped. Pure, for tests. */

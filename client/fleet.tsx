@@ -3,14 +3,14 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { RollNumber } from "./flair";
-import { Animated, Platform, Pressable, ScrollView, Text, useWindowDimensions, View, type ViewStyle } from "react-native";
+import { Platform, Pressable, ScrollView, Text, useWindowDimensions, View, type ViewStyle } from "react-native";
 import type { z } from "zod";
 import { faroSettings, readFleet, type providerInfo, type quotaInfo } from "../shared/contracts";
 import { VENDOR_LABEL, subscriptionOf, vendorOf, windowPace } from "../shared/router";
 import type { AccountOut } from "../shared/account-contracts";
 import { useT } from "./i18n";
 import { MONO, R, SANS, alpha, hairline, type Colors, type Hover } from "./tokens";
-import { Enter, PixelLoader, StatusSquare, glideFill, useGlide, useNow } from "./ui";
+import { Enter, GlideFill, PixelLoader, StatusSquare, useNow } from "./ui";
 import { hasVendorMark, VendorMark } from "./art";
 import { quotaPill } from "./logic";
 import { Chevron, Collapse } from "./motion";
@@ -119,13 +119,13 @@ function Meter({ c, remaining, color, onPace }: { c: Colors; remaining: number; 
   const used = Math.max(0, Math.min(1, 1 - remaining));
   const behind = onPace != null && remaining < onPace - 0.03;
   const tone = remaining < 0.15 ? c.statusDanger : remaining < 0.35 || behind ? c.statusWarning : color;
-  const fill = useGlide(1 - used, 520);
   return (
     <View style={{ flex: 1, height: 8, justifyContent: "center" }}>
       <View style={{ height: 4, borderRadius: R.chip, backgroundColor: alpha(c.foreground, 0.08), overflow: "hidden" }}>
-        <Animated.View
+        <GlideFill
+          to={1 - used}
+          ms={520}
           style={[
-            glideFill(fill),
             { height: 4, borderRadius: R.chip, backgroundColor: tone },
             // Evil Charts' gradient bars: the fill deepens toward what is left.
             Platform.OS === "web" ? ({ backgroundImage: `linear-gradient(90deg, ${alpha(tone, 0.5)}, ${tone})` } as unknown as ViewStyle) : null,

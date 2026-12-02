@@ -61,7 +61,29 @@ const view = H.hiveView.parse({
 });
 assert.equal(view.planner.vendor, null);
 assert.equal(view.steps[0].vendor, null);
+assert.equal(view.steps[0].rung, "first", "records from before the ladder read as a first pass");
 console.log("ok: view");
+
+// 7. The ladder: a missed step goes back to its model with what Faro saw, then one tier up.
+const csv = { index: 1, text: "Write the CSV serializer", files: ["src/csv.ts"] };
+const fix = H.repairPrompt(csv, "npm test", "FAIL src/csv.test.ts\n  expected 'a,b' got 'a;b'");
+assert.match(fix, /Faro ran `npm test` on your step and it fails:/);
+assert.match(fix, /expected 'a,b' got 'a;b'/);
+assert.match(fix, /Stay inside your step \(src\/csv\.ts\)\./);
+assert.match(fix, /Never skip, weaken or delete a test/);
+const idle = H.repairPrompt({ ...csv, files: [] }, null, null);
+assert.match(idle, /no change in your worktree, so step "Write the CSV serializer" isn't done/);
+assert.doesNotMatch(idle, /```/);
+const upPrompt = H.escalatePrompt("Add CSV export", "- [ ] one\n- [ ] two", csv, "npm test", "FAIL csv", "deepseek-v4.1-flash");
+assert.match(upPrompt, /You build step 2 of a Faro swarm/, "the step itself, as a first pass would have it");
+assert.match(upPrompt, /A cheaper model \(deepseek-v4\.1-flash\) did this step in this worktree, uncommitted, and `npm test` still fails:\n```\nFAIL csv\n```/);
+assert.match(upPrompt, /Read what it left \(`git diff`\) first/);
+assert.match(H.escalatePrompt("t", "p", csv, null, null, "haiku"), /changed nothing that counts/);
+// At most 30% of a swarm goes a tier up, and always at least one step may.
+assert.deepEqual([1, 3, 4, 10, 16].map(H.escalationsAllowed), [1, 1, 2, 3, 5]);
+assert.equal(H.ladderNote([{ state: "ok", rung: "first" }, { state: "ok", rung: "repair" }, { state: "ok", rung: "repair" }, { state: "ok", rung: "escalate" }, { state: "failed", rung: "escalate" }]), "2 fixed after the check, 1 by a stronger model");
+assert.equal(H.ladderNote([{ state: "ok", rung: "first" }, { state: "ok" }]), "", "a clean run says nothing extra");
+console.log("ok: ladder");
 
 // 7. A plan in the swarm's format parses into steps, waves and batches as wide as the swarm.
 const swarmPlan = [

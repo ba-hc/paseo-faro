@@ -502,6 +502,11 @@ export const ROLE_COUNCIL_CHAIR = "council-chair";
 /** The side chat's helper (/btw, "Is this right?"): reads the thread and answers, changes nothing. */
 export const ROLE_BTW = "btw";
 export const READ_ONLY_ROLES: ReadonlySet<string> = new Set([ROLE_CRITIC, ROLE_JUDGE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_BTW]);
+/**
+ * Agents Faro starts to do one job for another: they get the worker's notes, never the main
+ * agent's routing tools (faro_delegate, faro_council), so a cheap swarm can't start premium runs.
+ */
+export const WORKER_ROLES: ReadonlySet<string> = new Set([ROLE_SWARM, ROLE_HIVE, ROLE_JUDGE, ROLE_CRITIC, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR]);
 
 /**
  * The mode a new agent starts in, or undefined to leave the request as it is. A judge, council
