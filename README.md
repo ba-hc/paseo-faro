@@ -373,8 +373,8 @@ The same task goes to 2–4 models, each in its own worktree. When the last one 
 For a task too big for one turn but made of parts: an endpoint, the screen that calls it, its tests, its docs. Home's **Swarm** tab (also the Command Center and `/swarm <task>`) takes the task in a git project and how many models build at once: 3, 4 (the default), 6 or 8.
 
 1. **Plan.** Faro makes a worktree for the swarm, branched off the project, and starts a planner one tier down from a planning model. It writes `.faro/swarm.md`: 2 to 16 steps, each with the files it touches and the steps it waits for.
-2. **Build.** The steps run in batches as wide as the swarm. Each is built by a cheaper model in its own worktree, branched off the swarm's. Routing keeps a swarm off the max tier and spreads it across your subscriptions, so no single quota pays for all of it.
-3. **Check.** Each finished step runs the project check in its worktree; Faro commits it and merges it into the swarm's worktree. A step that fails its check, stops for a permission, changes nothing or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on.
+2. **Build.** The steps run in batches as wide as the swarm. Each is built by a cheap model in its own worktree, branched off the swarm's. Routing keeps a swarm's first pass on the fast tier (Haiku, Luna, DeepSeek Flash and their kind), even when a mid-tier model such as Sonnet is one of your workhorses, and spreads it across your subscriptions, so no single quota pays for all of it.
+3. **Check.** Each finished step runs the project check in its worktree; Faro commits it and merges it into the swarm's worktree. A step that fails its check or changes nothing goes up a ladder first. Its model gets one more turn with what the check said; its context is still warm, so that costs little. If it still fails, a model one tier up takes over the same worktree, with what the first one left. At most 30% of a swarm's steps are handed up; past that, the plan or the lane is the problem. Every worker is told never to skip, weaken or delete a test to make it pass. A step that still fails, stops for a permission or an error, or conflicts with what is already merged counts as failed and says why. Steps that wait on it are skipped; the rest carry on. The end says how many were fixed after the check and how many by a stronger model.
 4. **Land.** The merged whole gets a last check and one notification: done, with gaps, or failed. Your branch is untouched and nothing is pushed. Review the swarm's worktree like any other: its Overview has the changes, Verify and Open a pull request.
 
 The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, Models) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which ends the swarm after the models at work finish. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
@@ -1112,12 +1112,20 @@ flowchart TD
     PF -->|"2 to 16 steps, files and needs"| B["Next batch, as wide as the swarm"]:::faro
     B --> SK{"Every step it needs merged?"}
     SK -->|"no"| SKIP["Skipped: step n didn't make it"]
-    SK -->|"yes"| R["Router with cheap on:<br/>off the max tier, across subscriptions"]:::faro
+    SK -->|"yes"| R["Router with cheap on:<br/>the fast tier only, across subscriptions"]:::faro
     R --> W1["Cheap model in its own worktree"]:::agent
     R --> W2["Cheap model in its own worktree"]:::agent
     W1 & W2 --> CK["The project check in the step's worktree"]:::faro
     CK -->|"passes, or no check Faro may run"| M["Commit, merge into the swarm's worktree"]:::faro
-    CK -->|"fails, a permission, no change"| SF["Step failed, with why"]
+    CK -->|"fails, or no change"| RP["Same model, one more turn,<br/>with what the check said"]:::agent
+    RP --> CK2{"Check again"}
+    CK2 -->|"passes"| M
+    CK2 -->|"still fails, under 30% handed up"| UP["A model one tier up takes the worktree"]:::agent
+    UP --> CK3{"Check again"}
+    CK3 -->|"passes"| M
+    CK3 -->|"fails"| SF["Step failed, with why"]
+    CK2 -->|"still fails, share used"| SF
+    W1 & W2 -->|"a permission, an error"| SF
     M -->|"conflict"| SF
     M & SF & SKIP --> MORE{"Batches left and not stopped?"}
     MORE -->|"yes"| B

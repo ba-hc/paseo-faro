@@ -8,7 +8,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentToolDefinition, PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
-import { DELEGATED_BY, LABEL_ROLE, ROLE_CAPTAIN, ROUTE_META, type FaroValues } from "../shared/contracts";
+import { DELEGATED_BY, LABEL_ROLE, ROLE_CAPTAIN, ROUTE_META, WORKER_ROLES, type FaroValues } from "../shared/contracts";
 import { askAction, buildInParallel, contractLimit, criticAction, draftContract, driftAction, missionEvidence, readPlanView, splitPrs, startContract } from "../shared/contract-rpc";
 import { contractOf, missionNote } from "../shared/contract";
 import { hasDependencies, planSteps, waveSummary, wavesOf } from "../shared/plan";
@@ -44,8 +44,6 @@ export type ContractWire = {
   /** `agent.permission.before`: true when a limit of the mission refused the request. Call it first. */
   enforce: Contracts["enforce"];
 };
-
-const WORKER_ROLES = new Set(["swarm", "hive", "judge", "critic", "council", "council-chair"]);
 
 export function registerContract(server: PluginServerContext, deps: ContractWireDeps): ContractWire {
   const removers: Array<() => void> = [];

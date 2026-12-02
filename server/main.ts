@@ -64,6 +64,7 @@ import {
   configureRepo,
   turnChanges,
   turnFileDiff,
+  WORKER_ROLES,
   type FaroValues,
 } from "../shared/contracts";
 import * as faro from "./faro";
@@ -198,7 +199,6 @@ const WORKER_NOTE = [
 ].join(NEWLINE);
 
 const DIGEST_TICK_MS = 10 * 60_000;
-const WORKER_ROLES = new Set(["swarm", "judge", "critic", "council", "council-chair"]);
 
 type ThreadState = "running" | "done" | "failed";
 
