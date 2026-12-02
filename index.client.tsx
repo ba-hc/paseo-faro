@@ -48,6 +48,13 @@ export default function contribute(client: PluginClientContext) {
     // ── 1.12 E turns ── cost under answers, the mission budget, restore and branch, the handoff sheet, a vendor that is down, the transcript
     ...addTurns(client),
     ...addComposerItems(client),
+    // ── 1.13 P ──
+    // ── 1.13 R ──
+    // ── 1.13 S ──
+    // ── 1.13 M ──
+    // ── 1.13 L ──
+    // ── 1.13 H ──
+    // ── 1.13 T ──
 
     // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses
     setAudioPlayer((source) => client.playAudio(source)),

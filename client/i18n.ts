@@ -13,12 +13,19 @@ import { ES_MISSION } from "./i18n/mission";
 import { ES_PANEL } from "./i18n/panel";
 import { ES_SETTINGS } from "./i18n/settings";
 import { ES_TIMELINE } from "./i18n/timeline";
+import { ES_LAB } from "./i18n/lab";
+import { ES_RADAR } from "./i18n/radar";
+import { ES_SAFETY } from "./i18n/safety";
+import { ES_MEMORY } from "./i18n/memory";
+import { ES_TRACK } from "./i18n/track";
+import { ES_HARVEST } from "./i18n/harvest";
+import { ES_TAINT } from "./i18n/taint";
 
 export type Lang = "en" | "es";
 export type Vars = Readonly<Record<string, string | number>>;
 export type Translate = (en: string, vars?: Vars) => string;
 
-const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_SETTINGS };
+const ES: Readonly<Record<string, string>> = { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_LAB, ...ES_RADAR, ...ES_SAFETY, ...ES_MEMORY, ...ES_TRACK, ...ES_HARVEST, ...ES_TAINT, ...ES_SETTINGS };
 
 export function translate(lang: Lang, en: string, vars?: Vars): string {
   const s = lang === "es" ? (ES[en] ?? en) : en;

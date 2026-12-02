@@ -1,7 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import type { PaseoApi } from "./server/paseo";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { AgentToolDefinition, PluginServerContext } from "@getpaseo/plugin/server";
 import {
   ARENA_KIND,
   COUNCIL_META,
@@ -716,8 +716,13 @@ export default function contribute(host: PluginServerContext) {
       if (withTools) extra.push(mainNote(await workhorseNames(paseo, current)));
       // Claims for everyone who edits in a project: the lead and its subagents alike.
       const withClaims = !!current?.routeTools && !plainChat && (withTools || delegated);
-      if (extra.length === 0 && !withEnv) return undefined;
-      const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : [])];
+      // 1.13: tools and notes for agents that work in a project (memory, context, ...). Each feature
+      // pushes into `more` (tools) and `extra` (static instructions, after everything above).
+      const more: AgentToolDefinition[] = [];
+      // 1.13 tools
+      // end 1.13 tools
+      if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
+      const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
       return {
         ...request,
         ...(withEnv ? { env: { ...request.env, ...env } } : {}),
@@ -871,6 +876,8 @@ export default function contribute(host: PluginServerContext) {
             // 1.12 C: which threads edited the same files.
             mission.afterTurn(agent, entries);
             const recap = await recordTurn(paseo, agent, turnId, current, entries);
+            // 1.13 turn: features that read a finished turn (entries and recap are already read).
+            // end 1.13 turn
             if (!agent.background) {
               // Hand back works with the main agent; threads don't need a snapshot every turn.
               if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
@@ -1098,7 +1105,30 @@ export default function contribute(host: PluginServerContext) {
     paseo: () => lastPaseo,
   });
 
+  // ── 1.13 P proof lab ──
+  // end 1.13 P
+
+  // ── 1.13 R collision radar ──
+  // end 1.13 R
+
+  // ── 1.13 S safety and context ──
+  // end 1.13 S
+
+  // ── 1.13 M project memory ──
+  // end 1.13 M
+
+  // ── 1.13 L learned routing ──
+  // end 1.13 L
+
+  // ── 1.13 H quota harvest ──
+  // end 1.13 H
+
+  // ── 1.13 T rule of two ──
+  // end 1.13 T
+
   return () => {
+    // 1.13 dispose
+    // end 1.13 dispose
     turnsWire.dispose();
     peeks.dispose();
     mission.dispose();

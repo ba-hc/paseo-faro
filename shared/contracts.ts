@@ -257,6 +257,20 @@ export const faroSettings = defineSettings({
       .array(z.object({ id: z.string(), label: z.string().max(60), text: z.string().max(4000), steer: z.boolean().default(false) }))
       .max(40)
       .default([]),
+    // 1.13 P settings (proof lab)
+    // end 1.13 P settings
+    // 1.13 R settings (collision radar)
+    // end 1.13 R settings
+    // 1.13 S settings (safety and context)
+    // end 1.13 S settings
+    // 1.13 M settings (project memory)
+    // end 1.13 M settings
+    // 1.13 L settings (learned routing)
+    // end 1.13 L settings
+    // 1.13 H settings (quota harvest)
+    // end 1.13 H settings
+    // 1.13 T settings (rule of two)
+    // end 1.13 T settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;
