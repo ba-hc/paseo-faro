@@ -2870,18 +2870,16 @@ Settings → Appearance names the reason Auto chose Lite. Full and Lite, picked 
 
 ## Install
 
-From GitHub, on the machine that runs the Paseo daemon:
+From a checkout, on the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.18.0
+git clone --branch v1.18.0 https://github.com/ba-hc/paseo-faro.git
+cd paseo-faro
+npm ci --omit=dev
+paseo plugin install "$PWD"
 ```
 
-Or from a checkout:
-
-```bash
-git clone https://github.com/ba-hc/paseo-faro.git
-paseo plugin install ./paseo-faro
-```
+Paseo builds Faro from this folder, including two libraries it bundles from `node_modules`: Shiki (code colours) and uFuzzy (search). A Git install (`paseo plugin install git:…`) doesn't run npm, so it fails to build. To update, check out the new tag, run `npm ci --omit=dev` again and `paseo plugin reload faro`.
 
 Then, in the app:
 
@@ -3226,14 +3224,14 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 126,000 lines of TypeScript, plus 37,000 lines of tests. No runtime dependencies beyond what Paseo provides (React, React Native, zod).
+About 126,000 lines of TypeScript, plus 37,000 lines of tests. Two libraries are bundled into the client, Shiki and uFuzzy; React, React Native and zod come from Paseo.
 
 ---
 
 ## Development
 
 ```bash
-npm install          # types only: Paseo bundles the plugin itself
+npm install          # Shiki, uFuzzy and the types; Paseo bundles the plugin itself
 npm run typecheck
 npm test             # 115 suites with node --test, against the TypeScript sources
 ```
