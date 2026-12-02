@@ -170,6 +170,8 @@ export function configCommands(config: ProjectConfig | null): string[] {
   if (config.worktree?.copyFiles.length) out.push(`worktree.copyFiles: ${config.worktree.copyFiles.join(", ")}`);
   if (config.preview?.capture) out.push(`preview.capture: ${config.preview.capture}`);
   if (config.coverage) out.push(`coverage: ${config.coverage.command} (reads ${config.coverage.report})`);
+  for (const command of config.problems) out.push(`problems: ${command}`);
+  if (config.boot) out.push(`boot: ${config.boot.command}${config.boot.url ? ` (asks ${config.boot.url})` : ""}`);
   return out;
 }
 

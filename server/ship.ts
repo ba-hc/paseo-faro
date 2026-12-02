@@ -17,7 +17,10 @@ import { mutateRecord, proofRecord } from "../shared/lab-contracts";
 import { readRing } from "../shared/turns";
 import { shipEvidence } from "../shared/ship-contracts";
 import { shipBlock, shipLines, type ShipFacts, type ShipHard, type ShipRadar, type ShipWorker } from "../shared/ship";
+import { latestBoot } from "./boot";
+import { latestProblems } from "./problems";
 import { latestCoverage } from "./coverage";
+import { fragileEvidence } from "./fragile";
 import { readHardChecks } from "./hardchecks";
 import { runsOf, treeOf } from "./lab";
 import type { RadarState } from "./radar";
@@ -36,6 +39,12 @@ export type ShipIo = {
   radar: (who: { cwd: string; workspaceId: string | null }) => Promise<ShipRadar | null>;
   /** "Lines no test ran": the folder's last result (1.15). */
   coverage?: (cwd: string) => ShipFacts["cover"];
+  /** "New problems": the folder's last comparison (1.16). */
+  problems?: (cwd: string) => ShipFacts["problems"];
+  /** "Does it start?": the folder's last start (1.16). */
+  boot?: (cwd: string) => ShipFacts["boot"];
+  /** "Handle with care": the line for the branch's fragile files (1.16). */
+  fragile?: (cwd: string) => Promise<string | null>;
 };
 
 /** A read that takes longer than `ms`, or fails, is `none`: the block says less, never waits. */
@@ -63,9 +72,10 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     within(io.hard(cwd), 25_000, null),
     agentId ? within(io.agent(agentId), 5_000, null) : Promise.resolve(null),
   ]);
-  const [threads, radar] = await Promise.all([
+  const [threads, radar, fragile] = await Promise.all([
     agent && agentId ? within(io.threads(agentId), 8_000, [] as ShipWorker[]) : Promise.resolve([] as ShipWorker[]),
     within(io.radar({ cwd, workspaceId: agent?.workspaceId ?? null }), 3_000, null),
+    io.fragile ? within(io.fragile(cwd), 8_000, null) : Promise.resolve(null),
   ]);
   const proof = agent ? proofRecord.safeParse(agent.metadata[PROOF_META]) : null;
   const bite = agent ? mutateRecord.safeParse(agent.metadata[MUTATE_META]) : null;
@@ -78,6 +88,9 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     proof: agent ? (proof?.success ? proof.data : null) : undefined,
     bite: bite?.success ? bite.data : null,
     cover: io.coverage?.(cwd) ?? null,
+    boot: io.boot?.(cwd) ?? null,
+    problems: io.problems?.(cwd) ?? null,
+    fragile,
     hard,
     radar,
     who: agent ? { lead: { provider: agent.provider, model: agent.model, turns: readRing(agent.metadata).at(-1)?.n ?? null }, threads } : null,
@@ -148,6 +161,9 @@ export function daemonIo(paseo: PaseoApi, deps: { radarFor?: ShipIo["radar"] } =
     },
     radar: deps.radarFor ?? (async () => null),
     coverage: (cwd) => latestCoverage(cwd),
+    fragile: (cwd) => fragileEvidence(cwd),
+    boot: (cwd) => latestBoot(cwd),
+    problems: (cwd) => latestProblems(cwd),
   };
 }
 

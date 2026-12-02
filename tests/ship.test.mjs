@@ -145,6 +145,28 @@ const run = (tree, ok, m, extra = {}) => ({ tree, command: "npm test", ok, at: m
   assert.match(block, /New lines run by a test: 31 of 40/);
 }
 
+// ── Does it start? and Handle with care (1.16) ──
+{
+  const at = new Date(NOW - 600_000).toISOString();
+  const boot = (o = {}) => ({ at, verdict: "starts", command: "pnpm dev", why: "", vars: {}, secs: 4, pages: [{ path: "/", status: 200, ms: 40, error: null }], base: null, tree: "T1", ...o });
+  const line = (b, tree = "T1") => S.bootLine({ boot: b, tree, now: NOW });
+  assert.equal(line(null), null);
+  assert.match(line(boot()).text, /^Starts: `pnpm dev` came up in 4 s.*\(.*on these exact files\)$/);
+  assert.equal(line(boot(), "T2"), null, "started other files: says nothing about these");
+  assert.equal(line(boot({ verdict: "inconclusive", why: "No command." })), null);
+  assert.ok(line(boot({ verdict: "no-start", why: "It stopped before it was ready.", pages: [] })).text.length > 0);
+  const problems = (o = {}) => ({ at, verdict: "new", freshTotal: 3, fixedTotal: 2, kept: 41, scope: "branch", tree: "T1", ...o });
+  const pl = (p, tree = "T1") => S.problemsLine({ problems: p, tree, now: NOW });
+  assert.equal(pl(null), null);
+  assert.match(pl(problems()).text, /^Type checker and linters: 3 new problems · 2 fixed · 41 already there, on these exact files \(/);
+  assert.match(pl(problems({ verdict: "clean", freshTotal: 0, fixedTotal: 0, kept: 5, scope: "turn" })).text, /No new problems · 5 already there, on these exact files \(.*last turn only\)$/);
+  assert.equal(pl(problems(), "T2"), null);
+  assert.equal(pl(problems({ verdict: "unknown" })), null, "a tool that couldn't be compared vouches for nothing");
+  assert.equal(S.fragileLine({ fragile: null }), null);
+  assert.equal(S.fragileLine({ fragile: "  " }), null);
+  assert.equal(S.fragileLine({ fragile: "Touches 1 fragile file: src/auth.ts (fixed 9 times this year)" }).text, "Touches 1 fragile file: src/auth.ts (fixed 9 times this year)");
+}
+
 // ── Hard checks ──
 const baseHard = () => ({
   files: 3,

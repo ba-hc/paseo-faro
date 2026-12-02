@@ -71,9 +71,13 @@ import { readDraft, writeDraft } from "./draft";
 import { RadarCard } from "./radar";
 import { LabSection } from "./lab";
 import { CoverageSection } from "./coverage";
+import { BootSection } from "./boot";
+import { ProblemsSection } from "./problems";
+import { AffectedSection } from "./affected";
 import { CommitThread } from "./why";
 import { TurnProfileCard } from "./profile";
 import { RippleCard } from "./ripple";
+import { FragileCard } from "./fragile";
 import { withEvidence } from "./ship";
 import { shipEvidence } from "../shared/ship-contracts";
 
@@ -1532,6 +1536,8 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
 
       {/* Callers not updated: a public function that changed shape and uses of the old shape still in the repo. */}
       {cwd && data?.isRepo && !turnView ? <RippleCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.16: files this repo's history says break often, when the change touches them. */}
+      {cwd && data?.isRepo && !turnView ? <FragileCard c={c} cwd={cwd} hostId={host.id} agentId={lead?.id ?? null} /> : null}
 
       <View style={{ gap: 2 }}>
         <Label c={c} small count={turnView ? turnCount : sinceView ? sinceQ.data?.files.length : data?.files.length} trailing={data && scope === "branch" ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} /> : sinceView && sinceQ.data ? <DiffStat c={c} add={sinceQ.data.additions} del={sinceQ.data.deletions} size={11} /> : undefined}>
@@ -1727,10 +1733,16 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
           ) : null}
         </View>
       ) : null}
+      {/* 1.16: the test files that reach this change through its imports, and the command to run only those. */}
+      {cwd && data?.isRepo ? <AffectedSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
       {/* 1.13: prove the tests red then green, find the turn that broke it, and the flaky ones. */}
       {cwd && data?.isRepo ? <LabSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
       {/* 1.15: which of the lines the change added no test ran, measured in a copy on your tap. */}
       {cwd && data?.isRepo ? <CoverageSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.16: the type checker and linters on the old code and on yours, each in a copy: what this change added, fixed, or found there. */}
+      {cwd && data?.isRepo ? <ProblemsSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
+      {/* 1.16: start the app from a copy and ask it for a page; on a failure, the same at the base. */}
+      {cwd && data?.isRepo ? <BootSection c={c} cwd={cwd} workspaceId={workspaceId} hostId={host.id} agentId={lead?.id ?? null} /> : null}
     </>
   );
 

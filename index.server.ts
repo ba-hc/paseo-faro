@@ -131,6 +131,9 @@ import { registerContract } from "./server/contract-wire";
 import { registerTurns } from "./server/turns-wire";
 import { registerLab } from "./server/lab-wire";
 import { registerCoverage } from "./server/coverage";
+import { registerProblems } from "./server/problems"; // 1.16 A
+import { AFFECTED_NOTE, registerAffected } from "./server/affected-tool"; // 1.16 B
+import { registerBoot } from "./server/boot"; // 1.16 C
 import { registerMission } from "./server/mission-wire";
 import { registerRadar } from "./server/radar-wire";
 import { eventLog } from "./server/crew";
@@ -145,6 +148,7 @@ import { LEAKED_TITLE, LEAK_TITLE, completedBody, sentenceOf } from "./shared/ta
 import { registerShip, radarHitsOf, type ShipWire } from "./server/ship";
 import { registerEta } from "./server/eta";
 import { registerProfile } from "./server/profile";
+import { registerFragile } from "./server/fragile";
 
 const SWEEP_THROTTLE_MS = 30 * 60 * 1000;
 const RECONCILE_THROTTLE_MS = 60 * 1000;
@@ -774,6 +778,17 @@ export default function contribute(host: PluginServerContext) {
       }
       // end 1.15 tools
       // 1.16 tools
+      // 1.16 B: `faro_affected` for agents in a git project (not plain chats, council seats or read-only helpers), while its setting is on.
+      if (current?.affectedTool && current.routeTools && !plainChat && (await affectedWire.wants({ cwd: request.cwd, role, kind }))) {
+        more.push(...affectedWire.tools());
+        extra.push(AFFECTED_NOTE);
+      }
+      // 1.16 D: one note naming the files that broke often here, for agents that change code in a project, while its setting is
+      // on. From what is kept only: a repository not read yet gets no note this time and a read starts in the background.
+      if (current && current.fragileNote && fragileWire.wants({ role, kind, plainChat })) {
+        const fragile = fragileWire.note(request.cwd);
+        if (fragile) extra.push(fragile);
+      }
       // end 1.16 tools
       if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
       const faroTools = [...(withTools ? tools : []), ...(withClaims ? claimToolset : []), ...more];
@@ -1299,15 +1314,33 @@ export default function contribute(host: PluginServerContext) {
   // end 1.15 D
 
   // ── 1.16 A new problems ──
+  // "New problems": the repo's own type checker and linters (`problems` in the trusted .faro/config.json, or tsconfig, ESLint, ruff, mypy,
+  // pyright, go vet, cargo check found in the repo's own files) run on the old code and on your files, each in a throwaway copy, only on
+  // your tap; which problems are new, which were fixed, which were already there. Nothing is installed, pushed or sent.
+  const problemsWire = registerProblems(server, { gate: lab.gate });
+  removers.push(() => problemsWire.dispose());
   // end 1.16 A
 
   // ── 1.16 B affected tests ──
+  // "Tests for this change": which test files import the code the last turn or the branch changed, read from the repo's own
+  // imports (no model, nothing sent), with the command that runs just those. `faro_affected` for agents; the Checks tab's card
+  // for you, where Run these runs that command once in a throwaway copy behind the lab's gate, only on your tap.
+  const affectedWire = registerAffected(server, { values: valuesOrNull, gate: lab.gate });
   // end 1.16 B
 
   // ── 1.16 C does it start ──
+  // "Does it start?": your app's own start command (`boot` in the trusted .faro/config.json, a package.json dev or start script, or Django's
+  // runserver) run once from a throwaway copy on a free port, only on your tap, and asked for a page on this computer; when it doesn't
+  // start, the same on the change's base. Nothing is pushed or sent by Faro, and every process the app started is killed.
+  const bootWire = registerBoot(server, { gate: lab.gate });
+  removers.push(() => bootWire.dispose());
   // end 1.16 C
 
   // ── 1.16 D fragile files ──
+  // "Handle with care": the files this repository's own history says broke most often after changes (fixes, reverts, fixes
+  // within a week of a change), read once per commit with `git log` (no model, nothing sent). The Changes tab's card and
+  // "Tell the agent" (on your tap only); a note for agents opening in the repository, from what is kept, never waiting on git.
+  const fragileWire = registerFragile(server);
   // end 1.16 D
 
   return () => {
@@ -1328,6 +1361,8 @@ export default function contribute(host: PluginServerContext) {
     profileWire.dispose();
     // end 1.15 dispose
     // 1.16 dispose
+    affectedWire.dispose();
+    fragileWire.dispose();
     // end 1.16 dispose
     turnsWire.dispose();
     peeks.dispose();

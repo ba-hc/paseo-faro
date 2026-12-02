@@ -369,10 +369,24 @@ export const faroSettings = defineSettings({
     // 1.16 A settings (new problems)
     // end 1.16 A settings
     // 1.16 B settings (affected tests)
+    /**
+     * `faro_affected`: an agent that works in a git project can ask which test files import the code it changed, with one
+     * chain each and the command that runs just those, so it runs those while it works and the project check once at the
+     * end. Read from the repository's imports on this computer; no model, nothing is sent. The Checks tab's "Tests for this
+     * change" card reads the same and doesn't depend on this. Off gives new agents no tool.
+     */
+    affectedTool: z.boolean().default(true),
     // end 1.16 B settings
     // 1.16 C settings (does it start)
     // end 1.16 C settings
     // 1.16 D settings (fragile files)
+    /**
+     * "Handle with care": an agent that opens in a git project gets one short note naming the files that broke most often after
+     * changes, read from the repository's own history (fix commits, reverts, fixes within a week of a change). Read with git on
+     * this computer; no model, nothing is sent. Only the note: the Changes tab's card shows whatever this says. Off adds no note
+     * for new agents.
+     */
+    fragileNote: z.boolean().default(true),
     // end 1.16 D settings
   }),
 });

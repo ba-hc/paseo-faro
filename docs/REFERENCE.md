@@ -79,6 +79,8 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `radar` | `true` | Collision radar: compare the workspaces of a repo, and the default branch, with `git merge-tree` (git 2.38+), locally. |
 | `radarTogether` | `false` | Breaks together: after the radar re-reads a workspace, a pair that merges cleanly gets its merge built in a throwaway copy and the project check run on it, once per pair of states, one pair at a time, only where the repo's check may run on its own. |
 | `profile` | `true` | Where the time went: split each completed turn's time by kind (checks, commands, reading, editing, web, subagents, waiting for you, thinking), name its time sinks, and keep the last 200 per project in `~/.paseo/faro-profile.json`. |
+| `affectedTool` | `true` | Agents that work in a git project get `faro_affected`. The Checks tab's Tests for this change doesn't depend on it. |
+| `fragileNote` | `true` | Agents that open in a git project get one line naming the files its history says break often. The Changes tab's Handle with care doesn't depend on it. |
 | `rippleTool` | `true` | Agents that work in a project get `faro_ripple`. The Changes tab's Callers not updated doesn't depend on it. |
 | `provenance` | `true` | Record which thread made each commit (`~/.paseo/faro-provenance.jsonl`) and give agents that work in a project `faro_why`. |
 | `provenanceNotes` | `false` | Also write a short note on each such commit under `refs/notes/faro` (local; Faro never pushes it). |
@@ -152,6 +154,7 @@ Given to every interactive, top-level agent when `routeTools` is on. Subagents, 
 | `faro_context` | `paths` (1–8, relative to the project) | Per file: the files that usually change with it (with how often), the tests that likely cover it, its last 3 commits and its commits in 90 days. Git only, at most 2,500 characters. With `contextTool`. |
 | `faro_recall` | `query`, `limit?` (1–8, default 5), `everywhere?` | Earlier threads' asks, findings, notes and decisions in this project (or every project), BM25. With `memory`; lead agents and delegated threads. |
 | `faro_note` | `text` (3–500), `files?` | Leaves a finding for the next agent in the project; ten per thread. |
+| `faro_affected` | `paths?` | The test files that reach the given files (or the agent's uncommitted and branch changes) through imports, one chain each, the command that runs just those, or "run everything" with the reason. |
 | `faro_ripple` | `paths?` | Public functions the change removed, renamed or gave a different number of required parameters, and the uses of their old shape still in tracked files (20 each, with a total). |
 | `faro_why` | `path` (relative to the project), `line?` | The commit behind the line, the thread and model that made it, what it was asked and what that turn found; without a line, the file's last five commits. With `provenance` on. |
 
@@ -238,6 +241,10 @@ Client → daemon, all under `faro.*`.
 | `faro.ship.evidence` | The "Checked by Faro" block for a folder and its lead agent, read now. |
 | `faro.taint.reset` | Rule of Two: start tracking an agent's legs over (its card's Reset tracking). |
 | `faro.someday.list`, `.add`, `.remove`, `.run`, `faro.harvest.status` | The Someday list (waiting and done, with runs), add a task with its folder, remove one, run one now; and the quota right now in words, with today's runs. |
+| `faro.affected.read`, `faro.affected.run`, `faro.affected.stop`, `faro.affected.tell` | Tests for this change: the test files that reach the last turn's or the branch's changes, with chains and the command; run that command once in a copy; stop it; send the list to the agent. |
+| `faro.problems.state`, `faro.problems.run`, `faro.problems.stop`, `faro.problems.tell` | New problems for a folder: the tools and where each was found, the last comparison, the run going; compare the old code and your files for the last turn or the branch, each in a copy; stop at once; send the new problems to the agent. |
+| `faro.boot.state`, `faro.boot.run`, `faro.boot.stop`, `faro.boot.tell` | Does it start? for a folder: the start command and where it came from, the last start, the run going; start the app from a copy (and the base on a failure); stop it and everything it started; send the verdict and error lines to the agent. |
+| `faro.fragile.read`, `faro.fragile.tell` | Handle with care: the changed files this repo's history says break often, with their fixes; ask the lead agent to cover them with a test. |
 | `faro.coverage.state`, `faro.coverage.run`, `faro.coverage.stop`, `faro.coverage.tell` | Lines no test ran for a folder: the command it would run and where it was found, the last result and the run going; measure the last turn or the branch in a copy; stop at once; send the lines that never ran to the agent. |
 | `faro.lab.state`, `faro.lab.prove`, `faro.lab.bisect`, `faro.lab.mutate`, `faro.lab.stop`, `faro.lab.tell` | The proof lab for a folder (the latest proof, search and probe, runs going, flaky files); prove the tests of the last turn or the branch; find the turn that broke the check; break the change in small ways to see whether the tests catch it; stop the run going at once; send a verdict's note to the agent (`kind` `prove`, `bisect` or `mutate`). |
 | `faro.safety.keep`, `faro.safety.registry`, `faro.safety.agent-files` | Keep a secret, hidden characters or a dependency with a reason (or let it hold again); ask npm's registry about one package (your tap); scan the agent instruction files at HEAD. |
@@ -352,6 +359,7 @@ Plugin timeline items Faro appends and draws.
 | `faro.prov.head` | Agents in a turn | Where HEAD stood when the turn began (hash, repository, when, turn id), so a daemon restart mid-turn still credits its commits. |
 | `faro.profile` | Agents whose last completed turn ran 30 s or more | Its total, the minutes per kind and up to three time sinks, with the turn id. Cleared by a shorter turn. |
 | `faro.eta` | Working agents with five or more turns like it on record | `startedAt`, `usualMs` (median), `longMs` (p90) and `n`; cleared when the turn ends. |
+| `faro.fragile.told` | Lead agents told about fragile files | The file lists already sent, so Tell the agent sends one list once. |
 | `faro.radar.told` | Lead agents told about a collision | Collision id → when, the newest 12, so a daemon restart doesn't tell the same thing again within 12 hours. |
 | `faro.checkpoint` | Top-level agents in a git repo | `{ at, head, stash, cwd }`: the tree before the latest turn, for Rewind turn. `stash` is a dangling `git stash create` commit, or null when the tree was clean. |
 

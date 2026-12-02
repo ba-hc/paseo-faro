@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.16.0 — 2026-12-02
+
+Faro now settles the arguments that start after "the tests pass": which of these errors are new, does the app still start, which tests even reach this change, and which files tend to break when touched. Each answer comes from the repo's own tools and history, run in throwaway copies or read with git, with no model.
+
+### Checks
+- **New problems.** **Compare** runs the type checker and linters on the old code and on your files, each in a copy behind the lab's gate, carries the old line numbers through the diff and splits what they report into new, fixed and already there ("3 new problems · 2 fixed · 41 already there"), with **Tell the agent**. Tools: `problems` in the trusted `.faro/config.json` (up to four), or `tsc`, ESLint on the changed files, ruff, mypy, pyright, `go vet` and `cargo check` found in the repo and installed. A tool that fails on one side claims nothing.
+- **Does it start?** **Start it** runs the app's start command (`boot` in the trusted config, the `dev` or `start` script, or Django's `runserver`) from a copy on a free port, with the files `worktree.copyFiles` lists, waits for its address, asks for up to three pages on loopback only, and stops it with every process it started. When it doesn't start, the same at the branch's base says whether the change broke it.
+- **Tests for this change.** The test files that reach what the last turn or the branch changed, from the repo's imports (TypeScript and JavaScript with tsconfig paths, Python, Go), each with its chain, and the command that runs just those for vitest, jest, mocha, `node --test`, pytest or `go test`; **Run these** in a copy, **Tell the agent**, and "Run everything" when a config or lockfile changed. Agents get **`faro_affected`** (setting `affectedTool`, on).
+
+### Review
+- **Handle with care.** Fixes, reverts and fixes within a week of a change, per file, from one `git log` per commit: the Changes tab names the fragile files a change touches with their last fixes and **Tell the agent**, agents opening in the repo get one line naming its most fragile files (setting `fragileNote`, on), and Checked by Faro names those a PR touches. Authors are counted, never kept.
+
+### Shipping
+- **Checked by Faro** adds the new problems, whether the app starts (each only when run on these exact files) and the fragile files the PR touches.
+
+### Fixes
+- A byte-order mark in a test is written as an escape, so Faro's own safety checks stay clean on this repo.
+
 ## 1.15.0 — 2026-12-02
 
 Faro now answers the questions that come after "did the check pass": did any test even run the new lines, where did the twelve minutes of that turn go, which callers did the rename leave behind, and what exactly will clash when these two branches merge. All of it on the host, from git, the timeline and the repo's own tools, with no model.

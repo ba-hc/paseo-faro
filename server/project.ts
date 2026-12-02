@@ -10,7 +10,9 @@
  *     "worktree": { "copyFiles": [".env.local"], "setup": "pnpm install --prefer-offline", "teardown": "docker compose down", "ports": true },
  *     "hooks": { "onTurnAfter": "pnpm gen:types", "onVerifyFail": "…", "onCouncilDone": "…", "onArenaDone": "…", "onLimit": "…", "webhook": "https://…" },
  *     "preview": { "url": "http://localhost:$FARO_PORT", "capture": "npx playwright screenshot --full-page $FARO_URL $FARO_OUT" },
- *     "coverage": { "command": "npx --no-install vitest run --coverage --coverage.reporter=lcov", "report": "coverage/lcov.info" }
+ *     "coverage": { "command": "npx --no-install vitest run --coverage --coverage.reporter=lcov", "report": "coverage/lcov.info" },
+ *     "problems": ["npx --no-install tsc --noEmit --pretty false", "npx --no-install eslint -f json src"],
+ *     "boot": { "command": "pnpm dev", "url": "http://localhost:$PORT/", "ready": "ready in", "seconds": 60, "paths": ["/", "/api/health"] }
  *   }
  *
  * Every field is optional and anything malformed is dropped, never thrown: a typo in a repo file
@@ -19,6 +21,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
+import { readBoot, type BootConfig } from "../shared/boot";
 import { safeCommand, trustState } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
@@ -34,6 +37,9 @@ export type PreviewConfig = { url: string; capture: string };
  * cover profile), relative to the folder it runs in.
  */
 export type CoverageConfig = { command: string; report: string };
+/** The most commands "New problems" runs from a config, each on the old code and on yours. */
+export const MAX_PROBLEM_COMMANDS = 4;
+export type { BootConfig };
 export type ProjectConfig = {
   check: string | null;
   fullCheck: string | null;
@@ -44,6 +50,10 @@ export type ProjectConfig = {
   hooks: ProjectHooks;
   preview: PreviewConfig | null;
   coverage: CoverageConfig | null;
+  /** Type checkers and linters "New problems" runs in throwaway copies (up to 4), instead of the ones Faro finds in the repo. */
+  problems: string[];
+  /** How "Does it start?" starts the app in a throwaway copy, and the loopback address and pages it asks (shared/boot.ts). */
+  boot: BootConfig | null;
   /** Commands left out because they aren't one safe line (`worktree.setup`, `hooks.onLimit`…). */
   refused: string[];
 };
@@ -142,11 +152,24 @@ export function parseProjectConfig(raw: string): ProjectConfig | null {
   const named = cov && cov.report !== undefined ? (typeof cov.report === "string" ? cov.report.trim().replace(/\\/g, "/") : "") : DEFAULT_COVERAGE_REPORT;
   const covReport = named.length > 0 && named.length <= 200 && insideRepo(named) ? named : null;
   if (covCommand && !covReport) refused.push("coverage.report");
+  // Each is one safe line or refused whole; a fifth is ignored, not run.
+  const problems: string[] = [];
+  if (Array.isArray(d.problems)) {
+    d.problems.forEach((entry, i) => {
+      const line = command(entry, `problems[${i}]`, refused);
+      if (line && !problems.includes(line) && problems.length < MAX_PROBLEM_COMMANDS) problems.push(line);
+    });
+  }
+  // An address off this computer, a command that isn't one safe line or a pattern that is too long is refused whole, never mended.
+  const bt = d.boot && typeof d.boot === "object" && !Array.isArray(d.boot) ? (d.boot as Record<string, unknown>) : null;
+  const boot = bt ? readBoot(bt, command(bt.command, "boot.command", refused), refused) : null;
   return {
     worktree: worktree && (worktree.copyFiles.length || worktree.setup || worktree.teardown || worktree.ports) ? worktree : null,
     hooks,
     preview: previewUrl && capture ? { url: previewUrl, capture } : null,
     coverage: covCommand && covReport ? { command: covCommand, report: covReport } : null,
+    problems,
+    boot,
     check: command(d.check, "check", refused),
     fullCheck: command(d.fullCheck, "fullCheck", refused),
     rules,

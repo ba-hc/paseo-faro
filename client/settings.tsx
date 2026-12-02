@@ -43,6 +43,8 @@ import { WhySettings } from "./settings-why";
 import { ShipSettings } from "./settings-ship";
 import { ProjectProfile } from "./profile";
 import { RippleSettings } from "./settings-ripple";
+import { FragileSettings } from "./settings-fragile";
+import { AffectedSettings } from "./settings-affected";
 import { HarvestSettings } from "./settings-harvest";
 import { TaintSettings } from "./settings-taint";
 
@@ -767,6 +769,8 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <MemorySettings values={values} patch={patch} hostId={host.id} />
       <WhySettings values={values} patch={patch} />
       <RippleSettings values={values} patch={patch} />
+      <FragileSettings values={values} patch={patch} />
+      <AffectedSettings values={values} patch={patch} />
       <ScheduleSettings values={values} patch={patch} />
       <DomBridgeSettings />
 

@@ -13,6 +13,8 @@ import type { Evidence } from "./evidence";
 import type { HardChecks } from "./hardchecks";
 import { flakes, type MutateRecord, type ProofRecord, type RunRecord } from "./lab";
 import type { CoverageResult } from "./coverage-contracts";
+import { bootSummary, type BootSummaryInput } from "./boot";
+import { problemsSummaryText, type ProblemsVerdict } from "./problems";
 import { redactSecrets } from "./redact";
 
 // ── Words that are safe inside the block ───────────────────────────────────────────────────────
@@ -110,6 +112,12 @@ export type ShipFacts = {
   /** "Do the tests bite?" on the lead (1.15): absent when it never ran or no agent was given. */
   bite?: Pick<MutateRecord, "at" | "verdict" | "scope" | "caught" | "slipped" | "untried"> | null;
   /** "Lines no test ran" for the folder (1.15): its last result, with the id of the files it ran on. */
+  /** "New problems" (1.16): the type checker and linters on the old code and on these files. */
+  problems?: { at: string; verdict: ProblemsVerdict; freshTotal: number; fixedTotal: number; kept: number; scope: "turn" | "branch"; tree: string | null } | null;
+  /** "Does it start?" (1.16): the folder's last start, with the id of the files it ran on. */
+  boot?: (BootSummaryInput & { at: string; tree: string | null }) | null;
+  /** "Handle with care" (1.16): the line naming the changed files this repo's history says break often, or null. */
+  fragile?: string | null;
   cover?: Pick<CoverageResult, "at" | "verdict" | "scope" | "lines" | "ran" | "never" | "unmeasured" | "tree" | "failed"> | null;
   /** Null when git couldn't be read or nothing changed. */
   hard: ShipHard | null;
@@ -347,13 +355,34 @@ export function coverLine(i: Pick<ShipFacts, "cover" | "tree" | "now">): Line | 
     : { known: true, text: `New lines run by a test: all ${v.ran}${unmeasured}, on these exact files${when}` };
 }
 
+/** "New problems", only when compared on the files as they are now and every tool could be compared. */
+export function problemsLine(i: Pick<ShipFacts, "problems" | "tree" | "now">): Line | null {
+  const p = i.problems;
+  if (!p || !i.tree || p.tree !== i.tree || p.verdict === "unknown") return null;
+  const when = ` (${agoWords(atOf(p.at), i.now)}${p.scope === "turn" ? ", for the agent's last turn only" : ""})`;
+  return { known: true, text: `Type checker and linters: ${problemsSummaryText(p)}, on these exact files${when}` };
+}
+
+/** "Does it start?", only when it ran on the files as they are now; "couldn't tell" says nothing. */
+export function bootLine(i: Pick<ShipFacts, "boot" | "tree" | "now">): Line | null {
+  const b = i.boot;
+  if (!b || !i.tree || b.tree !== i.tree || b.verdict === "inconclusive") return null;
+  return { known: true, text: `${bootSummary(b).replace(/\.$/, "")} (${agoWords(atOf(b.at), i.now)}, on these exact files)` };
+}
+
+/** The fragile files the change touches, as the history read them; nothing when none is fragile. */
+export function fragileLine(i: Pick<ShipFacts, "fragile">): Line | null {
+  const text = i.fragile?.trim();
+  return text ? { known: true, text: text.slice(0, 400) } : null;
+}
+
 // ── The block ──────────────────────────────────────────────────────────────────────────────────
 
 export const SHIP_TITLE = "Checked by Faro";
 
 /** The lines, in the order a reviewer reads them. Lines Faro can't speak to are not here. */
 export function shipLines(f: ShipFacts): Line[] {
-  return [checkLine(f), proofLine(f), biteLine(f), coverLine(f), hardLine(f.hard), safetyLine(f.hard), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
+  return [checkLine(f), proofLine(f), biteLine(f), coverLine(f), problemsLine(f), bootLine(f), hardLine(f.hard), safetyLine(f.hard), fragileLine(f), conflictLine(f.radar, f.now), workedLine(f.who)].filter((l): l is Line => !!l);
 }
 
 /**
