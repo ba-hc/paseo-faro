@@ -170,6 +170,7 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `bypassByDefault` | `false` | New agents without an explicit mode start in full access (Claude `bypassPermissions`, Codex `full-access`, OpenCode `build`). Claude's `default` (Always Ask) counts as no mode, since it's what Paseo sends when nothing was picked. Judges, council seats and critics never get full access: they start in Claude `default`, Codex `auto`, OpenCode `plan`. |
 | `claudeCompactAt` | `400` | Claude Code compacts at this many thousand tokens. `0` keeps its default. A Haiku session compacts at 90 at most, under its 100K price line. |
 | `claudeReadCap` | `10` | Largest single Read for Claude Code, in thousands of tokens. `0` keeps its default (25). |
+| `claudeShortCache` | `true` | Claude threads that run unattended (delegated work, swarm workers, Claude Code's in-process subagents) use the 5-minute prompt cache instead of the subscriber hour: writing it costs 1.25× input instead of 2×. The lead keeps the hour, which pays off when a person pauses. A `CLAUDE_CODE_PROMPT_CACHE_TTL` or `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` in the daemon's environment wins. |
 | `verifyResults` | `true` | Check a subagent's `faro-result` block against git and the project check before the parent reads it. |
 | `turnBudget` | `0` | One push when an agent passes this many turns (`0` = off). |
 | `ruleOfTwo` | `"guard"` | Rule of Two: the request that would complete untrusted content, a secret and a way to send data out is answered for nobody and needs a hold; in full access, a turn that completed them sends a critical notice. `off` tracks nothing. |
@@ -309,9 +310,9 @@ Given to every interactive, top-level agent when `routeTools` is on. Subagents, 
 | Tool | Input | Returns |
 |---|---|---|
 | `faro_route` | `task`, `kind?`, `avoid?` (vendors), `attempt?` | Ranked lanes with reasons. Advice only. |
-| `faro_delegate` | `task` (a self-contained brief), `title?`, `kind?`, `model?` (one word, only with a reason), `avoid?` (vendors), `attempt?` (3+ escalates a tier), `wait?`, `wait_seconds?` (10–1500, default 600) | The subagent's id at once, or with `wait` its state and last answer. |
-| `faro_result` | `agent`, `wait_seconds?` (0–1500, default 300) | State and last answer of a subagent or council. On timeout, call again. |
-| `faro_council` | `question`, `members?` (2–4, default 3), `wait?`, `wait_seconds?` (30–1800, default 900) | The chair's id, or with `wait` the decision. |
+| `faro_delegate` | `task` (a self-contained brief), `title?`, `kind?`, `model?` (one word, only with a reason), `avoid?` (vendors), `attempt?` (3+ escalates a tier), `wait?`, `wait_seconds?` (10–1500, used up to 45, default 45) | The subagent's id at once, or with `wait` its state and last answer; still working after 45 s, collect it with `faro_result`. |
+| `faro_result` | `agent`, `wait_seconds?` (0–1500, used up to 45, default 45; 0 only checks) | State and last answer of a subagent or council. Still working: call again, or do other work first. Claude Code cuts a tool call at about 60 s, so one call never waits longer than 45 s. |
+| `faro_council` | `question`, `members?` (2–4, default 3), `wait?`, `wait_seconds?` (30–1800, used up to 45, default 45) | The chair's id, or with `wait` the decision; past 45 s, collect it with `faro_result`. |
 | `faro_claim` | `files` (1–50 paths; a folder ends in `/`), `release?` | What was claimed, and who holds the rest. Advisory; released when a subagent's turn ends, on archive, or after 2 h. |
 | `faro_board` | — | Every claim in the folder, with its holder and age. |
 | `faro_context` | `paths` (1–8, relative to the project) | Per file: the files that usually change with it (with how often), the tests that likely cover it, its last 3 commits and its commits in 90 days. Git only, at most 2,500 characters. With `contextTool`. |

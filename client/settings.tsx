@@ -925,6 +925,12 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
             options={tr(t, READ_OPTIONS)}
             onValueChange={(v) => patch({ claudeReadCap: Number(v) })}
           />
+          <SettingsSwitch
+            label={t("Short cache for helpers")}
+            hint={t("Threads that run on their own keep the prompt cache 5 minutes, not an hour. Writing it costs less.")}
+            value={values.claudeShortCache}
+            onValueChange={(claudeShortCache) => patch({ claudeShortCache })}
+          />
         </SettingsCard>
       </SettingsSection>
 

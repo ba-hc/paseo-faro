@@ -84,17 +84,26 @@ assert.deepEqual(log.archived, ["ok", "err"]);
 assert.deepEqual(await sweepThreads(paseo, 0), []);
 
 // 5. Claude env and providers.
-assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 10 }), {
+assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 10, claudeShortCache: false }), {
   CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000",
   CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS: "10000",
 });
-assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0 }), {});
+assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0, claudeShortCache: false }), {});
 assert.deepEqual(claudeEnv(null), {});
+// 1.22: unattended threads get the 5-minute cache; the lead keeps the hour, and in-process subagents always go short.
+assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0 }, null, { inherited: {} }), { CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: "5m" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0, claudeShortCache: true }, null, { unattended: true, inherited: {} }), {
+  CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: "5m",
+  CLAUDE_CODE_PROMPT_CACHE_TTL: "5m",
+});
+// A TTL the daemon's own environment sets wins, and the setting turns it off.
+assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0 }, null, { unattended: true, inherited: { CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" } }), { CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: "5m" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0, claudeShortCache: false }, null, { unattended: true, inherited: {} }), {});
 // 1.21: Haiku is billed five times over past 100K prompt tokens, so its window is 90K at most, set or not.
-assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 0 }, "claude claude/claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "90000" });
-assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0 }, "claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "90000" });
-assert.deepEqual(claudeEnv({ claudeCompactAt: 60, claudeReadCap: 0 }, "claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "60000" });
-assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 0 }, "claude claude/claude-sonnet-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 0, claudeShortCache: false }, "claude claude/claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "90000" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 0, claudeReadCap: 0, claudeShortCache: false }, "claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "90000" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 60, claudeReadCap: 0, claudeShortCache: false }, "claude-haiku-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "60000" });
+assert.deepEqual(claudeEnv({ claudeCompactAt: 250, claudeReadCap: 0, claudeShortCache: false }, "claude claude/claude-sonnet-5-5"), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000" });
 ({ paseo } = fakePaseo({ config: { agents: { providers: { "claude-orq": { extends: "claude" }, "codex-lean": { extends: "codex" } } } } }));
 assert.deepEqual([...(await claudeProviders(paseo))].sort(), ["claude", "claude-orq"]);
 

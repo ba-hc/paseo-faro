@@ -217,6 +217,9 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   "600K tokens": "600K tokens",
   "Max file read": "Lectura máxima de archivo",
   "Bigger files are read in parts.": "Los archivos más grandes se leen por partes.",
+  "Short cache for helpers": "Caché corta para ayudantes",
+  "Threads that run on their own keep the prompt cache 5 minutes, not an hour. Writing it costs less.":
+    "Los hilos que trabajan solos guardan la caché del prompt 5 minutos, no una hora. Escribirla cuesta menos.",
   "Claude Code default (25K)": "Lo de Claude Code (25K)",
   "8K tokens": "8K tokens",
   "10K tokens (default)": "10K tokens (por defecto)",

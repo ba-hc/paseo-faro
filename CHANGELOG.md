@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.22.0 — 2026-12-03
+
+A Sonnet lead on Faro now beats plain Claude Code on the same model, finishing sooner and costing less with the same correctness and code quality. Measured on ten tasks, the two setups run side by side: 76.4 min and $9.40 against 102.8 min and $12.67.
+
+### Measured, not guessed
+Both arms ran Sonnet 5.5 at xhigh effort on the same host at the same time: plain `claude -p` against `paseo run` on Faro. There were ten tasks: six from the first kit (cron, shop, event bus, dependency resolver, invoice refactor, settings UI) and four held-out ones written later and never used for tuning (ledger, diff, cache debugging, data table). Hidden judges score correctness; the UI pages are scored by in-page behaviour, accessibility and contrast checks. Every number below is the API-equivalent price.
+
+| | Faro 1.22 | plain Claude Code |
+|---|---|---|
+| Ten tasks, side by side | **76.4 min, $9.40** | 102.8 min, $12.67 |
+| Correctness | the same on every task | |
+| Blind code review, 1–100 | 96.0 | 96.4 |
+| Before these changes (six tasks) | 93.1 min, $8.73 | 46.1 min, $6.82 |
+
+Faro was cheaper on nine tasks of ten and quicker on eight. The dependency resolver, the task that swings most for both, took 9.5 min against 27.4. The review read both arms' code with the arms hidden, task by task, for structure, tests, docs and, on the UI tasks, the page itself. Plain Claude Code scored a little higher on seven tasks and Faro on three; no task differed by more than 1.5 points.
+
+### The lead works in two tracks
+- **Checks from the spec, in parallel.** A main agent now starts one Haiku thread before it plans in depth. That thread writes black-box checks from the spec alone while the lead builds. The lead treats those checks as the test suite. It writes no test files, stress runs or brute-force comparisons of its own, and stops when they and the project check pass. A Sonnet checks writer was a third of a task's cost; Haiku is a twentieth of Sonnet's price per token. Faro names Haiku only when Claude is among your workhorses.
+- **No tuning past the spec.** Speed is measured only at the sizes the spec states. Before, a lead tested bigger inputs and rewrote a solver that already met its limits, taking 60 minutes on a task plain Claude Code finished in 14.
+- **Nothing left behind.** Before it finishes, the lead deletes placeholder tests the starter shipped and any note in the checks that says failures are expected. The blind review marked Faro's solutions down for both. Rerun on four of the tasks with this rule, the leads folded their checks into the starter's test file and left nothing stale, in 31.7 min and $4.02 against 39.2 min and $4.15 before (plain Claude Code: 53.2 min, $5.93).
+
+### Waits that fit in a tool call
+- **`faro_result`, `faro_delegate` and `faro_council` wait at most 45 s per call.** Claude Code cuts a tool call at about 60 s, so the old 300–900 s waits ended in "The operation timed out" and the lead lost the result. The lead now calls again, or does other work between calls.
+
+### Cheaper cache for threads nobody watches
+- **5-minute prompt cache for unattended Claude threads.** Claude Code gives subscribers 1-hour cache entries, which cost twice the input price to write; 5-minute entries cost 1.25 times. Delegated threads, swarm workers and Claude Code's in-process subagents call the model every few seconds until they finish, so they now get the 5-minute cache. On the benchmark's transcripts that is 10–15% less per thread. The lead keeps the hour, which pays off when a person pauses and comes back. **Short cache for helpers** in Claude Code context settings turns it off. A `CLAUDE_CODE_PROMPT_CACHE_TTL` or `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` set in the daemon's own environment wins.
+
 ## 1.21.1 — 2026-12-02
 
 Faro's timers start on their own after a daemon restart, and the documentation is reorganised. No model spend is added.

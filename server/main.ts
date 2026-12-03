@@ -81,7 +81,7 @@ import * as actions from "./actions";
 import { insights } from "./insights";
 import { doctor } from "./doctor";
 import { archiveWorktrees as archiveWorktreeSpaces, listWorktrees as listWorktreeSpaces } from "./worktrees";
-import { DELEGATED_BY, pickOut, prefsOf, readFleet as loadFleet, routeMeta, readProviders, routeNow, routingTools, setTrackSource, warmFleet } from "./fleet";
+import { DELEGATED_BY, TOOL_WAIT_MAX_S, pickOut, prefsOf, readFleet as loadFleet, routeMeta, readProviders, routeNow, routingTools, setTrackSource, warmFleet } from "./fleet";
 import { currentLanes, horseEffort, isWorkhorse, usableLanes } from "../shared/router";
 import { DISCIPLINE, DISCIPLINE_LITE, LITE_KINDS, ROLE_PROMPTS } from "./roles";
 import { projectConfig, rulesNote } from "./project";
@@ -182,20 +182,29 @@ const ANNOUNCE_THROTTLE_MS = 3 * 1000;
 const NEWLINE = String.fromCharCode(10);
 
 /** The main agent leads and delegates; Faro names the user's workhorses when it can. */
-function mainNote(workhorses: string[]): string {
+export function mainNote(workhorses: string[]): string {
   const horses = workhorses.length ? workhorses.join(" and ") : "the models Faro picks by task and quota";
+  // The checks track must finish while the lead builds, and cheaply: Haiku when Claude is a workhorse.
+  // In the 1.22 benchmark a max-effort gateway model took 18 minutes or never answered, and a Sonnet
+  // checks writer was a third of a task's cost; Haiku is a twentieth of Sonnet's price per token.
+  const quickHint = workhorses.some((w) => /claude|sonnet|haiku|opus/i.test(w)) ? `, \`model: "haiku"\` so it's quick and cheap` : "";
   return [
     "## Faro delegation",
     "You are the main agent: you lead, other models execute.",
     `- Workhorses: ${horses}. Faro sends them build, explore and quick work, spread by load and quota.`,
-    "- Delegate bounded work with `faro_delegate` and a `kind`: building a piece with its check, searching code, tests, mechanical edits.",
-    "- Launch independent tasks together, then collect each with `faro_result`. For one task you depend on, use `wait: true`.",
-    "- Keep for yourself: understanding the request, planning, architecture, integration, hard bugs, final verification.",
-    "- Subagents can't see this chat. Every brief needs goal, files, limits, check and reply format.",
+    `- Work in two tracks unless the job is a few lines. First, before planning in depth, start one \`faro_delegate\` (\`kind: build\`${quickHint}, no wait) that writes the checks from the spec alone: black-box tests or a check script for every stated rule, edge case and limit, with a brute-force oracle when one fits. Ask for one compact, table-driven file so it's back in a few minutes. Your code may not exist yet: its checks must load and fail only where behaviour is missing. Then build the rest yourself.`,
+    "- Its checks are the test suite. Don't write test files, stress runs or brute-force comparisons of your own: a few quick runs while you build are enough. When your code is ready and its checks aren't, wait for them with `faro_result` instead of testing more.",
+    "- When its checks and your code disagree, decide from the spec which one is wrong and fix that. Done is your code passing them and the project check.",
+    `- Delegate other bounded work the same way: searches, mechanical edits, docs. Launch independent tasks together and collect each with \`faro_result\` (it waits up to ${TOOL_WAIT_MAX_S} s per call; do other work between calls).`,
+    "- Keep for yourself: understanding the request, planning, architecture, the core code, hard bugs, integration, final verification.",
+    "- Subagents can't see this chat. Every brief needs goal, files to write and files not to touch, limits, check and reply format.",
     "- You own what a subagent returns: read the diff and run the check.",
+    "- When the problem has a known standard algorithm, use it instead of designing your own.",
+    "- Stop when those checks and the project check pass: no extra tests, coverage hunting or mutation runs after that. Before you finish, delete placeholder tests the starter left and any note in the checks that says failures are expected. Measure speed only at the sizes the spec states; once they pass, stop: no bigger inputs, no extra seeds, no tuning past the stated limits.",
+    "- For interface work, load a design skill first if your skills include one.",
     "- Reviews: `kind: review` goes to another vendor.",
     "- For a hard decision with defensible options, `faro_council` has several vendors debate it. It's costly.",
-    "- Set `model` only with a reason. Do trivial things yourself.",
+    "- Set `model` only with a reason.",
     "- Other agents may share this folder: `faro_claim` the files you will edit first, and check `faro_board` when unsure.",
   ].join(NEWLINE);
 }
@@ -822,7 +831,7 @@ export default function contribute(host: PluginServerContext) {
       // Claude Code's context budget: compact earlier and cap single reads (helpers too).
       // The open request names no model: the lane Faro routed it to (every swarm worker has one) says whether it is a Haiku.
       const modelHint = `${request.provider} ${typeof request.metadata?.[ROUTE_META.lane] === "string" ? request.metadata[ROUTE_META.lane] : ""}`;
-      const env = { ...((await claudeP).has(request.provider.split("/")[0] ?? request.provider) ? claudeEnv(settings, modelHint) : {}), ...portEnv(request.cwd) };
+      const env = { ...((await claudeP).has(request.provider.split("/")[0] ?? request.provider) ? claudeEnv(settings, modelHint, { unattended: worker }) : {}), ...portEnv(request.cwd) };
       const withEnv = Object.keys(env).length > 0;
       if (current?.routeTools && delegated) extra.push(WORKER_NOTE);
       if (withTools) extra.push(mainNote(await horsesP));

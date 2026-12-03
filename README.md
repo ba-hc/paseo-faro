@@ -4,7 +4,7 @@
 
 ![Home](docs/screenshots/home.jpg)
 
-**v1.21.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
+**v1.22.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
 
 <sub>Screenshots come from a demo host with made-up projects, taken on Faro 1.11. Home, the sidebar and the panels look different now.</sub>
 
@@ -41,7 +41,7 @@ Everything above, area by area: **[Features](docs/FEATURES.md)**. How each piece
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.21.1
+paseo plugin install git:ba-hc/paseo-faro --ref v1.22.0
 ```
 
 There is nothing to build and nothing to install with npm: the repository carries Faro prebuilt. Then, in the app:
