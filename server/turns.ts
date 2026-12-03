@@ -141,13 +141,31 @@ export async function sweepThreads(paseo: PaseoApi, hours: number, dryRun = fals
  * most, and compacts before the line (1.21). A long cheap swarm worker stays cheap.
  */
 export const HAIKU_WINDOW_K = 90;
-export function claudeEnv(values: FaroValues | null, model?: string | null): Record<string, string> {
+/**
+ * Prompt cache lifetime (1.22). Claude Code writes 1-hour cache entries for subscribers, billed at
+ * twice the input price; 5-minute ones cost 1.25 times. The hour pays off only when a thread pauses
+ * longer than five minutes and then goes on, which is what a person's own thread does. Threads that
+ * run unattended (delegated work, swarm workers, Claude Code's in-process subagents) call the model
+ * every few seconds until they finish, so Faro gives them the 5-minute cache: about 12% less per
+ * thread in the 1.22 benchmark. The lead keeps the hour. A TTL set in the daemon's own environment wins.
+ */
+export const SHORT_CACHE_TTL = "5m";
+export function claudeEnv(
+  values: FaroValues | null,
+  model?: string | null,
+  opts: { unattended?: boolean; inherited?: Record<string, string | undefined> } = {},
+): Record<string, string> {
   if (!values) return {};
   const env: Record<string, string> = {};
   const haiku = typeof model === "string" && /haiku/i.test(model);
   const window = haiku ? Math.min(values.claudeCompactAt > 0 ? values.claudeCompactAt : HAIKU_WINDOW_K, HAIKU_WINDOW_K) : values.claudeCompactAt;
   if (window > 0) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(window * 1000);
   if (values.claudeReadCap > 0) env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String(values.claudeReadCap * 1000);
+  if (values.claudeShortCache !== false) {
+    const own = opts.inherited ?? process.env;
+    if (own.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL = SHORT_CACHE_TTL;
+    if (opts.unattended && own.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_PROMPT_CACHE_TTL = SHORT_CACHE_TTL;
+  }
   return env;
 }
 

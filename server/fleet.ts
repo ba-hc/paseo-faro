@@ -282,10 +282,20 @@ async function verifyWorker(snap: { cwd: string; metadata?: Record<string, unkno
   return verifyClaim(claim, kind, changed, run?.command ? { ok: run.ok, excerpt: failureExcerpt(run.output, 1200) } : null);
 }
 
+/**
+ * The longest one tool call may wait (1.22). An agent's call to a Faro tool is cut at 60 s ("The operation
+ * timed out."), so a longer wait returned nothing. And `waitForFinish(0)` waits forever, so "0 only checks"
+ * hung too. Each call now waits at most this long, 0 peeks, and the answer says to call again.
+ */
+export const TOOL_WAIT_MAX_S = 45;
+export function toolWaitMs(seconds: number): number {
+  return Math.max(1, Math.min(seconds, TOOL_WAIT_MAX_S) * 1000);
+}
+
 /** Waits for a delegated agent and reports its state and last answer. */
 async function collect(paseo: PaseoApi, agentId: string, seconds: number, verify = true): Promise<{ text: string; status: string; isError: boolean; verified?: string }> {
   const handle = paseo.agents.ref(agentId);
-  const result = await handle.waitForFinish(seconds * 1000);
+  const result = await handle.waitForFinish(toolWaitMs(seconds));
   // An empty lastMessage is not an answer: read the timeline instead.
   const raw = result.lastMessage?.trim() || (await lastMessages(paseo, agentId)).answer;
   // ANSI codes, progress bars, repeated lines and passing tests stay out of the parent's context.
@@ -333,7 +343,7 @@ const STAGE_TEXT: Record<string, string> = {
 
 /** A chair sits idle until the synthesis, so waiting on a council means polling its state. */
 async function collectCouncil(paseo: PaseoApi, chairId: string, ms: number): Promise<{ text: string; status: string; isError: boolean }> {
-  const until = Date.now() + ms;
+  const until = Date.now() + Math.min(ms, TOOL_WAIT_MAX_S * 1000);
   let state = await councilOf(paseo, chairId);
   while (state && state.stage !== "done" && state.stage !== "failed" && Date.now() < until) {
     await new Promise((r) => setTimeout(r, 4000));
@@ -395,7 +405,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
         attempt: z.number().int().min(1).max(10).optional(),
         escalate: z.boolean().optional().describe("Use the strongest free tier, as attempt 3 does (a thread that fell short)"),
         wait: z.boolean().optional().describe("Wait for it and return its answer"),
-        wait_seconds: z.number().int().min(10).max(1500).optional().describe("Max wait with wait=true (default 600)"),
+        wait_seconds: z.number().int().min(10).max(1500).optional().describe(`Max wait with wait=true, at most ${TOOL_WAIT_MAX_S} per call (default ${TOOL_WAIT_MAX_S}); then collect it with faro_result`),
       }),
       async execute({ task, title: given, kind: givenKind, model, avoid: avoided, attempt, escalate, wait, wait_seconds }, { agent, paseo }) {
         const current = await values();
@@ -422,7 +432,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
           const text = `${head}\nCollect it with faro_result (agent "${child.id}").`;
           return { text, structuredContent: { report: text, agentId: child.id, pick: pickOut(pick), kind } };
         }
-        const done = await collect(paseo, child.id, wait_seconds ?? 600, current?.verifyResults !== false);
+        const done = await collect(paseo, child.id, wait_seconds ?? TOOL_WAIT_MAX_S, current?.verifyResults !== false);
         const text = `${head}\n\n${done.text}`;
         return { text, isError: done.isError, structuredContent: { report: text, agentId: child.id, pick: pickOut(pick), kind, status: done.status } };
       },
@@ -430,14 +440,14 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
     defineAgentTool({
       name: "faro_result",
       title: "Collect result",
-      description: "Waits for a subagent or council you started and returns its state and last answer. On timeout, call again.",
+      description: `Waits up to ${TOOL_WAIT_MAX_S} s for a subagent or council you started and returns its state and last answer. Still working: call again, or do other work first.`,
       input: z.object({
         agent: z.string().min(1).describe("Id from faro_delegate or faro_council"),
-        wait_seconds: z.number().int().min(0).max(1500).optional().describe("Max wait (default 300; 0 only checks)"),
+        wait_seconds: z.number().int().min(0).max(1500).optional().describe(`Max wait, at most ${TOOL_WAIT_MAX_S} (default ${TOOL_WAIT_MAX_S}; 0 only checks)`),
       }),
       async execute({ agent: id, wait_seconds }, { paseo }) {
         const council = await councilOf(paseo, id);
-        const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? 300) * 1000) : await collect(paseo, id, wait_seconds ?? 300, (await values())?.verifyResults !== false);
+        const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? TOOL_WAIT_MAX_S) * 1000) : await collect(paseo, id, wait_seconds ?? TOOL_WAIT_MAX_S, (await values())?.verifyResults !== false);
         const verified = "verified" in done ? done.verified : undefined;
         return { text: done.text, isError: done.isError, structuredContent: { report: done.text, agentId: id, status: done.status, ...(verified ? { verified } : {}) } };
       },
@@ -453,7 +463,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
               question: z.string().min(3).max(8000).describe("The decision with all the context they need (they can't see this chat): options, limits, relevant files"),
               members: z.number().int().min(2).max(4).optional().describe("How many (default 3)"),
               wait: z.boolean().optional().describe("Wait for the decision"),
-              wait_seconds: z.number().int().min(30).max(1800).optional().describe("Max wait with wait=true (default 900)"),
+              wait_seconds: z.number().int().min(30).max(1800).optional().describe(`Max wait with wait=true, at most ${TOOL_WAIT_MAX_S} per call; then collect it with faro_result`),
             }),
             async execute({ question, members: size, wait, wait_seconds }, { agent, paseo }) {
               if (!agent.workspaceId) return { isError: true, text: "A council needs a workspace." };
@@ -468,7 +478,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
                 const text = `${head}${NL_CHAR}Takes a few minutes. Collect it with faro_result (agent "${chairId}").`;
                 return { text, structuredContent: { report: text, chairId, members } };
               }
-              const done = await collectCouncil(paseo, chairId, (wait_seconds ?? 900) * 1000);
+              const done = await collectCouncil(paseo, chairId, (wait_seconds ?? TOOL_WAIT_MAX_S) * 1000);
               const text = `${head}${NL_CHAR}${NL_CHAR}${done.text}`;
               return { text, isError: done.isError, structuredContent: { report: text, chairId, members, status: done.status } };
             },

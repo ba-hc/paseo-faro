@@ -17,7 +17,7 @@ How to install Faro, keep it up to date, run it around the clock and know where 
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.21.1
+paseo plugin install git:ba-hc/paseo-faro --ref v1.22.0
 ```
 
 Or from a checkout: `paseo plugin install /absolute/path/to/paseo-faro`. Either way there is nothing to install with npm. The repository carries Faro already built, one file for the app and one for the daemon. The app's file includes uFuzzy (search) and the daemon's includes Shiki (code colours).

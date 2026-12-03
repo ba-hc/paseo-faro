@@ -20,6 +20,8 @@ export const faroSettings = defineSettings({
     claudeCompactAt: z.number().int().min(0).max(1000).default(400),
     /** Largest single Read result for Claude Code, in thousands of tokens (0 = its default, 25). */
     claudeReadCap: z.number().int().min(0).max(25).default(10),
+    /** Unattended Claude threads (delegated work, swarm workers, in-process subagents) use the 5-minute prompt cache. */
+    claudeShortCache: z.boolean().default(true),
     /** Folder for quick chats with no project. Empty means ~/Paseo/Chats. */
     chatsDir: z.string().default(""),
     /** Parent folder for new projects. Empty means ~/Work. */

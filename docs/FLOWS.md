@@ -344,7 +344,7 @@ sequenceDiagram
         F->>F: waits up to 600 s (max 1500)
     else no wait
         F-->>A: the thread's id, at once
-        A->>F: faro_result(id), later, waits up to 300 s
+        A->>F: faro_result(id), later, waits up to 45 s per call
     end
     S->>F: faro_claim(files), then works
     S-->>F: answer ending in a faro-result block
