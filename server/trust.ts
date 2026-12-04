@@ -14,7 +14,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { writeFileAtomic } from "./atomic";
@@ -39,6 +39,42 @@ let generation = 0;
 const canon = new Map<string, string>();
 /** The OS's own resolution: on Windows it expands 8.3 names, which the JS realpath leaves alone. */
 const realpathNative = promisify(realpath.native);
+
+/**
+ * The real path of `path`, resolving the deepest folder that exists and keeping the rest: a file
+ * that doesn't exist yet still gets its parent's real path, so a symlinked parent can't hide an
+ * escape. Falls back to the lexical path when even the root can't be resolved.
+ */
+export async function realOf(path: string): Promise<string> {
+  let at = resolve(path);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      const real = await realpathNative(at);
+      return rest.length ? join(real, ...rest) : real;
+    } catch {
+      const up = dirname(at);
+      if (up === at) return resolve(path);
+      rest.unshift(basename(at));
+      at = up;
+    }
+  }
+}
+
+/** `path` under `root` after resolving symlinks, or null when its real path leaves root. */
+export async function realUnder(root: string, path: string): Promise<string | null> {
+  const base = resolve(root);
+  const full = resolve(base, path);
+  // Prefix with a separator, case-insensitive on Windows: a sibling with the same prefix is outside.
+  const inside = (parent: string, target: string): boolean => {
+    const p = normPath(parent);
+    const t = normPath(target);
+    return t === p || t.startsWith(`${p}/`);
+  };
+  if (!inside(base, full)) return null;
+  const [realBase, real] = await Promise.all([realOf(base), realOf(full)]);
+  return inside(realBase, real) ? real : null;
+}
 
 /**
  * A folder's key in the store: its real path, so one folder is one entry however it's named. On
@@ -93,18 +129,57 @@ export function enableTrust(path: string): Promise<void> {
   return loaded;
 }
 
+/**
+ * One command file, read with a hard cap: `null` when it is absent (or not a regular file), `"big"`
+ * when it is over 64 KB. A clone can put a sparse file of any size at `.faro/check`; reading it
+ * whole first and checking its length after would let that file decide how much memory the daemon
+ * uses. The cap is applied to the bytes actually read, not to a `stat` that a symlink or another
+ * process can change in between, so a file that grew after the check is still never trusted.
+ */
+async function readCapped(path: string): Promise<Buffer | "big" | null> {
+  let handle;
+  try {
+    handle = await open(path, "r");
+  } catch {
+    return null;
+  }
+  try {
+    const info = await handle.stat();
+    // A folder, a FIFO or a device is not a command file Faro can hash and show.
+    if (!info.isFile()) return null;
+    if (info.size > MAX_BYTES) return "big";
+    const body = Buffer.allocUnsafe(MAX_BYTES + 1);
+    let read = 0;
+    while (read <= MAX_BYTES) {
+      const { bytesRead } = await handle.read(body, read, MAX_BYTES + 1 - read, read);
+      if (bytesRead === 0) break;
+      read += bytesRead;
+    }
+    return read > MAX_BYTES ? "big" : body.subarray(0, read);
+  } catch {
+    return null;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+type TrustedFiles = { files: Array<{ name: string; body: Buffer }>; oversized: string[] };
+
+/** The command files of one folder, read once: their bytes when they fit, and the ones too big to trust. */
+async function readTrustedFiles(cwd: string): Promise<TrustedFiles> {
+  const files: TrustedFiles["files"] = [];
+  const oversized: string[] = [];
+  for (const name of TRUSTED_FILES) {
+    const body = await readCapped(join(cwd, name));
+    if (body === "big") oversized.push(name);
+    else if (body) files.push({ name, body });
+  }
+  return { files, oversized };
+}
+
 /** The command files the trust hash covers, with their bytes: present and at most 64 KB. */
 export async function readCommandFiles(cwd: string): Promise<Array<{ name: string; body: Buffer }>> {
-  const out: Array<{ name: string; body: Buffer }> = [];
-  for (const name of TRUSTED_FILES) {
-    try {
-      const body = await readFile(join(cwd, name));
-      if (body.length <= MAX_BYTES) out.push({ name, body });
-    } catch {
-      // Absent.
-    }
-  }
-  return out;
+  return (await readTrustedFiles(cwd)).files;
 }
 
 /**
@@ -113,25 +188,19 @@ export async function readCommandFiles(cwd: string): Promise<Array<{ name: strin
  * "no command files" and pass as trusted.
  */
 export async function oversizedCommandFiles(cwd: string): Promise<string[]> {
-  const out: string[] = [];
-  for (const name of TRUSTED_FILES) {
-    try {
-      if ((await stat(join(cwd, name))).size > MAX_BYTES) out.push(name);
-    } catch {
-      // Absent.
-    }
-  }
-  return out;
+  return (await readTrustedFiles(cwd)).oversized;
 }
 
 const tooBig = (names: string[]) => new Error(`${names.join(" and ")} ${names.length > 1 ? "are" : "is"} over 64 KB; Faro won't trust ${names.length > 1 ? "them" : "it"}. Shorten it first.`);
 
-/** The trust hash of a set of command files, in TRUSTED_FILES order. */
+/** The trust hash of a set of command files, in TRUSTED_FILES order. Line endings don't count. */
 export function hashCommandFiles(files: ReadonlyArray<{ name: string; body: Buffer }>): string {
   const hash = createHash("sha256");
   for (const name of TRUSTED_FILES) {
     const f = files.find((x) => x.name === name);
-    if (f) hash.update(`${name}\0`).update(f.body).update("\0");
+    // A Windows worktree with core.autocrlf=true reads the same file as CRLF while its main
+    // checkout has LF; trust is about what the file says, not which checkout wrote it.
+    if (f) hash.update(`${name}\0`).update(f.body.includes("\r\n") ? Buffer.from(f.body.toString("utf8").replace(/\r\n/g, "\n"), "utf8") : f.body).update("\0");
   }
   return hash.digest("hex");
 }
@@ -195,15 +264,15 @@ export async function trustState(cwd: string): Promise<TrustState> {
  * what you trust from a worktree's panel is what its card showed.
  */
 async function commandHome(cwd: string): Promise<{ home: string; files: Array<{ name: string; body: Buffer }>; oversized: string[]; main: string | null }> {
-  const oversized = await oversizedCommandFiles(cwd);
-  const files = await readCommandFiles(cwd);
+  // One read: the same bytes decide what the card shows, what the hash covers and whether an
+  // oversized file makes the repo untrusted.
+  const own = await readTrustedFiles(cwd);
   const main = await mainCheckout(cwd);
-  if (main && !files.length && !oversized.length) {
-    const theirs = await readCommandFiles(main);
-    const big = await oversizedCommandFiles(main);
-    if (theirs.length || big.length) return { home: main, files: theirs, oversized: big, main };
+  if (main && !own.files.length && !own.oversized.length) {
+    const theirs = await readTrustedFiles(main);
+    if (theirs.files.length || theirs.oversized.length) return { home: main, ...theirs, main };
   }
-  return { home: cwd, files, oversized, main };
+  return { home: cwd, ...own, main };
 }
 
 /** True when the repo has no command files, or you trusted exactly these contents. Fails closed on a file over 64 KB. */

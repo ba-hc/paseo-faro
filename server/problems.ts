@@ -107,14 +107,41 @@ const BARE = /^[A-Za-z0-9_@.+\\/:-]+$/;
 const exeMemo = new Map<string, { at: number; found: boolean }>();
 const EXE_MEMO_MS = 15_000;
 
+/**
+ * The directories of a PATH value. A Win32 entry may be quoted because it has spaces
+ * (`"C:\Program Files\nodejs"`), and the quotes are not part of the path; a quoted root
+ * (`"C:\"`) keeps its trailing separator. Splitting respects quotes, so a semicolon inside
+ * one entry never starts another. Exported for tests.
+ */
+export function pathDirs(raw: string, win = process.platform === "win32"): string[] {
+  const sep = win ? ";" : delimiter;
+  const out: string[] = [];
+  let current = "";
+  let quoted = false;
+  for (const ch of raw) {
+    if (ch === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (ch === sep && !quoted) {
+      out.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  out.push(current);
+  return out.map((dir) => dir.trim()).filter(Boolean);
+}
+
 /** Whether a program is on PATH. The answer is kept a few seconds: the panel asks every couple of seconds while a run is under way. */
-async function onPath(name: string): Promise<boolean> {
+export async function onPath(name: string): Promise<boolean> {
   const hit = exeMemo.get(name);
   if (hit && Date.now() - hit.at < EXE_MEMO_MS) return hit.found;
   const win = process.platform === "win32";
   const exts = win ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean) : [""];
   let found = false;
-  for (const dir of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
+  for (const dir of pathDirs(process.env.PATH ?? "", win)) {
     for (const ext of exts) {
       if (await isFile(join(dir, `${name}${ext}`))) {
         found = true;
@@ -167,13 +194,15 @@ export async function problemFacts(cwd: string): Promise<ProblemFacts> {
 
   const python: Array<{ name: string; text: string }> = [];
   const pythonNames = [...PYTHON_FILES.filter((n) => have.has(n)), ...names.filter((n) => /^requirements[\w.-]*\.(?:txt|in)$/i.test(n)).slice(0, 8)];
-  for (const name of pythonNames) {
-    const body = await text(join(cwd, name));
-    if (body !== null) python.push({ name, text: body });
-  }
+  const pythonTexts = await Promise.all(
+    pythonNames.map(async (name) => {
+      const body = await text(join(cwd, name));
+      return body === null ? null : { name, text: body };
+    }),
+  );
+  for (const found of pythonTexts) if (found) python.push(found);
 
-  const bins: string[] = [];
-  for (const name of ["tsc", "eslint", "pyright"]) if (await nodeBin(cwd, top, name)) bins.push(name);
+  const bins = (await Promise.all(["tsc", "eslint", "pyright"].map(async (name) => ((await nodeBin(cwd, top, name)) ? name : null)))).filter((n): n is string => n !== null);
 
   const exe: Record<string, string> = {};
   const wanted: Array<[string, boolean, boolean]> = [
@@ -182,11 +211,9 @@ export async function problemFacts(cwd: string): Promise<ProblemFacts> {
     ["go", have.has("go.mod"), false],
     ["cargo", have.has("Cargo.toml"), false],
   ];
-  for (const [name, needed, venv] of wanted) {
-    if (!needed) continue;
-    const found = await findExe(cwd, top, name, venv);
-    if (found) exe[name] = found;
-  }
+  // Looking a program up walks PATH and each virtualenv; the four don't wait for one another.
+  const exes = await Promise.all(wanted.map(async ([name, needed, venv]) => (needed ? [name, await findExe(cwd, top, name, venv)] as const : null)));
+  for (const hit of exes) if (hit && hit[1]) exe[hit[0]] = hit[1];
   return { names, packageJson, tsconfig, python, bins, exe };
 }
 
@@ -307,19 +334,29 @@ async function movesOf(cwd: string, base: string, tree: string | null, runs: rea
   for (const r of runs) if (!r.old.failed) for (const p of r.old.problems) had.add(p.path);
   const wanted = moves.filter((m) => (m.status === "M" || m.status === "R") && had.has(m.from ?? m.path));
   const unsure = new Set<string>();
+  const groups: Array<typeof wanted> = [];
+  for (let i = 0; i < wanted.length; i += 20) groups.push(wanted.slice(i, i + 20));
+  // Up to four of the groups' git reads at a time: they don't wait for one another, and a huge change doesn't start a process per group.
   const diffs: string[] = [];
-  for (let i = 0; i < wanted.length; i += 20) {
-    const group = wanted.slice(i, i + 20);
-    const paths = group.flatMap((m) => (m.from ? [m.from, m.path] : [m.path]));
-    // The prefixes are named so a git set to `diff.mnemonicPrefix` or `diff.noprefix` reads the same as any other.
-    const args = ["--literal-pathspecs", "diff", "-U0", "--find-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--", ...paths];
-    try {
-      diffs.push(await git(cwd, args, { timeout: 60_000 }));
-    } catch {
-      for (const m of group) unsure.add(m.path);
-    }
+  for (let i = 0; i < groups.length; i += 4) {
+    const batch = groups.slice(i, i + 4);
+    diffs.push(
+      ...(await Promise.all(
+        batch.map(async (group) => {
+          const paths = group.flatMap((m) => (m.from ? [m.from, m.path] : [m.path]));
+          // The prefixes are named so a git set to `diff.mnemonicPrefix` or `diff.noprefix` reads the same as any other.
+          const args = ["--literal-pathspecs", "diff", "-U0", "--find-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--", ...paths];
+          try {
+            return await git(cwd, args, { timeout: 60_000 });
+          } catch {
+            for (const m of group) unsure.add(m.path);
+            return "";
+          }
+        }),
+      )),
+    );
   }
-  return withHunks(moves, diffs.join("\n"), unsure);
+  return withHunks(moves, diffs.filter(Boolean).join("\n"), unsure);
 }
 
 /** The answer that needs no run, or the one a run couldn't make. */

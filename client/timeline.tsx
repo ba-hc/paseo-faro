@@ -1,7 +1,7 @@
 import { guarded } from "./boundary";
 import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspace, type AgentRef, type PluginClientContext, type PluginTimelineItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import { VisualCard } from "./visual";
@@ -154,6 +154,7 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
   const act = useRpc(limitAction);
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef<string | null>(null);
   const [auto, setAuto] = useState(d.autoResume);
   const [details, setDetails] = useState(false);
   // The countdown ticks while the card is open: a "14m" frozen at render time misleads in an hour.
@@ -177,6 +178,9 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
   );
   const resolved = !!state && (state.running || !!state.handedTo || (!!d.at && state.open !== d.at));
   const run = async (action: "handoff" | "resume" | "cancel", confirmed = false) => {
+    // A double tap before the busy state paints must not hand the same limit off twice.
+    if (busyRef.current) return;
+    busyRef.current = action;
     setBusy(action);
     try {
       const result = await act({ agentId: d.agentId, action, ...(confirmed ? { confirmed: true } : {}) });
@@ -186,6 +190,7 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
+      busyRef.current = null;
       setBusy(null);
     }
   };
@@ -264,7 +269,7 @@ function LimitCard({ item, theme, host }: PluginTimelineItemProps<z.output<typeo
           {/* The provider's own words tell a session limit from exhausted credits; folded, they don't shout. */}
           {d.message.trim() ? (
             <View>
-              <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} accessibilityLabel={details ? t("Hide details") : t("Details")} hitSlop={6} onPress={() => setDetails((v) => !v)} style={{ alignSelf: "flex-start" }}>
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} aria-expanded={details} accessibilityLabel={details ? t("Hide details") : t("Details")} hitSlop={6} onPress={() => setDetails((v) => !v)} style={{ alignSelf: "flex-start" }}>
                 {(s) => (
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 4, opacity: (s as Hover).hovered ? 1 : 0.8 }}>
                     <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>{details ? t("Hide details") : t("Details")}</Text>
@@ -379,7 +384,7 @@ function PlanCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<typ
       {finished ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
+          accessibilityState={{ expanded: open }} aria-expanded={open}
           accessibilityLabel={open ? t("Hide steps") : t("Plan, all {total} steps done. Show steps", { total })}
           onPress={() => setOpen((v) => !v)}
           style={(s) => [{ backgroundColor: (s as Hover).hovered ? k.hover : "transparent" }, ease]}
@@ -559,7 +564,10 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
   // "Judge anyway": the check decided, you want a model's read too.
   const judgeRpc = useRpc(arenaJudge);
   const [judging, setJudging] = useState(false);
+  const judgingRef = useRef(false);
   const judgeAnyway = () => {
+    if (judgingRef.current) return;
+    judgingRef.current = true;
     setJudging(true);
     void judgeRpc({ swarmId })
       .then((r) => {
@@ -568,7 +576,10 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
         if (r.agentId) openAgent(r.agentId);
       })
       .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
-      .finally(() => setJudging(false));
+      .finally(() => {
+        judgingRef.current = false;
+        setJudging(false);
+      });
   };
   const [copied, flashCopied] = useFlash();
   const [facts, setFacts] = useState<Record<string, ArenaFacts | null>>({});
@@ -577,22 +588,29 @@ function ArenaCard({ item, theme, agentId }: PluginTimelineItemProps<z.output<ty
   const { armed, arm, disarm } = useArm();
   const [armedId, setArmedId] = useState<string | null>(null);
   const [keeping, setKeeping] = useState<string | null>(null);
+  const keepingRef = useRef(false);
   const keep = async (winner: AgentRef, model: string) => {
+    if (keepingRef.current) return;
     if (!armed || armedId !== winner.id) {
       setArmedId(winner.id);
       arm();
       return;
     }
     disarm();
+    keepingRef.current = true;
     setArmedId(null);
     setKeeping(winner.id);
-    // Archiving the agents, not their worktrees: a loser's branch stays on disk until Sweep checks it.
-    const others = candidates.filter((r) => r.id !== winner.id);
-    const results = await Promise.allSettled(others.map((r) => paseo.agents.ref(r).archive()));
-    const failed = results.filter((r) => r.status === "rejected").length;
-    setKeeping(null);
-    if (failed) toast.error(t("Kept {model}. {n} couldn't be archived.", { model, n: failed }));
-    else toast.show(t("Kept {model}. Archived {n}.", { model, n: others.length }));
+    try {
+      // Archiving the agents, not their worktrees: a loser's branch stays on disk until Sweep checks it.
+      const others = candidates.filter((r) => r.id !== winner.id);
+      const results = await Promise.allSettled(others.map((r) => paseo.agents.ref(r).archive()));
+      const failed = results.filter((r) => r.status === "rejected").length;
+      if (failed) toast.error(t("Kept {model}. {n} couldn't be archived.", { model, n: failed }));
+      else toast.show(t("Kept {model}. Archived {n}.", { model, n: others.length }));
+    } finally {
+      keepingRef.current = false;
+      setKeeping(null);
+    }
   };
   const rows = candidates.map((r) => facts[r.id]).filter((f): f is ArenaFacts => !!f);
   return (

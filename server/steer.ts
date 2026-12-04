@@ -35,7 +35,10 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 export function createSteer(deps: SteerDeps = real) {
   const timers = new Map<string, Timer>();
   const chains = new Map<string, Promise<unknown>>();
+  /** A hold whose send-time refresh failed: retried a few times before waiting for you. */
+  const retries = new Map<string, number>();
   let recovered = false;
+  let recovering: Promise<void> | null = null;
 
   /** One operation at a time per agent, so a send and a cancel can't pass each other. */
   function serial<T>(agentId: string, job: () => Promise<T>): Promise<T> {
@@ -57,12 +60,19 @@ export function createSteer(deps: SteerDeps = real) {
     timers.delete(agentId);
   };
 
-  async function readHold(paseo: PaseoApi, agentId: string): Promise<{ hold: SteerHold | null; running: boolean; turn: string | null }> {
+  async function readHold(paseo: PaseoApi, agentId: string): Promise<{ hold: SteerHold | null; running: boolean; turn: string | null; archived: boolean }> {
     const handle = paseo.agents.ref(agentId);
     await handle.refresh();
     const snap = handle.current();
     if (!snap) throw new Error("Agent not found.");
-    return { hold: readSteer(snap.metadata as Record<string, unknown> | null), running: snap.status === "running", turn: snap.activeTurn?.turnId ?? null };
+    return {
+      hold: readSteer(snap.metadata as Record<string, unknown> | null),
+      // A turn that is still starting can take a steer too; sending an ordinary prompt at it would
+      // interrupt the prompt that is already being prepared.
+      running: snap.status === "running" || snap.status === "initializing",
+      turn: snap.activeTurn?.turnId ?? null,
+      archived: !!snap.archivedAt,
+    };
   }
 
   const write = (paseo: PaseoApi, agentId: string, hold: SteerHold | null) =>
@@ -73,12 +83,45 @@ export function createSteer(deps: SteerDeps = real) {
     stop(agentId);
     const handle = paseo.agents.ref(agentId);
     await write(paseo, agentId, null).catch(() => undefined);
+    // A steer aims at a turn. If there is none (it ended just before we got here), send the text as
+    // an ordinary prompt: the daemon's idle path starts a turn, and no steer is lost to the old one.
+    const behavior = running || hold.mode === "interrupt" ? { activeTurnBehavior: hold.mode } : undefined;
+    let failed: unknown = null;
     try {
-      await handle.send(hold.text, { activeTurnBehavior: hold.mode });
+      await handle.send(hold.text, behavior);
     } catch (error) {
-      // Put it back, waiting for you, so a failed send isn't a lost message.
-      await write(paseo, agentId, { ...hold, until: 0, error: message(error) }).catch(() => undefined);
-      throw error;
+      failed = error;
+    }
+    if (failed) {
+      // The turn a steer targeted can end or change between the read above and the send. That is a
+      // race, not a broken message: look once, and if the turn is gone send it as a normal prompt.
+      let after: ReturnType<typeof handle.current> = null;
+      if (hold.mode === "steer" && running) {
+        const refreshed = await handle.refresh().then(
+          () => true,
+          () => false,
+        );
+        if (refreshed) after = handle.current();
+      }
+      const afterTurn = after?.activeTurn?.turnId ?? null;
+      if (after && !after.archivedAt && (after.status !== "running" || (turn !== null && afterTurn !== turn))) {
+        running = after.status === "running";
+        turn = afterTurn;
+        // A turn that is still starting must not be interrupted by the retry: steer into it. Only a
+        // plainly idle agent gets an ordinary prompt.
+        const retry = running || after.status === "initializing" ? { activeTurnBehavior: "steer" as const } : undefined;
+        try {
+          await handle.send(hold.text, retry);
+          failed = null;
+        } catch (error) {
+          failed = error;
+        }
+      }
+      if (failed) {
+        // Put it back, waiting for you, so a failed send isn't a lost message.
+        await write(paseo, agentId, { ...hold, until: 0, error: message(failed) }).catch(() => undefined);
+        throw failed;
+      }
     }
     if (!running) return;
     // A provider that can't take a steer stops the turn and starts a new one: then it was an
@@ -108,7 +151,31 @@ export function createSteer(deps: SteerDeps = real) {
   /** The window is over: send, unless it was cancelled or replaced meanwhile. */
   function fire(paseo: PaseoApi, agentId: string, id: string): Promise<void> {
     return serial(agentId, async () => {
-      const { hold, running, turn } = await readHold(paseo, agentId);
+      let state: Awaited<ReturnType<typeof readHold>>;
+      try {
+        state = await readHold(paseo, agentId);
+      } catch (error) {
+        // A refresh can fail for a moment while the daemon reconnects. Losing the timer there would
+        // strand the hold until you opened the app, so retry briefly; a deleted agent stops after.
+        const n = (retries.get(agentId) ?? 0) + 1;
+        deps.log("steer:", error);
+        if (n <= 3) {
+          retries.set(agentId, n);
+          arm(paseo, agentId, id, 1_000);
+        } else {
+          retries.delete(agentId);
+        }
+        return;
+      }
+      retries.delete(agentId);
+      const { hold, running, turn, archived } = state;
+      if (archived) {
+        // An archived thread has no turn to steer: drop the hold and its timer instead of writing
+        // to a chat that is no longer there.
+        stop(agentId);
+        await write(paseo, agentId, null).catch(() => undefined);
+        return;
+      }
       if (!hold || hold.id !== id || hold.error) return;
       await deliver(paseo, agentId, hold, running, turn);
     });
@@ -120,9 +187,12 @@ export function createSteer(deps: SteerDeps = real) {
       const text = input.text.trim();
       if (!text) return Promise.reject(new Error("Nothing to send."));
       return serial(input.agentId, async () => {
-        const { hold: current, running, turn } = await readHold(paseo, input.agentId);
+        const { hold: current, running, turn, archived } = await readHold(paseo, input.agentId);
+        if (archived) throw new Error("This agent is archived.");
         const merged = mergeHold(current, text, input.mode);
-        const ms = input.hold && merged.mode === "steer" ? holdMs(seconds) : 0;
+        // A window is for a turn that can be steered. If it ended before this send arrived, the
+        // message goes now as an ordinary prompt instead of sitting on the agent for seconds.
+        const ms = input.hold && merged.mode === "steer" && running ? holdMs(seconds) : 0;
         const at = new Date(deps.now()).toISOString();
         if (ms <= 0) {
           await deliver(paseo, input.agentId, { id: current?.id ?? newSteerId(), at, ...merged }, running, turn);
@@ -138,7 +208,12 @@ export function createSteer(deps: SteerDeps = real) {
     /** Now sends the held steer; Cancel drops it and hands back its text (Edit puts that in the composer). */
     act(paseo: PaseoApi, input: { agentId: string; action: "now" | "cancel" }): Promise<{ text: string | null }> {
       return serial(input.agentId, async () => {
-        const { hold, running, turn } = await readHold(paseo, input.agentId);
+        const { hold, running, turn, archived } = await readHold(paseo, input.agentId);
+        if (archived) {
+          stop(input.agentId);
+          await write(paseo, input.agentId, null).catch(() => undefined);
+          return { text: null };
+        }
         if (!hold) return { text: null };
         if (input.action === "now") {
           await deliver(paseo, input.agentId, hold, running, turn);
@@ -153,19 +228,28 @@ export function createSteer(deps: SteerDeps = real) {
     /** After a daemon restart: holds still on agents count down again; stale ones are dropped. Once per run. */
     async recover(paseo: PaseoApi): Promise<void> {
       if (recovered) return;
-      recovered = true;
-      let cursor: string | undefined;
-      do {
-        const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
-        for (const e of page.entries as Array<Record<string, unknown>>) {
-          const a = (e.agent ?? e) as { id: string; metadata?: Record<string, unknown> | null };
-          const hold = readSteer(a.metadata);
-          if (!hold || hold.error || timers.has(a.id)) continue;
-          if (deps.now() - Date.parse(hold.at) > HOLD_STALE_MS) await write(paseo, a.id, null).catch(() => undefined);
-          else arm(paseo, a.id, hold.id, Math.max(500, hold.until - deps.now()));
-        }
-        cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
-      } while (cursor);
+      if (recovering) return recovering;
+      recovering = (async () => {
+        let cursor: string | undefined;
+        do {
+          const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+          for (const e of page.entries as Array<Record<string, unknown>>) {
+            const a = (e.agent ?? e) as { id: string; metadata?: Record<string, unknown> | null };
+            const hold = readSteer(a.metadata);
+            if (!hold || hold.error || hold.until <= 0 || timers.has(a.id)) continue;
+            const at = Date.parse(hold.at);
+            if (!Number.isFinite(at) || deps.now() - at > HOLD_STALE_MS) await write(paseo, a.id, null).catch(() => undefined);
+            else arm(paseo, a.id, hold.id, Math.max(500, hold.until - deps.now()));
+          }
+          cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+        } while (cursor);
+        recovered = true;
+      })();
+      try {
+        await recovering;
+      } finally {
+        recovering = null;
+      }
     },
 
     /** Timers waiting, for tests. */

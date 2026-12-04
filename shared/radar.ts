@@ -270,6 +270,12 @@ const named = (s: TellSide): string => {
 export const sideName = named;
 
 /**
+ * A conflict path as one line of a note. A native git repository may hold a path with a newline or a
+ * tab in it; left as it is, that path would add a line the note never meant to write.
+ */
+const oneLine = (path: string): string => path.replace(/[\r\n\t]+/g, " ").slice(0, 300);
+
+/**
  * The message an agent gets when its branch will conflict with another. `other` is the side it is
  * about; `diff` is what that side changed in the clashing files, already trimmed and with secrets
  * masked. For `main` the branch is the one to move: main is never asked to. Plain text: it is the
@@ -277,7 +283,7 @@ export const sideName = named;
  */
 export function tellText(input: { other: TellSide; files: readonly Conflict[]; diff: string; mergeFirst: "mine" | "other" | "main" | null }): string {
   const { other, files, diff } = input;
-  const list = files.slice(0, TELL_FILES).map((f) => `- ${f.path} (${KIND_LINE[f.kind]})`);
+  const list = files.slice(0, TELL_FILES).map((f) => `- ${oneLine(f.path)} (${KIND_LINE[f.kind]})`);
   const more = files.length > TELL_FILES ? [`- … and ${files.length - TELL_FILES} more`] : [];
   const head = other.main
     ? "Faro's collision radar: main moved, and your branch will conflict with it when you merge."
@@ -336,15 +342,15 @@ function noLines(h: FileHunks): string {
  */
 export function updateText(input: { items: readonly UpdateItem[]; total: number }): string {
   const { items, total } = input;
-  const list = items.slice(0, TELL_FILES).map((f) => `- ${f.path} (${KIND_LINE[f.kind]})`);
+  const list = items.slice(0, TELL_FILES).map((f) => `- ${oneLine(f.path)} (${KIND_LINE[f.kind]})`);
   const more = total > list.length ? [`- … and ${total - list.length} more`] : [];
   const body: string[] = [];
   for (const f of items) {
     const h = f.hunks;
     if (h.status === "regions") {
-      for (const r of h.regions) body.push(`${f.path}, lines ${r.start}-${r.end}`, ...regionText(r, { a: "your branch", b: "main" }));
-      if (h.more) body.push(`${f.path}: … ${h.more} more ${h.more === 1 ? "region" : "regions"} not shown.`);
-    } else body.push(`${f.path}: ${noLines(h)}`);
+      for (const r of h.regions) body.push(`${oneLine(f.path)}, lines ${r.start}-${r.end}`, ...regionText(r, { a: "your branch", b: "main" }));
+      if (h.more) body.push(`${oneLine(f.path)}: … ${h.more} more ${h.more === 1 ? "region" : "regions"} not shown.`);
+    } else body.push(`${oneLine(f.path)}: ${noLines(h)}`);
   }
   const text = trimDiff(body.join("\n"), UPDATE_LINES);
   return [

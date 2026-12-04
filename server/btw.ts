@@ -48,7 +48,58 @@ type Snap = { cwd: string; workspaceId: string | null; provider: string; model: 
 
 export function createBtw(deps: BtwDeps = real) {
   const helpers = new Map<string, { id: string; timer: ReturnType<typeof setTimeout> | null }>();
+  /** One question at a time per helper: two devices asking at once must reuse one agent, not
+   * start two and lose track of the first. */
+  const flights = new Map<string, Promise<unknown>>();
   const key = (agentId: string, kind: Kind) => `${agentId}:${kind}`;
+
+  function serial<T>(k: string, job: () => Promise<T>): Promise<T> {
+    const run = (flights.get(k) ?? Promise.resolve()).then(job, job);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    flights.set(k, tail);
+    void tail.then(() => {
+      if (flights.get(k) === tail) flights.delete(k);
+    });
+    return run;
+  }
+
+  let recovered = false;
+  let recovering: Promise<void> | null = null;
+  /**
+   * Helpers a previous daemon run left behind: hidden, with no panel that could close them and no
+   * idle timer in this process. The first question archives them before it starts its own helper.
+   */
+  function recover(paseo: PaseoApi): Promise<void> {
+    if (recovered) return Promise.resolve();
+    if (recovering) return recovering;
+    recovering = (async () => {
+      try {
+        if (typeof paseo.agents.list !== "function") return;
+        const ours = new Set([...helpers.values()].map((h) => h.id));
+        let cursor: string | undefined;
+        do {
+          const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+          for (const entry of page.entries as Array<Record<string, unknown>>) {
+            const a = (entry.agent ?? entry) as { id: string; archivedAt?: string | null; metadata?: Record<string, unknown> | null };
+            if (!a?.id || a.archivedAt || ours.has(a.id) || a.metadata?.["faro.role"] !== ROLE_BTW) continue;
+            await paseo.agents.ref(a.id).archive().catch(() => undefined);
+          }
+          const next = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+          cursor = next && next !== cursor ? next : undefined;
+        } while (cursor);
+        recovered = true;
+      } catch (error) {
+        // Listing the agents is housekeeping: a transient failure must not stop the question.
+        console.error("Faro: side chat helpers:", error);
+      }
+    })().finally(() => {
+      recovering = null;
+    });
+    return recovering;
+  }
 
   async function snapshot(paseo: PaseoApi, agentId: string): Promise<Snap> {
     const handle = paseo.agents.ref(agentId);
@@ -89,7 +140,7 @@ export function createBtw(deps: BtwDeps = real) {
   }
 
   /** Runs one prompt on the helper for `k`, starting one if there is none alive. Returns what it said and who it was. */
-  async function converse(
+  async function runConverse(
     paseo: PaseoApi,
     k: string,
     start: () => Promise<{ workspaceId: string; options: Record<string, unknown>; by: string; otherVendor: boolean }>,
@@ -107,9 +158,16 @@ export function createBtw(deps: BtwDeps = real) {
         const meta = s.metadata as Record<string, unknown> | null;
         by = typeof meta?.["faro.lane"] === "string" ? (meta["faro.lane"] as string) : "";
         otherVendor = meta?.["faro.btwOther"] === true;
-        const r = await handle.run(follow, { timeoutMs: WAIT_MS });
-        keepFor(paseo, k);
-        return { text: finish(r), by, otherVendor };
+        try {
+          const r = await handle.run(follow, { timeoutMs: WAIT_MS });
+          keepFor(paseo, k);
+          return { text: finish(r), by, otherVendor };
+        } catch (error) {
+          // The same as a helper that fails on its first answer: drop it rather than handing the
+          // next question to a stopped or permission-blocked agent.
+          await drop(paseo, k);
+          throw error;
+        }
       }
       await drop(paseo, k);
     }
@@ -126,6 +184,17 @@ export function createBtw(deps: BtwDeps = real) {
       await drop(paseo, k);
       throw error;
     }
+  }
+
+  /** One question at a time for this helper, so a concurrent ask can't start a second agent. */
+  function converse(
+    paseo: PaseoApi,
+    k: string,
+    start: () => Promise<{ workspaceId: string; options: Record<string, unknown>; by: string; otherVendor: boolean }>,
+    first: string,
+    follow: string,
+  ): Promise<{ text: string; by: string; otherVendor: boolean }> {
+    return serial(k, () => runConverse(paseo, k, start, first, follow));
   }
 
   function finish(r: { status: string; lastMessage?: string | null; error?: string | null }): string {
@@ -157,6 +226,7 @@ export function createBtw(deps: BtwDeps = real) {
 
   return {
     async ask(paseo: PaseoApi, values: FaroValues | null, input: { agentId: string; question: string }): Promise<{ answer: string; by: string }> {
+      await recover(paseo);
       const snap = await snapshot(paseo, input.agentId);
       if (!snap.workspaceId) throw new Error("This agent isn't in a workspace the side chat can use.");
       const excerpt = threadExcerpt(await deps.thread(paseo, input.agentId));
@@ -165,6 +235,7 @@ export function createBtw(deps: BtwDeps = real) {
     },
 
     async check(paseo: PaseoApi, values: FaroValues | null, input: { agentId: string; claim: string }): Promise<{ verdict: Verdict | null; evidence: string; by: string; otherVendor: boolean }> {
+      await recover(paseo);
       const snap = await snapshot(paseo, input.agentId);
       if (!snap.workspaceId) throw new Error("This agent isn't in a workspace the side chat can use.");
       const excerpt = threadExcerpt(await deps.thread(paseo, input.agentId));

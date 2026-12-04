@@ -1,5 +1,123 @@
 # Changelog
 
+## 1.23.0 — 2026-12-04
+
+Faro now keeps OpenCode to free and cheap models, and falls back to a model's free twin when a gateway runs out. Home gains Single agent and Orchestrator modes. Swarms survive rate limits and restarts, and the app is lighter and readable at AA contrast.
+
+### Measured, with the daily routing
+Four arms on the same host, all with a Claude Sonnet 5.5 lead at medium effort and no permission prompts:
+- Faro Single agent;
+- Faro Orchestrator, with workers on free or cheap OpenCode models;
+- plain Paseo;
+- plain `claude -p`.
+
+There were four tasks: shop, invoice refactor, event bus and cache debugging. Correctness is a cross-test matrix: each arm's code runs against the test suites every earlier round wrote for that task, 5 to 18 suites each. A suite that hangs counts as failed. Cost is the API-equivalent price of the Claude transcripts; free OpenCode workers cost $0.
+
+| | Time | Cost | Correctness |
+|---|---|---|---|
+| Faro Single agent | 280 s | $1.04 | 97.5 % |
+| Faro Orchestrator | 317 s | $1.11 | 97.7 % |
+| plain Paseo | **238 s** | **$0.97** | 97.7 % |
+| plain Claude Code | 254 s | $1.18 | 94.9 % |
+
+- **Against plain Claude Code:** Faro is 12 % cheaper, sends less fresh input per task (35–41K tokens against 40–52K) and keeps correctness higher. Two hidden suites hung on plain Claude Code's event bus. Faro is 10 % slower.
+- **Against plain Paseo:** on tasks this short (half a minute to two minutes each), Faro is not ahead. Single agent costs 7 % more and takes 18 % longer for the same correctness, and Orchestrator is the slowest arm.
+- **Caveats:** one run per cell; the same task has varied 2.4× between runs before.
+
+The bench also caught a bug, fixed here: a Single agent started from the CLI still got a checks track.
+
+### Only free or cheap OpenCode models
+- **`routeSpend`, `cheap` by default: a hard rule over every route, pin and ask.**
+  - OpenCode Go draws on a weekly dollar limit and Zen bills per token. Faro keeps to models that cost nothing or at most $0.20 in and $0.70 out per million tokens: DeepSeek v4.1 Flash, Hy4 Flash, MiMo Flash, GLM 5.3 Flash, Qwen 3.8 Flash, MiniMax M3.1 Flash, GPT-6 Luna, Haiku, and every `-free` model.
+  - Prices are models.dev's of 2026-12-04, in `shared/prices.ts`. A model the table doesn't know counts as expensive.
+  - `free` keeps OpenCode to $0 models; `any` lifts the rule. Subscriptions you sign in with are not priced.
+  - In **Settings → Routing → What OpenCode may cost**.
+- **Free models are scored by what they are.** One with a track record (DeepSeek, GLM, Qwen, MiniMax…) gets a small lift for builds, reads, quick jobs and reviews. A stealth or alpha model gets none, and loses points on plans, hard bugs and UI. Before, stealth free models could top plans and reviews.
+- **Labs, not gateways.** Reviews tell apart the labs behind OpenCode (Zhipu, Alibaba, MiniMax, Xiaomi, Tencent, Moonshot, xAI, NVIDIA, Meituan), so "another vendor" holds between OpenCode models too.
+- **New default workhorses:** DeepSeek v4.1 Flash on Go at `max`, its free twin on Zen, Gemini Hydrogen through Antigravity, and the latest Sonnet. A stored list is kept as it is. `routeWorkhorses` now takes at most 16 globs of 200 characters with three `*` at most.
+
+### When a gateway runs out
+- **The whole gateway is marked out**, not only the thread that hit the limit: until its reset, six hours when none is given, eight days at most. Its paid lanes drop 12 points on every route.
+- **The free twin first.** The limit card's Continue on and a quota hand-off go to the same model's free twin (`opencode-go/deepseek-v4.1-flash` → `opencode/deepseek-v4.1-flash-free`) when there is one, else to another vendor.
+- **A swarm worker that hits its quota** now follows Hand off on quota; it used to stay pinned.
+
+### Single agent and Orchestrator
+- **Two new tabs on Home.**
+  - **Single agent:** one agent, no Faro delegation tools, no checks track. The fastest on small tasks.
+  - **Orchestrator:** the default, replacing Project. It gets the delegation tools even with routing tools off, always starts the checks track, and its notes carry the crew's three loops: a build-and-test gate with one retry, a two-strike cap before a step goes up a tier, and rules worth keeping saved with `faro_note`.
+  - From the CLI: `paseo run --label faro.crew=solo` (or `orchestrator`).
+- **Small specs work alone.** A spec of 1.7 KB or less gets no checks track, and a review the lead delegates is skipped at once. On the DeepSeek bench, every small spec lost time with a track (+17 % time, ×2.2 cost), and every spec of 1.9 KB or more won (−15 % time).
+- **The review reaches a working lead.** When a review the lead delegated finishes while the lead still works, its findings are steered into the lead's turn once.
+- **Checks and reviews take the best lane**, even when one agent already runs on it. The checks writer's effort is capped at medium.
+- **No second run of a green check.** Once the project check passed on a tree, a request to run the same check on the same tree is declined once per agent.
+
+### Routing simulator
+- **Settings → Routing simulator.** Five presets: Balanced multi-vendor, Save Claude quota, Claude lead only, Max quality, and OpenCode Go & fast. Each shows the pick for all seven task kinds before and after, the top candidates with each factor's points, and an Apply button. Every preset keeps `routeSpend` at `cheap`.
+
+### Swarms and parallel builds
+- **A DAG view.** The swarm card switches between the honeycomb and a graph of the steps. A step opens its diff (up to 50 files, 120 KB), **Retry failed (n)** reruns only the failed steps in the worktrees they kept, and a rate-limited step shows "attempt 2/3, retry in 40 s".
+- **Rate limits are not failures.** A 429 retries the same model up to twice with backoff (20 s base, 5 min at most, honouring retry-after). After that the step's checks and merge run again on its worktree without a model, then it moves to another vendor at the same tier.
+- **Lanes per subscription.** At most three running steps each on Claude, Codex and Google, and four on DeepSeek and OpenCode, first come first served across swarms.
+- **Two running steps never write the same file.**
+- **Steps survive a restart:** each holds a 3-minute lease, and a step whose lease ran out is queued again with its worktree kept.
+- **Parallel builds roll.** A step starts as soon as the steps it needs are merged, rather than a wave at a time. A dependency cycle is an error. Stop archives the agents at work, and a second start of the same build is refused.
+- **Archiving a workspace stops its swarm or parallel build.**
+
+### Fixes
+- **No double resume:** a quota wait and an outage retry no longer both send "continue" to one thread, and turning outage retry off survives a restart.
+- **PR care:** it never merges while unresolved review threads can't be read, works with GitHub Enterprise URLs, and stops watching after three failed reads or when the thread is archived.
+- **House checks:** globs take at most three `*` runs and match in linear time. Untracked symlinks are not followed, and in `faro-allow` the longest matching name wins. A rule with four or more `*` runs no longer parses.
+- **Subagent results** come back as one `faro-result {...}` line; the old fenced block is still read.
+- **Paths:**
+  - symlink and path containment in the proof lab, trust, safety, envs, twice, approve and the reviewer;
+  - problem matching is no longer quadratic;
+  - many double-tap and race fixes.
+- **Scope on Windows:** a swarm step's scope check ignores case there.
+
+### Lighter and faster
+- **Smaller bundles.** The app is 11 % smaller (2.05 → 1.82 MB) and the daemon 6 % (2.44 → 2.30 MB).
+  - The Spanish interface now comes from the daemon, cached per host. The first Spanish load shows English until it arrives.
+  - The 14 Shiki grammars and 2 themes ride gzipped.
+- **Native git sidecar (Linux arm64).** One `faro-native` process answers the git reads Faro does most (top, head, status) instead of a `git` process per read.
+  - It is used only when the binary's SHA-256 matches `native/faro-native/manifest.json`. Each kind of read is checked against the git CLI for its first three answers and turned off if the two disagree.
+  - Other platforms use the CLI as before. `FARO_NATIVE=0` turns it off.
+- **Long lists:** Mission Control and the sidebar show 50 rows at a time, with "Show N more".
+- **Git-history tools stay out of small jobs:** quick and explore tasks, and folders with fewer than two commits.
+
+### Sidebar and accessibility
+- **Sidebar, after [Sidebar+](https://paseo.sh/plugins/finly/sidebar-plus):**
+  - each row shows its branch (worktrees) and uncommitted `+12 −3`;
+  - the view menu gains Collapse all, Expand all, and Jump to the open thread.
+- **States are announced:** Faro's toggles, tabs and menus carry `aria-checked`, `aria-selected`, `aria-expanded`, `aria-disabled` and `aria-busy` (84 attributes on 71 controls), since the web app ignores React Native's `accessibilityState`.
+- **Accent text meets 4.5:1:** links and "Show 25 more" in a theme's accent colour are mixed toward the text colour until they reach AA on every surface. Paseo's green `#20744A` reads as `#619C7F` on dark.
+- **Mission Control's title** no longer shrinks to "M…" in a narrow panel.
+
+### Never route to
+- **`routeBlocked`: globs over lanes Faro never delegates to.**
+  - This holds even when an agent asks for that model by name (`faro_delegate` with `model: "haiku"`) or a task kind is pinned to it.
+  - With `claude*`, Faro never delegates to Claude: the main agent you started there keeps it, and delegated work goes to your other subscriptions when they have quota.
+  - The settings lists hide blocked lanes; your own manual picks are not affected.
+  - Up to 16 globs, in **Settings → Routing → Never route to**.
+- **The checks hint no longer names Haiku when Haiku is blocked.** Before, the lead's notes told it to ask for Haiku whenever a Claude model was among the workhorses, and the router honoured the request.
+
+### Checks from the start
+- **`autoChecks`: Faro starts the checks track itself.** The moment a main agent's first build, debug or UI turn begins, Faro starts a checks writer on the best lane for the job, on another vendor when one is free. Its brief is your words plus "checks from the spec alone".
+- **The checks reach the lead without being asked for.** When they are ready and the lead is still working, Faro steers them into its turn with the next step. The lead can also collect them with `faro_result` and `agent: "checks"`. If the lead's turn completes without them, Faro stops the writer.
+- **No two suites.** While the writer works, the lead creates no test files.
+- **A slow writer doesn't hold the answer:** after six minutes, Faro stops it and the lead writes one suite itself.
+- **Review first, briefly:** once the code passes the checks, the lead sends its diff to a reviewer from another vendor.
+
+### Under the hood
+- **`server/main.ts` is now three lines.** The daemon lives in `server/plugin/`, `server/hooks/` and `server/rpc/`, and the app's biggest files are split into folders. `tests/architecture.test.mjs` keeps imports one-way.
+- **Bugs become property tests:**
+  - 211 properties cover every bug fixed since 1.0;
+  - invariant tests over `shared/` and `server/`;
+  - eight open counterexamples are kept as `todo` with their minimal input.
+- **A flow benchmark** in `bench/flows` runs each Faro flow against one plain agent and scores it by code.
+
+### Docs
+- [Picking a model](docs/FLOWS.md#picking-a-model) gains the spend rule and the price rows. [Quota limit](docs/FLOWS.md#quota-limit) gains the gateway mark and the free twin. [Checks from the start](docs/FLOWS.md#checks-from-the-start) gains the crew modes and the small-spec rule.
+
 ## 1.22.0 — 2026-12-03
 
 A Sonnet lead on Faro now beats plain Claude Code on the same model, finishing sooner and costing less with the same correctness and code quality. Measured on ten tasks, the two setups run side by side: 76.4 min and $9.40 against 102.8 min and $12.67.

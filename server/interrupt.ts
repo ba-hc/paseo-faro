@@ -154,6 +154,9 @@ export function madeBy(command: string, cwd: string | null | undefined, exists: 
 /** A snooze that ran out, with what the notice about it needs: the kind of item, and where it lives. */
 export type Woke = { paseo: PaseoApi; agentId: string; title: string | null; label: Label; type: AlertType; workspaceId: string | null };
 
+/** The in-memory side of a snooze, with the fields a later notice needs after the agent's refresh. */
+type Snoozed = { wake: Wake; at: string; title: string | null; cwd: string | null };
+
 const shorten = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
 export class Interrupts {
@@ -162,8 +165,12 @@ export class Interrupts {
   private created = new Map<string, Map<string, number>>();
   /** Requests that would create files, by request id, until you answer them. */
   private creating = new Map<string, { agentId: string; paths: string[] }>();
-  private snoozed = new Map<string, { wake: Wake; at: string; title: string | null; cwd: string | null }>();
+  private snoozed = new Map<string, Snoozed>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** One snooze change at a time per agent, so a wake can't clear a snooze set a moment later. */
+  private snoozeChains = new Map<string, Promise<unknown>>();
+  /** Bumped when an agent is archived: a snooze request still in flight must not revive it. */
+  private snoozeGen = new Map<string, number>();
   private lastPrTick = 0;
   private recovered = false;
   private recovering = false;
@@ -180,6 +187,20 @@ export class Interrupts {
   constructor(onWake: (wake: Woke) => Promise<void>, now: () => number = Date.now) {
     this.onWake = onWake;
     this.now = now;
+  }
+
+  /** One operation at a time per agent, so a wake and a new snooze can't pass each other. */
+  private serial<T>(agentId: string, job: () => Promise<T>): Promise<T> {
+    const run = (this.snoozeChains.get(agentId) ?? Promise.resolve()).then(job, job);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.snoozeChains.set(agentId, tail);
+    void tail.then(() => {
+      if (this.snoozeChains.get(agentId) === tail) this.snoozeChains.delete(agentId);
+    });
+    return run;
   }
 
   // ── Projects ──
@@ -415,12 +436,23 @@ export class Interrupts {
       await this.wake(paseo, agentId, false, true);
       return;
     }
-    const handle = paseo.agents.ref(agentId);
-    await handle.refresh().catch(() => null);
-    const at = new Date(this.now()).toISOString();
-    await handle.setMetadata({ [SNOOZE_META]: { wake, at, v: 1 } });
-    this.snoozed.set(agentId, { wake, at, title: handle.current()?.title ?? null, cwd: handle.cwd ?? null });
-    this.arm(paseo, agentId);
+    return this.serial(agentId, async () => {
+      const gen = this.snoozeGen.get(agentId) ?? 0;
+      const handle = paseo.agents.ref(agentId);
+      await handle.refresh().catch(() => null);
+      const snap = handle.current() as { archivedAt?: string | null } | null;
+      if ((this.snoozeGen.get(agentId) ?? 0) !== gen || snap?.archivedAt) return;
+      const at = new Date(this.now()).toISOString();
+      await handle.setMetadata({ [SNOOZE_META]: { wake, at, v: 1 } });
+      // Archived while that write was in flight: don't resurrect a card that is gone.
+      if ((this.snoozeGen.get(agentId) ?? 0) !== gen) {
+        this.snoozed.delete(agentId);
+        await handle.setMetadata({ [SNOOZE_META]: null }).catch(() => undefined);
+        return;
+      }
+      this.snoozed.set(agentId, { wake, at, title: handle.current()?.title ?? null, cwd: handle.cwd ?? null });
+      this.arm(paseo, agentId);
+    });
   }
 
   private arm(paseo: PaseoApi, agentId: string): void {
@@ -429,42 +461,59 @@ export class Interrupts {
     if (old) clearTimeout(old);
     this.timers.delete(agentId);
     if (!s || s.wake.kind !== "time") return;
-    const ms = Date.parse(s.wake.at) - this.now();
-    if (ms <= 0) {
-      void this.wake(paseo, agentId, true);
+    const at = Date.parse(s.wake.at);
+    const ms = at - this.now();
+    // A malformed time can't be waited on; wake now rather than schedule NaN.
+    if (!Number.isFinite(ms) || ms <= 0) {
+      void this.wake(paseo, agentId, true, false, s);
       return;
     }
     const timer = setTimeout(() => {
+      // A newer snooze may have replaced this timer while this callback sat in the queue.
+      if (this.timers.get(agentId) !== timer) return;
       this.timers.delete(agentId);
-      if (Date.parse(s.wake.kind === "time" ? s.wake.at : "") - this.now() > 1000) this.arm(paseo, agentId);
-      else void this.wake(paseo, agentId, true);
+      if (this.snoozed.get(agentId) !== s) return;
+      if (at - this.now() > 1000) this.arm(paseo, agentId);
+      else void this.wake(paseo, agentId, true, false, s);
     }, Math.min(ms, MAX_TIMER_MS));
     (timer as { unref?: () => void }).unref?.();
     this.timers.set(agentId, timer);
   }
 
   /** Ends a snooze: the item is back in the inbox. `announce` sends a notice when you'd get one. */
-  async wake(paseo: PaseoApi, agentId: string, announce: boolean, force = false): Promise<void> {
-    const s = this.snoozed.get(agentId);
-    if (!s && !force) return;
-    this.snoozed.delete(agentId);
-    const timer = this.timers.get(agentId);
-    if (timer) clearTimeout(timer);
-    this.timers.delete(agentId);
-    try {
-      await paseo.agents.ref(agentId).setMetadata({ [SNOOZE_META]: null });
-    } catch (error) {
-      console.error(`Faro: snooze ${agentId.slice(0, 8)}:`, error);
-    }
-    if (!announce || !s) return;
-    // The notice goes at the item's own level, so read what it waits on now.
-    const handle = paseo.agents.ref(agentId);
-    await handle.refresh().catch(() => null);
-    const metadata = (handle.current() as { metadata?: Record<string, unknown> | null } | null)?.metadata ?? null;
-    const waiting = readWaiting(metadata);
-    const type: AlertType = waiting ? (waiting.type ?? (waiting.kind === "plan" ? "plan" : waiting.kind === "question" ? "question" : "permission")) : readFailed(metadata) ? "failure" : "question";
-    const label = wakeLabel(s.wake, new Date(this.now()));
-    await this.onWake({ paseo, agentId, title: s.title, label, type, workspaceId: handle.workspaceId ?? null }).catch(() => undefined);
+  async wake(paseo: PaseoApi, agentId: string, announce: boolean, force = false, only?: Snoozed): Promise<void> {
+    await this.serial(agentId, async () => {
+      const s = this.snoozed.get(agentId);
+      // A timer or PR check may have read an old snooze before you set a new one. Only that snooze
+      // (when `only` is given) is allowed to end; a newer one stays.
+      if (only ? s !== only : !s && !force) return;
+      const had = s ?? null;
+      this.snoozed.delete(agentId);
+      const timer = this.timers.get(agentId);
+      if (timer) clearTimeout(timer);
+      this.timers.delete(agentId);
+      try {
+        await paseo.agents.ref(agentId).setMetadata({ [SNOOZE_META]: null });
+      } catch (error) {
+        console.error(`Faro: snooze ${agentId.slice(0, 8)}:`, error);
+      }
+      if (!announce || !had) return;
+      // The notice goes at the item's own level, so read what it waits on now.
+      const handle = paseo.agents.ref(agentId);
+      await handle.refresh().catch(() => null);
+      const snap = handle.current() as { metadata?: Record<string, unknown> | null; archivedAt?: string | null } | null;
+      // Archived while the metadata write was in flight: the card is gone, so is its notice.
+      if (snap?.archivedAt) return;
+      const metadata = snap?.metadata ?? null;
+      const waiting = readWaiting(metadata);
+      const type: AlertType = waiting
+        ? (waiting.type ?? (waiting.kind === "plan" ? "plan" : waiting.kind === "question" ? "question" : "permission"))
+        : readFailed(metadata)
+          ? "failure"
+          : "finished";
+      const label = wakeLabel(had.wake, new Date(this.now()));
+      await this.onWake({ paseo, agentId, title: had.title, label, type, workspaceId: handle.workspaceId ?? null }).catch(() => undefined);
+    });
   }
 
   /**
@@ -476,17 +525,17 @@ export class Interrupts {
     const s = this.snoozed.get(agentId);
     if (!s) return;
     if (kind === "ended") {
-      if (s.wake.kind === "turn") void this.wake(paseo, agentId, true);
+      if (s.wake.kind === "turn") void this.wake(paseo, agentId, true, false, s);
       return;
     }
     // A turn starting is the answer for everything but "when its next turn ends".
     if (kind === "started" && s.wake.kind === "turn") return;
-    void this.wake(paseo, agentId, false);
+    void this.wake(paseo, agentId, false, false, s);
   }
 
   /** You're back at a Faro window: snoozes until then end; the inbox shows them. */
   back(paseo: PaseoApi): void {
-    for (const [id, s] of this.snoozed) if (s.wake.kind === "back") void this.wake(paseo, id, false);
+    for (const [id, s] of this.snoozed) if (s.wake.kind === "back") void this.wake(paseo, id, false, false, s);
   }
 
   /** Pull-request wakes: looked at every couple of minutes from the daemon's timer. */
@@ -494,15 +543,15 @@ export class Interrupts {
     const due = [...this.snoozed.entries()].filter(([, s]) => (s.wake.kind === "merge" || s.wake.kind === "checks") && s.cwd);
     if (!due.length || (!force && this.now() - this.lastPrTick < 110_000)) return;
     this.lastPrTick = this.now();
-    const byCwd = new Map<string, Array<[string, Wake]>>();
-    for (const [id, s] of due) byCwd.set(s.cwd!, [...(byCwd.get(s.cwd!) ?? []), [id, s.wake]]);
+    const byCwd = new Map<string, Array<[string, Snoozed]>>();
+    for (const [id, s] of due) byCwd.set(s.cwd!, [...(byCwd.get(s.cwd!) ?? []), [id, s]]);
     for (const [cwd, items] of byCwd) {
       const status = await prStatus(cwd).catch(() => null);
       const pr = status?.pr;
       if (!pr) continue;
-      for (const [id, wake] of items) {
-        if (wake.kind === "merge" && pr.number === wake.pr && pr.state !== "OPEN") await this.wake(paseo, id, true);
-        if (wake.kind === "checks" && (wake.pr === null || pr.number === wake.pr) && !status.checks.pending) await this.wake(paseo, id, true);
+      for (const [id, s] of items) {
+        if (s.wake.kind === "merge" && pr.number === s.wake.pr && pr.state !== "OPEN") await this.wake(paseo, id, true, false, s);
+        if (s.wake.kind === "checks" && (s.wake.pr === null || pr.number === s.wake.pr) && !status.checks.pending) await this.wake(paseo, id, true, false, s);
       }
     }
   }
@@ -535,6 +584,7 @@ export class Interrupts {
   }
 
   forget(agentId: string): void {
+    this.snoozeGen.set(agentId, (this.snoozeGen.get(agentId) ?? 0) + 1);
     this.created.delete(agentId);
     this.snoozed.delete(agentId);
     const timer = this.timers.get(agentId);
@@ -546,5 +596,8 @@ export class Interrupts {
   dispose(): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    this.snoozed.clear();
+    this.snoozeChains.clear();
+    this.snoozeGen.clear();
   }
 }

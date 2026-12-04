@@ -13,6 +13,7 @@ import {
   readIssue,
   routeTask,
   startCouncil,
+  CREW_META,
   type FaroProfile,
 } from "../shared/contracts";
 import { seatsFor, type CouncilPack } from "../shared/council";
@@ -40,7 +41,7 @@ import { HiveHow, HiveSize } from "./hive";
 import { SomedayButton } from "./someday";
 import { EtaLine } from "./eta";
 import { composerHost } from "./self";
-import { COUNCIL_STARTERS, HEADLINES, HOME_GLASS, KIND_PHRASE, MODES, PLACEHOLDERS, PLAN_FIRST, STARTERS, heroInk, type Mode } from "./home/constants";
+import { COUNCIL_STARTERS, HEADLINES, HOME_GLASS, KIND_PHRASE, MODES, PLACEHOLDERS, PLAN_FIRST, STARTERS, heroInk, inProjectMode, type Mode } from "./home/constants";
 import { homeTop, insideRoot, riseOf } from "./home/fx";
 import { HOME_PROMPT_ID, WandPanel } from "./home/Wand";
 import { shapePrompt, type Shape } from "./composer";
@@ -188,7 +189,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const riseBar = useRise(5, first);
   const whyDelay = riseOf(first, 3).delay + (first ? 420 : 120);
 
-  const modeOf = (value: string | undefined): Mode | null => (["chat", "project", "new", "swarm", "hive", "council"] as const).find((m) => m === value) ?? null;
+  const modeOf = (value: string | undefined): Mode | null => (["chat", "solo", "project", "new", "swarm", "hive", "council"] as const).find((m) => m === value) ?? null;
   const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "project");
   const [name, setName] = useState(params.name ?? "");
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
@@ -327,7 +328,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     ...(mode === "hive" ? { hiveSize } : {}),
   };
   // Something worth keeping: not the plain starting setup, and not already saved.
-  const plain = mode === "project" && !choice && !isolate && !planFirst;
+  const plain = inProjectMode(mode) && !choice && !isolate && !planFirst;
   const canSavePreset = settings.status === "ready" && !plain && presets.length < MAX_PRESETS && !presets.some((p) => samePreset(p, currentPreset));
   const applyPreset = (p: PresetShape) => {
     setMode(p.mode);
@@ -461,7 +462,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const projectRoot = project?.projectRootPath ?? "";
   const busyHere = useAgents({ where: (a) => isListed(a) && agentBucket(a) === "running" && insideRoot(a.cwd, projectRoot) }).length;
 
-  const needsProject = mode === "project" || mode === "swarm" || hive;
+  const needsProject = inProjectMode(mode) || mode === "swarm" || hive;
   const blocker = submitBlocker({
     mode,
     busy,
@@ -542,7 +543,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const contractWhen = settings.status === "ready" ? settings.values.contractWhen : "never";
   const longBrief = prompt.trim().length > 400 || prompt.trim().split("\n").length > 6;
   const contractOn = contractPick ?? (contractWhen === "always" || (contractWhen === "long" && longBrief));
-  const contractShows = mode === "project" && !!project;
+  const contractShows = inProjectMode(mode) && !!project;
   const attach = async () => {
     const got = await pickFiles();
     const big = got.filter((f) => f.tooBig);
@@ -691,8 +692,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         if (!manual) throw new Error(t("Pick a model."));
         launch = { config: manual.config };
       }
+      // 1.23: Home's Single agent and Orchestrator tabs say how the lead works; a new project is orchestrated.
+      if (mode !== "chat") launch = { ...launch, metadata: { ...(launch.metadata ?? {}), [CREW_META]: mode === "solo" ? "solo" : "orchestrator" } };
       let workspace;
-      if (mode === "project" && project) {
+      if (inProjectMode(mode) && project) {
         const title = firstLine;
         if (isolate && isGit) {
           workspace = await paseo.workspaces.create({
@@ -806,7 +809,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     if (routePick && settled.trim()) {
       const parts = withBold(t("Auto picks {model} for {kind}", { kind: t(KIND_PHRASE[kind]) }), "model", routePick.modelLabel ?? routePick.label);
       if (routePick.quota) parts.push(` · ${t("{pct}% left", { pct: Math.round(routePick.quota.remaining * 100) })}`);
-      if (mode === "project" && !isolate && busyHere > 0) parts.push(` · ${busyHere === 1 ? t("1 agent already on this project") : t("{count} agents already on this project", { count: busyHere })}`);
+      if (inProjectMode(mode) && !isolate && busyHere > 0) parts.push(` · ${busyHere === 1 ? t("1 agent already on this project") : t("{count} agents already on this project", { count: busyHere })}`);
       return { icon: "Sparkles", parts };
     }
     if (mode === "chat") return { icon: "MessageCircle", parts: [t("Just a conversation. No project is touched.")] };
@@ -1196,7 +1199,12 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                 brake={brake}
                 typed={!!prompt.trim()}
                 onStart={(task) => {
-                  // Back in the composer and sent as it stands, past the brake this once.
+                  // Back in the composer and sent as it stands, past the brake this once. The mode
+                  // and Plan-first toggle travel with the queued task, so it starts as it was set.
+                  const setup = task.setup as { mode?: unknown; planFirst?: unknown } | undefined;
+                  const queuedMode = modeOf(typeof setup?.mode === "string" ? setup.mode : undefined);
+                  if (queuedMode) setMode(queuedMode);
+                  if (typeof setup?.planFirst === "boolean") setPlanFirst(setup.planFirst);
                   brake.setQueueOn(false);
                   setPromptRaw(task.text);
                   setStartQueued(task.text);

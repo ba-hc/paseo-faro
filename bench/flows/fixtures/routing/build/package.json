@@ -1,0 +1,8 @@
+{
+  "name": "routing-build",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -38,22 +38,25 @@ export function planNumbers(items: ReadonlyArray<{ status: "pending" | "in_progr
 export function usePlanView(cwd: string | null) {
   const read = useRpc(readPlanView);
   const [view, setView] = useState<View2 | null>(null);
-  const live = useRef(true);
+  /** The newest read wins: a slow read for the previous folder must not overwrite this one. */
+  const seq = useRef(0);
   const load = useCallback(async () => {
     if (!cwd) return null;
+    const mine = ++seq.current;
     try {
       const v = await read({ cwd });
-      if (live.current) setView(v);
+      if (mine === seq.current) setView(v);
       return v;
     } catch {
       return null;
     }
   }, [cwd, read]);
   useEffect(() => {
-    live.current = true;
+    // A folder change starts from nothing: never show the previous folder's plan under this one.
+    setView(null);
     void load();
     return () => {
-      live.current = false;
+      seq.current++;
     };
   }, [load]);
   const busy = view?.critic.state === "running" || view?.build.state === "running";
@@ -166,7 +169,7 @@ export function CriticPanel({ c, cwd, workspaceId, critic, onChange }: { c: Colo
       })}
       {critic.why.length ? (
         <View style={{ borderTopWidth: 1, borderTopColor: k.line2, paddingTop: 4 }}>
-          <Pressable accessibilityRole="button" accessibilityState={{ expanded: why }} onPress={() => setWhy((v) => !v)} hitSlop={6} style={{ alignSelf: "flex-start" }}>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: why }} aria-expanded={why} onPress={() => setWhy((v) => !v)} hitSlop={6} style={{ alignSelf: "flex-start" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, height: 24 }}>
               <Chevron open={why} color={c.foregroundMuted} size={11} from={-90} to={0} />
               <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("How it got there")}</Text>
@@ -256,7 +259,7 @@ function WaveStep({ c, step, progress, live }: { c: Colors; step: Step; progress
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500", lineHeight: 17, fontFamily: SANS }}>{step.text}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, marginTop: 3 }}>
-          {step.files.length ? <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5, fontFamily: MONO, flexShrink: 1 }}>{step.files.join(" ")}</Text> : null}
+          {step.files.length ? <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5, fontFamily: MONO, flexShrink: 1, minWidth: 0 }}>{step.files.join(" ")}</Text> : null}
           {step.needs.length ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
               <Icon name={blocked ? "Lock" : "Link"} size={10} color={c.foregroundMuted} />
@@ -405,7 +408,7 @@ export function PlanCardV2({ item, theme, agentId }: PluginTimelineItemProps<z.o
   const card = (
     <Card c={c} padded={false} style={flush}>
       {finished ? (
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={open ? t("Hide steps") : t("Plan, all {total} steps done. Show steps", { total })} onPress={() => setOpen((v) => !v)} style={(s) => [{ backgroundColor: (s as Hover).hovered ? k.hover : "transparent" }, ease]}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} accessibilityLabel={open ? t("Hide steps") : t("Plan, all {total} steps done. Show steps", { total })} onPress={() => setOpen((v) => !v)} style={(s) => [{ backgroundColor: (s as Hover).hovered ? k.hover : "transparent" }, ease]}>
           {(s) => header(!!(s as Hover).hovered)}
         </Pressable>
       ) : (
@@ -498,7 +501,7 @@ export function PrSplitCard({ item, theme }: PluginTimelineItemProps<z.output<ty
         {state?.opened ? null : (
           <CardFoot c={c}>
             <Button c={c} size="sm" variant="primary" icon="GitPullRequest" label={mode === "one" ? t("Push and open 1 draft PR") : t("Push and open {n} draft PRs", { n: parts.length || 3 })} accessibilityLabel={t("Pushes the branches and opens draft pull requests")} busy={busy} disabled={!parts.length} onPress={() => void open()} />
-            <Button c={c} size="sm" variant="ghost" label={mode === "stack" ? t("One PR instead") : t("Stacked PRs")} onPress={() => setMode((m) => (m === "stack" ? "one" : "stack"))} />
+            <Button c={c} size="sm" variant="ghost" label={mode === "stack" ? t("One PR instead") : t("Stacked PRs")} disabled={busy} onPress={() => setMode((m) => (m === "stack" ? "one" : "stack"))} />
             <View style={{ flex: 1 }} />
             {mode === "stack" && parts.length > 1 ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{t("Each waits for the one below")}</Text> : null}
           </CardFoot>

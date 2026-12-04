@@ -35,7 +35,7 @@ export function MoreMenu({ c, label, groups, compact }: { c: Colors; label: stri
         ref={anchor}
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         onPress={() => setOpen((v) => !v)}
         style={(st) => [
           {

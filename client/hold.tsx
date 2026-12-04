@@ -85,7 +85,7 @@ export function HoldButton({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityHint={t("Press and hold to confirm")}
-      accessibilityState={{ disabled: !!disabled, busy: !!busy }}
+      accessibilityState={{ disabled: !!disabled, busy: !!busy }} aria-disabled={!!disabled} aria-busy={!!busy}
       accessibilityActions={[{ name: "activate" }]}
       onAccessibilityAction={() => {
         if (armed) {

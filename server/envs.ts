@@ -11,7 +11,7 @@
  * rest is never kept (`localNames`), so a value is never stored, logged or sent.
  */
 import { createHash } from "node:crypto";
-import { open, readFile, stat } from "node:fs/promises";
+import { lstat, open, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { FaroValues } from "../shared/contracts";
@@ -58,6 +58,8 @@ const MAX_DECL_FILES = 50;
 const MAX_DOC_FILES = 30;
 /** Files with a destructuring that spans lines are read whole, at most this many on each side. */
 const MAX_WHOLE_FILES = 40;
+/** File stats run this many at a time, so a large branch's fingerprint doesn't cost one round trip a file. */
+const STAT_BATCH = 32;
 const TOLD_META = "faro.envs.told";
 
 /** Other people's code and build output: their reads aren't this repository's settings. */
@@ -65,14 +67,50 @@ const EXCLUDES: readonly string[] = ["**/node_modules/**", "**/vendor/**", "**/d
 
 const slash = (p: string): string => p.replace(/\\/g, "/");
 
+/** The real path of each repository top, so a symlinked checkout (`/tmp` on macOS) compares equal. */
+const realRoots = new Map<string, string>();
+
+async function realRootOf(root: string): Promise<string | null> {
+  const key = normPath(root);
+  const hit = realRoots.get(key);
+  if (hit !== undefined) return hit;
+  const real = await realpath(root).catch(() => null);
+  if (!real) return null;
+  realRoots.set(key, real);
+  while (realRoots.size > 20) realRoots.delete(realRoots.keys().next().value as string);
+  return real;
+}
+
+/** Whether `path` is `root` or inside it. `normPath` makes Windows' case-insensitive spelling one. */
+function inside(root: string, path: string): boolean {
+  const r = normPath(root);
+  const p = normPath(path);
+  return p === r || p.startsWith(`${r}/`);
+}
+
+/**
+ * The file's real path when it is inside `root`, else null. A declaration file or a source file reached
+ * through a symlinked folder can point anywhere on the disk; reading it would take Faro outside the
+ * repository it was asked about. `realpath` also resolves a final symlink, so a link to a file inside
+ * the repository is still read.
+ */
+async function realInside(root: string, path: string): Promise<string | null> {
+  const base = await realRootOf(root);
+  if (!base) return null;
+  const real = await realpath(isAbsolute(path) ? path : join(root, path)).catch(() => null);
+  return real && inside(base, real) ? real : null;
+}
+
 const emptyView = (at: string, partial = false): EnvsView => ({ added: [], gone: [], kinds: [], example: null, more: 0, partial, base: null, at });
 
-/** A file as text, or null when it is missing, too big, or not text. */
-async function textOf(path: string): Promise<string | null> {
+/** A file as text, or null when it is missing, outside `root`, too big, or not text. */
+async function textOf(root: string, path: string): Promise<string | null> {
   try {
-    const info = await stat(path);
+    const real = await realInside(root, path);
+    if (!real) return null;
+    const info = await stat(real);
     if (!info.isFile() || info.size > MAX_FILE_BYTES) return null;
-    const text = await readFile(path, "utf8");
+    const text = await readFile(real, "utf8");
     return text.includes(NUL) ? null : text;
   } catch {
     return null;
@@ -151,7 +189,7 @@ async function grepReads(root: string, run: Run, ref: string | null): Promise<{ 
     if (CLOSER.test(text) && langOf(path) === "js") whole.add(path);
   }
   await pool([...whole].slice(0, MAX_WHOLE_FILES), 4, async (path) => {
-    const text = ref ? await run(root, ["show", `${ref}:${path}`], { timeout: 8_000 }).catch(() => null) : await textOf(join(root, path));
+    const text = ref ? await run(root, ["show", `${ref}:${path}`], { timeout: 8_000 }).catch(() => null) : await textOf(root, path);
     if (text === null || text.length > MAX_FILE_BYTES) return;
     for (const r of readEnvReads(path, text)) add(reads, r.name, { path, line: r.line, mode: r.mode });
   });
@@ -171,7 +209,7 @@ async function declarations(root: string, run: Run): Promise<{ files: DeclFile[]
   const chosen = [...rest.slice(0, MAX_DECL_FILES), ...docs.slice(0, MAX_DOC_FILES)];
   const files: DeclFile[] = [];
   await pool(chosen, 8, async (path) => {
-    const text = await textOf(join(root, path));
+    const text = await textOf(root, path);
     if (text !== null) files.push({ path, text });
   });
   return { files, partial: rest.length > MAX_DECL_FILES || docs.length > MAX_DOC_FILES };
@@ -188,7 +226,9 @@ async function localSet(root: string): Promise<Set<string> | null> {
   const names = new Set<string>();
   for (const file of LOCAL_ENV_FILES) {
     try {
-      const handle = await open(join(root, file), "r");
+      const real = await realInside(root, join(root, file));
+      if (!real) continue;
+      const handle = await open(real, "r");
       try {
         const buf = Buffer.alloc(64 * 1024);
         const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
@@ -258,9 +298,17 @@ async function fingerprint(cwd: string, run: Run): Promise<string | null> {
   const hash = createHash("sha1").update(`${head}${NUL}${refs}${NUL}`);
   const entries = parseStatus(status).entries;
   hash.update(`${entries.length}${NUL}`);
-  for (const e of entries.slice(0, 400)) {
-    const info = await stat(join(at.top, e.path)).catch(() => null);
-    hash.update(`${e.code}${NUL}${e.path}${NUL}${info ? `${info.size}:${info.mtimeMs}` : "gone"}\n`);
+  const checked = entries.slice(0, 400);
+  const infos: Array<{ size: number; mtimeMs: number } | null> = [];
+  for (let i = 0; i < checked.length; i += STAT_BATCH) {
+    const batch = checked.slice(i, i + STAT_BATCH);
+    // lstat: a changed symlink is the link itself, not whatever it points at outside the repository.
+    const found = await Promise.all(batch.map((e) => lstat(join(at.top, e.path)).catch(() => null)));
+    for (let k = 0; k < found.length; k++) infos[i + k] = found[k] ?? null;
+  }
+  for (let i = 0; i < checked.length; i++) {
+    const info = infos[i];
+    hash.update(`${checked[i]!.code}${NUL}${checked[i]!.path}${NUL}${info ? `${info.size}:${info.mtimeMs}` : "gone"}\n`);
   }
   return hash.digest("hex");
 }
@@ -381,4 +429,5 @@ export function registerEnvs(server: PluginServerContext, deps: EnvsDeps): EnvsW
 export function resetEnvs(): void {
   cache.clear();
   running.clear();
+  realRoots.clear();
 }

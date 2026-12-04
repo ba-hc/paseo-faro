@@ -21,8 +21,10 @@ export const CONTEXT_NOTE = "- `faro_context` says which files usually change wi
 
 /** A path as the repository knows it: relative to the project, forward slashes, nothing that climbs out. */
 export function projectPath(path: string, cwd: string): string | null {
+  // A NUL or a line break can't be in a path; `C:foo` means a drive's own working folder, not a file here.
+  if (/[\0\r\n]/.test(path) || /^[a-z]:(?![\\/])/i.test(path.trim())) return null;
   const rel = relPath(path.trim(), cwd).replace(/^\.\//, "");
-  if (!rel || /^(?:[a-z]:)?\//i.test(rel) || rel.split("/").includes("..")) return null;
+  if (!rel || rel.startsWith("/") || /^[a-z]:\//i.test(rel) || rel.split("/").includes("..")) return null;
   return rel;
 }
 

@@ -145,8 +145,11 @@ Stored per host (`faro`, scope `host`), so every device connected to a daemon sh
 | `routeReserve` | `10` | Skip a subscription when its tightest window has less than this % left. 0–50. |
 | `routeOverrides` | `{}` | A lane (`provider` or `provider/model`) pinned per task kind. Ultra lanes (Fable, Astra) need the exact `provider/model`. |
 | `routeTools` | `true` | Give agents `faro_route`, `faro_delegate`, `faro_result` and `faro_council`. |
-| `routeWorkhorses` | `["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"]` | Globs over lane keys for the models that take build, explore and quick jobs. `@effort` makes that workhorse always run at that effort, when the model offers it. |
+| `routeWorkhorses` | `["opencode/opencode-go/deepseek-*-flash@max", "opencode/opencode/deepseek-*-flash-free@max", "antigravity*/*hydrogen*", "claude/claude-sonnet-*"]` | Globs over lane keys for the models that take build, explore and quick jobs. `@effort` makes that workhorse always run at that effort, when the model offers it. |
 | `routeOpencode` | `"deepseek-go"` | OpenCode lanes the router may use: DeepSeek on Go only, all of Go (`go`), or Zen too (`all`, billed per use). |
+| `routeSpend` | `"cheap"` | What OpenCode may cost, as a hard rule over every route, pin and ask: `free` ($0 models only), `cheap` (those plus models at most $0.20 in / $0.70 out per million tokens: DeepSeek, Hy4, MiMo, GLM, Qwen and MiniMax Flash, GPT-6 Luna, Haiku) or `any`. A model the price table doesn't know counts as expensive. Subscriptions (Claude, Codex, Antigravity) are not affected. |
+| `routeBlocked` | `[]` | Up to 16 globs over lane keys Faro never routes to, not even when an agent asks for the model or a kind pins it: `claude*` keeps every delegated thread off Claude, `*fable*` off Fable. The settings lists hide them too. Your own manual picks are not affected. |
+| `autoChecks` | `false` | Checks from the start: when a main agent's first build, debug or UI turn begins (within 3 minutes of its creation), Faro itself starts a subagent that writes the checks from the spec alone, on the best lane for the job and another vendor than the lead when one is free. The lead collects it with `faro_result` (`agent: "checks"`). A track the lead never collected is stopped when the lead's turn completes. If the lead asks for it after 6 minutes and the writer is still running, Faro stops it and tells the lead to write one suite itself. Needs `routeTools`. |
 | `routeDecider` | `"off"` | Who settles the task kind when the keyword rules are unsure: rules only (`off`), or Gemini Decision 1 through OpenCode Go (`go`) or Google (`gemini`), which receive the task text. |
 | `harvest` | `false` | Use quota that would expire: start the oldest Someday task when a plan's window is about to reset with plenty left. |
 | `harvestMinLeft` | `30` | Least share (%) left in that window. 10–90. |
@@ -311,7 +314,7 @@ Given to every interactive, top-level agent when `routeTools` is on. Subagents, 
 |---|---|---|
 | `faro_route` | `task`, `kind?`, `avoid?` (vendors), `attempt?` | Ranked lanes with reasons. Advice only. |
 | `faro_delegate` | `task` (a self-contained brief), `title?`, `kind?`, `model?` (one word, only with a reason), `avoid?` (vendors), `attempt?` (3+ escalates a tier), `wait?`, `wait_seconds?` (10–1500, used up to 45, default 45) | The subagent's id at once, or with `wait` its state and last answer; still working after 45 s, collect it with `faro_result`. |
-| `faro_result` | `agent`, `wait_seconds?` (0–1500, used up to 45, default 45; 0 only checks) | State and last answer of a subagent or council. Still working: call again, or do other work first. Claude Code cuts a tool call at about 60 s, so one call never waits longer than 45 s. |
+| `faro_result` | `agent` (an id, or `"checks"` for the track `autoChecks` started), `wait_seconds?` (0–1500, used up to 45, default 45; 0 only checks) | State and last answer of a subagent, a council, or the checks track. Still working: call again, or do other work first. Claude Code cuts a tool call at about 60 s, so one call never waits longer than 45 s. Finished checks from the track come with the next step: run them, then start the review. |
 | `faro_council` | `question`, `members?` (2–4, default 3), `wait?`, `wait_seconds?` (30–1800, used up to 45, default 45) | The chair's id, or with `wait` the decision; past 45 s, collect it with `faro_result`. |
 | `faro_claim` | `files` (1–50 paths; a folder ends in `/`), `release?` | What was claimed, and who holds the rest. Advisory; released when a subagent's turn ends, on archive, or after 2 h. |
 | `faro_board` | — | Every claim in the folder, with its holder and age. |
@@ -330,7 +333,7 @@ Delegated agents are asked to end with a `faro-result` block: `{"status", "files
 
 `faro_route`, `faro_delegate`, `faro_result` and `faro_council` return their report both as text and inside `structuredContent.report`, because some clients (Claude Code among them) show the model only the structured part when both exist. The other tools return text only.
 
-Reviews default to avoiding the author's vendor. Subagents start in the same workspace with the caller as parent, so they show as threads.
+Reviews default to avoiding the author's vendor and ignore lane load, so the best reviewer is chosen rather than the least busy one. Subagents start in the same workspace with the caller as parent, so they show as threads.
 
 ---
 
@@ -377,8 +380,8 @@ Limits from Paseo: a repeated key is dropped for 60 s; bursts of 10, then one ev
 | `terminal.create.before` | Terminals in a worktree with ports get the same port variables. |
 | `agent.open.before` | Appends role prompts (Captain, Critic, Judge, arena candidate), Faro's discipline and the project check; sets Claude Code's compaction and read limits; adds the agent tools. |
 | `agent.create.after` | Tracks arena candidates, council members and delegated threads; adds the thread card to the parent's chat. |
-| `agent.turn.before` | A new turn cancels a pending auto-resume; starts the turn clock; takes the "before" screenshot of a UI turn. |
-| `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push; clears the wait mark. Since 1.7: turn-end snapshot for Hand back, the follow-up queue, the "after" screenshot, scheduled-run settling, claim release for subagents, spend and turn budget, event hooks. |
+| `agent.turn.before` | A new turn cancels a pending auto-resume; starts the turn clock; takes the "before" screenshot of a UI turn; with `autoChecks`, starts the checks track for a lead's opening build, debug or UI turn. |
+| `agent.turn.after` | Recap, choices card, finish push, council rounds, arena judge, quota-limit card, threads-done push; clears the wait mark; hands a finished checks track to its lead, and on a completed turn stops one the lead never collected. Since 1.7: turn-end snapshot for Hand back, the follow-up queue, the "after" screenshot, scheduled-run settling, claim release for subagents, spend and turn budget, event hooks. |
 | `agent.permission.before` | Reads what the request runs or changes; allows it at once when an Always rule covers it or it only touches the thread's own files (`allowOwnFiles`); otherwise marks the agent as waiting (`faro.waiting`) and notifies at the request's level. |
 | `agent.permission.after` | Clears the wait mark once nothing else is pending; an allowed write makes its files the thread's own. |
 | `agent.archive.after` | Forgets the agent's arena, council and resume state. |
@@ -469,6 +472,8 @@ Client → daemon, all under `faro.*`.
 | `faro.contract.plan`, `faro.contract.critic`, `faro.contract.build`, `faro.contract.split` | The plan in `.faro/plan.md` as steps in waves, with the critic and the parallel build as they stand; the critic from another vendor on that plan (`read`, `run`, `apply` or `ignore` one note, `gate-fix` or `gate-as-is` to start the Auto-Run it held); build the plan in waves, each step in its own worktree (`start` or `stop`, with `parallelBuild` on); split what was built into draft PRs, `stack` or `one` (`preview` plans it without touching anything). |
 | `faro.ask.answer` | On a set of questions asked with `faro_ask` (`at` says which): `answer` with your values (`before` marks a taste call you chose before seeing the agent's lean), `defaults` keeps the agent's defaults now, `save` keeps a draft, `reopen` opens a closed set again. On a lettered question, `keep` sends its default. |
 | `faro.hive.start`, `faro.hive.read`, `faro.hive.stop` | Swarm: a planner splits one task into steps that cheap models build at once, each in its own worktree, checked and merged into the swarm's own worktree in waves. Start one on your tap (`size`: how many build at once, 2–8); read the swarm whose worktree a workspace is, or none; stop it once the models at work finish. |
+| `faro.hive.step-diff`, `faro.hive.retry` | Swarm DAG: one step's diff (up to 50 files, 120 KB); rerun only the failed steps in their kept worktrees. |
+| `faro.i18n.pack` | The Spanish interface table, served by the daemon (gzip + base64) and cached by the app per host. |
 | `faro.accounts` | The logins you named in `accounts`, with what each reports (plan, share left, reset time, balance, threads running on it), and the providers on the host you could still name. `force` reads usage again. |
 | `faro.limit-options`, `faro.limit-continue` | For a thread a quota limit stopped: what it may continue on inside its own vendor (another account, paid credits) under `otherAccounts` and `paidCredits`, and the other vendor the card's Continue on would use; continue it on another `account` or on `paid` credits (needs `confirmed` unless `paidCredits` is `allowed`). |
 | `faro.budget-act` | On a mission's budget card: `keep` carries on past 80 %, `more` raises the budget by half, `stop` ends the mission now. |
@@ -499,7 +504,7 @@ Client → daemon, all under `faro.*`.
 
 | Kind | Id | What |
 |---|---|---|
-| Screen | `home` | Home: five modes, Auto routing, recent agents. |
+| Screen | `home` | Home: six modes (Chat, Single agent, Orchestrator, Swarm, Arena, Council), Auto routing, recent agents. |
 | Screen | `inbox` | The inbox; `params.process` starts Process mode. |
 | Screen | `mission` | Mission Control. |
 | Screen | `next` | Opens the next agent waiting. |
@@ -545,6 +550,7 @@ Plugin timeline items Faro appends and draws.
 | `faro.failed` | Top-level agents whose turn failed | The error's first lines (secrets masked) and when, for the inbox's Failures. Cleared when a turn succeeds. |
 | `faro.snooze` | Agents you snoozed | `{ wake, at }`: when it comes back (`time`, `turn`, `back`, `merge` or `checks`) and when you snoozed it. Timers are re-armed from it after a daemon restart. |
 | `faro.role` | Role agents | `captain`, `critic`, `judge`, `swarm`, `council`, `council-chair`. |
+| `faro.crew` | Leads started from Home's Single agent or Orchestrator tab (also read from a label: `paseo run --label faro.crew=solo`) | `solo`: no Faro delegation tools, no checks track. `orchestrator`: delegation tools and the checks track always, plus the crew note. |
 | `faro.route.kind`, `.lane`, `.why` | Routed agents | Task kind, chosen lane, reasons. |
 | `faro.delegatedBy` | Threads | The id of the agent that delegated. |
 | `faro.council`, `.council.id`, `.council.chair` | Council chair and members | The council's state, and pointers to it. |

@@ -122,7 +122,6 @@ function regionAt(marks: readonly Mark[], from: number): { raw: Raw; next: numbe
  */
 export function scanMarks(marks: readonly Mark[]): { raws: Raw[]; ok: boolean } {
   const raws: Raw[] = [];
-  let ok = true;
   let k = 0;
   while (k < marks.length) {
     if (marks[k]!.ch !== "<") {
@@ -130,15 +129,15 @@ export function scanMarks(marks: readonly Mark[]): { raws: Raw[]; ok: boolean } 
       continue;
     }
     const found = regionAt(marks, k);
-    if (found) {
-      raws.push(found.raw);
-      k = found.next;
-    } else {
-      ok = false;
-      k++;
+    if (!found) {
+      // `ok` is false, so every caller discards `raws` (nothing is shown for an unclear file). Stop
+      // here instead of rescanning the rest for each opener: 100k unclosed markers were O(n^2).
+      return { raws, ok: false };
     }
+    raws.push(found.raw);
+    k = found.next;
   }
-  return { raws, ok };
+  return { raws, ok: true };
 }
 
 /** Lines of a region, both sides (the common ancestor's are not counted: they are what both started from). */

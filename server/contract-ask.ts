@@ -249,53 +249,73 @@ export class Asks {
     const until = new Date(this.now() + after * 60_000).toISOString();
     this.armedFor.set(agentId, recap.at);
     this.arm(agentId, { at: recap.at, until, kind: "choices" });
-    await ref.setMetadata({ [ASK_TIMER_META]: { at: recap.at, until, letter: choice.letter } });
+    try {
+      await ref.setMetadata({ [ASK_TIMER_META]: { at: recap.at, until, letter: choice.letter } });
+    } catch (error) {
+      // Nothing was written on the agent, so the in-memory clock would fire a default the card never showed.
+      if (this.armedFor.get(agentId) === recap.at) this.armedFor.delete(agentId);
+      if (this.timers()[agentId]?.at === recap.at) this.disarm(agentId);
+      throw error;
+    }
     return true;
   }
 
   /** Every few seconds: a clock that ran out sends its default, if it still may. */
   async tick(paseo: PaseoApi): Promise<number> {
     const all = this.timers();
-    const due = Object.entries(all).filter(([, t]) => Date.parse(t.until) <= this.now());
+    const due: Array<[string, Timer]> = [];
+    for (const [agentId, timer] of Object.entries(all)) {
+      // A corrupt entry would never be due: drop it instead of keeping it for the life of the daemon.
+      if (!timer || typeof timer !== "object" || typeof timer.until !== "string" || !Number.isFinite(Date.parse(timer.until))) {
+        this.disarm(agentId);
+        continue;
+      }
+      if (Date.parse(timer.until) <= this.now()) due.push([agentId, timer]);
+    }
     if (!due.length) return 0;
     const values = await this.values();
     let sent = 0;
     for (const [agentId, timer] of due) {
-      this.disarm(agentId);
-      const ref = paseo.agents.ref(agentId);
-      try {
+      // Answers and ticks share one queue per agent: a clock takes its default only if it is still
+      // the current clock when its turn comes, so a tap that answered first is never overwritten.
+      const one = await this.serial(agentId, async () => {
+        const current = this.timers()[agentId];
+        if (!current || current.at !== timer.at || current.until !== timer.until) return 0;
+        this.disarm(agentId);
+        const ref = paseo.agents.ref(agentId);
         const fresh = (await ref.refresh().catch(() => null))?.agent as { status?: string; metadata?: Record<string, unknown> | null } | undefined;
         const meta = fresh?.metadata ?? {};
         // The setting may have changed since the clock started: "Wait" means wait.
         if (values?.askMode !== "go") {
           await ref.setMetadata({ [ASK_TIMER_META]: null }).catch(() => undefined);
-          continue;
+          return 0;
         }
         if (timer.kind === "set") {
           const set = readSet(meta);
           if (!set || set.at !== timer.at || !mayDefault(set)) {
             await ref.setMetadata({ [ASK_TIMER_META]: null }).catch(() => undefined);
-            continue;
+            return 0;
           }
           const closed: SoftSet = { ...set, st: "def", until: null, closedAt: new Date(this.now()).toISOString() };
           await ref.setMetadata(plain({ [ASK_META]: closed, [ASK_TIMER_META]: null }));
           await ref.send(closingMessage(closed, "def"), { activeTurnBehavior: "steer" });
-          sent++;
-        } else {
-          const recap = readRecap(meta);
-          const choice = recap && recap.at === timer.at ? defaultChoice(recap) : null;
-          // Only an agent that is still waiting on it: a question you already answered by hand is over.
-          if (!recap || !choice || !asksUser(recap) || fresh?.status === "running") {
-            await ref.setMetadata({ [ASK_TIMER_META]: null }).catch(() => undefined);
-            continue;
-          }
-          await ref.setMetadata({ [ASK_TIMER_META]: null }).catch(() => undefined);
-          await ref.send(`${answerFor(choice)} (the default: the user didn't answer in time)`);
-          sent++;
+          return 1;
         }
-      } catch (error) {
+        const recap = readRecap(meta);
+        const choice = recap && recap.at === timer.at ? defaultChoice(recap) : null;
+        // Only an agent that is still waiting on it: a question you already answered by hand is over.
+        if (!recap || !choice || !asksUser(recap) || fresh?.status === "running") {
+          await ref.setMetadata({ [ASK_TIMER_META]: null }).catch(() => undefined);
+          return 0;
+        }
+        await ref.setMetadata({ [ASK_TIMER_META]: null }).catch(() => undefined);
+        await ref.send(`${answerFor(choice)} (the default: the user didn't answer in time)`);
+        return 1;
+      }).catch((error) => {
         console.error(`Faro: default for ${agentId.slice(0, 8)}:`, error);
-      }
+        return 0;
+      });
+      sent += one;
     }
     return sent;
   }

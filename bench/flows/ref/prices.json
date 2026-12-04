@@ -1,0 +1,16 @@
+{
+  "_note": "$/MTok [input, output, cached input]. Source: models.dev /api.json, provider opencode-go, checked 2026-12-04. opencode-go/deepseek-v4.1-flash = [0.15, 0.60, 0.003]. Codex/GPT prices are OpenAI standard list prices.",
+  "opencode-go/deepseek-v4.1-flash": [0.15, 0.6, 0.003],
+  "deepseek-v4.1-flash": [0.15, 0.6, 0.003],
+  "opencode-go/deepseek-v4.1-flash-list": [0.28, 0.42, 0.028],
+  "opencode-go/deepseek-v4-pro": [0.66, 1.98, 0.022],
+  "deepseek-v4-pro": [0.66, 1.98, 0.022],
+  "refuseless/deepseek-v4.1-flash-abliterated-free": [0, 0, 0],
+  "opencode/deepseek-v4.1-flash-free": [0, 0, 0],
+  "gpt-6.1-sol": [2, 10, 0.1],
+  "gpt-6.2-sol": [2.5, 12.5, 0.125],
+  "gpt-6.1-terra": [3, 15, 0.15],
+  "gpt-6.1": [1.5, 7.5, 0.08],
+  "gpt-6.1-mini": [0.3, 1.2, 0.03],
+  "gpt-6-luna": [0.5, 2.0, 0.05]
+}

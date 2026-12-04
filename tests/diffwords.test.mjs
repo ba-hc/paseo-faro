@@ -19,6 +19,16 @@ test("langOf: one TSX grammar for the TypeScript and JavaScript family, comments
   assert.equal(langOf("image.png"), null);
 });
 
+test("langOf: Windows paths keep their basename, Dockerfile and jsonc rules", () => {
+  assert.equal(langOf("C:\\repo\\src\\b.tsx"), "tsx");
+  assert.equal(langOf("C:\\repo\\Dockerfile"), "docker");
+  assert.equal(langOf("C:\\repo\\app.dockerfile"), "docker");
+  assert.equal(langOf("C:\\repo\\tsconfig.json"), "jsonc");
+  assert.equal(langOf("C:\\repo\\.vscode\\settings.json"), "jsonc");
+  assert.equal(langOf("C:\\repo\\.VSCODE\\settings.json"), "jsonc", "Windows paths are case-insensitive");
+  assert.equal(langOf("C:\\repo\\image.png"), null);
+});
+
 test("pairLines: removed lines pair with the added lines right after them, in order", () => {
   const lines = diffLines(["@@ -1,4 +1,4 @@", " keep", "-old one", "-old two", "+new one", "+new two", "+extra", " tail"].join("\n"));
   const pairs = pairLines(lines);
@@ -51,4 +61,15 @@ test("changedRanges: lines that share too little read as rewritten, not edited",
   assert.equal(changedRanges("import x from 'y';", "throw new Error('nope');"), null);
   assert.equal(changedRanges("", "x"), null);
   assert.equal(changedRanges("a ".repeat(300), "b ".repeat(300)), null, "too long to compare");
+});
+
+test("changedRanges: an astral character is one word, never half a surrogate pair", () => {
+  assert.deepEqual(changedRanges("😀 done", "😁 done"), { a: [[0, 2]], b: [[0, 2]] });
+  assert.deepEqual(changedRanges("a😀b", "a😁b"), { a: [[1, 3]], b: [[1, 3]] });
+  assert.deepEqual(changedRanges("👨‍👩‍👧 family", "👨‍👩‍👦 family")?.a, [[6, 8]]);
+});
+
+test("changedRanges: a huge run of marks is refused at the cap, not tokenised whole", () => {
+  assert.equal(changedRanges("!".repeat(200_000), "?".repeat(200_000)), null);
+  assert.equal(changedRanges("a".repeat(200_000), "b".repeat(200_000)), null);
 });

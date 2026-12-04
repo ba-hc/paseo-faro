@@ -30,7 +30,7 @@ import { STEP_ICON, nowWords } from "./peek-state";
 import { popSurface } from "./popover";
 import { usePulse } from "./pulse";
 import { stallOf } from "./stall";
-import { MONO, R, SANS, agentBucket, alpha, ago, folderName, isLight, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, agentBucket, alpha, ago, folderName, isLight, modelLabel, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, DiffStat, Elapsed, Enter, useNow } from "./ui";
 import { EtaLine } from "./eta";
 
@@ -125,7 +125,7 @@ function Transcript({ c, tail, state }: { c: Colors; tail: ReturnType<typeof use
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 }}>
             <View style={{ width: 52 }} />
             <Icon name="CornerDownRight" size={12} color={c.accent} />
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.accent, fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: accentInk(c), fontSize: 11.5, fontWeight: "500", fontFamily: SANS }}>
               {x ? now.replace(x, "").trim() || now : now}
               {x ? <Text style={{ fontFamily: MONO, fontWeight: "400" }}>{` ${x}`}</Text> : null}
             </Text>

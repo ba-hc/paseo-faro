@@ -84,6 +84,22 @@ class Timeout extends Error {
   }
 }
 
+/** A non-2xx answer. Only 429 and 5xx are worth asking again. */
+class HttpStatus extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Two retries (three asks at most) with a bounded, short backoff: routing never waits long. */
+const RETRIES = 2;
+const RETRY_DELAYS_MS = [200, 500];
+
+const isTransient = (error: unknown): boolean => (error instanceof HttpStatus ? error.status === 429 || error.status >= 500 : !(error instanceof Timeout));
+const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
 function report(message: string, key: string): void {
   const safe = message.split(key).join("***").slice(0, 300);
   if (safe === lastError) return;
@@ -91,30 +107,42 @@ function report(message: string, key: string): void {
   console.error(`Faro: decision model failed, using rules: ${safe}`);
 }
 
-async function ask(mode: Exclude<Decider, "off">, key: string, text: string): Promise<{ kind: TaskKind; confidence: number | null } | null> {
+/** `AbortSignal.timeout` is newer than the TypeScript lib this plugin compiles against, but present in every Node it runs on. */
+const timeoutSignal = (ms: number): AbortSignal => (AbortSignal as unknown as { timeout: (ms: number) => AbortSignal }).timeout(ms);
+
+async function askOnce(mode: Exclude<Decider, "off">, key: string, text: string): Promise<{ kind: TaskKind; confidence: number | null } | null> {
   const body = {
     model: MODEL,
     [mode === "go" ? "state" : "input"]: text,
     questions: { kind: { type: "choice", instructions: INSTRUCTIONS, criteria: CRITERIA } },
   };
   const auth: Record<string, string> = mode === "go" ? { authorization: `Bearer ${key}` } : { "x-goog-api-key": key };
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  let json: unknown;
+  // A signal that owns its own timer: the fetch is aborted even if the socket never answers,
+  // and there is no separate timer left to clear or forget.
+  const signal = timeoutSignal(TIMEOUT_MS);
+  let res: Awaited<ReturnType<typeof fetch>>;
   try {
-    const res = await fetch(ENDPOINT[mode], {
+    res = await fetch(ENDPOINT[mode], {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "paseo-faro", ...auth },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal,
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
-    json = await res.json();
   } catch (error) {
-    if (controller.signal.aborted) throw new Timeout();
+    if (signal.aborted) throw new Timeout();
     throw error;
-  } finally {
-    clearTimeout(timer);
+  }
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => "")).slice(0, 200);
+    throw new HttpStatus(res.status, `HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
+  }
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    // A malformed body is a bad answer, not an outage: fall back to the rules and let the next
+    // route ask again. The caller remembers the fallback for this exact text.
+    return null;
   }
   const parsed = json as { answers?: { kind?: { choice?: unknown; confidence?: unknown; probabilities?: Record<string, unknown> } } };
   const answer = parsed.answers?.kind;
@@ -122,6 +150,17 @@ async function ask(mode: Exclude<Decider, "off">, key: string, text: string): Pr
   if (typeof choice !== "string" || !(TASK_KINDS as readonly string[]).includes(choice)) return null;
   const p = answer?.confidence ?? answer?.probabilities?.[choice];
   return { kind: choice as TaskKind, confidence: typeof p === "number" ? p : null };
+}
+
+async function ask(mode: Exclude<Decider, "off">, key: string, text: string): Promise<{ kind: TaskKind; confidence: number | null } | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await askOnce(mode, key, text);
+    } catch (error) {
+      if (attempt >= RETRIES || !isTransient(error)) throw error;
+      await pause(RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!);
+    }
+  }
 }
 
 function remember(cacheKey: string, decision: KindDecision): KindDecision {

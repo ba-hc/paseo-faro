@@ -17,7 +17,7 @@ How to install Faro, keep it up to date, run it around the clock and know where 
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.22.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.23.0
 ```
 
 Or from a checkout: `paseo plugin install /absolute/path/to/paseo-faro`. Either way there is nothing to install with npm. The repository carries Faro already built, one file for the app and one for the daemon. The app's file includes uFuzzy (search) and the daemon's includes Shiki (code colours).
@@ -97,6 +97,15 @@ paseo plugin logs faro          # "Loading plugin" … "Plugin ready", and any F
 ```
 
 In the app, `/doctor` checks the setup: the agent CLIs, quotas, the decision model's key, the paintings and the project check. The daemon's own log is `~/.paseo/daemon.log`.
+
+## Native git sidecar
+
+On Linux arm64 Faro ships `native/faro-native`, one process that answers the git reads Faro makes most (top, head, status) instead of a `git` process per read. It starts only when the binary's SHA-256 matches `native/faro-native/manifest.json`. Each kind of read is compared with the git CLI for its first three answers and turned off if they ever disagree, and a crash restarts it once. Other platforms use the git CLI as before.
+
+- `FARO_NATIVE=0` in the daemon's environment turns it off.
+- `FARO_NATIVE_BIN` and `FARO_NATIVE_MANIFEST` point at another build and manifest. `node scripts/build-native.mjs` builds one (needs Rust).
+
+The Spanish interface is served by the daemon since 1.23 (`faro.i18n.pack`), so the app's bundle carries English only. The first Spanish load on a host shows English until the table arrives; after that it is cached.
 
 ## Known limits
 

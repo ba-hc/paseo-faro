@@ -2,12 +2,16 @@
 
 /** "new" is a launch mode with no tab: it starts from the where-picker's "New project…". */
 /** "swarm" is the arena (its key predates the name); "hive" is the swarm of cheap models. */
-export type Mode = "chat" | "project" | "new" | "swarm" | "hive" | "council";
+export type Mode = "chat" | "solo" | "project" | "new" | "swarm" | "hive" | "council";
+
+/** Modes that start one lead in a project: Single agent works alone, Orchestrator leads a crew (1.23). */
+export const inProjectMode = (mode: Mode): boolean => mode === "project" || mode === "solo";
 
 /** The tabs in Home's mode capsule. A new project lives in the where-picker, under Project. */
 export const MODES: ReadonlyArray<{ key: Mode; label: string; icon: string; hint: string }> = [
   { key: "chat", label: "Chat", icon: "MessageCircle", hint: "No project" },
-  { key: "project", label: "Project", icon: "Folder", hint: "An existing project" },
+  { key: "solo", label: "Single agent", icon: "User", hint: "One agent in a project, no subagents: fastest on small tasks" },
+  { key: "project", label: "Orchestrator", icon: "Workflow", hint: "A lead plans; cheap models build, tests gate, another lab reviews" },
   { key: "hive", label: "Swarm", icon: "Hexagon", hint: "Cheap models split the task and build it at once" },
   { key: "swarm", label: "Arena", icon: "Scale", hint: "Several models, one worktree each" },
   { key: "council", label: "Council", icon: "Users", hint: "Several models debate a decision" },
@@ -19,7 +23,8 @@ export const tabOf = (mode: Mode): Mode => (mode === "new" ? "project" : mode);
 /** Home's headline and subtitle per mode: a council decides and a chat asks, they don't build. */
 export const HEADLINES: Readonly<Record<Mode, { title: string; subtitle: string }>> = {
   chat: { title: "What's on your mind?", subtitle: "Ask, think out loud, no project needed." },
-  project: { title: "What are we working on?", subtitle: "One agent, in a project you already have." },
+  solo: { title: "What are we working on?", subtitle: "One agent alone, no subagents: the shortest path for small tasks." },
+  project: { title: "What are we orchestrating?", subtitle: "A lead plans, cheap models build, tests gate every change and another lab reviews it." },
   new: { title: "What are we building?", subtitle: "A fresh folder with git, and an agent to set it up." },
   swarm: { title: "Who does it best?", subtitle: "Several models take the same task, each in its own worktree." },
   hive: { title: "What should the swarm build?", subtitle: "A planner splits it, cheap models build the parts at once, Faro checks and merges them." },
@@ -29,6 +34,7 @@ export const HEADLINES: Readonly<Record<Mode, { title: string; subtitle: string 
 /** What the composer asks for in each mode; Project's names the project. */
 export const PLACEHOLDERS: Readonly<Record<Mode, string>> = {
   chat: "Ask anything. No repo, no tools.",
+  solo: "Describe a task in {project}",
   project: "Describe a task in {project}",
   new: "Describe the app. Faro sets up the repo and starts.",
   swarm: "One task. Every contender gets its own worktree.",

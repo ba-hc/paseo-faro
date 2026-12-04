@@ -160,8 +160,28 @@ const alone = (ok, over = {}) => ({ ok, timedOut: false, flaky: false, output: o
   assert.equal(Sh.readKept({ v: 1, list: [ok, { id: 1 }, null, { id: "x", key: "y", result: { verdict: "nonsense" } }] }).length, 1, "what doesn't read is dropped");
   const odd = Sh.readKept({ list: [{ id: "a", key: "b", result: { verdict: "not-checked", side: "z", code: "made-up", tail: 5, runs: -3 } }] })[0].result;
   assert.deepEqual([odd.side, odd.code, odd.tail, odd.runs], [null, null, "", 0]);
+  const inherited = Sh.readKept({ list: [{ id: "a", key: "b", result: { verdict: "not-checked", code: "toString" } }] })[0].result;
+  assert.equal(inherited.code, null, "a name from Object.prototype is not a reason code");
   const many = Array.from({ length: 30 }, (_, i) => ({ ...ok, key: `k${i}` }));
   assert.equal(Sh.readKept({ list: many }).length, Sh.KEEP_RESULTS);
+}
+
+// ── What the setting and "Told" remember is bounded ──
+{
+  const bare = (i) => ({ id: `p${i}`, dir: "/w/repo", aSha: `a${i}`, bSha: `b${i}`, a: { key: `a${i}`, main: false, running: false }, b: { key: `b${i}`, main: false, running: false }, aAt: 0, bAt: 0 });
+  const quiet = new T.Together({ gate: new Lab.LabGate(1), command: async () => null });
+  // A repository with no check Faro may run: the setting records the pair without an answer.
+  for (let i = 0; i < 600; i++) quiet.request([bare(i)], "auto");
+  await quiet.idle();
+  assert.ok(quiet.seen.size <= 500, `the setting's remembered pairs are bounded (${quiet.seen.size})`);
+  quiet.dispose();
+
+  const told = new T.Together({ gate: new Lab.LabGate(1), command: async () => null });
+  for (let i = 0; i < 600; i++) told.markTold(bare(i));
+  assert.ok(told.told.size <= 500, `told pairs are bounded (${told.told.size})`);
+  assert.equal(told.isTold(bare(0)), false, "the oldest told pair is forgotten");
+  assert.equal(told.isTold(bare(599)), true, "the newest is kept");
+  told.dispose();
 }
 
 // ── Real git: two branches that merge cleanly and fail together ──

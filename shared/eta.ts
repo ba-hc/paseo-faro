@@ -95,8 +95,11 @@ export function readEta(metadata: Readonly<Record<string, unknown>> | null | und
   return { startedAt, usualMs, longMs, n, waitedMs };
 }
 
-/** How long the turn has worked, without the time it waited on you. */
-export const workedMs = (eta: Eta, now: number): number => Math.max(0, now - eta.startedAt - eta.waitedMs);
+/** How long the turn has worked, without the time it waited on you. An unknown clock counts as no time, not as "long". */
+export const workedMs = (eta: Eta, now: number): number => {
+  const ms = now - eta.startedAt - eta.waitedMs;
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
+};
 
 /**
  * What the card says now: "usual" while the turn is within the long end of what turns like it took,

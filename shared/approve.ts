@@ -57,12 +57,44 @@ export function unsureNote(metadata: Readonly<Record<string, unknown>> | null | 
 export type Facts = { kind?: string | null; command: string | null; cwd: string | null; file: string | null };
 export type Triage = { v: Verdict | "judge"; r: 0 | 1 | 2; why: string };
 
-/** Inside `cwd`: the path starts with it, with either slash. */
+const WINDOWS = /^(?:[A-Za-z]:|\/\/)/;
+
+/** A path with `/`, no `.` segments, and `..` folded. Pure: the daemon resolves with node:path as well. */
+function foldPath(path: string): string {
+  const slashed = path.replace(/\\/g, "/");
+  const unc = slashed.startsWith("//");
+  const drive = /^[A-Za-z]:/.test(slashed);
+  const absolute = !unc && !drive && slashed.startsWith("/");
+  const prefix = unc ? "//" : drive ? slashed.slice(0, 2) : absolute ? "/" : "";
+  const rest = unc ? slashed.slice(2) : drive ? slashed.slice(2) : absolute ? slashed.slice(1) : slashed;
+  const parts: string[] = [];
+  for (const part of rest.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length && parts[parts.length - 1] !== "..") parts.pop();
+      else if (!prefix) parts.push("..");
+    } else parts.push(part);
+  }
+  return `${prefix}${parts.join("/")}`;
+}
+
+/**
+ * Inside `cwd`: the path starts with it after both are resolved lexically, with either slash. A Windows
+ * drive or UNC path is compared case-insensitively; a POSIX path stays case-sensitive. The daemon resolves
+ * an absolute file before triage; folding here keeps a relative `..` from climbing out. Symlinks are the
+ * daemon's business (it has the file system); see server/approve.ts.
+ */
 function inside(path: string, cwd: string | null): boolean {
   if (!cwd) return false;
-  const p = path.replace(/\\/g, "/").toLowerCase();
-  const root = cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  return p === root || p.startsWith(`${root}/`);
+  const root = foldPath(cwd);
+  if (!root) return false;
+  let p = foldPath(path);
+  // A relative edit is relative to the project, not to the daemon's cwd.
+  if (!p.startsWith("/") && !WINDOWS.test(p)) p = foldPath(`${root}/${p}`);
+  const windows = WINDOWS.test(root) || WINDOWS.test(p);
+  const one = windows ? p.toLowerCase() : p;
+  const two = windows ? root.toLowerCase() : root;
+  return two === "/" ? one.startsWith("/") : one === two || one.startsWith(`${two}/`);
 }
 
 /**

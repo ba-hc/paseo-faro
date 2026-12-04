@@ -62,12 +62,14 @@ export function registerSafety(server: PluginServerContext, deps: SafetyDeps): {
   // Only on a tap: this sends the package name to npm's public registry.
   const lookups = new Map<string, { at: number; result: RegistryResult }>();
   server.handle(registryCheck, async ({ name, eco }) => {
-    const id = `${eco}:${name}`;
+    // registryLookup trims the name; key the cache the same way, or " react " asks twice.
+    const id = `${eco}:${name.trim()}`;
     const hit = lookups.get(id);
     if (hit && Date.now() - hit.at < REGISTRY_TTL_MS) return pick(hit.result);
     const result = await registryLookup(name, eco);
-    // An answer is worth keeping for a while; a timeout or a missing npm is not.
-    if (result.checked && !result.error) {
+    // An answer is worth keeping for a while; a timeout, a missing npm, or "the registry didn't
+    // answer" is not, or a momentary network blip would stick for ten minutes.
+    if (result.checked && !result.error && result.exists !== null) {
       lookups.set(id, { at: Date.now(), result });
       if (lookups.size > 100) lookups.delete(lookups.keys().next().value as string);
     }
@@ -79,6 +81,8 @@ export function registerSafety(server: PluginServerContext, deps: SafetyDeps): {
   return {
     dispose() {
       setSafetySettings(null);
+      // The answers hold package names and registry text; do not keep them after unload.
+      lookups.clear();
     },
   };
 }

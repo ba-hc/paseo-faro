@@ -8,9 +8,10 @@ import type { PaseoApi } from "./paseo";
 import type { FaroValues } from "../shared/contracts";
 import { pickConfig, laneLabel } from "../shared/router";
 import { routeMeta, routeNow } from "./fleet";
-import { dirtyPaths, git } from "./git";
+import { dirtyPathsOrNull, git } from "./git";
 import { runCheck } from "./check";
 import { failureExcerpt } from "../shared/clean";
+import { normPath } from "../shared/path";
 import { faroState } from "./state";
 import { isSha } from "./handback";
 
@@ -22,16 +23,15 @@ export type Schedule = FaroValues["schedules"][number];
 
 /** Day of week (0 = Sunday), date and HH:MM in a zone. Exported for tests. */
 export function localClock(now: number, timeZone: string): { day: number; date: string; time: string } {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    weekday: "short",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    ...(timeZone ? { timeZone } : {}),
-  }).formatToParts(new Date(now));
+  // A bad zone in settings must not make every tick throw: fall back to the host's zone.
+  const parts = (() => {
+    const base: Intl.DateTimeFormatOptions = { weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+    try {
+      return new Intl.DateTimeFormat("en-CA", { ...base, ...(timeZone ? { timeZone } : {}) }).formatToParts(new Date(now));
+    } catch {
+      return new Intl.DateTimeFormat("en-CA", base).formatToParts(new Date(now));
+    }
+  })();
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   return { day: days.indexOf(get("weekday")), date: `${get("year")}-${get("month")}-${get("day")}`, time: `${get("hour")}:${get("minute")}` };
@@ -61,13 +61,12 @@ export function schedulePrompt(s: Schedule): string {
 type WorkspaceEntry = { id: string; projectId?: string; projectRootPath?: string; directory?: string; cwd?: string; workspaceKind?: string; archivedAt?: string | null };
 
 export async function projectFor(paseo: PaseoApi, cwd: string): Promise<string | null> {
-  const norm = (p: string) => p.replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
   let cursor: string | undefined;
   do {
     const page = await paseo.workspaces.list({ page: { limit: 200, ...(cursor ? { cursor } : {}) } });
     for (const ws of page.entries as unknown as WorkspaceEntry[]) {
-      const dirs = [ws.projectRootPath, ws.directory, ws.cwd].filter((d): d is string => !!d).map(norm);
-      if (ws.projectId && dirs.includes(norm(cwd))) return ws.projectId;
+      const dirs = [ws.projectRootPath, ws.directory, ws.cwd].filter((d): d is string => !!d).map(normPath);
+      if (ws.projectId && dirs.includes(normPath(cwd))) return ws.projectId;
     }
     cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
   } while (cursor);
@@ -91,7 +90,14 @@ export class Schedules {
    * start is retried every 10 minutes while the schedule is still inside its window.
    */
   async tick(paseo: PaseoApi, values: FaroValues | null, now = Date.now()): Promise<void> {
-    if (this.running || !values?.schedules.length) return;
+    if (this.running) return;
+    // A schedule removed or turned off shouldn't keep its retry entry in memory for ever. A
+    // settings read that failed says nothing about which schedules still exist: leave the map.
+    if (values) {
+      const ids = new Set(values.schedules.map((s) => s.id));
+      for (const id of this.retryAt.keys()) if (!ids.has(id)) this.retryAt.delete(id);
+    }
+    if (!values?.schedules.length) return;
     this.running = true;
     try {
       const last = this.lastRuns();
@@ -124,7 +130,10 @@ export class Schedules {
       title: `⏰ ${s.name || "Scheduled"}`.slice(0, 70),
     } as never);
     const wsId = (ws as { id: string }).id;
-    const head = (await git(s.cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+    // Read the base from the worktree it just made: reading s.cwd after the fact can pick up a
+    // commit the user made meanwhile and make the run's own commits count as zero.
+    const wsDir = (ws as { directory?: string | null }).directory || s.cwd;
+    const head = (await git(wsDir, ["rev-parse", "HEAD"]).catch(() => "")).trim();
     let agent: { id: string };
     try {
       agent = await (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
@@ -145,9 +154,14 @@ export class Schedules {
   async settle(paseo: PaseoApi, agent: { id: string; cwd?: string | null; metadata?: Readonly<Record<string, unknown>> | null }): Promise<void> {
     const meta = agent.metadata?.[SCHEDULE_META] as { id?: string; base?: string; workspaceId?: string } | undefined;
     if (!meta || !agent.cwd || agent.metadata?.[SCHEDULE_RESULT_META]) return;
-    const dirty = await dirtyPaths(agent.cwd).catch(() => []);
-    const commits = isSha(meta.base) ? Number((await git(agent.cwd, ["rev-list", "--count", `${meta.base}..HEAD`]).catch(() => "0")).trim()) || 0 : 0;
-    if (!dirty.length && !commits) {
+    // Null, not []: a git that failed or timed out says nothing about the tree, and archiving a run
+    // with uncommitted work would lose it from the digest and remove its worktree.
+    const dirty = await dirtyPathsOrNull(agent.cwd);
+    // Only archive as a no-op when the base is known and git could count: a failed read must not
+    // hide a run that committed its work.
+    const count = isSha(meta.base) ? await git(agent.cwd, ["rev-list", "--count", `${meta.base}..HEAD`]).catch(() => null) : null;
+    const commits = count === null ? 0 : Number(count.trim()) || 0;
+    if (dirty && !dirty.length && count !== null && !commits) {
       if (meta.workspaceId) await paseo.workspaces.archive(meta.workspaceId).catch((error: unknown) => console.error("Faro: schedule archive:", error));
       else await paseo.agents.ref(agent.id).archive().catch(() => undefined);
       return;
@@ -155,7 +169,13 @@ export class Schedules {
     const run = await runCheck(agent.cwd).catch(() => null);
     const verdict = !run?.command ? "no check" : run.ok ? "check passes" : "check fails";
     await paseo.agents.ref(agent.id).setMetadata({
-      [SCHEDULE_RESULT_META]: { at: new Date().toISOString(), commits, dirty: dirty.length, verdict, excerpt: run && !run.ok ? failureExcerpt(run.output, 800) : null },
+      [SCHEDULE_RESULT_META]: {
+        at: new Date().toISOString(),
+        commits,
+        ...(dirty ? { dirty: dirty.length } : {}),
+        verdict,
+        excerpt: run && !run.ok ? failureExcerpt(run.output, 800) : null,
+      },
     });
   }
 }

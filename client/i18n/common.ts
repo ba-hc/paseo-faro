@@ -19,6 +19,8 @@ export const ES_COMMON: Readonly<Record<string, string>> = {
   "New thread": "Nuevo hilo",
   "Filter and view": "Filtrar y vista",
   "Filter threads": "Filtrar hilos",
+  "Jump to the open thread": "Ir al hilo abierto",
+  "{add} lines added, {del} removed": "{add} líneas añadidas, {del} eliminadas",
   Hosts: "Hosts",
   connecting: "conectando",
   offline: "sin conexión",

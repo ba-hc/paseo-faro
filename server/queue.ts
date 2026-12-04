@@ -66,7 +66,11 @@ const sentAt = new Map<string, number>();
 const SEND_SETTLE_MS = 8_000;
 
 function canSend(agentId: string, status: string | undefined, now = Date.now()): boolean {
-  return idle(status) && !ending.has(agentId) && now - (sentAt.get(agentId) ?? 0) > SEND_SETTLE_MS;
+  const at = sentAt.get(agentId);
+  // The settle window is short: a timestamp older than it can be forgotten, so the map can't grow
+  // with every agent the daemon has ever sent a queued message to.
+  if (at !== undefined && now - at > SEND_SETTLE_MS) sentAt.delete(agentId);
+  return idle(status) && !ending.has(agentId) && now - (at ?? 0) > SEND_SETTLE_MS;
 }
 
 async function sendFirst(paseo: PaseoApi, agentId: string, q: QueueState): Promise<QueueState> {
@@ -76,11 +80,44 @@ async function sendFirst(paseo: PaseoApi, agentId: string, q: QueueState): Promi
   return { ...q, items: rest };
 }
 
+const sameItems = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Puts the first message back after a failed turn-end send. A composer writes the queue directly,
+ * so the daemon re-reads it first: if something newer landed meanwhile, the failed message goes in
+ * front of it instead of writing the old queue over the top.
+ */
+async function restoreFirst(paseo: PaseoApi, agentId: string, before: QueueState, after: QueueState, sent: string): Promise<void> {
+  const handle = paseo.agents.ref(agentId);
+  await handle.refresh().catch(() => null);
+  const snap = handle.current();
+  if (!snap) return;
+  if (snap.archivedAt) {
+    forgetQueue(agentId);
+    return;
+  }
+  const metadata = (snap.metadata ?? null) as Record<string, unknown> | null;
+  const current = readQueue(metadata);
+  const untouched = sameItems(current.items, before.items) || sameItems(current.items, after.items);
+  const items = untouched ? before.items : current.items.includes(sent) ? current.items : [sent, ...current.items];
+  await write(paseo, agentId, { items: items.slice(0, QUEUE_MAX), paused: current.paused }, queueKick(metadata)).catch(() => undefined);
+}
+
 /**
  * The queue held back only because the last send was a moment ago: look again once its status has
  * caught up. A turn still running then is left to its turn-end hook.
  */
 const drains = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Drops an archived agent's queue bookkeeping, so no timer or entry outlives it. */
+export function forgetQueue(agentId: string): void {
+  clearTurnEnding(agentId);
+  const drain = drains.get(agentId);
+  if (drain) clearTimeout(drain);
+  drains.delete(agentId);
+  sentAt.delete(agentId);
+}
+
 function drainLater(paseo: PaseoApi, agentId: string): void {
   const wait = SEND_SETTLE_MS - (Date.now() - (sentAt.get(agentId) ?? 0)) + 250;
   if (wait <= 0 || drains.has(agentId)) return;
@@ -91,6 +128,10 @@ function drainLater(paseo: PaseoApi, agentId: string): void {
       await handle.refresh();
       const snap = handle.current();
       if (!snap) return;
+      if (snap.archivedAt) {
+        forgetQueue(agentId);
+        return;
+      }
       const metadata = snap.metadata as Record<string, unknown> | null;
       const q = readQueue(metadata);
       if (q.paused || !q.items.length || !canSend(agentId, snap.status)) return;
@@ -135,6 +176,13 @@ export async function queueAct(
     const snap = handle.current();
     if (!snap) throw new Error("Agent not found.");
     let q = readQueue(snap.metadata as Record<string, unknown> | null);
+    if (snap.archivedAt) {
+      // An archived thread can still be read by a stale window, but nothing may be sent from it or
+      // leave a turn-ending marker waiting behind.
+      forgetQueue(agentId);
+      if (input.action === "read") return q;
+      throw new Error("This agent is archived.");
+    }
     if (input.action === "read") return q;
     if (input.action === "kick") {
       // Written by the composer a moment ago: send now if nothing will end a turn to send it.
@@ -177,13 +225,18 @@ export async function onQueueTurn(
       const handle = paseo.agents.ref(agent.id);
       await handle.refresh();
       const snap = handle.current();
-      const metadata = (snap?.metadata ?? agent.metadata ?? null) as Record<string, unknown> | null;
+      if (!snap) return;
+      if (snap.archivedAt) {
+        forgetQueue(agent.id);
+        return;
+      }
+      const metadata = (snap.metadata ?? agent.metadata ?? null) as Record<string, unknown> | null;
       const q = readQueue(metadata);
       if (!q.items.length || q.paused) return;
       // A mission stopped at its budget sends nothing more on its own.
       if (budgetStopped(metadata)) return;
       // Something already started a new turn (the RPC, or you): the next turn end sends.
-      if (snap && !idle(snap.status)) return;
+      if (!idle(snap.status)) return;
       const { next, send } = afterTurn(q, outcome, asks);
       const kick = queueKick(metadata);
       if (!send) {
@@ -191,12 +244,20 @@ export async function onQueueTurn(
         return;
       }
       // The queue sent a moment ago and the status may not show that turn yet: look again shortly.
-      if (Date.now() - (sentAt.get(agent.id) ?? 0) <= SEND_SETTLE_MS) {
+      const sent = sentAt.get(agent.id);
+      if (sent !== undefined && Date.now() - sent <= SEND_SETTLE_MS) {
         drainLater(paseo, agent.id);
         return;
       }
+      // Take it off the queue for delivery, then put it back if the send failed: a failed send must
+      // not take the message with it, and a message that did go is never sent a second time.
       await write(paseo, agent.id, next, kick);
-      await handle.send(send);
+      try {
+        await handle.send(send);
+      } catch (error) {
+        await restoreFirst(paseo, agent.id, q, next, send);
+        throw error;
+      }
       sentAt.set(agent.id, Date.now());
     } finally {
       clearTurnEnding(agent.id);

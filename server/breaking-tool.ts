@@ -69,37 +69,53 @@ export type BreakingWire = {
 
 export function registerBreaking(server: PluginServerContext, deps: BreakingDeps): BreakingWire {
   const tool = breakingTool({ enabled: async () => (await deps.values())?.breakingTool !== false });
+  /** One Tell at a time per agent, so two taps can't both read the old mark and send the same list twice. */
+  const tells = new Map<string, Promise<unknown>>();
+  const serialTell = <T>(agentId: string, job: () => Promise<T>): Promise<T> => {
+    const run = (tells.get(agentId) ?? Promise.resolve()).then(job, job);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    tells.set(agentId, tail);
+    void tail.then(() => {
+      if (tells.get(agentId) === tail) tells.delete(agentId);
+    });
+    return run;
+  };
 
   // The card reads the same answer the tool gives, with the lists; it works whether or not the tool is on.
   server.handle(breakingRead, async ({ cwd, fresh }) => readBreaking(cwd, { fresh: fresh === true }));
 
   // Sent now, or queued for the end of the turn when the agent is working, through the same send and queue Fix uses.
   // The text is built here from a fresh read; the client sends only whom to tell. Once for each list of changes.
-  server.handle(breakingTell, async ({ cwd, agentId }, { paseo }) => {
-    const via = fixDepsOf(paseo);
-    try {
-      const agent = await via.agent(agentId);
-      if (!agent) return { ok: false, message: "That agent is gone.", queued: false };
-      const view = await readBreaking(cwd, { fresh: true });
-      const text = tellText(view);
-      if (!text) return { ok: false, message: "Nothing to send: no change breaks a client.", queued: false };
-      const sig = createHash("sha1").update(signatureOf(view)).digest("hex").slice(0, 16);
-      if (agent.metadata?.[TOLD_META] === sig) return { ok: true, queued: false, message: "The agent already has this list." };
-      const mark = (): Promise<void> => paseo.agents.ref(agentId).setMetadata({ [TOLD_META]: sig } as never).then(() => undefined, () => undefined);
-      const message = redactSecrets(text);
-      if (!busy(agent.status)) {
-        await via.send(agentId, message);
+  server.handle(breakingTell, async ({ cwd, agentId }, { paseo }) =>
+    serialTell(agentId, async () => {
+      const via = fixDepsOf(paseo);
+      try {
+        const agent = await via.agent(agentId);
+        if (!agent) return { ok: false, message: "That agent is gone.", queued: false };
+        const view = await readBreaking(cwd, { fresh: true });
+        const text = tellText(view);
+        if (!text) return { ok: false, message: "Nothing to send: no change breaks a client.", queued: false };
+        const sig = createHash("sha1").update(signatureOf(view)).digest("hex").slice(0, 16);
+        if (agent.metadata?.[TOLD_META] === sig) return { ok: true, queued: false, message: "The agent already has this list." };
+        const mark = (): Promise<void> => paseo.agents.ref(agentId).setMetadata({ [TOLD_META]: sig } as never).then(() => undefined, () => undefined);
+        const message = redactSecrets(text);
+        if (!busy(agent.status)) {
+          await via.send(agentId, message);
+          await mark();
+          return { ok: true, queued: false, message: "Sent to the agent." };
+        }
+        if ((await via.queue.read(agentId)).includes(message)) return { ok: true, queued: true, message: "That is already queued for the agent." };
+        await via.queue.add(agentId, message);
         await mark();
-        return { ok: true, queued: false, message: "Sent to the agent." };
+        return { ok: true, queued: true, message: "Queued for when the turn ends." };
+      } catch (error) {
+        return { ok: false, message: firstLine(error) || "Couldn't reach the agent.", queued: false };
       }
-      if ((await via.queue.read(agentId)).includes(message)) return { ok: true, queued: true, message: "That is already queued for the agent." };
-      await via.queue.add(agentId, message);
-      await mark();
-      return { ok: true, queued: true, message: "Queued for when the turn ends." };
-    } catch (error) {
-      return { ok: false, message: firstLine(error) || "Couldn't reach the agent.", queued: false };
-    }
-  });
+    }),
+  );
 
   return {
     tools: () => [tool],

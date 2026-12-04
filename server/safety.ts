@@ -5,9 +5,9 @@
  * registry. Parsing is in shared/safety.ts and shared/deps.ts; nothing here starts a model or
  * sends anything off the machine except that one tap.
  */
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { git } from "./git";
 import { runShell, type ShellRun } from "./shell";
 import { LOCKFILES, describeDep, hasInstallScript, lockMentions, manifestEco, newDeps, parseManifest, parseNpmView, validNpmName, type DepFinding, type RegistryAnswer } from "../shared/deps";
@@ -20,12 +20,40 @@ const MAX_DEPS = 60;
 
 const posix = (path: string): string => path.replace(/\\/g, "/");
 
-/** A file's text from disk, or "" when it isn't there or is too big to be a manifest. */
-async function diskText(path: string, max = MAX_BYTES): Promise<string> {
+/** `path` inside `root`, or null for one that climbs out with `..` or names another drive. */
+function under(root: string, path: string): string | null {
+  const base = resolve(root);
+  const full = resolve(base, path);
+  const rel = relative(base, full);
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`)) ? full : null;
+}
+
+/** `path` inside `root` with every symlink resolved, or null when it leaves the project. */
+async function realUnder(root: string, path: string): Promise<string | null> {
+  const full = under(root, path);
+  if (!full) return null;
   try {
-    const info = await stat(path);
+    const base = await realpath(root);
+    const real = await realpath(full);
+    const rel = relative(base, real);
+    return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`)) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A file's text from disk, or "" when it isn't there, is too big to be a manifest, or is a symlink.
+ * When `root` is given, a symlinked parent folder or file that points outside it is refused too:
+ * `lstat` alone only checks the last component.
+ */
+async function diskText(path: string, max = MAX_BYTES, root?: string): Promise<string> {
+  try {
+    const real = root ? await realUnder(root, path) : path;
+    if (!real) return "";
+    const info = await lstat(real);
     if (!info.isFile() || info.size > max) return "";
-    return await readFile(path, "utf8");
+    return await readFile(real, "utf8");
   } catch {
     return "";
   }
@@ -65,13 +93,33 @@ async function beforeRef(cwd: string, base: string | null, run: typeof git): Pro
 
 // ── 3. New dependencies ────────────────────────────────────────────────────────────────────────
 
+/**
+ * A diff can mix two conventions: `git diff` writes paths from the repository's top, while
+ * `git ls-files --others` (the untracked files) writes them from the folder git ran in. When the
+ * agent works in a subfolder, a bare `package.json` is that folder's, not the root's.
+ */
+function cwdPrefix(top: string, cwd: string): string {
+  const rel = posix(relative(resolve(top), resolve(cwd)));
+  return rel && rel !== "." && rel !== ".." && !rel.startsWith("../") ? `${rel}/` : "";
+}
+
+/** Whether a diff path came from an untracked file, which is relative to `cwd` rather than `top`. */
+function fromCwd(path: string, prefix: string): boolean {
+  if (!prefix) return false;
+  const p = posix(path);
+  return process.platform === "win32" ? !p.toLowerCase().startsWith(prefix.toLowerCase()) : !p.startsWith(prefix);
+}
+
 /** The folders from the manifest's own up to the top, nearest first: a monorepo keeps one lockfile at the root. */
 function ancestors(top: string, manifest: string): string[] {
+  const full = under(top, manifest);
+  if (!full) return [];
+  const root = resolve(top);
   const dirs: string[] = [];
-  let dir = dirname(join(top, manifest));
+  let dir = dirname(full);
   for (let i = 0; i < 12; i++) {
     dirs.push(dir);
-    if (posix(dir).toLowerCase() === posix(top).toLowerCase()) break;
+    if (posix(dir).toLowerCase() === posix(root).toLowerCase()) break;
     const up = dirname(dir);
     if (up === dir) break;
     dir = up;
@@ -81,19 +129,21 @@ function ancestors(top: string, manifest: string): string[] {
 
 type Lock = { kind: (typeof LOCKFILES)[number]["kind"]; text: string };
 
-async function lockFor(dirs: readonly string[]): Promise<Lock | null> {
+async function lockFor(dirs: readonly string[], root: string): Promise<Lock | null> {
   for (const dir of dirs) {
     for (const { file, kind } of LOCKFILES) {
-      const text = await diskText(join(dir, file), 12 * 1024 * 1024);
+      const text = await diskText(join(dir, file), 12 * 1024 * 1024, root);
       if (text) return { kind, text };
     }
   }
   return null;
 }
 
-async function installedScripts(dirs: readonly string[], name: string): Promise<boolean> {
+async function installedScripts(dirs: readonly string[], name: string, root: string): Promise<boolean> {
+  // The name comes from the branch's manifest: only npm's grammar may become path segments.
+  if (!validNpmName(name)) return false;
   for (const dir of dirs) {
-    const text = await diskText(join(dir, "node_modules", ...name.split("/"), "package.json"), 256 * 1024);
+    const text = await diskText(join(dir, "node_modules", ...name.split("/"), "package.json"), 256 * 1024, root);
     if (text) return hasInstallScript(text);
   }
   return false;
@@ -110,20 +160,30 @@ export async function readDeps(cwd: string, files: readonly FileDiff[], base: st
   if (!manifests.length) return [];
   const top = await topOf(cwd, run);
   const ref = await beforeRef(cwd, base, run);
+  const prefix = cwdPrefix(top, cwd);
   const out: DepFinding[] = [];
   const seen = new Set<string>();
   for (const f of manifests) {
     const path = posix(f.path);
-    const now = (await diskText(join(top, f.path))) || (await diskText(join(cwd, f.path)));
+    // Untracked paths are relative to `cwd`; a tracked diff path is relative to the top.
+    const untracked = fromCwd(path, prefix);
+    const repoPath = untracked ? `${prefix}${path}` : path;
+    const cwdPath = prefix && repoPath.startsWith(prefix) ? repoPath.slice(prefix.length) : path;
+    const atTop = under(top, repoPath);
+    const atCwd = under(cwd, cwdPath);
+    const now = untracked
+      ? (atCwd && (await diskText(atCwd, MAX_BYTES, cwd))) || (atTop && (await diskText(atTop, MAX_BYTES, top))) || ""
+      : (atTop && (await diskText(atTop, MAX_BYTES, top))) || (atCwd && (await diskText(atCwd, MAX_BYTES, cwd))) || "";
     if (!now) continue;
     // A new file has no earlier version; a rename's is under its old name.
-    const before = f.status === "A" ? "" : await gitText(cwd, ref, posix(f.from ?? f.path), run);
-    const added = newDeps(parseManifest(path, before), parseManifest(path, now));
+    const beforePath = posix(f.from ?? f.path);
+    const before = f.status === "A" ? "" : await gitText(cwd, ref, fromCwd(beforePath, prefix) ? `${prefix}${beforePath}` : beforePath, run);
+    const added = newDeps(parseManifest(repoPath, before), parseManifest(repoPath, now));
     if (!added.length) continue;
-    const dirs = ancestors(top, f.path);
-    const lock = opts.light ? null : await lockFor(dirs);
+    const dirs = ancestors(top, repoPath);
+    const lock = opts.light ? null : await lockFor(dirs, top);
     for (const dep of added) {
-      const info = describeDep(dep, path);
+      const info = describeDep(dep, repoPath);
       if (seen.has(info.key)) continue;
       seen.add(info.key);
       const npm = dep.eco === "npm";
@@ -132,7 +192,7 @@ export async function readDeps(cwd: string, files: readonly FileDiff[], base: st
       out.push({
         ...info,
         notInLock: !!lock && fromRegistry && !lockMentions(lock.kind, lock.text, dep.real ?? dep.name),
-        installScript: npm && !opts.light ? await installedScripts(dirs, dep.real ?? dep.name) : false,
+        installScript: npm && !opts.light ? await installedScripts(dirs, dep.real ?? dep.name, top) : false,
       });
       if (out.length >= MAX_DEPS) return out;
     }
@@ -178,11 +238,21 @@ export async function readAgentFiles(cwd: string, files: readonly FileDiff[], ba
   if (!mine.length) return [];
   const top = await topOf(cwd, run);
   const ref = await beforeRef(cwd, base, run);
+  const prefix = cwdPrefix(top, cwd);
   const texts = new Map<string, { before: string; after: string }>();
   for (const f of mine.slice(0, 12)) {
     if (f.status === "D" || !/\.json$/i.test(f.path)) continue;
-    const after = (await diskText(join(top, f.path), 200 * 1024)) || (await diskText(join(cwd, f.path), 200 * 1024));
-    const before = f.status === "A" ? "" : await gitText(cwd, ref, posix(f.from ?? f.path), run);
+    const path = posix(f.path);
+    const untracked = fromCwd(path, prefix);
+    const repoPath = untracked ? `${prefix}${path}` : path;
+    const cwdPath = prefix && repoPath.startsWith(prefix) ? repoPath.slice(prefix.length) : path;
+    const atTop = under(top, repoPath);
+    const atCwd = under(cwd, cwdPath);
+    const after = untracked
+      ? (atCwd && (await diskText(atCwd, 200 * 1024, cwd))) || (atTop && (await diskText(atTop, 200 * 1024, top))) || ""
+      : (atTop && (await diskText(atTop, 200 * 1024, top))) || (atCwd && (await diskText(atCwd, 200 * 1024, cwd))) || "";
+    const beforePath = posix(f.from ?? f.path);
+    const before = f.status === "A" ? "" : await gitText(cwd, ref, fromCwd(beforePath, prefix) ? `${prefix}${beforePath}` : beforePath, run);
     texts.set(f.path, { before, after });
   }
   return agentFilesOf(mine, hiddenPaths, texts);

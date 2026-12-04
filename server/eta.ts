@@ -28,14 +28,19 @@ export class Durations {
   private file: string | null = null;
   private loaded: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by a forget or reset, so a load already reading the old file can't put it back. */
+  private generation = 0;
 
   /** Loads the file once. Durations added before it finished loading are kept after it. */
   enable(file: string): Promise<void> {
     if (this.file === file && this.loaded) return this.loaded;
     this.file = file;
+    const generation = ++this.generation;
     this.loaded = (async () => {
       try {
         const raw = JSON.parse(await readFile(file, "utf8")) as { keys?: unknown };
+        // Forget (or another enable) ran while the file was being read: its answer is the old state.
+        if (generation !== this.generation) return;
         const read = readEtaStore(raw.keys);
         // What this run added meanwhile goes after what was on disk, so it counts as the newest.
         let merged = read;
@@ -67,6 +72,7 @@ export class Durations {
   }
 
   forget(): void {
+    this.generation++;
     this.data = {};
     this.save();
   }
@@ -81,9 +87,13 @@ export class Durations {
   }
 
   private async write(): Promise<void> {
-    if (!this.file) return;
+    // A save can be asked for while the file is still being read (a turn ends right after a restart).
+    // Wait for the merge, or this would write only the new durations over the history on disk.
+    if (this.loaded) await this.loaded.catch(() => undefined);
+    const file = this.file;
+    if (!file) return;
     try {
-      await writeFileAtomic(this.file, JSON.stringify({ v: 1, keys: this.data }));
+      await writeFileAtomic(file, JSON.stringify({ v: 1, keys: this.data }));
     } catch (error) {
       console.error("Faro: eta save:", error);
     }
@@ -100,6 +110,7 @@ export class Durations {
   reset(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.generation++;
     this.data = {};
     this.file = null;
     this.loaded = null;

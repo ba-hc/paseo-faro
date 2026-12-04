@@ -29,8 +29,8 @@ Which Paseo hook drives which flow:
 | `agent.create.before` | the starting mode: ask-first for judges, seats and critics, full access only when you chose it |
 | `agent.open.before` | [What every agent gets](FLOWS.md#what-every-agent-gets), including question kinds, the mission note and [CREW.md](FLOWS.md#crewmd-and-trust) |
 | `agent.create.after` | thread cards, the start snapshot for [checked results](FLOWS.md#checked-subagent-results), which agent a composer belongs to, who started whom for the Graph |
-| `agent.turn.before` | [Turn start](FLOWS.md#turn-start), the sidebar's glyph feed, an outage wait ended, a drift answered |
-| `agent.turn.after` | [After every turn](FLOWS.md#after-every-turn), [the finish push](FLOWS.md#the-finish-push), [quota limit](FLOWS.md#quota-limit), [a vendor that is down](FLOWS.md#a-vendor-that-is-down), councils, arenas, restarts, schedules, [evidence](FLOWS.md#evidence-under-an-answer), [Run](FLOWS.md#run), [the budget](FLOWS.md#mission-budget), [the ring of turns](FLOWS.md#restore-and-branch), [linked tasks](FLOWS.md#linked-tasks), [questions](FLOWS.md#question-defaults) |
+| `agent.turn.before` | [Turn start](FLOWS.md#turn-start), the sidebar's glyph feed, an outage wait ended, a drift answered, [Checks from the start](FLOWS.md#checks-from-the-start) (`autoChecks`) |
+| `agent.turn.after` | [After every turn](FLOWS.md#after-every-turn), [the finish push](FLOWS.md#the-finish-push), [quota limit](FLOWS.md#quota-limit), [a vendor that is down](FLOWS.md#a-vendor-that-is-down), councils, arenas, restarts, schedules, [evidence](FLOWS.md#evidence-under-an-answer), [Run](FLOWS.md#run), [the budget](FLOWS.md#mission-budget), [the ring of turns](FLOWS.md#restore-and-branch), [linked tasks](FLOWS.md#linked-tasks), [questions](FLOWS.md#question-defaults), the checks track's hand-over and stop |
 | `agent.permission.before` / `.after` | a mission's limits first ([Contract and drift](FLOWS.md#contract-and-drift)), then [What needs you](FLOWS.md#what-needs-you), [Always rules](FLOWS.md#always-rules), [files a thread made](FLOWS.md#files-a-thread-made), [Approve for me](FLOWS.md#approve-for-me) |
 | `agent.archive.after` | claims, snoozes and waits forgotten, arena candidates settled |
 | `worktree.create.after` · `workspace.archive.after` | [Worktree setup](FLOWS.md#worktree-setup) and teardown |
@@ -50,7 +50,7 @@ paseo-faro/
 ├─ index.client.tsx       re-exports client/faro.bundle.js, what Paseo builds for the app
 ├─ index.server.ts        re-exports server/faro.bundle.js, what Paseo builds for the daemon
 ├─ client/
-│  ├─ home.tsx            Home: four modes, Auto routing, recent agents
+│  ├─ home.tsx            Home: six modes, Auto routing, recent agents
 │  ├─ home/               Home's parts: hero and mode capsule, chips, backdrop, council setup, project selector, presets, theme dock, wand
 │  ├─ intro.tsx, lighthouse.ts, stage.ts   the wordmark intro and the first entrance that waits for it
 │  ├─ halftone.ts         the Dots backdrop (WebGL), swept by the beam from the logo
@@ -121,7 +121,7 @@ paseo-faro/
 │  └─ web.ts              the only file that touches the DOM (desktop and web polish)
 ├─ server/
 │  ├─ boot-link.ts        the timers' own local connection after a daemon restart, until the first hook
-│  ├─ fleet.ts            provider catalogue, usage, agent tools
+│  ├─ fleet.ts            provider catalogue, usage, agent tools, the checks track (`autoChecks`)
 │  ├─ turns.ts            recap and choices after each turn, sweeps
 │  ├─ done.ts             the "finished" push and who stays quiet
 │  ├─ digest.ts           the digest
@@ -200,7 +200,8 @@ paseo-faro/
 ├─ shared/
 │  ├─ contracts.ts        settings schema, RPC contracts, card schemas
 │  ├─ attention.ts        per-device attention settings, the peek and pulse feeds
-│  ├─ router.ts           the model router (pure)
+│  ├─ router.ts           the model router (pure), including `routeBlocked` globs and the spend rule
+│  ├─ prices.ts           OpenCode prices (models.dev), cost classes, free twins
 │  ├─ recap.ts            reads an answer: gist, Next, choices, unverified
 │  ├─ redact.ts           masks secrets before text leaves the machine
 │  ├─ council.ts          council state shape
@@ -238,7 +239,7 @@ paseo-faro/
 └─ docs/                  reference and screenshots
 ```
 
-About 126,000 lines of TypeScript, plus 37,000 lines of tests. Two libraries are bundled: uFuzzy into the app, Shiki into the daemon; React, React Native and zod come from Paseo.
+About 129,000 lines of TypeScript, plus 39,000 lines of tests. Two libraries are bundled: uFuzzy into the app, Shiki into the daemon; React, React Native and zod come from Paseo.
 
 ```mermaid
 flowchart LR

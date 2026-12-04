@@ -724,11 +724,16 @@ try {
     git(flaky, "add", "-A");
     git(flaky, "commit", "-q", "-m", "flip");
     const r1 = await runCheck(flaky, { asked: false });
+    // A run is noted a moment after it ends, when the file id taken at its start arrives; under load
+    // that can take longer than the next run, and the two entries would then be stamped in the wrong
+    // order. Wait for the first run's entry before starting the second, so pass < fail still means
+    // the pass ran first.
+    await until("the first run to be noted", () => Lab.runsOf(flaky).length === 1, 60_000);
     const r2 = await runCheck(flaky, { asked: false });
     assert.deepEqual([r1.ok, r2.ok], [true, false]);
     const fpaseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { id: "F", status: "idle", cwd: flaky, metadata: {} } }) }) } };
-    // The runs are noted once their file ids are known (a moment after each ends).
-    const seenFlake = await until("the flake", async () => (await call("faro.lab.state", { cwd: flaky, agentId: "F" }, fpaseo)).flaky, 15_000);
+    // Both are noted once their file ids are known; the flake appears when the second one lands.
+    const seenFlake = await until("the flake", async () => (await call("faro.lab.state", { cwd: flaky, agentId: "F" }, fpaseo)).flaky, 60_000);
     assert.deepEqual([seenFlake.lab, seenFlake.command, seenFlake.pass < seenFlake.fail], [false, SHELL, true]);
     assert.equal((await call("faro.lab.state", { cwd: flaky, agentId: "F" }, fpaseo)).runs, 2);
     // Changing a file makes it a different set of files: no longer the same run to compare.
@@ -932,7 +937,14 @@ try {
     await put(repo, "tests/loop.test.js", 'const { f } = require("../src/loop");\nif (f(1) !== "x") { for (;;) {} }\n');
     await put(repo, "src/broke.js", "exports.g = (n) => n === 2;\n");
     await put(repo, "tests/broke.test.js", 'const fs = require("fs"), path = require("path");\nconst t = fs.readFileSync(path.join(__dirname, "..", "src", "broke.js"), "utf8");\nif (t.includes("!==")) throw new Error("src/broke.js:1 SyntaxError: Unexpected token");\n');
-    const core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6, floorMs: 1500 });
+    // The floor is also the patience of the unchanged confirmation run at the end of the probe, not
+    // just the time a hung fault gets. A fixed 1.5 s was shorter than a passing `node check.js` can
+    // take while the rest of the suite loads the machine, so the timer killed it and the verdict was
+    // "flaky" instead of "bites". Measure one run of the same check now and allow ten of them.
+    const timed = await Shell.runShell(repo, SHELL, { timeoutMs: 120_000 });
+    assert.equal(timed.ok, true, timed.output);
+    const floorMs = Math.min(60_000, Math.max(5_000, timed.ms * 10));
+    const core = await Mutate.mutateWith({ cwd: repo, command: SHELL, base, max: 6, floorMs });
     assert.deepEqual(core.results.map((r) => [r.path, r.end, !!r.hung]), [["src/broke.js", "broke", false], ["src/loop.js", "caught", true]]);
     assert.deepEqual([core.verdict, core.caught, core.slipped, core.broke], ["bites", 1, 0, 1]);
     assert.equal((await labCopies(repo)).length, 0, "the copy that hung is removed");

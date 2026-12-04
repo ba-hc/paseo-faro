@@ -215,7 +215,8 @@ export function readKept(value: unknown): Kept[] {
     const v = raw as Record<string, unknown>;
     const r = v.result as Record<string, unknown> | undefined;
     if (typeof v.id !== "string" || typeof v.key !== "string" || !r || typeof r.verdict !== "string" || !VERDICTS.has(r.verdict)) continue;
-    const code = typeof r.code === "string" && r.code in NOT_CHECKED ? (r.code as NotChecked) : null;
+    // `in` would also accept "toString" and every other Object.prototype name.
+    const code = typeof r.code === "string" && Object.hasOwn(NOT_CHECKED, r.code) ? (r.code as NotChecked) : null;
     out.push({
       id: v.id.slice(0, 600),
       key: v.key.slice(0, 200),

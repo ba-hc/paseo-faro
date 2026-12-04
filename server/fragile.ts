@@ -45,6 +45,8 @@ const MAX_COMMITS = 5000;
 const REFRESH_MS = 60_000;
 /** A log that failed or ran out of time isn't tried again for this long. */
 const FAIL_MS = 10 * 60_000;
+/** A folder's repository top is kept this long: card polls and notes repeat the same git answer. */
+const TOP_MS = 60_000;
 /** A card waits this long for a first reading before it says "not yet". */
 const WAIT_MS = 5_000;
 /** An agent opening in a folder starts a read for it at most this often. */
@@ -73,6 +75,8 @@ const failed = new Map<string, number>();
 /** A folder to the repository it was found to be in, for folders reached by another name than git's. */
 const via = new Map<string, string>();
 const warming = new Map<string, number>();
+/** `repoTop` answers by folder, kept a minute: a card that polls doesn't spawn git for the same top each time. */
+const tops = new Map<string, { at: number; top: string }>();
 
 const entryOf = (top: string, head: string, at: number, files: FragileFile[]): Entry => ({ top, head, at, files, byPath: new Map(files.map((f) => [f.path, f])) });
 
@@ -180,6 +184,22 @@ async function compute(top: string, head: string, run: Run, now: number): Promis
 }
 
 /**
+ * The repository a folder is in, kept a minute. `repoTop` spawns git; the Changes tab and the note ask
+ * about the same folder repeatedly, and a folder doesn't move between repositories that fast.
+ */
+async function topOf(cwd: string, now: number): Promise<string | null> {
+  if (!isAbsolute(cwd)) return null;
+  const key = normPath(cwd);
+  const hit = tops.get(key);
+  if (hit && now - hit.at < TOP_MS) return hit.top;
+  const at = await repoTop(cwd).catch(() => null);
+  if (!at) return null;
+  tops.set(key, { at: now, top: at.top });
+  trim(tops, 200);
+  return at.top;
+}
+
+/**
  * What the repository's history says, for the repository `cwd` is in, at its current commit. Null outside a
  * repository, with no commit, or when git couldn't answer in time. Kept per commit; a repository that moves on
  * is read again at most once a minute, and one that failed isn't tried again for ten.
@@ -188,12 +208,12 @@ async function history(cwd: string, opts: ReadOptions = {}): Promise<Entry | nul
   if (!isAbsolute(cwd)) return null;
   const run = opts.run ?? git;
   const now = opts.now ?? Date.now();
-  const at = await repoTop(cwd).catch(() => null);
-  if (!at) return null;
-  const key = normPath(at.top);
+  const top = await topOf(cwd, now);
+  if (!top) return null;
+  const key = normPath(top);
   via.set(normPath(cwd), key);
   trim(via, 200);
-  const head = await run(at.top, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((s) => s.trim(), () => "");
+  const head = await run(top, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((s) => s.trim(), () => "");
   if (!/^[0-9a-f]{40,64}$/i.test(head)) return null;
   const have = memory.get(key) ?? restore(key);
   if (have && !opts.fresh && (have.head === head || now - have.at < REFRESH_MS)) return have;
@@ -203,7 +223,7 @@ async function history(cwd: string, opts: ReadOptions = {}): Promise<Entry | nul
   const same = `${key}\0${head}`;
   let pending = running.get(same);
   if (!pending) {
-    pending = compute(at.top, head, run, now)
+    pending = compute(top, head, run, now)
       .catch(() => null)
       .finally(() => running.delete(same));
     running.set(same, pending);
@@ -355,8 +375,11 @@ async function changedFragile(cwd: string, scope: "branch" | "uncommitted", opts
   const iso = new Date(opts.now ?? Date.now()).toISOString();
   if (!isAbsolute(cwd)) return { ready: false, at: iso, all: [] };
   const run = opts.run ?? git;
-  const changes = await changedFiles(cwd, scope, run).catch((): Change[] => []);
-  const entry = await within(history(cwd, opts), WAIT_MS);
+  // The branch's files and its history are independent: read them together, waiting no longer than the card may.
+  const changesP = changedFiles(cwd, scope, run).catch((): Change[] => []);
+  const entryP = within(history(cwd, opts), WAIT_MS);
+  const changes = await changesP;
+  const entry = await entryP;
   if (!entry) return { ready: false, at: iso, all: [] };
   const seen = new Set<string>();
   const all: FragileFile[] = [];
@@ -482,4 +505,5 @@ export function resetFragile(): void {
   failed.clear();
   via.clear();
   warming.clear();
+  tops.clear();
 }

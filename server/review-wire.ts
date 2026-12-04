@@ -73,7 +73,7 @@ export function fixDepsOf(paseo: PaseoApi): FixDeps {
       const ref = paseo.agents.ref(agentId);
       await ref.refresh();
       const snap = ref.current();
-      return snap ? { status: snap.status, metadata: (snap.metadata ?? null) as Record<string, unknown> | null } : null;
+      return snap ? { status: snap.status, metadata: (snap.metadata ?? null) as Record<string, unknown> | null, archived: !!(snap as { archivedAt?: string | null }).archivedAt } : null;
     },
     send: (agentId, text) => paseo.agents.ref(agentId).send(text),
     queue: queueOf(paseo),
@@ -91,6 +91,22 @@ async function line(paseo: PaseoApi, agentId: string | null | undefined, code: s
 }
 
 const CARE_TICK_MS = 60_000;
+
+/** The failing jobs' logs for the panel: `{}` rather than a wait longer than `ms` (the GitHub read still finishes in the background). */
+async function excerptsWithin(cwd: string, head: string, ms: number): Promise<Record<string, string>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      jobExcerpts(cwd, head).catch(() => ({}) as Record<string, string>),
+      new Promise<Record<string, string>>((done) => {
+        timer = setTimeout(() => done({}), ms);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /** The branch's diff for a reviewer, capped, with the commit it is at. */
 async function reviewMaterial(cwd: string): Promise<ReviewMaterial> {
@@ -289,7 +305,7 @@ export function registerReview(server: PluginServerContext, deps: ReviewDeps): R
     let jobs: Record<string, string> = {};
     if (s.pr && s.checks.failing) {
       // The first read of a failing commit fetches logs from GitHub; the panel doesn't wait long for them.
-      jobs = await Promise.race([jobExcerpts(cwd, s.pr.head).catch(() => ({}) as Record<string, string>), new Promise<Record<string, string>>((done) => setTimeout(() => done({}), 8000))]);
+      jobs = await excerptsWithin(cwd, s.pr.head, 8000);
     }
     const hold = s.pr ? await mergeHold(cwd) : { n: 0, items: [] };
     return {

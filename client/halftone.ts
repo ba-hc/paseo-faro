@@ -412,54 +412,91 @@ type Gpu = { program: GLObject; buffer: GLObject | null; textures: [GLObject | n
 function compile(gl: GL, type: number, source: string): GLObject {
   const shader = gl.createShader(type);
   if (!shader) throw new Error("no shader");
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? "shader");
-  return shader;
+  try {
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? "shader");
+    return shader;
+  } catch (error) {
+    // A shader that failed to compile still holds a driver object until deleted.
+    gl.deleteShader(shader);
+    throw error;
+  }
 }
 
 function link(gl: GL): GLObject {
   const program = gl.createProgram();
   if (!program) throw new Error("no program");
-  const vertex = compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-  const fragment = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-  gl.attachShader(program, vertex);
-  gl.attachShader(program, fragment);
-  gl.linkProgram(program);
-  // A linked program keeps what it needs; the shader objects can go now.
-  gl.deleteShader(vertex);
-  gl.deleteShader(fragment);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
+  let vertex: GLObject | null = null;
+  let fragment: GLObject | null = null;
+  try {
+    vertex = compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
+    fragment = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+    gl.attachShader(program, vertex);
+    gl.attachShader(program, fragment);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link");
+  } catch (error) {
+    gl.deleteProgram(program);
+    throw error;
+  } finally {
+    // A linked program keeps what it needs; the shader objects can go now (and on a failed link,
+    // nothing keeps them either).
+    if (vertex) gl.deleteShader(vertex);
+    if (fragment) gl.deleteShader(fragment);
+  }
   return program;
 }
 
 /** A texture for a 320×200 sample: no mipmaps and clamped, so any size works on WebGL 1. */
-function makeTexture(gl: GL): GLObject | null {
+function makeTexture(gl: GL): GLObject {
   const texture = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return texture;
+  if (!texture) throw new Error("no texture");
+  try {
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  } catch (error) {
+    gl.deleteTexture(texture);
+    throw error;
+  }
 }
 
 function buildGpu(gl: GL): Gpu {
   const program = link(gl);
-  gl.useProgram(program);
-  // One quad over the whole screen; the fragment shader does the rest.
-  const buffer = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-  const at = gl.getAttribLocation(program, "p");
-  gl.enableVertexAttribArray(at);
-  gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
-  const u = {} as Uniforms;
-  for (const name of UNIFORMS) u[name] = gl.getUniformLocation(program, name);
-  // The painting before a change is always on unit 0, the one after on unit 1.
-  gl.uniform1i(u.A, 0);
-  gl.uniform1i(u.B, 1);
-  return { program, buffer, textures: [makeTexture(gl), makeTexture(gl)], u };
+  let buffer: GLObject | null = null;
+  const textures: [GLObject | null, GLObject | null] = [null, null];
+  try {
+    gl.useProgram(program);
+    // One quad over the whole screen; the fragment shader does the rest.
+    buffer = gl.createBuffer();
+    if (!buffer) throw new Error("no buffer");
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const at = gl.getAttribLocation(program, "p");
+    if (at >= 0) {
+      gl.enableVertexAttribArray(at);
+      gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+    }
+    const u = {} as Uniforms;
+    for (const name of UNIFORMS) u[name] = gl.getUniformLocation(program, name);
+    // The painting before a change is always on unit 0, the one after on unit 1.
+    gl.uniform1i(u.A, 0);
+    gl.uniform1i(u.B, 1);
+    textures[0] = makeTexture(gl);
+    textures[1] = makeTexture(gl);
+    return { program, buffer, textures, u };
+  } catch (error) {
+    // Nothing half-built may survive a failed setup: the canvas is never shown.
+    gl.deleteTexture(textures[0]);
+    gl.deleteTexture(textures[1]);
+    gl.deleteBuffer(buffer);
+    gl.deleteProgram(program);
+    throw error;
+  }
 }
 
 function releaseGpu(gl: GL, gpu: Gpu): void {
@@ -595,7 +632,12 @@ type Change = { from: number; to: number; darkFrom: number; darkTo: number; star
  */
 export function startHalftone(options: HalftoneOptions): Halftone {
   if (!webReady()) return NOOP;
-  registry[LIVE]?.stop();
+  // A broken old handle must not stop the new backdrop from starting.
+  try {
+    registry[LIVE]?.stop();
+  } catch {
+    // Its canvas is replaced below or stays as the painting.
+  }
   try {
     return create(options) ?? NOOP;
   } catch {
@@ -608,6 +650,10 @@ function create(initial: HalftoneOptions): Halftone | null {
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl", CONTEXT);
   if (!gl) return null;
+  if (gl.isContextLost()) {
+    loseContext(gl);
+    return null;
+  }
   let gpu: Gpu;
   try {
     gpu = buildGpu(gl);
@@ -705,6 +751,11 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
   function frame(now: number): void {
     raf = 0;
     if (stopped) return;
+    // A lost context may not deliver its event in every browser: don't spin a frame loop on it.
+    if (gl.isContextLost()) {
+      teardown(true);
+      return;
+    }
     if (isHeld()) return draw(now);
     if (document.hidden) return;
     if (frameDue(now, last)) {
@@ -770,7 +821,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
   /** A sampled painting arrives: upload it once, into the slot not on screen, and change to it. */
   function land(sample: Sample | null): void {
     loading = false;
-    if (!sample) return;
+    if (!sample || stopped || gl.isContextLost()) return;
     finishChange();
     const slot = shown < 0 ? 0 : 1 - shown;
     try {
@@ -779,7 +830,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sample.canvas);
     } catch {
       // A cross-origin image can't go to the GPU: the accent's fields instead.
-      if (!sample.fields) land(sampleFields(opts.light, opts.accent));
+      if (!sample.fields && !stopped && !gl.isContextLost()) land(sampleFields(opts.light, opts.accent));
       return;
     }
     aspects[slot] = sample.aspect;
@@ -798,6 +849,7 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
 
   /** Fits the canvas to the window at the screen's density (capped), and repaints at once: resizing clears it. */
   function resize(): void {
+    if (stopped || gl.isContextLost()) return;
     const scale = canvasScale(window.devicePixelRatio);
     const cssWidth = Math.max(1, window.innerWidth);
     const width = Math.max(1, Math.round(cssWidth * scale));
@@ -868,7 +920,11 @@ function run(canvas: HtCanvas, gl: GL, gpu: Gpu, initial: HalftoneOptions): Half
       motionQuery?.removeEventListener?.("change", onMotionSetting);
       canvas.removeEventListener("webglcontextlost", onLost);
       // The canvas keeps showing its last frame while it fades: the GPU objects can go now.
-      releaseGpu(gl, gpu);
+      try {
+        releaseGpu(gl, gpu);
+      } catch {
+        // A lost context has already freed them.
+      }
       if (registry[LIVE] === handle) delete registry[LIVE];
     }
     if (now || again || shown < 0 || isStill()) return removeCanvas();

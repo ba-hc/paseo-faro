@@ -319,7 +319,7 @@ export class Councils {
 
   /** Every turn hook lands here; one council at a time, in order, so two members never race. */
   onTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, outcome: Outcome, values: FaroValues | null): void {
-    const memberOf = typeof agent.metadata[COUNCIL_META.chair] === "string" ? (agent.metadata[COUNCIL_META.chair] as string) : null;
+    const memberOf = typeof agent.metadata?.[COUNCIL_META.chair] === "string" ? (agent.metadata[COUNCIL_META.chair] as string) : null;
     const asChair = readCouncil(agent.metadata);
     const chairId = memberOf ?? (asChair ? agent.id : null);
     if (!chairId) return;
@@ -372,7 +372,7 @@ export class Councils {
       await this.save(paseo, state);
       this.onSettled?.({ chairId, question: state.question, decided: state.stage === "done" });
       if (values?.notifySwarmDone !== false) {
-        const answer = outcome.kind === "completed" ? await latestAnswer(paseo, chairId, turnId) : null;
+        const answer = outcome.kind === "completed" ? await latestAnswer(paseo, chairId, turnId).catch(() => null) : null;
         const decision = answer ? stanceOf(answer, "Decision|Decisión").stance : null;
         await this.notify({
           title: state.stage === "done" ? "The council decided" : "The council couldn't decide",
@@ -391,7 +391,8 @@ export class Councils {
     // A late or repeated hook for a turn already counted belongs to an earlier round.
     if (turnId && member.rounds.some((r) => r?.turn === turnId)) return;
     // A stopped member counts as silent this round, so the council does not wait on it forever.
-    const answer = outcome.kind === "completed" ? await latestAnswer(paseo, agentId, turnId) : null;
+    // A timeline read that fails counts as silent too: one unreadable turn must never freeze the round.
+    const answer = outcome.kind === "completed" ? await latestAnswer(paseo, agentId, turnId).catch(() => null) : null;
     if (answer) this.answers.set(`${agentId}:${round}`, answer);
     member.rounds[round] = answer
       ? { ...stanceOf(answer, "Stance|Postura"), vote: voteOf(answer), failed: false, turn: turnId }

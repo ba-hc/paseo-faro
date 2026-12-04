@@ -172,8 +172,11 @@ export function readPins(value: unknown): Pin[] {
     const r = raw as Record<string, unknown>;
     const frame = asFrame(r.frame);
     if (!frame || typeof r.id !== "string" || typeof r.x !== "number" || typeof r.y !== "number") continue;
-    if (out.some((p) => p.id === r.id)) continue;
-    const pin: Pin = { id: r.id.slice(0, 40), frame, x: clamp01(r.x), y: clamp01(r.y), text: typeof r.text === "string" ? r.text.slice(0, NOTE_MAX) : "" };
+    // Check the id as it is kept: two long ids that differ past the cut are one id here, and two pins
+    // with one id would move, edit and delete together.
+    const id = r.id.slice(0, 40);
+    if (out.some((p) => p.id === id)) continue;
+    const pin: Pin = { id, frame, x: clamp01(r.x), y: clamp01(r.y), text: typeof r.text === "string" ? r.text.slice(0, NOTE_MAX) : "" };
     if (typeof r.w === "number" && typeof r.h === "number" && r.w > 0 && r.h > 0) {
       pin.w = Math.min(clamp01(r.w), 1 - pin.x);
       pin.h = Math.min(clamp01(r.h), 1 - pin.y);

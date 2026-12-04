@@ -177,17 +177,29 @@ export function Popover({
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [win.width, win.height]);
+  }, [open, win.width, win.height]);
 
   // The anchor can move while the panel is open (a row folds in above it): keep up with it.
   useEffect(() => {
     if (!open || compact) return;
-    const id = setInterval(() => {
+    let live = true;
+    type DocVis = { visibilityState?: string; addEventListener?: (t: string, f: () => void) => void; removeEventListener?: (t: string, f: () => void) => void };
+    const doc = WEB ? (globalThis as { document?: DocVis }).document : undefined;
+    const sample = () => {
+      if (!live) return;
+      if (doc?.visibilityState === "hidden") return;
       void measure(anchor.current).then((r) => {
-        if (r) setRect((was) => (was && Math.abs(was.x - r.x) < 0.5 && Math.abs(was.y - r.y) < 0.5 && was.w === r.w && was.h === r.h ? was : r));
+        if (live && r) setRect((was) => (was && Math.abs(was.x - r.x) < 0.5 && Math.abs(was.y - r.y) < 0.5 && was.w === r.w && was.h === r.h ? was : r));
       });
-    }, 200);
-    return () => clearInterval(id);
+    };
+    const id = setInterval(sample, 200);
+    (id as { unref?: () => void }).unref?.();
+    doc?.addEventListener?.("visibilitychange", sample);
+    return () => {
+      live = false;
+      clearInterval(id);
+      doc?.removeEventListener?.("visibilitychange", sample);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, compact]);
 
@@ -350,7 +362,7 @@ export function PopRow({
       ref={ref as never}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ selected }}
+      accessibilityState={{ selected }} aria-selected={selected}
       onPress={onPress}
       style={(st) => [
         {

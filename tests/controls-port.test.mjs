@@ -22,7 +22,7 @@ async function block(file, start, end) {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 }
 
-const ui = await block("client/ui.tsx", "// ── Control looks", "// ── End of control looks");
+const ui = await block("client/ui/looks.ts", "// ── Control looks", "// ── End of control looks");
 const plan = await block("client/timeline.tsx", "// ── Plan state", "// ── End of plan state");
 const panel = await block("client/panel.tsx", "// ── Panel steps", "// ── End of panel steps");
 
@@ -155,7 +155,7 @@ test("trust state: a pass counts only if it came after the last turn began", () 
 });
 
 test("the shared Card carries the cursor-light mark, and the live plan card the beam mark", () => {
-  const src = readFileSync(`${root}client/ui.tsx`, "utf8");
+  const src = readFileSync(`${root}client/ui/glass.tsx`, "utf8");
   const card = src.slice(src.indexOf("export function Card("));
   assert.match(card.slice(0, 4000), /dataAttr\("data-faro-glow", ""\)/);
   const timeline = readFileSync(`${root}client/timeline.tsx`, "utf8");

@@ -41,9 +41,13 @@ class Insights {
     this.file = file;
     this.loaded = (async () => {
       try {
-        const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, Partial<InsightCounts>>;
+        const text = (await readFile(file, "utf8")).replace(/^\uFEFF/, "");
+        const raw = JSON.parse(text) as Record<string, Partial<InsightCounts>>;
+        const today = dayOf(Date.now());
         for (const [day, counts] of Object.entries(raw)) {
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !counts || typeof counts !== "object") continue;
+          // A day in the future is a clock that moved, not this week's work: keeping it would count it
+          // in every summary until that date arrived, and a corrupt file could hold any number of them.
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today || !counts || typeof counts !== "object") continue;
           const mine = this.days.get(day) ?? { ...EMPTY_COUNTS };
           for (const key of Object.keys(EMPTY_COUNTS) as InsightEvent[]) {
             const n = Number(counts[key]);
@@ -51,6 +55,9 @@ class Insights {
           }
           this.days.set(day, mine);
         }
+        // Loading is also a chance to drop days the file kept past the window, instead of waiting for
+        // the next event to prune them.
+        this.prune(Date.now());
       } catch {
         // No file yet, or unreadable: start counting from here.
       }
@@ -70,9 +77,10 @@ class Insights {
   /** The sum over the last `days` days, today included. */
   summary(days = 7, now = Date.now()): InsightCounts {
     const total = { ...EMPTY_COUNTS };
+    const today = dayOf(now);
     const from = dayOf(now - (days - 1) * 86400_000);
     for (const [day, counts] of this.days) {
-      if (day < from) continue;
+      if (day < from || day > today) continue;
       for (const key of Object.keys(total) as InsightEvent[]) total[key] += counts[key];
     }
     return total;

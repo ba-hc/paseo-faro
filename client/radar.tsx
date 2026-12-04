@@ -22,7 +22,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { KIND_WORDS, ageWords, minutesSince } from "../shared/radar";
 import { radarCheckTogether, radarHunks, radarRead, radarTell, radarUpdate, type HunkRegion, type RadarCollision, type RadarHunks, type RadarSide, type RadarTogether, type RadarView, type TogetherResultView } from "../shared/radar-contracts";
@@ -72,9 +72,11 @@ function useTell(hostId: string): { busy: string | null; tell: (col: Tellable) =
   const tellRpc = useRpc(radarTell);
   const client = useQueryClient();
   const [busy, setBusy] = useState(null as string | null);
+  const busyRef = useRef(false);
   const tell = useCallback(
     (col: Tellable) => {
-      if (busy) return;
+      if (busyRef.current) return;
+      busyRef.current = true;
       setBusy(col.id);
       const askedFor = [col.a, col.b].filter((s) => !s.main).length;
       tellRpc({ id: col.id })
@@ -89,9 +91,12 @@ function useTell(hostId: string): { busy: string | null; tell: (col: Tellable) =
           toast.error(t(errText(e)));
           void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
         })
-        .finally(() => setBusy(null));
+        .finally(() => {
+          busyRef.current = false;
+          setBusy(null);
+        });
     },
-    [busy, client, hostId, t, toast, tellRpc],
+    [client, hostId, t, toast, tellRpc],
   );
   return { busy, tell };
 }
@@ -103,9 +108,11 @@ function useUpdate(hostId: string): { busy: string | null; update: (col: RadarCo
   const rpc = useRpc(radarUpdate);
   const client = useQueryClient();
   const [busy, setBusy] = useState(null as string | null);
+  const busyRef = useRef(false);
   const update = useCallback(
     (col: RadarCollision) => {
-      if (busy) return;
+      if (busyRef.current) return;
+      busyRef.current = true;
       setBusy(col.id);
       rpc({ id: col.id, ...(col.rev ? { rev: col.rev } : {}) })
         .then((r) => {
@@ -116,9 +123,12 @@ function useUpdate(hostId: string): { busy: string | null; update: (col: RadarCo
           toast.error(t(errText(e)));
           void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
         })
-        .finally(() => setBusy(null));
+        .finally(() => {
+          busyRef.current = false;
+          setBusy(null);
+        });
     },
-    [busy, client, hostId, t, toast, rpc],
+    [client, hostId, t, toast, rpc],
   );
   return { busy, update };
 }
@@ -130,9 +140,11 @@ function useCheck(hostId: string): { busy: string | null; check: (key: string, i
   const rpc = useRpc(radarCheckTogether);
   const client = useQueryClient();
   const [busy, setBusy] = useState(null as string | null);
+  const busyRef = useRef(false);
   const check = useCallback(
     (key: string, input: { id?: string; workspaceId?: string }) => {
-      if (busy) return;
+      if (busyRef.current) return;
+      busyRef.current = true;
       setBusy(key);
       rpc(input)
         .then((r) => {
@@ -142,9 +154,12 @@ function useCheck(hostId: string): { busy: string | null; check: (key: string, i
           void client.invalidateQueries({ queryKey: ["faro-radar", hostId] });
         })
         .catch((e) => toast.error(t(errText(e))))
-        .finally(() => setBusy(null));
+        .finally(() => {
+          busyRef.current = false;
+          setBusy(null);
+        });
     },
-    [busy, client, hostId, t, toast, rpc],
+    [client, hostId, t, toast, rpc],
   );
   return { busy, check };
 }
@@ -343,7 +358,7 @@ function FileRow({ c, hostId, col, path, kind, startOpen }: { c: Colors; hostId:
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={path}
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         onPress={() => setOpen(!open)}
         style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28, opacity: (st as Hover).hovered ? 0.75 : 1 }) as ViewStyle}
       >
@@ -610,7 +625,7 @@ function Output({ c, text }: { c: Colors; text: string }) {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         onPress={() => setOpen(!open)}
         style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", opacity: (st as Hover).hovered ? 0.75 : 1 }) as ViewStyle}
       >
@@ -717,7 +732,7 @@ function CleanGroup({ c, items, hostId, busy, onCheck }: { c: Colors; items: rea
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         onPress={() => setOpen(!open)}
         style={(st) => ({ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 30, paddingHorizontal: 8, opacity: (st as Hover).hovered ? 0.75 : 1 }) as ViewStyle}
       >
@@ -837,7 +852,7 @@ export function RadarChip({ c, hostId }: { c: Colors; hostId: string }) {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={said.length ? said.join(". ") : t("Collision radar: no conflicts")}
-      accessibilityState={{ selected: open }}
+      accessibilityState={{ selected: open }} aria-selected={open}
       onPress={toggle}
       style={(st) => [{ flexDirection: "row", alignItems: "center", gap: 5, height: 24, paddingHorizontal: 9, borderRadius: 12, backgroundColor: open ? alpha(tone, 0.14) : (st as Hover).hovered ? k.hover : alpha(c.foreground, 0.05) } as ViewStyle, ease]}
     >

@@ -82,16 +82,16 @@ const near = (a, b, msg, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${msg}
 
 // 6. Home's modes, headlines and placeholders.
 {
-  assert.deepEqual(K.MODES.map((m) => m.key), ["chat", "project", "hive", "swarm", "council"], "five tabs, Swarm since 1.12: a new project lives in the where-picker");
+  assert.deepEqual(K.MODES.map((m) => m.key), ["chat", "solo", "project", "hive", "swarm", "council"], "six tabs: Single agent and Orchestrator since 1.24; a new project lives in the where-picker");
   assert.ok(K.MODES.every((m) => m.icon && m.label && m.hint), "each tab has an icon, a label and a hint");
   assert.equal(K.tabOf("new"), "project", "a new project shows under Project");
   assert.equal(K.tabOf("council"), "council");
   assert.deepEqual(
     Object.fromEntries(Object.entries(K.HEADLINES).map(([k, v]) => [k, v.title])),
-    { chat: "What's on your mind?", project: "What are we working on?", new: "What are we building?", swarm: "Who does it best?", hive: "What should the swarm build?", council: "What should we decide?" },
+    { chat: "What's on your mind?", solo: "What are we working on?", project: "What are we orchestrating?", new: "What are we building?", swarm: "Who does it best?", hive: "What should the swarm build?", council: "What should we decide?" },
     "the prototype's headlines",
   );
-  for (const mode of ["chat", "project", "new", "swarm", "hive", "council"]) assert.ok(K.PLACEHOLDERS[mode], `a placeholder for ${mode}`);
+  for (const mode of ["chat", "solo", "project", "new", "swarm", "hive", "council"]) assert.ok(K.PLACEHOLDERS[mode], `a placeholder for ${mode}`);
   assert.ok(K.PLACEHOLDERS.project.includes("{project}"), "Project's names the project");
   assert.deepEqual(Object.keys(K.KIND_PHRASE).sort(), ["build", "debug", "explore", "plan", "quick", "review", "ui"], "a phrase for every task kind");
   assert.equal(K.heroInk(false).color, "#FFFFFF", "white headline on a dark painting");

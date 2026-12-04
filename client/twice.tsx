@@ -60,7 +60,7 @@ function Row({ c, t, m, open, onToggle }: { c: Colors; t: Translate; m: TwiceMat
     <View style={{ gap: 6 }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         accessibilityLabel={t("{path}: show both places", { path: mine })}
         onPress={onToggle}
         style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, minHeight: 22 }}

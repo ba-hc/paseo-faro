@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const load = (p) => import(pathToFileURL(root + p).href);
@@ -14,6 +14,10 @@ const B = await load("/server/contract-build.ts");
 const AS = await load("/shared/contract-ask.ts");
 const R = await load("/shared/recap.ts");
 const P = await load("/shared/plan.ts");
+const D = await load("/server/decider.ts");
+const AR = await load("/server/arena.ts");
+const RV = await load("/server/reviewer.ts");
+const SP = await load("/server/spend.ts");
 
 // ── A fake Paseo: agents with metadata, a log of what was sent, appended and answered ──
 const snapshot = [
@@ -613,6 +617,230 @@ mkdirSync(join(dir, ".faro"));
   assert.equal(git(repo, "status", "--porcelain"), "", "a conflict leaves nothing half-merged");
   assert.equal(readFileSync(join(repo, "a.txt"), "utf8").trim(), "two");
   assert.equal(await B.currentBranch(repo), "main");
+}
+
+// ── Contract cleanup: a base snapshot and nudge marks do not outlive their mission ──
+{
+  const repo = mkdtempSync(join(tmpdir(), "faro-contract-repo-"));
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "t@t");
+  git(repo, "config", "user.name", "t");
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "init");
+
+  // A milestone's start snapshots the tree; forgetting the agent releases that snapshot.
+  // Milestone 1 already runs in a fresh progress, so start the waiting one (2).
+  const m = mission(repo);
+  await m.contracts.milestone(m.paseo, m.agent(), { n: 2, status: "start" });
+  assert.equal(m.contracts.bases.size, 1, "starting a milestone keeps its base for the checker");
+  assert.equal(m.contracts.called.size, 1);
+  m.contracts.forget("lead");
+  assert.equal(m.contracts.bases.size, 0);
+  assert.equal(m.contracts.called.size, 0);
+  assert.equal(m.contracts.nudged.size, 0);
+  assert.equal(m.contracts.own.size, 0);
+  assert.equal(m.contracts.chains.size, 0);
+
+  // Without a checker the milestone ends at once: its base must not stay in memory.
+  const c = { ...contractIn(), checker: null, checkEach: false };
+  const f = fake({ lead: { cwd: repo, title: "Mission", status: "idle", metadata: { "faro.contract": c, "faro.mission": C.startProgress(c, "t0") } } });
+  const cs = new S.Contracts({ values: async () => ({}), alert: async () => undefined, now: () => Date.parse("2026-12-01T10:30:00Z") });
+  const agent = () => ({ id: "lead", cwd: repo, title: "Mission", workspaceId: "ws", metadata: f.agents.get("lead").metadata });
+  await cs.milestone(f.paseo, agent(), { n: 2, status: "start" });
+  assert.equal(cs.bases.size, 1);
+  await cs.milestone(f.paseo, agent(), { n: 2, status: "done", evidence: "read it" });
+  assert.equal(cs.bases.size, 0, "a milestone done without a checker drops its base");
+  assert.equal(C.progressOf(f.agents.get("lead").metadata).ms[1].s, "done");
+
+  // A checker that answers after the thread was archived writes nothing and releases the agent's marks.
+  const late = mission(repo);
+  const check = C.startProgress(contractIn(), "t0");
+  check.ms[0] = { s: "check" };
+  late.agents.get("lead").metadata["faro.mission"] = check;
+  late.agents.get("lead").archivedAt = "2026-12-01T10:31:00Z";
+  await late.contracts.settle(late.paseo, late.agent(), 0, { v: "ok", text: "fine" });
+  assert.equal(C.progressOf(late.meta()).ms[0].s, "check", "an archived agent gets no verdict");
+  assert.equal(late.log.appended.length, 0);
+  assert.equal(late.contracts.bases.size, 0);
+  assert.equal(late.contracts.chains.size, 0);
+
+  // A one-milestone mission settles and releases its per-agent state (not only when archived).
+  const one = C.readContract({ ...contractIn(), checker: null, checkEach: false, milestones: [{ text: "Only one" }], doneWhen: [{ text: "You read it", by: "you" }] });
+  const g = fake({ lead: { cwd: repo, title: "Mission", status: "idle", metadata: { "faro.contract": one, "faro.mission": C.startProgress(one, "t0") } } });
+  const alerts = [];
+  const settled = new S.Contracts({ values: async () => ({}), alert: async (_p, a, note) => alerts.push({ agent: a.id, ...note }), now: () => Date.parse("2026-12-01T10:30:00Z") });
+  const lead = () => ({ id: "lead", cwd: repo, title: "Mission", workspaceId: "ws", metadata: g.agents.get("lead").metadata });
+  await settled.milestone(g.paseo, lead(), { n: 1, status: "start" });
+  await settled.milestone(g.paseo, lead(), { n: 1, status: "done", evidence: "read it" });
+  for (let i = 0; i < 20 && !g.agents.get("lead").metadata["faro.mission.evidence"]; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(C.progressOf(g.agents.get("lead").metadata).st, "done");
+  assert.ok(g.agents.get("lead").metadata["faro.mission.evidence"]);
+  assert.equal(alerts.length, 1);
+  assert.equal(settled.bases.size, 0);
+  assert.equal(settled.called.size, 0);
+  assert.equal(settled.nudged.size, 0);
+  assert.equal(settled.own.size, 0);
+  assert.equal(settled.finishing.size, 0);
+  assert.equal(settled.chains.size, 0);
+}
+
+// ── A confirmation tap and the final evidence report share the agent's chain ──
+{
+  const m = mission(dir);
+  // The report's `check` is written while Confirm is reading its items: the tap must keep it.
+  const baseRef = m.paseo.agents.ref;
+  let injected = false;
+  m.paseo.agents.ref = (id) => {
+    const handle = baseRef(id);
+    if (id === "lead") {
+      const refetch = handle.timeline.refetch.bind(handle.timeline);
+      handle.timeline.refetch = async (...args) => {
+        if (!injected) {
+          injected = true;
+          m.agents.get("lead").metadata["faro.mission.evidence"] = { at: "report", check: { ok: true, command: "npm test", at: "t" }, confirmed: [] };
+        }
+        return refetch(...args);
+      };
+    }
+    return handle;
+  };
+  const result = await m.contracts.evidenceAct(m.paseo, "lead", "confirm");
+  const stored = m.meta()["faro.mission.evidence"];
+  assert.equal(stored.check.command, "npm test", "Confirm never drops the report's check");
+  assert.deepEqual(stored.confirmed, [2]);
+  assert.equal(result.items[2].state, "ok");
+  assert.equal((await m.contracts.evidenceAct(m.paseo, "lead", "confirm", 9)).message, "Pick one to confirm.");
+}
+
+// ── The decision model: transient retries, a bounded timeout and a clean malformed-JSON fallback ──
+{
+  const savedFetch = globalThis.fetch;
+  const savedError = console.error;
+  const savedKey = process.env.OPENCODE_API_KEY;
+  const calls = [];
+  const reply = (choice, confidence) => () => new Response(JSON.stringify({ answers: { kind: { type: "choice", choice, confidence } } }), { status: 200 });
+  console.error = () => undefined;
+  process.env.OPENCODE_API_KEY = "sk-contract-test";
+  try {
+    D.resetDecider();
+    let replies = [() => new Response("busy", { status: 429 }), () => new Response("down", { status: 500 }), reply("ui", 0.9)];
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, init });
+      return replies.shift()();
+    };
+    let d = await D.decideKind("Arregla el layout del botón de guardar", { routeDecider: "go" });
+    assert.equal(calls.length, 3, "429 and 5xx are retried");
+    assert.deepEqual([d.by, d.kind], ["go", "ui"], "the third answer is used");
+
+    D.resetDecider();
+    let malformed = 0;
+    globalThis.fetch = async () => {
+      malformed++;
+      return new Response("this is not JSON", { status: 200 });
+    };
+    d = await D.decideKind("Arregla el layout de la pantalla de ajustes", { routeDecider: "go" });
+    assert.equal(d.by, "rules", "malformed JSON falls back to the rules");
+    assert.equal(malformed, 1, "a malformed answer is not retried as an outage");
+
+    let good = 0;
+    globalThis.fetch = async () => {
+      good++;
+      return reply("debug", 0.9)();
+    };
+    d = await D.decideKind("Otra tarea distinta sin palabras clave conocidas por las reglas", { routeDecider: "go" });
+    assert.deepEqual([d.by, d.kind, good], ["go", "debug", 1], "malformed JSON does not trigger the ten-minute backoff");
+  } finally {
+    globalThis.fetch = savedFetch;
+    console.error = savedError;
+    if (savedKey === undefined) delete process.env.OPENCODE_API_KEY;
+    else process.env.OPENCODE_API_KEY = savedKey;
+  }
+}
+
+// ── Arena: an archived candidate is final, and a corrupt size cannot hold it open forever ──
+{
+  const swarmMeta = (id, size) => ({ "faro.swarm.id": id, "faro.swarm.size": size, "faro.swarm.root": "C:/nope/repo", "faro.swarm.prompt": "task" });
+  const cand = (id, size, swarm = "sw-regress") => ({ id, cwd: "C:/nope/wt-" + id, provider: "claude", metadata: swarmMeta(swarm, size) });
+  const ar = new AR.Arenas();
+  const arena = ar.track(cand("a", "3"));
+  ar.track(cand("b", "3"));
+  ar.track(cand("c", "3"));
+  ar.finish(cand("b", "3"), false);
+  assert.equal(await ar.forget(null, "b"), null, "one archived candidate does not settle an arena with work left");
+  assert.equal(arena.candidates.get("b").state, "archived", "archiving a finished candidate drops it from the comparison too");
+  assert.equal(await ar.forget(null, "a"), null, "one archived candidate does not settle an arena with work left");
+  ar.track(cand("a", "3"), "done");
+  assert.equal(arena.candidates.get("a").state, "archived", "a late finish hook does not undo the archive");
+  const done = ar.finish(cand("c", "3"), false);
+  assert.ok(done);
+  assert.equal(done.candidates.get("a").state, "archived");
+
+  const bad = new AR.Arenas();
+  bad.track(cand("x", "Infinity", "sw-bad-size"));
+  assert.equal(bad.finish(cand("x", "Infinity", "sw-bad-size"), false), null);
+  const two = bad.finish(cand("y", "Infinity", "sw-bad-size"), false);
+  assert.ok(two, "a non-finite arena size falls back to two, not Infinity");
+}
+
+// ── Reviewer: concurrent starts, a path outside the project, and archival ──
+{
+  RV.resetReviews();
+  const rdir = mkdtempSync(join(tmpdir(), "faro-rev-race-"));
+  writeFileSync(join(rdir, "a.ts"), "one\n");
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const spawned = [];
+  const archived = [];
+  const reviewer = new RV.Reviewer({
+    route: async () => ({ config: {}, label: "GPT-6.1", vendor: "openai" }),
+    material: async () => {
+      await gate;
+      return { branch: "b", head: "h".repeat(40), files: [{ status: "M", path: "a.ts" }], diff: "", cut: false };
+    },
+    spawn: async () => {
+      spawned.push(1);
+      return "RACE1";
+    },
+    finish: async () => ({ text: "not a review", error: null }),
+    archive: async (id) => void archived.push(id),
+    now: () => Date.now(),
+  });
+  const first = reviewer.start(rdir, { leadVendor: null });
+  await new Promise((r) => setImmediate(r));
+  await assert.rejects(reviewer.start(rdir, { leadVendor: null }), /already running/);
+  release();
+  const run = await first;
+  await run.done;
+  assert.equal(spawned.length, 1, "a second Start before the first material read spawned no reviewer");
+  assert.deepEqual(archived, ["RACE1"]);
+
+  const outside = join(tmpdir(), `faro-outside-${process.pid}-${Date.now()}.txt`);
+  writeFileSync(outside, "TOPSECRET\n");
+  try {
+    assert.deepEqual(await RV.excerptOf(rdir, "../" + basename(outside), 1), [], "a model-supplied ../ does not read outside the project");
+    assert.deepEqual(await RV.excerptOf(rdir, outside, 1), []);
+  } finally {
+    unlinkSync(outside);
+  }
+  RV.resetReviews();
+}
+
+// ── Spend: a backwards clock or a NaN timestamp never poisons the day's totals ──
+{
+  const spend = new SP.Spend();
+  const noon = Date.parse("2026-12-01T12:00:00Z");
+  const earlier = Date.parse("2026-12-01T10:00:00Z");
+  spend.turnStarted("back", noon);
+  spend.turnEnded({ id: "back", cwd: "C:\\work\\proj" }, earlier);
+  const rows = spend.rows(1, earlier);
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].turns, rows[0].minutes], [1, 0], "a clock that moved back cannot subtract minutes");
+  // A NaN end time used to reach `new Date(NaN).toISOString()` and throw.
+  assert.equal(spend.turnEnded({ id: "nan", cwd: "C:\\work\\proj" }, NaN), 1);
+  assert.equal(spend.rows(1).every((r) => Number.isFinite(r.turns) && Number.isFinite(r.minutes)), true);
+  assert.equal(spend.rows(1, NaN).every((r) => Number.isFinite(r.turns) && Number.isFinite(r.minutes)), true);
 }
 
 console.log("contract-server: ok");

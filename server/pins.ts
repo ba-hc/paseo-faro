@@ -48,13 +48,16 @@ export function decodePng(buf: Buffer): Raster | null {
   if (depth !== 8 || (color !== 2 && color !== 6) || interlace !== 0 || !width || !height || width * height > MAX_PIXELS || !idat.length) return null;
   const ch = color === 6 ? 4 : 3;
   const stride = width * ch;
+  const expected = (stride + 1) * height;
   let raw: Buffer;
   try {
-    raw = inflateSync(Buffer.concat(idat));
+    // MAX_PIXELS bounds what is decoded, but not what the stream inflates to: a tiny file can
+    // expand to gigabytes. The row filter byte plus each pixel is exactly the expected size.
+    raw = inflateSync(Buffer.concat(idat), { maxOutputLength: expected });
   } catch {
     return null;
   }
-  if (raw.length < (stride + 1) * height) return null;
+  if (raw.length < expected) return null;
   const px = new Uint8Array(stride * height);
   for (let y = 0; y < height; y++) {
     const filter = raw[y * (stride + 1)]!;

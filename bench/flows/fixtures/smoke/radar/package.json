@@ -1,0 +1,8 @@
+{
+  "name": "faro-smoke-radar",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

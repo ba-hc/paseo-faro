@@ -15,7 +15,7 @@ import type { z } from "zod";
 import { contractInput, draftContract, startContract } from "../shared/contract-rpc";
 import { ByTag, LimitChip, ModelTag, OkBox, SectionLabel } from "./contract";
 import { useT } from "./i18n";
-import { MONO, R, SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, T, alpha, isLight, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Card, Enter, IconButton, Kbd, PixelLoader, Segmented, Switch, ring, useEase } from "./ui";
 
 type Draft = z.output<typeof contractInput>;
@@ -118,21 +118,32 @@ export function ContractScreen({ theme, layout, params, navigation }: PluginScre
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const asked = useRef<string | null>(null);
+  const alive = useRef(true);
+  /** Only the newest draft request may fill the sheet; an older one can land after it. */
+  const draftSeq = useRef(0);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const make = async (prompt: string) => {
     if (prompt.trim().length < 3 || !cwd) return;
+    const seq = ++draftSeq.current;
     setLoading(true);
     setError(null);
     try {
       const r = await draftRpc({ prompt: prompt.trim(), cwd, ...(params.captain === "1" ? { captain: true } : {}) });
+      if (!alive.current || seq !== draftSeq.current) return;
       setDraft(r.contract as Draft);
       setCheckers(r.checkerOptions);
       setEnforced(r.enforced);
       setNote(r.message);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (alive.current && seq === draftSeq.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (alive.current && seq === draftSeq.current) setLoading(false);
     }
   };
   // Opened with a prompt (the slash command, the Captain bar): draft it at once.
@@ -246,7 +257,7 @@ export function ContractScreen({ theme, layout, params, navigation }: PluginScre
                         <ModelTag c={c} label={draft.checker!} />
                         <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{t("Checked by")}</Text>
                         <Text style={{ color: c.foreground, fontSize: T.small, fontWeight: "500", fontFamily: SANS }}>{draft.checker}</Text>
-                        <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t("another vendor")}</Text>
+                        <Text style={{ color: accentInk(c), fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t("another vendor")}</Text>
                         {checkers.length > 1 ? <Icon name="ChevronsUpDown" size={11} color={c.foregroundMuted} /> : null}
                       </View>
                     )}

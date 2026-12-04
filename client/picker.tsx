@@ -24,7 +24,7 @@ import { useFleet, vendorColor } from "./fleet";
 import { useLang, useT } from "./i18n";
 import { Chevron, useTooltip } from "./motion";
 import { POP_PAD, PopDivider, PopHeader, PopRow, Popover, rowFill, swallowEscape, useKeepInView } from "./popover";
-import { MONO, R, SANS, T, alpha, hairline, isLight, isStepped, modelLabel, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, T, alpha, hairline, isLight, isStepped, modelLabel, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Chip, PixelLoader, Segmented, edge, quotaTone, useEase } from "./ui";
 import { holdNativePicker } from "./web";
 import { useSwitchLog } from "./modellog";
@@ -78,14 +78,26 @@ export function useModels(hostId: string): { loading: boolean; options: ModelOpt
   const fleet = useFleet(hostId);
   const fetchFleet = useRpc(readFleet);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   /** Reads the providers and their quotas again, past the daemon's one-minute cache. */
   const refresh = async () => {
+    // Two quick taps read the providers once; the first request owns the busy state.
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
     setRefreshing(true);
     try {
       await fetchFleet({ force: true });
       await fleet.refetch();
     } finally {
-      setRefreshing(false);
+      refreshingRef.current = false;
+      if (alive.current) setRefreshing(false);
     }
   };
   const settings = useSettings(faroSettings);
@@ -632,7 +644,7 @@ export function Row({
       ref={ref as never}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ selected }}
+      accessibilityState={{ selected }} aria-selected={selected}
       onPress={onPress}
       style={(st) => [{
         flexDirection: "row",
@@ -817,7 +829,7 @@ export function ModelTrigger({
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ expanded: open }}
+      accessibilityState={{ expanded: open }} aria-expanded={open}
       ref={setRef as never}
       onPress={onPress}
       style={(st) => [{
@@ -917,7 +929,7 @@ export const SHEET: ViewStyle = { paddingHorizontal: 12, paddingTop: 4, paddingB
 function DoneButton({ c, label, onPress }: { c: Colors; label: string; onPress: () => void }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={6} style={(st) => ({ height: 26, paddingHorizontal: 8, borderRadius: R.badge, justifyContent: "center", backgroundColor: (st as Hover).hovered ? alpha(c.accent, 0.1) : "transparent" })}>
-      <Text style={{ color: c.accent, fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{label}</Text>
+      <Text style={{ color: accentInk(c), fontSize: 13, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>{label}</Text>
     </Pressable>
   );
 }

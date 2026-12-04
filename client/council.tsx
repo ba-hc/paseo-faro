@@ -547,7 +547,7 @@ export function CouncilStepLine({ item, theme }: PluginTimelineItemProps<z.outpu
     <View style={{ ...COLUMN, paddingVertical: 6 }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         accessibilityLabel={open ? t("{label}. Hide message", { label }) : t("{label}. Show message", { label })}
         onPress={() => setOpen((v) => !v)}
       >

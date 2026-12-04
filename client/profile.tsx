@@ -119,7 +119,7 @@ export function TimeBar({ c, ms, height = 8, legend = true }: { c: Colors; ms: P
       accessibilityRole="button"
       accessibilityLabel={words}
       accessibilityHint={t("Shows what each colour is")}
-      accessibilityState={{ expanded: shown }}
+      accessibilityState={{ expanded: shown }} aria-expanded={shown}
       onPress={() => setOpen((v) => !v)}
       onHoverIn={() => setHover(true)}
       onHoverOut={() => setHover(false)}

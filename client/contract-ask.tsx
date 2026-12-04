@@ -16,7 +16,7 @@ import { ASK_DECIDED_META, ASK_META, ASK_TIMER_META, changed, openCount, changed
 import { askAction, type askCard } from "../shared/contract-rpc";
 import { useT } from "./i18n";
 import { useSelf } from "./self";
-import { SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { SANS, T, alpha, isLight, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Card, CardFoot, CardHeader, IconButton, Resolved, Tag, ring, useEase, useNow } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -57,7 +57,7 @@ function Option({ c, selected, locked, onPress, children, multi }: { c: Colors; 
   const k = neutral(isLight(c.surface0));
   const ease = useEase("background-color, box-shadow, transform", 150);
   return (
-    <Pressable accessibilityRole={multi ? "checkbox" : "radio"} accessibilityState={{ checked: selected, disabled: locked }} disabled={locked} onPress={onPress}>
+    <Pressable accessibilityRole={multi ? "checkbox" : "radio"} accessibilityState={{ checked: selected, disabled: locked }} aria-checked={selected} aria-disabled={locked} disabled={locked} onPress={onPress}>
       {(s) => {
         const hovered = !!(s as Hover).hovered && !locked;
         return (
@@ -86,11 +86,11 @@ function Block({ c, n, q, val, mine, locked, mini, onChange, why, onWhy, reveale
         <View style={{ width: 20, height: 20, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: mine ? c.accent : k.well, ...(mine ? null : ring(k.line2)) }}>
           <Text style={{ color: mine ? c.accentForeground : c.foregroundMuted, fontSize: 11, fontWeight: "600", fontFamily: SANS }}>{n}</Text>
         </View>
-        <Text numberOfLines={2} style={{ flexShrink: 1, color: c.foreground, fontSize: T.body, fontWeight: "500", fontFamily: SANS }}>{q.h}</Text>
+        <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: c.foreground, fontSize: T.body, fontWeight: "500", fontFamily: SANS }}>{q.h}</Text>
         {q.taste ? <Tag c={c} tone={c.accent} icon="Scale" label={t("Your call")} /> : <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{t(KIND_LABEL[q.k])}</Text>}
         <View style={{ flex: 1 }} />
         {q.why ? (
-          <Pressable accessibilityRole="button" accessibilityState={{ expanded: why }} accessibilityLabel={t("Why I'm asking")} hitSlop={6} onPress={onWhy}>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: why }} aria-expanded={why} accessibilityLabel={t("Why I'm asking")} hitSlop={6} onPress={onWhy}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
               <Icon name="Info" size={13} color={why ? c.accent : c.foregroundMuted} />
               {mini ? null : <Text style={{ color: why ? c.accent : c.foregroundMuted, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("Why I'm asking")}</Text>}
@@ -162,7 +162,7 @@ function Block({ c, n, q, val, mine, locked, mini, onChange, why, onWhy, reveale
             <Icon name="Scale" size={13} color={c.foregroundMuted} />
             <Text style={{ flex: 1, flexBasis: 200, color: c.foregroundMuted, fontSize: T.micro, lineHeight: 16, fontFamily: SANS }}>{t("No default here. Each option argues its case; its pick stays hidden until you ask, so it can't anchor yours.")}</Text>
             <Pressable accessibilityRole="button" accessibilityLabel={t("What would you pick?")} hitSlop={6} onPress={onReveal}>
-              <Text style={{ color: c.accent, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("What would you pick?")}</Text>
+              <Text style={{ color: accentInk(c), fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("What would you pick?")}</Text>
             </Pressable>
           </View>
         )
@@ -194,7 +194,7 @@ function Draft({ c, q, val, mine, locked, onChange }: { c: Colors; q: SoftQuesti
         <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{mine ? t("Edited") : t("Tap to edit")}</Text>
         {mine ? (
           <Pressable accessibilityRole="button" accessibilityLabel={t("Reset")} hitSlop={6} disabled={locked} onPress={() => onChange(null)}>
-            <Text style={{ color: c.accent, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>· {t("Reset")}</Text>
+            <Text style={{ color: accentInk(c), fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>· {t("Reset")}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -229,10 +229,25 @@ function Questions({ c, agentId, set, mini, page, stopNote }: { c: Colors; agent
   const [vals, setVals] = useState<SoftValue[]>(set.vals);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Which question the local edits belong to: a new set must not inherit the old set's answers. */
+  const lastAt = useRef(set.at);
+  /** Which edit's save is the latest: an older save landing late must not mark a newer edit saved. */
+  const editSeq = useRef(0);
   const [why, setWhy] = useState<number | null>(null);
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
   const [busy, setBusy] = useState<"send" | "defaults" | null>(null);
   useEffect(() => {
+    if (lastAt.current !== set.at) {
+      lastAt.current = set.at;
+      editSeq.current++;
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
+      dirty.current = false;
+      setWhy(null);
+      setRevealed({});
+    }
     if (!dirty.current) setVals(set.vals);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(set.vals), set.at]);
@@ -245,16 +260,18 @@ function Questions({ c, agentId, set, mini, page, stopNote }: { c: Colors; agent
   const mirror: SoftSet = { ...set, vals };
   const edit = (i: number, v: SoftValue) => {
     const next = vals.map((x, j) => (j === i ? v : x));
+    const seq = ++editSeq.current;
     setVals(next);
     dirty.current = true;
     if (timer.current) clearTimeout(timer.current);
     // Choices save at once; a draft waits for a pause in the typing.
     timer.current = setTimeout(
       () => {
+        timer.current = null;
         void act({ agentId, at: set.at, action: "save", vals: next })
           .catch(() => undefined)
           .finally(() => {
-            dirty.current = false;
+            if (editSeq.current === seq) dirty.current = false;
           });
       },
       set.qs[i]?.k === "draft" ? 600 : 80,
@@ -263,7 +280,11 @@ function Questions({ c, agentId, set, mini, page, stopNote }: { c: Colors; agent
   const run = async (key: "send" | "defaults") => {
     if (busy) return;
     setBusy(key);
-    if (timer.current) clearTimeout(timer.current);
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    editSeq.current++;
     try {
       const before = !Object.values(revealed).some(Boolean);
       const r = await act({ agentId, at: set.at, action: key === "send" ? "answer" : "defaults", ...(key === "send" ? { vals, before } : {}) });
@@ -293,7 +314,7 @@ function Questions({ c, agentId, set, mini, page, stopNote }: { c: Colors; agent
         {ch ? <Tag c={c} label={t("{n} changed", { n: ch })} /> : null}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 }}>
           <Icon name="Hand" size={12} color={c.foregroundMuted} />
-          <Text numberOfLines={2} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{stopNote}</Text>
+          <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{stopNote}</Text>
         </View>
       </CardFoot>
     </>
@@ -446,7 +467,7 @@ export function SoftBadge({ c, n, waits }: { c: Colors; n: number; waits: boolea
   return (
     <View accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: 2, height: 16, paddingLeft: 4, paddingRight: 5, borderRadius: 5, backgroundColor: alpha(c.accent, 0.14) }}>
       <Icon name="MessageCircleQuestion" size={11} color={c.accent} />
-      <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{n}</Text>
+      <Text style={{ color: accentInk(c), fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{n}</Text>
     </View>
   );
 }

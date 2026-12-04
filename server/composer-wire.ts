@@ -63,6 +63,12 @@ export function registerComposer(server: PluginServerContext, deps: ComposerDeps
       stampSelf(paseo, agent);
     }),
   );
+  // The thread a side chat belonged to is gone: its hidden helper has nobody to answer.
+  removers.push(
+    server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
+      await sideChat.close(paseo, agent.id).catch((error) => console.error("Faro: side chat:", error));
+    }),
+  );
   // An answer with shell commands gets a card with a Run button per command. It runs nothing itself.
   removers.push(
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {

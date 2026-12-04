@@ -55,7 +55,23 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
   const jobs = new Map<string, Job>();
   /** Results for a folder with no lead agent to keep them on. */
   const memory = new Map<string, { proof?: ProofRecord; bisect?: BisectRecord; mutate?: MutateRecord }>();
+  const MEMORY_MAX = 200;
   let disposed = false;
+  /** The one delay in this module (waiting for the turn ring to be written); cleared on dispose. */
+  const waits = new Set<{ timer: ReturnType<typeof setTimeout>; done: () => void }>();
+  const pause = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const wait = {
+        done: resolve,
+        timer: setTimeout(() => {
+          waits.delete(wait);
+          resolve();
+        }, ms),
+      };
+      // Never keep the daemon (or a test process) alive only for this delay.
+      (wait.timer as { unref?: () => void }).unref?.();
+      waits.add(wait);
+    });
 
   // A copy a crashed daemon left behind is removed once, now.
   void cleanStale().catch((error) => console.error("Faro: lab sweep:", error));
@@ -73,7 +89,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     },
   });
 
-  type Snap = { status?: string; cwd?: string; metadata?: Record<string, unknown> | null };
+  type Snap = { status?: string; cwd?: string; metadata?: Record<string, unknown> | null; archivedAt?: string | null };
   const read = async (paseo: PaseoApi, agentId: string): Promise<Snap | null> => ((await paseo.agents.ref(agentId).refresh().catch(() => null))?.agent as Snap | undefined) ?? null;
 
   /** The turns Faro kept for this folder that are still on disk (a restore marks the rest). */
@@ -99,8 +115,10 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
         await ref.timeline.append({ type: "plugin", id: `${kind}-${record.at}`, kind: CARD[kind], version: 1, data }).catch((e: unknown) => console.error("Faro: lab card:", e));
       }
     } else {
-      const mine = memory.get(normPath(cwd)) ?? {};
-      memory.set(normPath(cwd), { ...mine, [kind]: record });
+      const key = normPath(cwd);
+      const mine = memory.get(key) ?? {};
+      if (!memory.has(key) && memory.size >= MEMORY_MAX) memory.delete(memory.keys().next().value!);
+      memory.set(key, { ...mine, [kind]: record });
     }
   };
 
@@ -110,6 +128,8 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     if (!isAbsolute(cwd)) return { ok: false, message: "The folder must be an absolute path." };
     const at = await repoTop(cwd);
     if (!at) return { ok: false, message: "This folder isn't in a git repository, so there is nothing to copy." };
+    // A restart can begin during the git round-trip above; don't start a job into a disposed wire.
+    if (disposed) return { ok: false, message: "Faro is restarting." };
     const key = normPath(cwd);
     if (jobs.has(key)) return { ok: false, message: "The lab is already running here." };
     const release = gate.acquire(at.top);
@@ -411,7 +431,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     void (async () => {
       const snap = await read(paseo, agent.id);
       const cp = readCheckpoint(snap?.metadata?.[CHECKPOINT_META]);
-      if (!snap || !cp || busy(snap.status) || !(await checkpointAlive(cp))) return;
+      if (!snap || snap.archivedAt || !cp || busy(snap.status) || !(await checkpointAlive(cp))) return;
       // Faro starts this on its own, so only a check it may run on its own: trusted files, or one you allowed.
       const check = await runnableCheck(cwd).catch(() => null);
       if (!check) return;
@@ -419,8 +439,12 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
       const { tests, rest } = splitChanges(await changesSince(cwd, base));
       if (!tests.length || !rest.length) return;
       // The ring entry is written by the turns module about now; its number is for the card.
-      await new Promise((done) => setTimeout(done, 2500));
-      const entry = keptTurns((await read(paseo, agent.id))?.metadata, cwd).find((e) => e.id === (turnId ?? cp.at));
+      await pause(2500);
+      if (disposed) return;
+      // Archived during the wait: its card is gone, so don't spend a proof on it.
+      const latest = await read(paseo, agent.id);
+      if (!latest || latest.archivedAt) return;
+      const entry = keptTurns(latest.metadata, cwd).find((e) => e.id === (turnId ?? cp.at));
       await startProof({
         paseo,
         cwd,
@@ -431,7 +455,7 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
         // A newer turn replaces the checkpoint: this proof is about files that have moved on.
         stale: async () => {
           const now = await read(paseo, agent.id);
-          return !now || busy(now.status) || readCheckpoint(now.metadata?.[CHECKPOINT_META])?.at !== cp.at;
+          return !now || !!now.archivedAt || busy(now.status) || readCheckpoint(now.metadata?.[CHECKPOINT_META])?.at !== cp.at;
         },
       });
     })().catch((error) => console.error("Faro: lab auto:", error));
@@ -443,6 +467,12 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
     dispose() {
       disposed = true;
       unobserve();
+      for (const wait of waits) {
+        clearTimeout(wait.timer);
+        wait.done();
+      }
+      waits.clear();
+      memory.clear();
       for (const job of jobs.values()) {
         job.stopRequested = true;
         job.abort.abort();

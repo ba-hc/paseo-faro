@@ -97,7 +97,7 @@ function ThemeDot({
       }}
       accessibilityRole="button"
       accessibilityLabel={t("{name} theme: {tagline}", { name: t(family.name), tagline: t(family.tagline) })}
-      accessibilityState={{ selected: on }}
+      accessibilityState={{ selected: on }} aria-selected={on}
       onPress={() => onPick(centreOf(node.current))}
       hitSlop={6}
       style={(st) => [

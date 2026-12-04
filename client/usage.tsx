@@ -37,7 +37,7 @@ export function UsageCard({ item, theme }: PluginTimelineItemProps<z.output<type
   const label = `${t("This answer")}: ${parts.join(", ")}${note ? `. ${note}` : ""}`;
   return (
     <View style={[COLUMN, { paddingVertical: 2, minHeight: 24 }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: show === "always" || open }} onPress={() => setOpen((v) => !v)} style={{ alignSelf: "flex-start" }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: show === "always" || open }} aria-expanded={show === "always" || open} onPress={() => setOpen((v) => !v)} style={{ alignSelf: "flex-start" }}>
         {(s) => {
           const lit = show === "always" || open || !!(s as Hover).hovered;
           return (

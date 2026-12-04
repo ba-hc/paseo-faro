@@ -2,6 +2,7 @@
  * `.faro/plan.md` as a checklist. Auto-Run reads its `- [ ]` lines in order; a line marked
  * `[HUMAN]` (or "HUMAN:") is a checkpoint where it stops and asks you.
  */
+import { normPath } from "./path";
 
 export type PlanTask = { line: number; text: string; done: boolean; human: boolean };
 
@@ -114,8 +115,12 @@ export function wavesOf(steps: ReadonlyArray<{ needs: readonly number[] }>): num
   return memo;
 }
 
-/** A path as plans write it, for comparing: forward slashes, no `./` in front, no `/` at the end. */
-export const planPath = (p: string): string => p.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+/**
+ * A path as plans write it, for comparing: forward slashes, no `./` in front, no `/` at the end,
+ * and lower case on Windows, where `src/Foo.ts` and `src/foo.ts` are one file. A plan is written
+ * by hand, so both spellings of a separator are accepted before the comparison.
+ */
+export const planPath = (p: string): string => normPath(p.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""));
 
 /** Two lists of paths share a file: the same path, or one inside the other's folder. */
 export const overlapPaths = (a: readonly string[], b: readonly string[]): boolean =>

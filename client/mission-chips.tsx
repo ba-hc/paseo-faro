@@ -14,7 +14,7 @@ import { liveLine, type StatusLine } from "./mission-state";
 import { useTooltip } from "./motion";
 import { useT, type Translate } from "./i18n";
 import { usePulse } from "./pulse";
-import { MONO, R, SANS, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, alpha, isLight, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Elapsed, dataAttr, ring, soft, useEase } from "./ui";
 
 /** GitHub's merged purple, a step lighter on dark. */
@@ -144,7 +144,7 @@ export function VerdictTag({ c, line }: { c: Colors; line: Extract<StatusLine, {
 export function TextLink({ c, label, onPress }: { c: Colors; label: string; onPress: () => void }) {
   return (
     <Pressable accessibilityRole="button" onPress={onPress} style={(s) => ({ alignSelf: "flex-start", paddingVertical: 4, opacity: (s as Hover).hovered ? 0.7 : 1 })}>
-      <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>{label}</Text>
+      <Text style={{ color: accentInk(c), fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>{label}</Text>
     </Pressable>
   );
 }
@@ -158,7 +158,7 @@ export function ToggleChip({ c, icon, label, count, on, onPress, accessibilityLa
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ selected: on }}
+      accessibilityState={{ selected: on }} aria-selected={on}
       onPress={onPress}
       style={(st) => [{ flexDirection: "row", alignItems: "center", gap: 5, height: 24, paddingHorizontal: 9, borderRadius: 12, backgroundColor: on ? alpha(c.accent, 0.14) : (st as Hover).hovered ? k.hover : alpha(c.foreground, 0.05) } as ViewStyle, ease]}
     >

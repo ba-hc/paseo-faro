@@ -19,6 +19,8 @@ type Request = { id?: string; kind?: string | null; name?: unknown; detail?: unk
 type Values = { ruleOfTwo?: "guard" | "off" } | null;
 
 const ASKED_MS = 30 * 60_000;
+/** Reset/archived marks kept: one per agent touched since the daemon started would never shrink. */
+const KEEP_REMEMBERED = 500;
 
 export class Taint {
   private states = new Map<string, TaintState>();
@@ -27,6 +29,10 @@ export class Taint {
   private flagged = new Map<string, number>();
   /** One write at a time per agent, each reading the latest state, so the last to land is right. */
   private chains = new Map<string, Promise<void>>();
+  /** Bumped by reset/forget, so a state read already in flight cannot put the old legs back afterwards. */
+  private generations = new Map<string, number>();
+  /** An archived agent: ignore a stale metadata snapshot from the caller until the agent itself is read once more. */
+  private forgotten = new Set<string>();
   private readonly now: () => number;
   private readonly home: string;
   /** Told once when a turn that ran without asking completed all three (the entry sends the notice). */
@@ -45,14 +51,45 @@ export class Taint {
     return new Date(this.now()).toISOString();
   }
 
+  private generation(agentId: string): number {
+    return this.generations.get(agentId) ?? 0;
+  }
+
+  private bump(agentId: string): void {
+    const next = this.generation(agentId) + 1;
+    // Newest last, so trimming can drop the oldest without dropping the mark just made.
+    this.generations.delete(agentId);
+    this.generations.set(agentId, next);
+  }
+
+  /**
+   * Forget the oldest reset/archive marks once there are too many. An agent still being read keeps
+   * its mark, so the generation check above can't miss a read that is in flight.
+   */
+  private trimRemembered(): void {
+    while (this.generations.size > KEEP_REMEMBERED) {
+      const oldest = this.generations.keys().next().value as string;
+      if (this.loading.has(oldest)) break;
+      this.generations.delete(oldest);
+    }
+    while (this.forgotten.size > KEEP_REMEMBERED) {
+      const oldest = this.forgotten.values().next().value as string;
+      if (this.loading.has(oldest)) break;
+      this.forgotten.delete(oldest);
+    }
+  }
+
   /** What the agent has: memory first, else its mark (the hook's snapshot, or one read of the agent). */
   private stateOf(paseo: PaseoApi, agentId: string, metadata?: Readonly<Record<string, unknown>> | null): Promise<TaintState> {
     const known = this.states.get(agentId);
     if (known) return Promise.resolve(known);
     let pending = this.loading.get(agentId);
     if (!pending) {
-      pending = (async () => {
-        let meta = metadata;
+      const generation = this.generation(agentId);
+      // The hook's snapshot may predate the archive: after forget, read the agent instead of trusting it.
+      const stale = this.forgotten.has(agentId);
+      const created = (async () => {
+        let meta = stale ? undefined : metadata;
         if (!meta) {
           try {
             meta = (await paseo.agents.ref(agentId).refresh())?.agent.metadata as Record<string, unknown> | undefined;
@@ -60,12 +97,21 @@ export class Taint {
             meta = undefined;
           }
         }
-        if (!this.states.has(agentId)) this.states.set(agentId, readTaint(meta) ?? { legs: {} });
-        return this.states.get(agentId)!;
+        // A reset or an archive happened while this read ran: its old mark must not land on the agent.
+        if (!this.states.has(agentId) && this.generation(agentId) === generation) {
+          this.states.set(agentId, readTaint(meta) ?? { legs: {} });
+          this.forgotten.delete(agentId);
+        }
+        return this.states.get(agentId) ?? { legs: {} };
       })();
-      this.loading.set(agentId, pending);
-      const clear = () => void this.loading.delete(agentId);
-      pending.then(clear, clear);
+      pending = created;
+      this.loading.set(agentId, created);
+      // forget() drops this entry to let the next read start now; the old read settling must not
+      // delete that newer read's place in `loading`.
+      const clear = () => {
+        if (this.loading.get(agentId) === created) this.loading.delete(agentId);
+      };
+      created.then(clear, clear);
     }
     return pending;
   }
@@ -140,8 +186,11 @@ export class Taint {
 
   /** You looked: start the agent's tracking over. */
   async reset(paseo: PaseoApi, agentId: string): Promise<void> {
+    this.bump(agentId);
+    this.forgotten.delete(agentId);
     this.states.set(agentId, { legs: {} });
     this.flagged.delete(agentId);
+    this.trimRemembered();
     await this.write(paseo, agentId);
   }
 
@@ -153,9 +202,13 @@ export class Taint {
   /** An archived agent starts clean if it ever comes back. */
   forget(paseo: PaseoApi | null, agentId: string): void {
     const had = this.states.get(agentId);
+    this.bump(agentId);
+    this.forgotten.delete(agentId);
+    this.forgotten.add(agentId);
     this.states.delete(agentId);
     this.loading.delete(agentId);
     this.flagged.delete(agentId);
+    this.trimRemembered();
     if (paseo && had && taintMark(had)) void paseo.agents.ref(agentId).setMetadata({ [TAINT_META]: null }).catch(() => undefined);
   }
 }

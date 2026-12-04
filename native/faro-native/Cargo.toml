@@ -1,0 +1,40 @@
+[package]
+name = "faro-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Faro's optional git sidecar: one long-lived process instead of a spawn per question"
+license = "MIT"
+
+[lib]
+name = "faro_native"
+path = "src/lib.rs"
+
+[[bin]]
+name = "faro-native"
+path = "src/main.rs"
+
+[dependencies]
+# Pure Rust only: no C, no OpenSSL, no network transports. The status/index/revision features
+# cover the read-only questions Faro asks; sha1 and sha256 let it open both object formats.
+gix = { version = "0.91", default-features = false, features = [
+  "attributes",
+  "dirwalk",
+  "excludes",
+  "index",
+  "parallel",
+  "revision",
+  "sha1",
+  "sha256",
+  "status",
+] }
+rayon = "1"
+memmap2 = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

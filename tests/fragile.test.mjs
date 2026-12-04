@@ -661,10 +661,11 @@ if (git) {
 
 // ── Wired where it should be, and nothing reaches out ──
 {
-  const index = await readFile(join(root, "server", "main.ts"), "utf8");
-  assert.match(index, /const fragileWire = registerFragile\(server\);/);
-  assert.match(index, /if \(current && current\.fragileNote && fragileWire\.wants\(\{ role, kind, plainChat \}\)\) \{\s*const fragile = fragileWire\.note\(request\.cwd\);\s*if \(fragile\) extra\.push\(fragile\);/);
-  assert.match(index, /fragileWire\.dispose\(\);/);
+  // 1.23: main.ts is a barrel; the wire lives in server/plugin/wires.ts and the note in server/hooks/open.ts.
+  const index = (await Promise.all(["main.ts", "plugin/wires.ts", "hooks/open.ts"].map((f) => readFile(join(root, "server", ...f.split("/")), "utf8")))).join("\n");
+  assert.match(index, /const fragile = registerFragile\(server\);/);
+  assert.match(index, /if \(current && current\.fragileNote && wires\.fragile\.wants\(\{ role, kind, plainChat \}\)\) \{\s*const fragile = wires\.fragile\.note\(request\.cwd\);\s*if \(fragile\) extra\.push\(fragile\);/);
+  assert.match(index, /fragile\.dispose\(\);/);
   for (const file of ["shared/fragile.ts", "server/fragile.ts", "shared/fragile-contracts.ts"]) {
     const text = await readFile(join(root, file), "utf8");
     assert.doesNotMatch(text, /\bfetch\(|node:https?|node:net|XMLHttpRequest|WebSocket|npx |npm install/, `${file} reaches nowhere`);

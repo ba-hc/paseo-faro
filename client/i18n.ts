@@ -1,53 +1,128 @@
 /**
  * Interface language (Settings → Appearance → Language). Strings are keyed by their English text,
  * so a missing translation shows the English instead of a key. Agents' own text is never touched.
- * Each surface keeps its Spanish in `client/i18n/<area>.ts`; `{name}` placeholders are filled in.
+ * The Spanish table lives in `client/i18n/<area>.ts` and is served by the daemon: the client bundle
+ * carries English only, fetches the pack once per host, and re-renders when it arrives.
  */
-import { useSettings } from "@getpaseo/plugin/client";
-import { useCallback } from "react";
+import * as pluginClient from "@getpaseo/plugin/client";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { faroDevice } from "../shared/contracts";
-import { ES_COMMON } from "./i18n/common";
-import { ES_HOME } from "./i18n/home";
-import { ES_INBOX } from "./i18n/inbox";
-import { ES_MISSION } from "./i18n/mission";
-import { ES_PANEL } from "./i18n/panel";
-import { ES_SETTINGS } from "./i18n/settings";
-import { ES_TIMELINE } from "./i18n/timeline";
-import { ES_LAB } from "./i18n/lab";
-import { ES_RADAR } from "./i18n/radar";
-import { ES_SAFETY } from "./i18n/safety";
-import { ES_MEMORY } from "./i18n/memory";
-import { ES_TRACK } from "./i18n/track";
-import { ES_HARVEST } from "./i18n/harvest";
-import { ES_TAINT } from "./i18n/taint";
-import { ES_WHY } from "./i18n/why";
-import { ES_SHIP } from "./i18n/ship";
-import { ES_COVERAGE } from "./i18n/coverage";
-import { ES_PROFILE } from "./i18n/profile";
-import { ES_RIPPLE } from "./i18n/ripple";
-import { ES_PROBLEMS } from "./i18n/problems";
-import { ES_AFFECTED } from "./i18n/affected";
-import { ES_BOOT } from "./i18n/boot";
-import { ES_FRAGILE } from "./i18n/fragile";
-import { ES_SIZE } from "./i18n/size";
-import { ES_DATA } from "./i18n/data";
-import { ES_BREAKING } from "./i18n/breaking";
-import { ES_HOUSE } from "./i18n/house";
-import { ES_BENCH } from "./i18n/bench";
-import { ES_TWICE } from "./i18n/twice";
-import { ES_ENVS } from "./i18n/envs";
-import { ES_STACK } from "./i18n/stack";
+import { i18nPack, type I18nPack } from "../shared/i18n-contract";
+import { useThisHost } from "./nav";
 
 export type Lang = "en" | "es";
 export type Vars = Readonly<Record<string, string | number>>;
 export type Translate = (en: string, vars?: Vars) => string;
 
-/** The Spanish table, put together the first time it is asked for: an English window never builds it. */
-let es: Readonly<Record<string, string>> | null = null;
-const ES = (): Readonly<Record<string, string>> => (es ??= { ...ES_COMMON, ...ES_HOME, ...ES_INBOX, ...ES_MISSION, ...ES_PANEL, ...ES_TIMELINE, ...ES_LAB, ...ES_RADAR, ...ES_SAFETY, ...ES_MEMORY, ...ES_TRACK, ...ES_HARVEST, ...ES_TAINT, ...ES_WHY, ...ES_SHIP, ...ES_COVERAGE, ...ES_PROFILE, ...ES_RIPPLE, ...ES_PROBLEMS, ...ES_AFFECTED, ...ES_BOOT, ...ES_FRAGILE, ...ES_SIZE, ...ES_DATA, ...ES_BREAKING, ...ES_HOUSE, ...ES_BENCH, ...ES_TWICE, ...ES_ENVS, ...ES_STACK, ...ES_SETTINGS });
+// ── The pack cache ────────────────────────────────────────────────────────────────────────────
+
+type PackStore = {
+  /** Every pack seen this session, by version: a host on an older daemon can reuse one. */
+  byVersion: Map<string, I18nPack>;
+  /** The current pack of each host, so the RPC runs once per host and not once per component. */
+  byHost: Map<string, I18nPack>;
+  pending: Map<string, Promise<void>>;
+  listeners: Set<() => void>;
+  latest: I18nPack | null;
+  /** The version on disk, so the same table is not written again for every host. */
+  savedVersion: string | null;
+};
+
+type StorageLike = { getItem(key: string): string | null; setItem(key: string, value: string): void };
+
+/** Persisted per device so a Spanish window opens in Spanish before the daemon answers. */
+const STORAGE_KEY = "faro.i18n.es.v1";
+
+const storage = (): StorageLike | null => (globalThis as { localStorage?: StorageLike }).localStorage ?? null;
+
+function isPack(value: unknown): value is I18nPack {
+  if (!value || typeof value !== "object") return false;
+  const pack = value as Partial<I18nPack>;
+  if (pack.lang !== "es" || typeof pack.version !== "string" || !pack.strings || typeof pack.strings !== "object" || Array.isArray(pack.strings)) return false;
+  return Object.values(pack.strings).every((text) => typeof text === "string");
+}
+
+function savedPack(): I18nPack | null {
+  try {
+    const raw = storage()?.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as unknown;
+    return isPack(value) ? value : null;
+  } catch {
+    // Unreadable or blocked storage: wait for the daemon.
+    return null;
+  }
+}
+
+function store(): PackStore {
+  const g = globalThis as typeof globalThis & { __faroI18n?: PackStore };
+  if (g.__faroI18n) return g.__faroI18n;
+  const saved = savedPack();
+  const created: PackStore = { byVersion: new Map(), byHost: new Map(), pending: new Map(), listeners: new Set(), latest: saved, savedVersion: saved?.version ?? null };
+  if (saved) created.byVersion.set(saved.version, saved);
+  return (g.__faroI18n = created);
+}
+
+function persist(s: PackStore, pack: I18nPack): void {
+  if (s.savedVersion === pack.version) return;
+  try {
+    storage()?.setItem(STORAGE_KEY, JSON.stringify(pack));
+    s.savedVersion = pack.version;
+  } catch {
+    // Full or blocked storage: the in-memory cache still keeps every surface in Spanish.
+  }
+}
+
+function remember(host: string, incoming: I18nPack): void {
+  if (!isPack(incoming)) return;
+  const s = store();
+  const pack = s.byVersion.get(incoming.version) ?? incoming;
+  s.byVersion.set(pack.version, pack);
+  s.byHost.set(host, pack);
+  s.latest = pack;
+  persist(s, pack);
+  for (const fn of s.listeners) fn();
+}
+
+const subscribePacks = (fn: () => void): (() => void) => {
+  const s = store();
+  s.listeners.add(fn);
+  return () => {
+    s.listeners.delete(fn);
+  };
+};
+
+const packVersion = (): string => store().latest?.version ?? "";
+
+function ensurePack(host: string, load: () => Promise<I18nPack>): Promise<void> {
+  const s = store();
+  if (s.byHost.has(host)) return Promise.resolve();
+  const running = s.pending.get(host);
+  if (running) return running;
+  const task = load()
+    .then((pack) => remember(host, pack))
+    .catch(() => undefined)
+    .finally(() => {
+      s.pending.delete(host);
+    });
+  s.pending.set(host, task);
+  return task;
+}
+
+/** Stores a pack the daemon sent (also what the tests use to exercise Spanish without an RPC). */
+export function cacheEsPack(pack: I18nPack, host = "default"): void {
+  remember(host, pack);
+}
+
+/** The version behind the Spanish now on screen, or null before the first pack arrived. */
+export function esPackVersion(): string | null {
+  return store().latest?.version ?? null;
+}
+
+// ── Translating ───────────────────────────────────────────────────────────────────────────────
 
 export function translate(lang: Lang, en: string, vars?: Vars): string {
-  const s = lang === "es" ? (ES()[en] ?? en) : en;
+  const s = lang === "es" ? (store().latest?.strings[en] ?? en) : en;
   return vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s;
 }
 
@@ -57,8 +132,17 @@ let lastLang: Lang = "en";
 export const currentLang = (): Lang => lastLang;
 
 export function useLang(): Lang {
-  const device = useSettings(faroDevice);
+  const device = pluginClient.useSettings(faroDevice);
   const lang = device.status === "ready" ? device.values.language : "en";
+  const host = useThisHost() ?? "default";
+  const readPack = pluginClient.useRpc(i18nPack);
+  // Re-renders this surface when the pack for this host (or a newer one) lands. Until then
+  // `translate` returns the English text, so a slow daemon never blanks a screen.
+  useSyncExternalStore(subscribePacks, packVersion, packVersion);
+  useEffect(() => {
+    if (lang !== "es") return;
+    void ensurePack(host, () => readPack({ lang: "es" }));
+  }, [lang, host, readPack]);
   lastLang = lang;
   return lang;
 }

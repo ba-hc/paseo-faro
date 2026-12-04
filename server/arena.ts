@@ -44,6 +44,12 @@ type AgentLike = {
 
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value : null);
 
+/** A swarm's size from metadata: at least two, at most the 16 a person can reasonably compare. */
+function arenaSize(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(16, Math.max(2, Math.floor(n))) : 2;
+}
+
 /** Reads the arena fields Faro stored on a candidate, or null when the agent is not one. */
 function arenaOf(agent: AgentLike): Omit<Arena, "candidates" | "judged"> | null {
   const m = agent.metadata ?? {};
@@ -52,7 +58,7 @@ function arenaOf(agent: AgentLike): Omit<Arena, "candidates" | "judged"> | null 
   if (!id || !root) return null;
   return {
     id,
-    size: Math.max(2, Number(m[SWARM_META.size]) || 2),
+    size: arenaSize(m[SWARM_META.size]),
     prompt: text(m[SWARM_META.prompt]) ?? "",
     root,
     projectId: text(m[SWARM_META.project]),
@@ -120,7 +126,9 @@ export class Arenas {
       provider: agent.provider,
       model: agent.model ?? prev?.model ?? null,
       title: agent.title ?? prev?.title ?? null,
-      state: prev && state === "running" && prev.state !== "running" ? prev.state : state,
+      // An archive is the user's decision: a late turn/finish hook must not bring the candidate
+      // back into the comparison (its worktree may already be gone).
+      state: prev?.state === "archived" ? "archived" : prev && state === "running" && prev.state !== "running" ? prev.state : state,
     });
     return arena;
   }
@@ -220,7 +228,9 @@ export class Arenas {
     for (const arena of this.arenas.values()) {
       const c = arena.candidates.get(agentId);
       if (!c) continue;
-      if (c.state === "running") c.state = "archived";
+      // Archive is the user's final word, whether the attempt was still running or had finished:
+      // it must neither hold the arena open nor be compared as a live candidate.
+      if (c.state !== "archived") c.state = "archived";
       if (arena.judged) return null;
       if (this.ready(arena)) {
         this.close(arena);
@@ -387,9 +397,11 @@ export async function startJudge(
   values: FaroValues | null = null,
   opts: { read?: ArenaRead; escalate?: boolean; after?: string } = {},
 ): Promise<{ agentId: string; workspaceId: string; lane: string } | null> {
+  // Nothing to compare: don't spend a judge (or every candidate's check) on one candidate.
+  if (!opts.read && [...arena.candidates.values()].filter((c) => c.state !== "archived").length < 2) return null;
   const read = opts.read ?? (await readArena(arena));
   const candidates = read.candidates;
-  if (candidates.length === 0) return null;
+  if (candidates.length < 2) return null;
   const usedVendors = new Set(candidates.map((c) => providerVendor(c.provider, c.model)));
 
   // The router knows which subscriptions have quota left; profiles are the fallback.
@@ -397,15 +409,16 @@ export async function startJudge(
   let lane = "";
   let meta: Record<string, string> = {};
   // "std": unsure, it hands over to a max-tier judge; "max": the last word; "profile": no router data.
-  let tier: "std" | "max" | "profile" = "profile";
+  // An escalated judge is always the last word, even if the router had to fall back to a lower tier.
+  let tier: "std" | "max" | "profile" = opts.escalate ? "max" : "profile";
   try {
-    const result = await routeNow(paseo, values, { kind: "review", avoidVendors: [...usedVendors], ...(opts.escalate ? {} : { ceiling: "std" as const }) });
+    const result = await routeNow(paseo, values, { kind: "review", avoidVendors: [...usedVendors], ...(opts.escalate ? {} : { ceiling: "std" as const }) }, arena.root);
     const pick = result.picks[0];
     if (pick && pick.score > -5) {
       config = pickConfig(pick);
       lane = laneLabel(pick);
       meta = routeMeta(pick, "review");
-      tier = pick.lane.tier === "std" || pick.lane.tier === "fast" ? "std" : "max";
+      tier = opts.escalate || pick.lane.tier === "max" || pick.lane.tier === "ultra" ? "max" : "std";
     }
   } catch (error) {
     console.error("Faro: judge routing failed, using profiles:", error);

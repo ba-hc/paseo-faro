@@ -179,10 +179,18 @@ function countsAsFix(s: string, word: string, index: number): boolean {
   return true;
 }
 
+/**
+ * How much of a subject is read to tell a fix. A subject is a summary, not a document; without a
+ * bound, a commit message full of "no fix " would make `countsAsFix` copy the whole suffix for every
+ * match, which is quadratic in the subject's length (a 700 KB subject took a minute and a half).
+ */
+const SUBJECT_SCAN_MAX = 4096;
+
 /** Whether a commit subject says it fixed something (or undid it). Words are whole words, in any case. */
 export function isFixSubject(subject: string): boolean {
-  const s = cleanText(subject);
-  if (!s) return false;
+  const clean = cleanText(subject);
+  if (!clean) return false;
+  const s = clean.length > SUBJECT_SCAN_MAX ? clean.slice(0, SUBJECT_SCAN_MAX) : clean;
   const type = TYPE.exec(s)?.[1]?.toLowerCase();
   if (type === "fix" || type === "bugfix" || type === "hotfix" || type === "revert") return true;
   if (isRevertSubject(s)) return true;

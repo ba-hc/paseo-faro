@@ -219,8 +219,8 @@ r = R.route(real, q, prefs(), { kind: "plan", now: NOW });
 assert.equal(r.picks[0].lane.key, "claude/claude-opus-5-5", "newest Opus, whatever the catalogue order");
 r = R.route(real, q, prefs(), { kind: "debug", now: NOW });
 assert.equal(r.picks[0].lane.key, "codex/gpt-6.2-sol");
-r = R.route(real, q, prefs({ opencode: "go" }), { kind: "build", count: 3, now: NOW });
-assert.ok(!r.picks.some((p) => p.lane.key.includes("free")), "an arena never takes a free/alpha model while a subscription model exists");
+r = R.route(real, q, prefs({ opencode: "go", spend: "any" }), { kind: "build", count: 3, now: NOW });
+assert.ok(!r.picks.some((p) => p.lane.key.includes("free")), "with the spend rule lifted, an arena never takes a free/alpha model while a subscription model exists");
 assert.equal(r.picks[2].lane.key, "opencode/opencode-go/glm-5.3", "third vendor comes from the Go subscription");
 // Fable has its own weekly cap: when it runs low, ultra work leaves Fable but stays on Claude's general quota.
 const fableLow = R.quotasFromUsage([
@@ -268,12 +268,24 @@ assert.equal(R.tierOf("opencode-go/deepseek-v4-pro", "DeepSeek V4 Pro"), "max");
 assert.equal(R.tierOf("opencode-go/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"), "fast");
 assert.equal(R.vendorOf("opencode", "opencode-go/deepseek-v4.1-flash"), "deepseek");
 // OpenCode scope: only DeepSeek on Go by default.
-const keys = R.usableLanes(fleet13, {}).filter((l) => l.provider === "opencode").map((l) => l.key).sort();
+const keys = R.usableLanes(fleet13, { spend: "any" }).filter((l) => l.provider === "opencode").map((l) => l.key).sort();
 assert.deepEqual(keys, ["opencode/opencode-go/deepseek-v4-pro", "opencode/opencode-go/deepseek-v4.1-flash"]);
-assert.equal(R.usableLanes(fleet13, { opencode: "go" }).filter((l) => l.provider === "opencode").length, 3);
-assert.equal(R.usableLanes(fleet13, { opencode: "all" }).filter((l) => l.provider === "opencode").length, 5);
+assert.equal(R.usableLanes(fleet13, { opencode: "go", spend: "any" }).filter((l) => l.provider === "opencode").length, 3);
+assert.equal(R.usableLanes(fleet13, { opencode: "all", spend: "any" }).filter((l) => l.provider === "opencode").length, 5);
+// 1.23: the default spend rule drops the dear DeepSeek Pro and keeps the cheap Flash.
+assert.deepEqual(R.usableLanes(fleet13, {}).filter((l) => l.provider === "opencode").map((l) => l.key), ["opencode/opencode-go/deepseek-v4.1-flash"]);
 assert.ok(R.isWorkhorse({ key: "claude/claude-sonnet-5-5" }, horses.workhorses));
 assert.ok(!R.isWorkhorse({ key: "opencode/opencode-go/deepseek-v4-pro" }, horses.workhorses));
+
+// Blocked lanes (1.23): gone from the list, never picked, not even when the main agent asks or a kind pins them.
+assert.equal(R.usableLanes(fleet13, { blocked: ["claude*"] }).filter((l) => l.vendor === "anthropic").length, 0);
+assert.equal(R.usableLanes(fleet13, { opencode: "all", blocked: ["claude*", "opencode/*claude*"] }).filter((l) => l.vendor === "anthropic").length, 0);
+assert.ok(R.isBlocked({ key: "claude-orq/claude-haiku-5-5" }, ["claude*"]));
+assert.ok(!R.isBlocked({ key: "codex/gpt-6.2-sol" }, ["claude*", " "]));
+const offClaude = { ...horses, blocked: ["claude*"] };
+for (const kind of R.TASK_KINDS) assert.notEqual(R.route(fleet13, q, prefs(offClaude), { kind, now: NOW }).picks[0].lane.vendor, "anthropic", kind);
+assert.notEqual(R.route(fleet13, q, prefs(offClaude), { kind: "build", prefer: "sonnet", now: NOW }).picks[0].lane.vendor, "anthropic");
+assert.notEqual(R.route(fleet13, q, prefs({ ...offClaude, overrides: { plan: "claude/claude-opus-5-5" } }), { kind: "plan", now: NOW }).picks[0].lane.vendor, "anthropic");
 
 // Idle fleet: building goes to Sonnet 5.5 (not Sonnet 5), exploring and quick jobs to DeepSeek Flash.
 assert.equal(go("build").picks[0].lane.key, "claude/claude-sonnet-5-5");
@@ -372,4 +384,28 @@ console.log("ok: window pace");
   assert.deepEqual(fallbackProfiles([]), []);
   assert.equal(fallbackProfiles([lanes[0]]).length, 1);
   console.log("ok: fallback profiles");
+}
+
+// 1.23: the lead's checks hint never names Haiku when Haiku is blocked.
+{
+  const { mainNote } = await import(pathToFileURL(root + "/server/main.ts").href);
+  assert.match(mainNote(["claude/claude-sonnet-*"]), /model: "haiku"/);
+  assert.doesNotMatch(mainNote(["claude/claude-sonnet-*"], ["claude*"]), /haiku/);
+  assert.doesNotMatch(mainNote(["codex*/gpt-6.1-sol"]), /haiku/);
+  assert.equal(R.keyBlocked("claude/claude-haiku-5-5", ["*haiku*"]), true);
+  assert.equal(R.keyBlocked("codex/gpt-6.1-sol", ["claude*", " "]), false);
+  console.log("ok: haiku hint respects blocked lanes");
+  // autoChecks: the note points the lead at the track Faro started instead of asking it to start one.
+  const auto = mainNote(["codex*/gpt-6.1-sol"], [], true);
+  assert.match(auto, /Faro starts the checks track for you/);
+  assert.match(auto, /agent: "checks"/);
+  assert.doesNotMatch(mainNote(["codex*/gpt-6.1-sol"]), /agent: "checks"/);
+  const { checksBrief, CHECKS_KINDS } = await import(pathToFileURL(root + "/server/fleet.ts").href);
+  const brief = checksBrief("Complete the task described in TASK.md");
+  assert.match(brief, /Complete the task described in TASK\.md/);
+  assert.match(brief, /from the spec alone/);
+  assert.match(brief, /don't write the implementation/i);
+  assert.ok(checksBrief("x".repeat(9000)).length < 8000, "the request is clipped");
+  assert.deepEqual([...CHECKS_KINDS].sort(), ["build", "debug", "ui"]);
+  console.log("ok: checks track brief and note");
 }

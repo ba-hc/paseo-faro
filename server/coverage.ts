@@ -203,10 +203,13 @@ export type CoverageCtx = RunCtx & {
 
 /** The path under `base`, or null when a part of it that exists is a link: in a copy a link can lead into your folder. */
 async function plainPath(base: string, rel: string): Promise<string | null> {
+  if (isAbsolute(rel)) return null;
   let at = base;
   let gone = false;
   for (const seg of rel.split("/")) {
     if (!seg || seg === ".") continue;
+    // A report path is inside the copy: `..` would read your folder instead of it.
+    if (seg === "..") return null;
     at = join(at, seg);
     if (gone) continue;
     const info = await lstat(at).catch(() => null);

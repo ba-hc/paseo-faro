@@ -12,7 +12,7 @@ import { arrivals, groupFiles, notLookedAt, sigOf, viewedProgress, type FileGrou
 import { useT } from "./i18n";
 import { Chevron, Collapse, Fold } from "./motion";
 import { useCoarsePointer } from "./nav";
-import { MONO, SANS, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, SANS, alpha, isLight, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { DiffStat, IconButton, Progress, Tag, useEase } from "./ui";
 
 const STATUS_TONE: Record<string, "success" | "danger" | "warning" | "muted"> = { A: "success", D: "danger", M: "warning", R: "warning", C: "warning" };
@@ -51,7 +51,7 @@ function GroupHeader({ c, label, count, hint, open, onToggle }: { c: Colors; lab
   );
   if (!onToggle) return body(false);
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: !!open }} onPress={onToggle}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: !!open }} aria-expanded={!!open} onPress={onToggle}>
       {(st) => body(!!(st as Hover).hovered)}
     </Pressable>
   );
@@ -143,7 +143,7 @@ export function FileList({
       <View key={f.path}>
         <Pressable
           accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
+          accessibilityState={{ expanded: open }} aria-expanded={open}
           accessibilityLabel={open ? t("Hide the diff of {path}", { path: f.path }) : t("Show the diff of {path}", { path: f.path })}
           onPress={() => {
             freeze();
@@ -222,8 +222,8 @@ export function FileList({
       {groups.then.length ? <GroupHeader c={c} label={t("Then")} count={groups.then.length} /> : null}
       {shownMain.filter((f) => f.group === "then").map(row)}
       {main.length > ROWS_SHOWN ? (
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: allRows }} onPress={() => setAllRows((v) => !v)} style={{ paddingLeft: 8, paddingVertical: 4 }}>
-          <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{allRows ? t("Show fewer") : t("Show all ({n})", { n: main.length })}</Text>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: allRows }} aria-expanded={allRows} onPress={() => setAllRows((v) => !v)} style={{ paddingLeft: 8, paddingVertical: 4 }}>
+          <Text style={{ color: accentInk(c), fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{allRows ? t("Show fewer") : t("Show all ({n})", { n: main.length })}</Text>
         </Pressable>
       ) : null}
 
@@ -234,10 +234,10 @@ export function FileList({
           style={(st) => [{ flexDirection: "row", alignItems: "center", gap: 9, minHeight: 36, marginTop: 4, paddingHorizontal: 10, borderRadius: 9, backgroundColor: (st as Hover).hovered ? alpha(c.accent, 0.1) : alpha(c.accent, 0.06) } as ViewStyle, press]}
         >
           <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: c.accent }} />
-          <Text style={{ flex: 1, color: c.accent, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>
+          <Text style={{ flex: 1, color: accentInk(c), fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>
             {waiting.length === 1 ? t("1 new change from the agent") : t("{n} new changes from the agent", { n: waiting.length })}
           </Text>
-          <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{t("Show")}</Text>
+          <Text style={{ color: accentInk(c), fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{t("Show")}</Text>
         </Pressable>
       ) : null}
 

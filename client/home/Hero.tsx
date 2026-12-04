@@ -252,7 +252,7 @@ export function ModeCapsule({ c, light, mode, narrow, onPick, rise }: { c: Color
             key={m.key}
             accessibilityRole="tab"
             accessibilityLabel={`${t(m.label)}: ${t(m.hint)}`}
-            accessibilityState={{ selected: on }}
+            accessibilityState={{ selected: on }} aria-selected={on}
             onPress={() => onPick(m.key)}
             onLayout={(e) => {
               const { x: bx, width } = e.nativeEvent.layout;

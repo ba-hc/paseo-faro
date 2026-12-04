@@ -168,6 +168,8 @@ type DistillSource = { id: string; cwd: string; title?: string | null; workspace
 export class Restarts {
   /** Agents asked for their progress file, by id → marker. Also on metadata, for daemon restarts. */
   private pending = new Map<string, Marker>();
+  /** Requests being prepared: a double tap must not send two progress prompts. */
+  private starting = new Set<string>();
   private notify: Notify;
 
   constructor(notify: Notify) {
@@ -185,30 +187,35 @@ export class Restarts {
     await handle.refresh();
     const snap = handle.current();
     if (!snap) throw new Error("Agent not found.");
-    if (snap.status === "running") throw new Error("It's working. Wait for the turn to end or stop it.");
-    if (this.pending.has(agentId) || [...this.pending.values()].some((m) => m.for === agentId)) return { message: "Already writing its progress." };
-    const file = progressFile(agentId, (snap as { metadata?: Record<string, unknown> }).metadata);
-    const cwd = (snap as { cwd?: string }).cwd ?? "";
-    const [head, dirty] = await Promise.all([gitHead(cwd), dirtyPaths(cwd)]);
-    const marker: Marker = { at: new Date().toISOString(), file, head, dirty: dirty.slice(0, 200) };
-    if (values?.restartDistill === "fast") {
-      const distiller = await this.distill(paseo, snap as unknown as DistillSource, file, marker, values).catch((error: unknown) => {
-        console.error("Faro: distill:", error);
-        return null;
-      });
-      if (distiller) return { message: `A fast model is writing ${file}, then a new agent opens.` };
-    }
-    this.pending.set(agentId, marker);
+    if (snap.status === "running" || snap.status === "initializing") throw new Error("It's working. Wait for the turn to end or stop it.");
+    if (this.starting.has(agentId) || this.pending.has(agentId) || [...this.pending.values()].some((m) => m.for === agentId)) return { message: "Already writing its progress." };
+    this.starting.add(agentId);
     try {
-      await handle.setMetadata({ [RESTART_META]: marker });
-      await handle.send(progressPrompt(file));
-    } catch (error) {
-      this.pending.delete(agentId);
-      // Left behind, the marker would turn the next ordinary turn into a restart nobody asked for.
-      await handle.setMetadata({ [RESTART_META]: null }).catch(() => undefined);
-      throw error;
+      const file = progressFile(agentId, (snap as { metadata?: Record<string, unknown> }).metadata);
+      const cwd = (snap as { cwd?: string }).cwd ?? "";
+      const [head, dirty] = await Promise.all([gitHead(cwd), dirtyPaths(cwd)]);
+      const marker: Marker = { at: new Date().toISOString(), file, head, dirty: dirty.slice(0, 200) };
+      if (values?.restartDistill === "fast") {
+        const distiller = await this.distill(paseo, snap as unknown as DistillSource, file, marker, values).catch((error: unknown) => {
+          console.error("Faro: distill:", error);
+          return null;
+        });
+        if (distiller) return { message: `A fast model is writing ${file}, then a new agent opens.` };
+      }
+      this.pending.set(agentId, marker);
+      try {
+        await handle.setMetadata({ [RESTART_META]: marker });
+        await handle.send(progressPrompt(file));
+      } catch (error) {
+        this.pending.delete(agentId);
+        // Left behind, the marker would turn the next ordinary turn into a restart nobody asked for.
+        await handle.setMetadata({ [RESTART_META]: null }).catch(() => undefined);
+        throw error;
+      }
+      return { message: `Writing ${file}, then a new agent opens.` };
+    } finally {
+      this.starting.delete(agentId);
     }
-    return { message: `Writing ${file}, then a new agent opens.` };
   }
 
   /** Starts a fast distiller under the agent; null when no fast model is available. */
@@ -361,5 +368,6 @@ export class Restarts {
 
   forget(agentId: string): void {
     this.pending.delete(agentId);
+    this.starting.delete(agentId);
   }
 }

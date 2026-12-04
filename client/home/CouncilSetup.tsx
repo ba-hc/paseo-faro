@@ -17,7 +17,7 @@ function Pill({ c, open, onPress, label, children }: { c: Colors; open: boolean;
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ expanded: open }}
+      accessibilityState={{ expanded: open }} aria-expanded={open}
       onPress={onPress}
       style={(st) => [{
         flexDirection: "row",

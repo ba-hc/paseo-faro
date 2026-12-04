@@ -5,6 +5,68 @@ import { readWaiting } from "../shared/waiting";
 export type Colors = PluginTheme["colors"];
 export type Hover = { hovered?: boolean; pressed?: boolean };
 
+/** The red, green and blue (0-255) of a #rgb, #rrggbb(aa), rgb() or rgba() colour; null when it isn't one. */
+export function rgbOf(color: string): [number, number, number] | null {
+  const s = color.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s)?.[1];
+  if (hex) {
+    const full = hex.length === 3 ? [...hex].map((h) => h + h).join("") : hex.slice(0, 6);
+    return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16)) as [number, number, number];
+  }
+  const fn = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(s);
+  return fn ? [Number(fn[1]), Number(fn[2]), Number(fn[3])] : null;
+}
+
+const channel = (v: number): number => {
+  const x = v / 255;
+  return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+};
+const luminance = ([r, g, b]: readonly number[]): number => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+
+/** The WCAG contrast ratio of two colours (1 to 21); null when either isn't a colour. */
+export function contrastRatio(a: string, b: string): number | null {
+  const x = rgbOf(a);
+  const y = rgbOf(b);
+  if (!x || !y) return null;
+  const [hi, lo] = [luminance(x), luminance(y)].sort((p, q) => q - p);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const inks = new Map<string, string>();
+
+/**
+ * The theme's accent for text: as it is when it reads at 4.5:1 on the page, a card and a control, otherwise
+ * mixed toward the foreground just far enough that it does (WCAG 1.4.3). Paseo's default dark accent
+ * reads at 2.5:1 as small text on its own background; fills and dots keep the accent itself.
+ */
+export function accentInk(c: Colors): string {
+  return legible(c.accent, c);
+}
+
+/** Any theme colour as text (a status green, a danger red): mixed toward the foreground until it reads at 4.5:1 on every surface. */
+export function legible(color: string, c: Colors): string {
+  const key = `${color}|${c.surface0}|${c.surface1}|${c.surface2}|${c.foreground}`;
+  const known = inks.get(key);
+  if (known) return known;
+  const a = rgbOf(color);
+  const f = rgbOf(c.foreground);
+  const reads = (ink: string) => [c.surface0, c.surface1, c.surface2].every((bg) => (contrastRatio(ink, bg) ?? 21) >= 4.5);
+  let ink = color;
+  if (a && f && !reads(color)) {
+    ink = c.foreground;
+    for (let t = 0.05; t < 1; t += 0.05) {
+      const mixed = `#${a.map((v, i) => Math.round(v + (f[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+      if (reads(mixed)) {
+        ink = mixed;
+        break;
+      }
+    }
+  }
+  if (inks.size >= 64) inks.clear();
+  inks.set(key, ink);
+  return ink;
+}
+
 /**
  * Geist on desktop and web (loaded with the Faro look), Apple's system faces where Geist isn't
  * there (phones), then Segoe. Display titles use Geist too, tracked tight.
@@ -78,6 +140,11 @@ export function springCss(stiffness: number, damping: number, mass = 1): { easin
     if (zeta < 1) {
       const wd = w0 * Math.sqrt(1 - zeta * zeta);
       return 1 - Math.exp(-zeta * w0 * t) * (Math.cos(wd * t) + ((zeta * w0) / wd) * Math.sin(wd * t));
+    }
+    if (zeta > 1) {
+      // Overdamped: two real roots, not the critical curve below.
+      const wd = w0 * Math.sqrt(zeta * zeta - 1);
+      return 1 - Math.exp(-zeta * w0 * t) * (Math.cosh(wd * t) + ((zeta * w0) / wd) * Math.sinh(wd * t));
     }
     return 1 - Math.exp(-w0 * t) * (1 + w0 * t);
   };
@@ -239,7 +306,9 @@ const MODEL_WORD: Record<string, string> = { deepseek: "DeepSeek", glm: "GLM", m
  * "deepseek-v4.1-flash" is "DeepSeek V4.1 Flash". Short words with a digit ("o3") keep their case.
  */
 export function modelLabel(provider: string, model?: string | null): string {
-  const raw = (model ?? provider).split("/").pop() ?? provider;
+  // An empty model id (a lane that has not been chosen yet) still names its provider.
+  const named = model?.trim() || provider.trim();
+  const raw = named.split("/").filter(Boolean).pop() ?? named;
   const words = raw
     .replace(/^claude-/, "")
     .replace(/-(\d+)-(\d+)$/, " $1.$2")

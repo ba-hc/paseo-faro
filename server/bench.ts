@@ -22,7 +22,7 @@
  * sends one. Nothing is installed or fetched: every `npx` says `--no-install`, and Go and Cargo are told
  * to stay offline. It starts only from a tap, one job per repository through the lab's gate.
  */
-import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
@@ -48,7 +48,7 @@ import {
   type BenchVerdict,
 } from "../shared/bench";
 import { benchRecord, benchRun, benchState, benchStop, benchTell as benchTellRpc, type BenchResult } from "../shared/bench-contracts";
-import { failureTail, overlayOf, type Change } from "../shared/lab";
+import { failureTail, overlayOf, safeRel, type Change } from "../shared/lab";
 import { normPath } from "../shared/path";
 import { redactSecrets } from "../shared/redact";
 import { readRing, type RingEntry } from "../shared/turns";
@@ -278,7 +278,9 @@ async function withoutCopy(output: string, dirs: readonly string[]): Promise<str
 /** The command once in a copy, with its output (and the JSON file it was told to write). A Stop throws `Stopped`. */
 async function execIn(ctx: BenchCtx, sandbox: Sandbox, deadline: number): Promise<Exec> {
   halt(ctx);
-  const file = ctx.setup.file;
+  // Only a path inside the folder the command runs in: setup comes from the daemon, but a report
+  // path that climbs out would make `rm` and `readFile` touch the wrong file.
+  const file = ctx.setup.file && safeRel(ctx.setup.file) ? ctx.setup.file : null;
   // A file left by an earlier run would be read as this one's.
   if (file) await rm(join(sandbox.runDir, file), { force: true }).catch(() => undefined);
   const left = deadline - Date.now();
@@ -289,7 +291,8 @@ async function execIn(ctx: BenchCtx, sandbox: Sandbox, deadline: number): Promis
   // A run that was cut at the job's own limit isn't a slow command: the time was up.
   if (r.timedOut) return { ok: false, kind: left <= limit ? "cap" : "slow", tail: "" };
   if (!r.ok) return { ok: false, kind: "failed", tail: await withoutCopy(failureTail(r.output), [sandbox.runDir, sandbox.dir]) };
-  const info = file ? await stat(join(sandbox.runDir, file)).catch(() => null) : null;
+  // lstat: a report the command left as a link is not read: it could point out of the copy.
+  const info = file ? await lstat(join(sandbox.runDir, file)).catch(() => null) : null;
   const body = file && info?.isFile() && info.size <= FILE_MAX ? await readFile(join(sandbox.runDir, file), "utf8").catch(() => null) : null;
   return { ok: true, run: { output: r.output, file: body, ms: r.ms } };
 }

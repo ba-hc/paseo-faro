@@ -15,10 +15,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import type { z } from "zod";
-import { ROUTE_META, archiveWorktrees, faroDevice, faroSettings, type FaroValues, listWorktrees, readInsights, readLogs, runDoctor, sweepWorkspaces } from "../shared/contracts";
+import { DEFAULT_WORKHORSES, ROUTE_META, archiveWorktrees, faroDevice, faroSettings, type FaroValues, listWorktrees, readInsights, readLogs, runDoctor, sweepWorkspaces } from "../shared/contracts";
 import { insightLine } from "../shared/insights";
 import { SANS, ago, type Colors } from "./tokens";
-import { KIND_LABEL, TASK_KINDS, currentLanes, isWorkhorse, splitHorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
+import { KIND_LABEL, TASK_KINDS, currentLanes, isBlocked, isWorkhorse, splitHorse, usableLanes, type OpencodeScope, type TaskKind } from "../shared/router";
 import { useFleet } from "./fleet";
 import { useT, type Translate } from "./i18n";
 import { openAgentRef } from "./nav";
@@ -53,6 +53,7 @@ import { StackSettings } from "./settings-stack";
 import { BreakingSettings } from "./settings-breaking";
 import { HarvestSettings } from "./settings-harvest";
 import { TaintSettings } from "./settings-taint";
+import { RoutingSimulator } from "./route-sim";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
@@ -120,10 +121,12 @@ const READ_OPTIONS = [
 
 const RESERVE_OPTIONS = ["0", "10", "20", "30"].map((v) => ({ label: v === "0" ? "None" : `${v}%`, value: v }));
 
-const DEFAULT_HORSES = ["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"];
+const DEFAULT_HORSES = [...DEFAULT_WORKHORSES];
 const HORSE_PRESETS = [
   { label: "Latest Sonnet (Claude)", value: "claude/claude-sonnet-*" },
   { label: "Latest DeepSeek Flash (OpenCode Go)", value: "opencode/opencode-go/deepseek-*-flash" },
+  { label: "DeepSeek Flash, free (OpenCode Zen)", value: "opencode/opencode/deepseek-*-flash-free" },
+  { label: "Gemini Hydrogen (Antigravity)", value: "antigravity*/*hydrogen*" },
   { label: "None", value: "" },
 ];
 
@@ -136,11 +139,95 @@ const TABS: ReadonlyArray<{ key: Tab; label: string }> = [
   { key: "insights", label: "Insights & Cleanup" },
 ];
 
+/** "claude*, *fable*" → ["claude*", "*fable*"]: commas or new lines, at most 16. */
+export function splitGlobs(text: string): string[] {
+  return [...new Set(text.split(/[,\n]/).map((g) => g.trim()).filter(Boolean))].slice(0, 16);
+}
+
+/**
+ * The block list, with the one thing a list of globs can't show by itself: when it hides every
+ * lane or every workhorse. Applying trims and dedupes, rewrites the input to what was saved, and
+ * says so; a list that leaves Faro nowhere to route to says that too, in the row and the toast.
+ */
+function BlockListField({
+  blocked,
+  scope,
+  workhorses,
+  hostId,
+  onChange,
+}: {
+  blocked: string[];
+  scope: OpencodeScope;
+  workhorses: string[];
+  hostId: string;
+  onChange: (next: string[]) => void;
+}) {
+  const t = useT();
+  const toast = useToast();
+  const fleet = useFleet(hostId);
+  const input = useRef<SettingsInputHandle>(null);
+
+  // What these globs hide, against the host's lanes as they are now.
+  const warning = (globs: string[]): string | null => {
+    if (!fleet.data || globs.length === 0) return null;
+    const open = usableLanes(fleet.data.providers, { opencode: scope });
+    const left = usableLanes(fleet.data.providers, { opencode: scope, blocked: globs });
+    if (open.length > 0 && left.length === 0)
+      return t("Every usable model on this host is blocked. Faro has no model to route to until you remove a rule.");
+    // One baseline for both sides: blocking a newer lane must not make an older one look current.
+    const shown = currentLanes(open).filter((lane) => isWorkhorse(lane, workhorses));
+    const shownLeft = shown.filter((lane) => !isBlocked(lane, globs));
+    if (shown.length > 0 && shownLeft.length === 0)
+      return t("Every workhorse is blocked. Build, explore and quick jobs will use other models.");
+    return null;
+  };
+  const current = warning(blocked);
+
+  return (
+    <>
+      <SettingsInput
+        label={t("Never route to")}
+        hint={t("Model globs, comma-separated. claude* keeps delegated threads off Claude, *fable* off Fable, even when an agent asks for one.")}
+        initialValue={blocked.join(", ")}
+        placeholder="claude*, *fable*"
+        ref={input}
+        onChangeText={() => undefined}
+      />
+      <SettingsAction
+        label=""
+        actionLabel={t("Apply")}
+        onPress={() => {
+          const next = splitGlobs(input.current?.getText() ?? "");
+          // Show exactly what was saved: trimmed, without duplicates, and in one notation.
+          input.current?.replaceText(next.join(", "));
+          onChange(next);
+          const problem = warning(next);
+          if (problem) toast.show(problem, { variant: "warning" });
+          else toast.show(next.length ? t("Block list saved.") : t("Block list cleared."));
+        }}
+      />
+      {current ? <SettingsRow label={t("Blocked models")} error={current} /> : null}
+    </>
+  );
+}
+
 /** Two slots for the models that take build, explore and quick jobs, each with an optional fixed effort. */
-function Workhorses({ globs, scope, hostId, onChange }: { globs: string[]; scope: OpencodeScope; hostId: string; onChange: (next: string[]) => void }) {
+function Workhorses({
+  globs,
+  scope,
+  blocked,
+  hostId,
+  onChange,
+}: {
+  globs: string[];
+  scope: OpencodeScope;
+  blocked?: string[];
+  hostId: string;
+  onChange: (next: string[]) => void;
+}) {
   const t = useT();
   const fleet = useFleet(hostId);
-  const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope })) : [];
+  const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope, blocked })) : [];
   const options = [...tr(t, HORSE_PRESETS), ...lanes.map((l) => ({ label: [l.providerLabel, l.modelLabel ?? l.model].filter(Boolean).join(" · "), value: l.key }))];
   const slots = [globs[0] ?? "", globs[1] ?? ""].map(splitHorse);
   const now = lanes.filter((l) => isWorkhorse(l, globs)).map((l) => l.modelLabel ?? l.model ?? l.key);
@@ -181,18 +268,20 @@ function Workhorses({ globs, scope, hostId, onChange }: { globs: string[]; scope
 function RouteOverrides({
   overrides,
   scope,
+  blocked,
   hostId,
   onChange,
 }: {
   overrides: Record<string, string>;
   scope: OpencodeScope;
+  blocked?: string[];
   hostId: string;
   onChange: (kind: TaskKind, key: string) => void;
 }) {
   const t = useT();
   const fleet = useFleet(hostId);
   // Newest of each family only, nothing free or alpha: 155 lanes is not a menu.
-  const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope })) : [];
+  const lanes = fleet.data ? currentLanes(usableLanes(fleet.data.providers, { opencode: scope, blocked })) : [];
   if (fleet.isLoading) return <SettingsAction label={t("Pinned models")} hint={t("Loading providers…")} actionLabel="…" onPress={() => undefined} />;
   if (lanes.length === 0)
     return <SettingsAction label={t("Pinned models")} hint={t("No agent CLIs found on this host.")} actionLabel={t("Retry")} onPress={() => void fleet.refetch()} />;
@@ -851,8 +940,43 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
             ])}
             onValueChange={(v) => patch({ routeOpencode: v as OpencodeScope })}
           />
-          <Workhorses globs={values.routeWorkhorses ?? DEFAULT_HORSES} scope={values.routeOpencode} hostId={host.id} onChange={(routeWorkhorses) => patch({ routeWorkhorses })} />
+          <SettingsSelect
+            label={t("What OpenCode may cost")}
+            hint={t("A hard rule: no pin or request gets past it. Cheap is at most $0.20 in and $0.70 out per million tokens.")}
+            value={values.routeSpend ?? "cheap"}
+            options={tr(t, [
+              { label: "Free models only", value: "free" },
+              { label: "Free and cheap (default)", value: "cheap" },
+              { label: "Any price", value: "any" },
+            ])}
+            onValueChange={(v) => patch({ routeSpend: v as typeof values.routeSpend })}
+          />
+          <BlockListField
+            blocked={values.routeBlocked ?? []}
+            scope={values.routeOpencode}
+            workhorses={values.routeWorkhorses ?? DEFAULT_HORSES}
+            hostId={host.id}
+            onChange={(routeBlocked) => patch({ routeBlocked })}
+          />
+          <Workhorses
+            globs={values.routeWorkhorses ?? DEFAULT_HORSES}
+            scope={values.routeOpencode}
+            blocked={values.routeBlocked}
+            hostId={host.id}
+            onChange={(routeWorkhorses) => patch({ routeWorkhorses })}
+          />
           <SettingsSwitch label={t("Delegation tools")} hint={t("The main agent can hand work to workhorses.")} value={values.routeTools} onValueChange={(routeTools) => patch({ routeTools })} />
+          <SettingsSwitch
+            label={t("Checks from the start")}
+            hint={
+              values.routeTools
+                ? t("When a main agent starts building, another model writes the checks from the spec at the same time.")
+                : t("Turn on Delegation tools first.")
+            }
+            value={values.autoChecks}
+            disabled={!values.routeTools}
+            onValueChange={(autoChecks) => patch({ autoChecks })}
+          />
           <SettingsSwitch label={t("Resume after quota reset")} value={values.autoResume} onValueChange={(autoResume) => patch({ autoResume })} />
           <SettingsSelect
             label={t("Hand off on quota")}
@@ -893,11 +1017,26 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
       <TrackSettings values={values} patch={patch} hostId={host.id} />
       <HarvestSettings values={values} patch={patch} hostId={host.id} />
 
+      <SettingsSection title={t("Routing simulator")}>
+        <SettingsCard>
+          <RoutingSimulator
+            values={values}
+            hostId={host.id}
+            c={theme.colors}
+            onApply={(p) => {
+              patch(p);
+              toast.show(t("Routing preset applied."));
+            }}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
       <SettingsSection title={t("Pinned models")}>
         <SettingsCard>
           <RouteOverrides
             overrides={values.routeOverrides}
             scope={values.routeOpencode}
+            blocked={values.routeBlocked}
             hostId={host.id}
             onChange={(kind, key) => {
               const next = { ...values.routeOverrides };

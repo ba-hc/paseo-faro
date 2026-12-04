@@ -93,7 +93,7 @@ function PieceRow({
     <View style={{ gap: 6 }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         accessibilityLabel={t("Piece {n}: {title}. {files} files, {add} added and {del} removed lines. Show or hide its files", { n: p.n, title: p.title, files: p.filesTotal, add: p.additions, del: p.deletions })}
         onPress={onToggle}
       >

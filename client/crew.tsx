@@ -69,7 +69,7 @@ function FilterChip({ c, label, on, onPress }: { c: Colors; label: string; on: b
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: on }}
+      accessibilityState={{ selected: on }} aria-selected={on}
       onPress={onPress}
       style={(st) => [{ height: 24, paddingHorizontal: 9, borderRadius: 7, justifyContent: "center", backgroundColor: on ? k.raised : (st as Hover).hovered ? k.hover : "transparent", ...edge(on ? `0 0 0 0.5px ${k.line}` : "none") }, ease]}
     >

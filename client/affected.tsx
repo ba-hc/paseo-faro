@@ -45,7 +45,7 @@ function TestRow({ c, t, test, open, onToggle }: { c: Colors; t: Translate; test
     <View style={{ gap: 3 }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
+        accessibilityState={{ expanded: open }} aria-expanded={open}
         accessibilityLabel={t("{path}: show how it reaches the change", { path: test.path })}
         onPress={onToggle}
         style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, minHeight: 22 }}

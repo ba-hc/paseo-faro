@@ -18,7 +18,7 @@ import { LITE_KINDS } from "./roles";
 import type { AutoRun } from "./autorun";
 import { Builds } from "./contract-build";
 import { Hives } from "./hive";
-import { hiveRead, hiveStart, hiveStop } from "../shared/hive";
+import { hiveRead, hiveRetry, hiveStart, hiveStepDiff, hiveStop } from "../shared/hive";
 import { ASK_NOTE, Asks, CAPTAIN_TASTE_NOTE, QUESTION_NOTE, askTools } from "./contract-ask";
 import { Contracts, missionTools, type MissionAlert } from "./contract";
 import { Critics } from "./critic";
@@ -137,7 +137,7 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
 
   server.handle(buildInParallel, async ({ cwd, workspaceId, agentId, action }, { paseo }) => {
     if (action === "stop") {
-      const stopped = builds.stop(cwd);
+      const stopped = builds.stop(cwd, paseo);
       return { ok: stopped, message: stopped ? "Stopping after this batch." : "Nothing is building." };
     }
     await builds.start(paseo, await deps.values(), cwd, workspaceId, agentId ?? null);
@@ -152,8 +152,20 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
     const ok = await hives.stop(paseo, id);
     return { ok, message: ok ? "Stopping: archiving the models at work." : "This swarm isn't running." };
   });
+  server.handle(hiveStepDiff, async ({ id, stepIndex }) => hives.stepDiff(id, stepIndex));
+  server.handle(hiveRetry, async ({ id, steps }, { paseo }) => hives.retry(paseo, await deps.values(), id, steps));
 
   // ── Hooks ──
+  // Paseo archived a workspace: a swarm or build still marked live there must stop its models
+  // instead of leaving timers and turns pointing at a worktree that is going away.
+  removers.push(
+    server.addHook("workspace.archive.after", async ({ workspace }, { paseo }) => {
+      const hive = hives.byWorkspace(workspace.id);
+      if (hive) void hives.stop(paseo, hive.id).catch((error: unknown) => console.error("Faro: swarm archive:", error));
+      if (workspace.cwd) builds.stop(workspace.cwd, paseo);
+    }),
+  );
+
   // Instructions and tools. Registered after the main open hook, so its `faro_*` clean-up has already run.
   removers.push(
     server.addHook("agent.open.before", async ({ request }) => {
@@ -208,6 +220,7 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
   removers.push(
     server.addHook("agent.archive.after", async ({ agent }) => {
       asks.forget(agent.id);
+      contracts.forget(agent.id);
     }),
   );
 

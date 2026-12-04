@@ -38,6 +38,11 @@ export type PrStatus = {
   watching: { attempts: number; max: number } | null;
   /** The failing checks one by one, so each can have its own Fix. */
   failedChecks?: FailedCheck[];
+  /**
+   * False when the unresolved review comments couldn't be read just now: merging must wait for
+   * another read rather than treat "unknown" as "none". Absent from older daemons.
+   */
+  threadsKnown?: boolean;
 };
 
 const EMPTY_CHECKS: CheckSummary = { passing: 0, failing: 0, pending: 0, failed: [] };
@@ -72,20 +77,23 @@ export function summarizeChecks(rollup: readonly RollupEntry[] | null | undefine
   return out;
 }
 
-/** owner, repo and number from a PR URL. */
+/** owner, repo and number from a PR URL, on github.com or a configured GitHub Enterprise host. */
 export function parsePrUrl(url: string): { owner: string; repo: string; number: number } | null {
-  const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url);
-  return m ? { owner: m[1]!, repo: m[2]!, number: Number(m[3]) } : null;
+  const m = /^https?:\/\/[^/\s]+\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?=[/?#]|$)/i.exec(url.trim());
+  if (!m) return null;
+  const number = Number(m[3]);
+  return Number.isSafeInteger(number) ? { owner: m[1]!, repo: m[2]!, number } : null;
 }
 
 const THREADS_QUERY =
   "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved path line comments(first:1){nodes{body author{login}}}}}}}}";
 
-async function unresolvedThreads(cwd: string, url: string): Promise<ReviewThread[]> {
+/** Unresolved review threads, or null when they couldn't be read this time. */
+async function unresolvedThreads(cwd: string, url: string): Promise<ReviewThread[] | null> {
   const ref = parsePrUrl(url);
-  if (!ref) return [];
+  if (!ref) return null;
   const res = await gh(cwd, ["api", "graphql", "-f", `query=${THREADS_QUERY}`, "-F", `o=${ref.owner}`, "-F", `r=${ref.repo}`, "-F", `n=${ref.number}`]);
-  if (!res.ok) return [];
+  if (!res.ok) return null;
   try {
     type Node = { id?: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: Array<{ body: string; author: { login: string } | null }> } };
     const nodes = (JSON.parse(res.stdout) as { data: { repository: { pullRequest: { reviewThreads: { nodes: Node[] } } } } }).data.repository.pullRequest.reviewThreads.nodes;
@@ -93,7 +101,7 @@ async function unresolvedThreads(cwd: string, url: string): Promise<ReviewThread
       .filter((n) => !n.isResolved)
       .map((n) => ({ ...(n.id ? { id: n.id } : {}), path: n.path, line: n.line, author: n.comments.nodes[0]?.author?.login ?? "someone", body: (n.comments.nodes[0]?.body ?? "").slice(0, 800) }));
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -138,7 +146,7 @@ export async function prStatus(cwd: string): Promise<PrStatus> {
       head: d.headRefOid,
     };
     const threads = d.state === "OPEN" ? await unresolvedThreads(cwd, d.url) : [];
-    return { available: true, reason: null, pr, checks: summarizeChecks(d.statusCheckRollup), threads, watching, failedChecks: failedChecks(d.statusCheckRollup) };
+    return { available: true, reason: null, pr, checks: summarizeChecks(d.statusCheckRollup), threads: threads ?? [], threadsKnown: d.state !== "OPEN" || threads !== null, watching, failedChecks: failedChecks(d.statusCheckRollup) };
   } catch {
     return { available: true, reason: "Couldn't read gh's answer.", pr: null, checks: EMPTY_CHECKS, threads: [], watching };
   }
@@ -191,11 +199,16 @@ export function reviewPrompt(pr: { number: number }, threads: readonly ReviewThr
 
 // ── Watch until green ───────────────────────────────────────────────────────────────────────────
 
-type Watch = { cwd: string; agentId: string; attempts: number; max: number; fixedSha: string | null; startedAt: string; sendErrors?: number };
+type Watch = { cwd: string; agentId: string; attempts: number; max: number; fixedSha: string | null; startedAt: string; sendErrors?: number; readErrors?: number };
 /** Fix CI couldn't reach the agent this many ticks in a row: stop and say so instead of retrying forever. */
 const MAX_SEND_ERRORS = 3;
+/** A read that couldn't answer, or an agent that couldn't be read, this many looks in a row ends the watch. */
+const MAX_READ_ERRORS = 3;
 const WATCH_KEY = "prWatch";
 const norm = normPath;
+let watchSeq = 0;
+/** Unique per watch, even when one is started in the same millisecond as the one it replaces. */
+const watchToken = (): string => `${Date.now().toString(36)}-${(++watchSeq).toString(36)}`;
 function watches(): Record<string, Watch> {
   return { ...((faroState.get(WATCH_KEY) as unknown as Record<string, Watch> | undefined) ?? {}) };
 }
@@ -208,14 +221,18 @@ export type PrNotice = { title: string; body: string; key: string; agentId: stri
 export class PrWatch {
   private ticking = false;
   private readonly notify: (note: PrNotice) => Promise<void>;
+  /** GitHub, injectable so a test can watch a PR without gh. */
+  private readonly read: (cwd: string) => Promise<PrStatus>;
 
-  constructor(notify: (note: PrNotice) => Promise<void>) {
+  constructor(notify: (note: PrNotice) => Promise<void>, read: (cwd: string) => Promise<PrStatus> = prStatus) {
     this.notify = notify;
+    this.read = read;
   }
 
   watch(cwd: string, agentId: string, max: number): void {
     const all = watches();
-    all[norm(cwd)] = { cwd, agentId, attempts: 0, max: Math.max(1, Math.min(5, max)), fixedSha: null, startedAt: new Date().toISOString() };
+    const cap = Number.isFinite(max) ? Math.trunc(max) : 3;
+    all[norm(cwd)] = { cwd, agentId, attempts: 0, max: Math.max(1, Math.min(5, cap)), fixedSha: null, startedAt: watchToken() };
     saveWatches(all);
   }
 
@@ -229,8 +246,9 @@ export class PrWatch {
 
   /** Sends Fix CI to the agent. Returns what happened, for a toast. */
   async fix(paseo: PaseoApi, cwd: string, agentId: string, status?: PrStatus): Promise<string> {
-    const s = status ?? (await prStatus(cwd));
+    const s = status ?? (await this.read(cwd));
     if (!s.pr) return s.reason ?? "No pull request for this branch.";
+    if (s.pr.state !== "OPEN") return `PR #${s.pr.number} is ${s.pr.state.toLowerCase()}.`;
     if (!s.checks.failing) return s.checks.pending ? "Checks are still running." : "Nothing is failing.";
     const log = await failedLog(cwd, s.pr.head);
     const jobs = log?.jobs.length ? log.jobs : s.checks.failed;
@@ -243,45 +261,94 @@ export class PrWatch {
     if (this.ticking) return;
     this.ticking = true;
     try {
-      for (const [key, w] of Object.entries(watches())) {
-        const s = await prStatus(w.cwd).catch(() => null);
-        if (!s) continue;
-        const done = (title: string, body: string) => {
+      for (const [key, seen] of Object.entries(watches())) {
+        let w = seen;
+        const done = async (title: string, body: string) => {
+          // A watch started meanwhile (Start again, or a new thread) owns the folder now: this look
+          // must not remove it or report on it.
+          if (watches()[key]?.startedAt !== w.startedAt) return;
           this.unwatchKey(key);
           return this.notify({ title, body, key: `pr:${key}:${title}`.slice(0, 128), agentId: w.agentId });
         };
+        // A single timeout, auth hiccup or daemon restart is not the end of a watch: only the third
+        // look in a row that couldn't answer is.
+        const bump = async (reason: string): Promise<void> => {
+          const n = (w.readErrors ?? 0) + 1;
+          if (n >= MAX_READ_ERRORS) {
+            await done("PR watch stopped", reason);
+            return;
+          }
+          const all = watches();
+          if (all[key]?.startedAt !== w.startedAt) return;
+          all[key] = { ...all[key]!, readErrors: n };
+          saveWatches(all);
+          w = { ...w, readErrors: n };
+        };
+        const clear = (): void => {
+          if (!w.readErrors) return;
+          const all = watches();
+          if (all[key]?.startedAt !== w.startedAt) return;
+          all[key] = { ...all[key]!, readErrors: 0 };
+          saveWatches(all);
+          w = { ...w, readErrors: 0 };
+        };
+        let s: PrStatus | null;
+        try {
+          s = await this.read(w.cwd);
+        } catch {
+          s = null;
+        }
+        if (!s) {
+          await bump(`Faro couldn't read the pull request ${MAX_READ_ERRORS} times in a row.`);
+          continue;
+        }
+        if (!s.pr && s.available === false) {
+          await bump(s.reason ?? `Faro couldn't read the pull request ${MAX_READ_ERRORS} times in a row.`);
+          continue;
+        }
         if (!s.pr) {
-          if (s.reason) await done("PR watch stopped", s.reason);
+          await done("PR watch stopped", s.reason ?? "There's no pull request for this branch.");
           continue;
         }
         if (s.pr.state !== "OPEN") {
           await done(`PR #${s.pr.number} ${s.pr.state.toLowerCase()}`, s.pr.title);
           continue;
         }
-        if (s.checks.pending) continue;
-        if (!s.checks.failing) {
+        if (!s.checks.pending && !s.checks.failing) {
           await done(`PR #${s.pr.number} is green`, `${s.pr.title}${w.attempts ? ` · after ${w.attempts} fix${w.attempts === 1 ? "" : "es"}` : ""}`);
           continue;
         }
-        // Already sent this commit's failure: wait for the agent's push.
-        if (w.fixedSha === s.pr.head) continue;
-        const agent = (await paseo.agents.ref(w.agentId).refresh().catch(() => null))?.agent as { status?: string } | undefined;
-        if (!agent) {
+        let refreshed: { agent?: unknown } | null;
+        try {
+          refreshed = await paseo.agents.ref(w.agentId).refresh();
+        } catch {
+          await bump(`Faro couldn't read the agent that fixes it ${MAX_READ_ERRORS} times in a row.`);
+          continue;
+        }
+        const agent = refreshed?.agent as { status?: string; archivedAt?: string | null } | undefined;
+        clear();
+        // An archived thread is done working: watching its branch would only poll GitHub forever.
+        if (!agent || agent.archivedAt) {
           await done("PR watch stopped", "The agent fixing it is gone.");
           continue;
         }
+        if (s.checks.pending) continue;
+        // Already sent this commit's failure: wait for the agent's push.
+        if (w.fixedSha === s.pr.head) continue;
         if (agent.status === "running") continue;
         if (w.attempts >= w.max) {
           await done(`PR #${s.pr.number} is still red`, `${w.attempts} fixes tried; ${s.checks.failed.join(", ") || "checks"} still failing. It needs you.`);
           continue;
         }
+        // The watch was stopped while this look was reading: don't send a fix nobody watches.
+        if (watches()[key]?.startedAt !== w.startedAt) continue;
         // Only a fix that reached the agent spends a try; a send that failed is retried next tick.
         const error = await this.fix(paseo, w.cwd, w.agentId, s).then(
           () => null,
           (e: unknown) => (e instanceof Error ? e.message : String(e)),
         );
         const all = watches();
-        if (!all[key]) continue;
+        if (all[key]?.startedAt !== w.startedAt) continue;
         if (error === null) {
           all[key] = { ...all[key]!, attempts: w.attempts + 1, fixedSha: s.pr.head, sendErrors: 0 };
           saveWatches(all);
@@ -337,6 +404,8 @@ export async function mergePrDetailed(cwd: string, opts: { anyway?: boolean } = 
   if (s.pr.mergeable === "CONFLICTING") throw new Error(`PR #${s.pr.number} has conflicts with its base.`);
   if (s.checks.failing) throw new Error(`${s.checks.failing} check${s.checks.failing === 1 ? " is" : "s are"} failing.`);
   if (s.checks.pending) throw new Error(`${s.checks.pending} check${s.checks.pending === 1 ? " is" : "s are"} still running.`);
+  // A read that failed says nothing about the unresolved comments: never merge as if there were none.
+  if (s.threadsKnown === false) throw new Error(`Faro couldn't read the review comments on PR #${s.pr.number} just now; try again in a moment.`);
   const hold = await (deps.hold ?? mergeHold)(cwd);
   // Skipped tests only read as in 1.12; a secret, hidden characters or a lookalike package say what they are.
   const counts: HeldCounts = hold.counts ?? { secrets: 0, hidden: 0, deps: 0, skipped: hold.n };
@@ -345,7 +414,8 @@ export async function mergePrDetailed(cwd: string, opts: { anyway?: boolean } = 
     const ask = counts.skipped === hold.n ? "Unskip and fix it, or keep it skipped with a reason." : "Fix it, or keep it with a reason in the Overview's hard checks.";
     throw new Error(`${heldWords(counts)}${where ? `: ${where}` : ""}. ${ask}`);
   }
-  const pinned = /^[0-9a-f]{40}$/i.test(s.pr.head) ? ["--match-head-commit", s.pr.head] : [];
+  // SHA-1 and SHA-256 repositories both have full object ids: never merge a different commit than the one shown.
+  const pinned = /^[0-9a-f]{40,64}$/i.test(s.pr.head) ? ["--match-head-commit", s.pr.head] : [];
   const res = await run(cwd, ["pr", "merge", String(s.pr.number), "--squash", ...pinned], 60_000);
   if (!res.ok) throw new Error(res.stderr.split("\n")[0]?.slice(0, 300) || "gh couldn't merge it.");
   const anyway = hold.n > 0;
@@ -411,9 +481,11 @@ export async function openDraftPr(
   }
   const res = await (deps.gh ?? gh)(cwd, ["pr", "create", "--draft", "--base", base, "--head", head, "--title", title, "--body", input.body.slice(0, 60_000)], 60_000);
   if (!res.ok) throw new Error(res.stderr.split("\n").find((l) => l.trim())?.slice(0, 300) || "gh couldn't open the pull request.");
-  const ref = parsePrUrl(res.stdout.split(/\s+/).find((w) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(w)) ?? "");
-  if (!ref) throw new Error("gh didn't say where the pull request is.");
-  return { url: `https://github.com/${ref.owner}/${ref.repo}/pull/${ref.number}`, number: ref.number };
+  const found = /https?:\/\/[^\s]+\/pull\/\d+/i.exec(res.stdout)?.[0] ?? "";
+  const ref = parsePrUrl(found);
+  if (!ref || !found) throw new Error("gh didn't say where the pull request is.");
+  // Keep the host gh answered with: a GitHub Enterprise URL stays on its own server.
+  return { url: found, number: ref.number };
 }
 
 // ── Fix per check and per comment ──────────────────────────────────────────────────────────────
@@ -503,8 +575,8 @@ export const threadKey = (t: ReviewThread): string => t.id ?? `${t.path}:${t.lin
 export { PRFIX_META, combineFix, mergeFix, queuedFixKeys, readPendingFix, type FixPart, type PendingFix };
 
 export type FixDeps = {
-  /** The agent: its status and metadata, fresh. */
-  agent: (agentId: string) => Promise<{ status: string | undefined; metadata: Record<string, unknown> | null } | null>;
+  /** The agent: its status and metadata, fresh. `archived`: the thread is archived, so nothing may be sent to it. */
+  agent: (agentId: string) => Promise<{ status: string | undefined; metadata: Record<string, unknown> | null; archived?: boolean } | null>;
   send: (agentId: string, text: string) => Promise<void>;
   queue: {
     read: (agentId: string) => Promise<string[]>;
@@ -514,14 +586,32 @@ export type FixDeps = {
   setPending: (agentId: string, value: PendingFix | null) => Promise<void>;
 };
 
+/** One send/queue operation per agent at a time: two Fix buttons must not both read the same queue and each add an item. */
+const fixQueue = new Map<string, Promise<unknown>>();
+function inFixQueue<T>(agentId: string, job: () => Promise<T>): Promise<T> {
+  const prev = fixQueue.get(agentId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(job);
+  const settled = next.catch(() => undefined);
+  fixQueue.set(agentId, settled);
+  void settled.then(() => {
+    if (fixQueue.get(agentId) === settled) fixQueue.delete(agentId);
+  });
+  return next;
+}
+
 /**
  * Sends fixes to the agent now, or, while it works, queues them for the end of its turn (Faro's
  * own queue: it sends when the turn ends well and waits when it asks you something). A second
  * fix asked for meanwhile replaces the first with one message covering both.
  */
-export async function sendFix(agentId: string, parts: readonly FixPart[], deps: FixDeps): Promise<{ queued: boolean; merged: boolean; duplicate: boolean }> {
+export function sendFix(agentId: string, parts: readonly FixPart[], deps: FixDeps): Promise<{ queued: boolean; merged: boolean; duplicate: boolean }> {
+  return inFixQueue(agentId, () => sendFixNow(agentId, parts, deps));
+}
+
+async function sendFixNow(agentId: string, parts: readonly FixPart[], deps: FixDeps): Promise<{ queued: boolean; merged: boolean; duplicate: boolean }> {
   const snap = await deps.agent(agentId);
   if (!snap) throw new Error("The agent isn't there.");
+  if (snap.archived) throw new Error("The agent is archived.");
   const busy = snap.status === "running" || snap.status === "initializing";
   if (!busy) {
     await deps.send(agentId, combineFix(parts));
@@ -531,17 +621,25 @@ export async function sendFix(agentId: string, parts: readonly FixPart[], deps: 
   const queue = await deps.queue.read(agentId);
   const { next, replace, duplicate } = mergeFix(readPendingFix(snap.metadata), queue, parts);
   if (duplicate) return { queued: true, merged: false, duplicate: true };
-  // The old item goes first (a full queue would refuse the new one), and comes back if the new one is refused.
+  let merged = false;
   if (replace >= 0) {
     const old = queue[replace]!;
-    await deps.queue.remove(agentId, replace);
-    try {
-      await deps.queue.add(agentId, next.combined);
-    } catch (error) {
-      await deps.queue.add(agentId, old).catch(() => undefined);
-      throw error;
-    }
+    // The queue moves underneath us: a turn ending sends its first item, so the index read above
+    // may name another message now. Find the item being replaced as the queue is at this moment,
+    // and only add the new one when it already went out: never remove a message that isn't ours.
+    const live = await deps.queue.read(agentId);
+    const at = live.indexOf(old);
+    if (at >= 0) {
+      merged = true;
+      await deps.queue.remove(agentId, at);
+      try {
+        await deps.queue.add(agentId, next.combined);
+      } catch (error) {
+        await deps.queue.add(agentId, old).catch(() => undefined);
+        throw error;
+      }
+    } else await deps.queue.add(agentId, next.combined);
   } else await deps.queue.add(agentId, next.combined);
   await deps.setPending(agentId, next);
-  return { queued: true, merged: replace >= 0, duplicate: false };
+  return { queued: true, merged, duplicate: false };
 }

@@ -4,6 +4,7 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 const C = await load("/shared/prcare.ts");
 const W = await load("/server/watchpr.ts");
+const P = await load("/server/pr.ts");
 const { faroState } = await load("/server/state.ts");
 
 const HEAD = "a".repeat(40);
@@ -15,7 +16,13 @@ const status = (o = {}) => ({
   threads: o.threads ?? [],
   watching: null,
   failedChecks: o.failedChecks ?? [],
+  ...(o.threadsKnown === undefined ? {} : { threadsKnown: o.threadsKnown }),
 });
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  return { promise, resolve };
+};
 
 // ── Snapshots and events ──
 {
@@ -26,6 +33,8 @@ const status = (o = {}) => ({
   assert.equal(snap({}).checks, "pass");
   assert.equal(snap({ checks: { passing: 0 } }).checks, "none");
   assert.deepEqual(snap({ threads: [{ id: "T1", path: "a.ts", line: 3 }, { path: "b.ts", line: null }] }).threads, ["T1", "b.ts:0"]);
+  assert.equal(snap({}).threadsKnown, true);
+  assert.equal(snap({ threadsKnown: false }).threadsKnown, false, "a failed read is not 'no comments'");
 
   const opts = { now: 1_000_000, timerMin: 30, timerAt: 1_000_000 };
   // The first look records and says nothing, even on a red PR.
@@ -57,6 +66,9 @@ const status = (o = {}) => ({
   assert.deepEqual(C.detect(snap({}), snap({ pr: { state: "MERGED" } }), opts), [{ kind: "merged" }]);
   assert.deepEqual(C.detect(snap({}), snap({ pr: { state: "CLOSED" } }), opts), [{ kind: "closed" }]);
   assert.deepEqual(C.detect(snap({ pr: { state: "MERGED" } }), snap({ pr: { state: "MERGED" } }), opts), []);
+  // A first look that finds it already merged or closed ends it: there is nothing left to watch.
+  assert.deepEqual(C.detect(null, snap({ pr: { state: "MERGED" } }), opts), [{ kind: "merged" }]);
+  assert.deepEqual(C.detect(null, snap({ pr: { state: "CLOSED" } }), opts), [{ kind: "closed" }]);
   // Good news never wakes; the rest follows its mode.
   assert.equal(C.isQuiet({ kind: "ci", result: "pass", failed: [] }), true);
   assert.equal(C.isQuiet({ kind: "ci", result: "fail", failed: ["x"] }), false);
@@ -116,6 +128,7 @@ const status = (o = {}) => ({
     status({ pr: { review: "APPROVED" }, threads: [{ path: "a", line: 1 }] }),
     status({ pr: { review: "APPROVED", state: "MERGED" } }),
   ]) assert.equal(C.readyToMerge(C.snapOf(bad)), false);
+  assert.equal(C.readyToMerge(C.snapOf(status({ pr: { review: "APPROVED" }, threadsKnown: false }))), false, "threads that couldn't be read may hide one");
   assert.equal(C.eventText("ci-failed", { n: 13, what: "build" }), "CI failed on #13: build");
   assert.equal(C.eventText("review-comments", { n: 13, k: 2 }), "2 new review comments on #13");
 }
@@ -136,13 +149,14 @@ function world(over = {}) {
     mergeError: null,
     mergeResult: { message: "Merged PR #13.", merged: true, anyway: false, held: 0, number: 13 },
     gone: false,
+    archivedAgent: false,
     ...over,
   };
   const deps = {
     status: async () => w.status,
     excerpts: async () => ({ build: "error: x is not exported" }),
     fix: {
-      agent: async () => (w.gone ? null : w.agent),
+      agent: async () => (w.gone ? null : { ...w.agent, archived: w.archivedAgent }),
       send: async (_id, text) => void w.sent.push(text),
       queue: {
         read: async () => [...w.queue],
@@ -373,6 +387,20 @@ const tickIn = async (care, w, ms, opts = {}) => {
   assert.deepEqual(w.archived, []);
 }
 
+// Archive on merge isn't delayed by the look's 100-second gap: there is no GitHub read to space out.
+{
+  faroState.set("prCare", {});
+  const { w, care } = world({ status: status({ pr: { review: "APPROVED" } }) });
+  await care.start({}, CWD, "A1", { archiveOnMerge: true });
+  await care.set({}, CWD, { autoMerge: true });
+  await tickIn(care, w, 120_000);
+  assert.equal(w.archived.length, 0);
+  w.now += 60_000;
+  await care.tick({});
+  assert.deepEqual(w.archived, ["A1"], "the archive happens when due, not after the read gap");
+  assert.equal(care.view(CWD), null);
+}
+
 // Closed PR, a vanished thread, stopping, and the banner after a turn.
 {
   faroState.set("prCare", {});
@@ -426,5 +454,256 @@ const tickIn = async (care, w, ms, opts = {}) => {
   await probe.care.tick({}, {});
   assert.equal(reads, 0, "a look inside the gap reads nothing");
 }
+// A look that ends the care while a turn is ending must not leave a banner or a care behind.
+{
+  faroState.set("prCare", {});
+  const { w, care } = world();
+  await care.start({}, CWD, "A1");
+  const lookGate = deferred();
+  const turnGate = deferred();
+  let reads = 0;
+  Object.defineProperty(w, "status", {
+    configurable: true,
+    get: () => {
+      reads++;
+      return reads === 1 ? lookGate.promise : turnGate.promise;
+    },
+  });
+  const ticked = care.tick({}, { force: true });
+  for (let i = 0; i < 50 && reads < 1; i++) await Promise.resolve();
+  assert.equal(reads, 1, "the look is waiting on GitHub");
+  w.cards.length = 0;
+  const turned = care.afterTurn({}, { id: "A1", cwd: CWD });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  lookGate.resolve(status({ pr: { state: "MERGED" } }));
+  await ticked;
+  turnGate.resolve(status({ checks: { pending: 1 } }));
+  await turned;
+  assert.equal(care.view(CWD), null, "the turn doesn't bring an ended care back");
+  assert.equal(w.cards.filter((c) => c.kind === "faro-prwait").length, 0, "no banner for a PR the look already ended");
+}
+
+// A look in flight when the care is stopped must not write it back or leave a wait mark.
+{
+  faroState.set("prCare", {});
+  const { w, care } = world();
+  await care.start({}, CWD, "A1");
+  const gate = deferred();
+  let reads = 0;
+  Object.defineProperty(w, "status", { configurable: true, get: () => (reads++, gate.promise) });
+  const ticked = care.tick({}, { force: true });
+  for (let i = 0; i < 50 && reads < 1; i++) await Promise.resolve();
+  assert.equal(reads, 1);
+  await care.stop({}, CWD);
+  gate.resolve(status({ checks: { pending: 1 } }));
+  await ticked;
+  assert.equal(care.view(CWD), null, "a stopped care isn't resurrected by a look that was in flight");
+  assert.equal(w.meta.at(-1)["faro.prwait"], null, "and no wait mark lands after the stop cleared it");
+}
+
+// A first successful look at a PR that has already merged or closed ends the care.
+{
+  faroState.set("prCare", {});
+  let { w, care } = world();
+  let reads = 0;
+  Object.defineProperty(w, "status", {
+    configurable: true,
+    get: () => {
+      reads++;
+      if (reads === 1) throw new Error("gh down");
+      return status({ pr: { state: "MERGED" } });
+    },
+  });
+  await care.start({}, CWD, "A1");
+  assert.ok(care.view(CWD), "the failed first read left the care to try again");
+  await tickIn(care, w, 120_000);
+  assert.ok(code(w).includes("merged"));
+  assert.equal(care.view(CWD), null, "a merged PR is not polled for ever");
+  assert.equal(w.meta.at(-1)["faro.prwait"], null);
+
+  faroState.set("prCare", {});
+  ({ w, care } = world());
+  reads = 0;
+  Object.defineProperty(w, "status", {
+    configurable: true,
+    get: () => {
+      reads++;
+      if (reads === 1) throw new Error("gh down");
+      return status({ pr: { state: "CLOSED" } });
+    },
+  });
+  await care.start({}, CWD, "A1");
+  await tickIn(care, w, 120_000);
+  assert.ok(code(w).includes("closed"));
+  assert.equal(care.view(CWD), null, "a closed PR is not polled for ever");
+}
+
+// A branch whose PR is gone: a plain no-PR answer ends it, a failed read does not.
+{
+  faroState.set("prCare", {});
+  const { w, care } = world();
+  await care.start({}, CWD, "A1");
+  w.status = { available: true, reason: null, pr: null, checks: { passing: 0, failing: 0, pending: 0, failed: [] }, threads: [], watching: null };
+  await tickIn(care, w, 120_000);
+  assert.equal(care.view(CWD), null, "a branch with no PR left is not watched for ever");
+  assert.equal(w.meta.at(-1)["faro.prwait"], null);
+  assert.ok(w.pushes.some(([t]) => /Stopped looking/.test(t)));
+}
+
+// An archived thread is not looked after any more, and nothing wakes it.
+{
+  faroState.set("prCare", {});
+  const { w, care } = world();
+  await care.start({}, CWD, "A1");
+  w.archivedAgent = true;
+  await tickIn(care, w, 120_000);
+  assert.equal(care.view(CWD), null, "an archived thread stops the care");
+  assert.equal(w.meta.at(-1)["faro.prwait"], null);
+  assert.ok(w.pushes.some(([t]) => /Stopped looking/.test(t)));
+}
+
+// ── Watch until green: non-open PRs, read failures, archive, and a restart while a look is in flight ──
+const prStatus = (o = {}) => ({
+  available: o.available ?? true,
+  reason: o.reason ?? null,
+  pr:
+    o.pr === undefined
+      ? { number: 13, url: "https://github.com/acme/app/pull/13", title: "t", state: "OPEN", draft: false, mergeable: "MERGEABLE", review: null, branch: "b", head: HEAD }
+      : o.pr === null
+        ? null
+        : { number: 13, url: "https://github.com/acme/app/pull/13", title: "t", state: "OPEN", draft: false, mergeable: "MERGEABLE", review: null, branch: "b", head: HEAD, ...o.pr },
+  checks: { passing: 2, failing: 0, pending: 0, failed: [], ...(o.checks ?? {}) },
+  threads: [],
+  watching: null,
+  ...(o.threadsKnown === undefined ? {} : { threadsKnown: o.threadsKnown }),
+});
+{
+  faroState.set("prWatch", {});
+  const sends = [];
+  const paseo = { agents: { ref: () => ({ send: async (text) => void sends.push(text) }) } };
+  const watch = new P.PrWatch(async () => undefined);
+  const open = prStatus();
+  const merged = { ...open, pr: { ...open.pr, state: "MERGED" } };
+  assert.match(await watch.fix(paseo, "/r", "A1", merged), /is merged/);
+  assert.equal(sends.length, 0, "no fix is sent for a PR that isn't open");
+}
+{
+  faroState.set("prWatch", {});
+  const notes = [];
+  const answers = [
+    prStatus({ available: false, reason: "gh isn't signed in: run gh auth login on the host.", pr: null }),
+    prStatus({ available: false, reason: "gh isn't signed in: run gh auth login on the host.", pr: null }),
+    prStatus({ pr: null }),
+  ];
+  let reads = 0;
+  const watch = new P.PrWatch(async (n) => void notes.push(n), async () => answers[Math.min(reads++, answers.length - 1)]);
+  const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { id: "A1", status: "idle" } }) }) } };
+  watch.watch("/r", "A1", 3);
+  await watch.tick(paseo);
+  assert.equal(notes.length, 0, "a read that couldn't answer doesn't stop the watch");
+  await watch.tick(paseo);
+  assert.equal(reads, 2, "the next look tries again");
+  await watch.tick(paseo);
+  assert.equal(notes.length, 1, "a plain 'no PR' does stop it");
+  assert.match(notes[0].title, /PR watch stopped/);
+  await watch.tick(paseo);
+  assert.equal(reads, 3, "and its record is gone");
+}
+{
+  faroState.set("prWatch", {});
+  const notes = [];
+  const gate = deferred();
+  let reads = 0;
+  const watch = new P.PrWatch(async (n) => void notes.push(n), async () => (++reads === 1 ? gate.promise : prStatus()));
+  const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { id: "A1", status: "idle" } }) }) } };
+  watch.watch("/r", "A1", 2);
+  const first = watch.tick(paseo);
+  assert.equal(reads, 1);
+  watch.watch("/r", "A2", 2);
+  gate.resolve(prStatus());
+  await first;
+  assert.equal(notes.length, 0, "the old look neither reports on nor removes a watch started since");
+  await watch.tick(paseo);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].title, /is green/);
+  await watch.tick(paseo);
+  assert.equal(reads, 2, "the green watch is gone");
+}
+{
+  faroState.set("prWatch", {});
+  const notes = [];
+  let reads = 0;
+  const watch = new P.PrWatch(async (n) => void notes.push(n), async () => (++reads, prStatus({ checks: { pending: 1 } })));
+  const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { id: "A1", status: "idle", archivedAt: "2026-12-01T00:00:00Z" } }) }) } };
+  watch.watch("/r", "A1", 2);
+  await watch.tick(paseo);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body, /gone/);
+  await watch.tick(paseo);
+  assert.equal(reads, 1, "an archived thread's watch is gone");
+}
+
+// ── Merging: a SHA-256 head is pinned too, and comments that couldn't be read hold it ──
+{
+  const head = "b".repeat(64);
+  const open = { ...prStatus(), pr: { ...prStatus().pr, head } };
+  const ran = [];
+  const gh = async (_c, args) => (ran.push(args), { ok: true, stdout: "", stderr: "", missing: false });
+  const hold = async () => ({ n: 0, items: [] });
+  const r = await P.mergePrDetailed("/r", {}, { status: async () => open, hold, gh });
+  assert.equal(r.merged, true);
+  assert.ok(ran.at(-1).includes("--match-head-commit"));
+  assert.equal(ran.at(-1).at(-1), head, "a 64-character object id is still pinned");
+
+  const unknown = prStatus({ pr: { review: "APPROVED" }, threadsKnown: false });
+  let merged = false;
+  await assert.rejects(
+    P.mergePrDetailed("/r", {}, { status: async () => unknown, hold, gh: async () => ((merged = true), { ok: true, stdout: "", stderr: "", missing: false }) }),
+    /review comments/,
+  );
+  assert.equal(merged, false, "a failed review read never becomes 'no comments'");
+}
+
+// ── A fix queued as a turn ends must not remove another of its messages ──
+{
+  let queue = ["fix build", "other"];
+  let meta = { parts: [{ key: "check:build", text: "fix build" }], combined: "fix build", at: "T" };
+  let firstRead = true;
+  const deps = {
+    agent: async () => ({ status: "running", metadata: { [P.PRFIX_META]: meta } }),
+    send: async () => undefined,
+    queue: {
+      read: async () => {
+        const seen = [...queue];
+        if (firstRead) {
+          firstRead = false;
+          // The turn ends and sends the first message just after this read.
+          queueMicrotask(() => {
+            if (queue[0] === "fix build") queue.shift();
+          });
+        }
+        return seen;
+      },
+      add: async (_id, text) => void queue.push(text),
+      remove: async (_id, index) => void queue.splice(index, 1),
+    },
+    setPending: async (_id, value) => void (meta = value),
+  };
+  const r = await P.sendFix("A", [{ key: "thread:T1", text: "fix comment" }], deps);
+  assert.equal(r.queued, true);
+  assert.ok(queue.includes("other"), "the unrelated queued message survived");
+  assert.ok(queue.some((m) => m.startsWith("Fix these 2 problems")), "the two fixes are one message");
+  // Nothing is sent to a thread that was archived since the care was turned on.
+  await assert.rejects(
+    P.sendFix("ARCH", [{ key: "check:build", text: "fix" }], {
+      agent: async () => ({ status: "idle", metadata: null, archived: true }),
+      send: async () => undefined,
+      queue: { read: async () => [], add: async () => undefined, remove: async () => undefined },
+      setPending: async () => undefined,
+    }),
+    /archived/,
+  );
+}
 faroState.set("prCare", {});
+faroState.set("prWatch", {});
 console.log("prcare: all passed");

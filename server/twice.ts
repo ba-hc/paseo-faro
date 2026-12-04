@@ -13,8 +13,8 @@
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, readFile } from "node:fs/promises";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { git, parseStatus } from "./git";
 import { baseRef } from "./hardchecks";
@@ -70,12 +70,43 @@ const SLICE_MS = 25;
 const MAX_BLOCKS = 400;
 const MAX_NEW_FILES = 300;
 const MAX_BUFFER = 64 * 1024 * 1024;
+/** How many file stats run at once when fingerprinting a branch: enough to hide the latency, not the whole list. */
+const STAT_BATCH = 32;
 const CORPUS_KEEP = 3;
 const VIEW_KEEP = 20;
 const TOLD_META = "faro.twice.told";
 
 const slash = (p: string): string => p.replace(/\\/g, "/");
 const yieldNow = (): Promise<void> => new Promise((done) => setImmediate(done));
+
+/** The real path of each repository top, so a symlinked checkout (`/tmp` on macOS) compares equal. */
+const realRoots = new Map<string, string>();
+
+async function realRootOf(top: string): Promise<string | null> {
+  const key = normPath(top);
+  const hit = realRoots.get(key);
+  if (hit !== undefined) return hit;
+  const real = await realpath(top).catch(() => null);
+  if (!real) return null;
+  realRoots.set(key, real);
+  while (realRoots.size > 8) realRoots.delete(realRoots.keys().next().value as string);
+  return real;
+}
+
+/** Whether `path` is `top` or inside it. `normPath` folds Windows' drive case and backslashes. */
+function inside(top: string, path: string): boolean {
+  const root = normPath(top);
+  const p = normPath(path);
+  return p === root || p.startsWith(`${root}/`);
+}
+
+/** The real path of `path` when it is inside `top`, else null: a symlinked folder can't lead the read out. */
+async function realInside(top: string, path: string): Promise<string | null> {
+  const root = await realRootOf(top);
+  if (!root) return null;
+  const real = await realpath(path).catch(() => null);
+  return real && inside(root, real) ? real : null;
+}
 
 // ── Git, for the calls that need more than `git()` gives ───────────────────────────────────────
 
@@ -91,6 +122,7 @@ function gitRaw(cwd: string, args: string[], input: string | null, timeout: numb
       child.kill();
       fail(new Error("git took too long"));
     }, timeout);
+    (timer as { unref?: () => void }).unref?.();
     child.stdout.on("data", (b: Buffer) => {
       size += b.length;
       if (size > MAX_BUFFER) {
@@ -255,8 +287,12 @@ type News = {
 async function readSource(top: string, path: string): Promise<string | null> {
   try {
     const full = join(top, path);
+    // lstat: the file itself must be one, not a link that points somewhere else.
     const info = await lstat(full);
     if (!info.isFile() || info.size > MAX_FILE_BYTES || info.size < 120) return null;
+    // A regular file under a symlinked folder is still outside the repository: its folder must be
+    // inside too, or a repository with a link could make Faro read a file anywhere on this computer.
+    if (!(await realInside(top, dirname(full)))) return null;
     const text = await readFile(full, "utf8");
     if (text.includes(NUL) || looksGenerated(text) || hasLongLines(text)) return null;
     return text;
@@ -510,9 +546,17 @@ async function fingerprint(top: string): Promise<string | null> {
   if (status === null || others === null) return null;
   const hash = createHash("sha1").update(`${head}${NUL}${refs}${NUL}`);
   const paths = [...parseStatus(status).entries.filter((e) => e.code !== "??").map((e) => e.path), ...others.split(NUL).filter(Boolean)].filter((p) => dialectOf(p));
-  for (const p of paths.slice(0, 600)) {
-    const info = await lstat(join(top, p)).catch(() => null);
-    hash.update(`${p}${NUL}${info ? `${info.size}:${info.mtimeMs}` : "gone"}\n`);
+  const checked = paths.slice(0, 600);
+  // Stats in batches, in order: one await per file made a large branch's poll take a second.
+  const infos: Array<{ size: number; mtimeMs: number } | null> = [];
+  for (let i = 0; i < checked.length; i += STAT_BATCH) {
+    const batch = checked.slice(i, i + STAT_BATCH);
+    const found = await Promise.all(batch.map((p) => lstat(join(top, p)).catch(() => null)));
+    for (let k = 0; k < found.length; k++) infos[i + k] = found[k] ?? null;
+  }
+  for (let i = 0; i < checked.length; i++) {
+    const info = infos[i];
+    hash.update(`${checked[i]}${NUL}${info ? `${info.size}:${info.mtimeMs}` : "gone"}\n`);
   }
   return hash.digest("hex");
 }
@@ -610,7 +654,8 @@ async function askedAbout(top: string, cwd: string, input: SimilarInput): Promis
   let relative = slash(input.path);
   for (const root of [resolve(cwd), top]) {
     const full = resolve(root, input.path);
-    if (full !== top && !full.startsWith(top + sep)) continue;
+    // Case-insensitive on Windows, and never fooled by `C:\repo` vs `C:\repo-other`.
+    if (!inside(top, full)) continue;
     const rel = slash(full.slice(top.length + 1));
     if (isSecretPath(rel)) return "Faro doesn't read that file.";
     found = await readSource(top, rel);
@@ -695,7 +740,12 @@ export async function similarTo(cwd: string, input: SimilarInput): Promise<Simil
       if (top5.length >= SIMILAR_MAX) break;
     }
     const cache = new Map<string, string[] | null>();
-    for (const o of top5) if (o.old) o.s.text = await oldLines(at.top, target, o.old[0], o.old[1], o.old[2], 3, cache);
+    // A handful, and independent: read them together rather than one git process after another.
+    await Promise.all(
+      top5.map(async (o) => {
+        if (o.old) o.s.text = await oldLines(at.top, target, o.old[0], o.old[1], o.old[2], 3, cache);
+      }),
+    );
     const notes: string[] = [];
     if (built.partial) notes.push("The search covered only part of the repository: it took too long to read it all.");
     else if (built.capped) notes.push("The repository is large: only its first 15,000 source files (25 MB) were searched.");
@@ -759,4 +809,5 @@ export function resetTwice(): void {
   corpora.clear();
   views.clear();
   running.clear();
+  realRoots.clear();
 }

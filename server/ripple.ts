@@ -7,7 +7,7 @@
  * doesn't search again until something changes.
  */
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { git, parseStatus } from "./git";
 import { branchDiffs } from "./hardchecks";
@@ -59,7 +59,9 @@ async function readTexts(top: string, target: string | null, files: readonly Fil
       let after: string | null = null;
       if (f.status !== "D") {
         const full = join(top, f.path);
-        if ((await stat(full)).size > MAX_TEXT_BYTES) return;
+        // lstat: a symlink is a path in the repository, not permission to read what it points at.
+        const info = await lstat(full);
+        if (!info.isFile() || info.size > MAX_TEXT_BYTES) return;
         after = await readFile(full, "utf8");
         if (after.includes(NUL)) return;
       }
@@ -105,10 +107,25 @@ async function fingerprint(cwd: string, run: typeof git): Promise<string | null>
   ]);
   if (!at || status === null) return null;
   const hash = createHash("sha1").update(`${head}${NUL}${refs}${NUL}`);
-  for (const e of parseStatus(status).entries.slice(0, 400)) {
-    const info = await stat(join(at.top, e.path)).catch(() => null);
+  const prefix = at.prefix ? `${at.prefix}/` : "";
+  // `git status` from a subfolder still lists the whole repository with root-relative paths:
+  // changes outside this folder say nothing about this folder's ripple.
+  const entries = parseStatus(status)
+    .entries.filter((e) => !prefix || e.path === at.prefix || e.path.startsWith(prefix))
+    .slice(0, 400);
+  // Stat in batches instead of one await after another: a change list of 400 files is common.
+  const infos = new Array<Awaited<ReturnType<typeof stat>> | null>(entries.length);
+  await pool(
+    entries.map((e, i) => ({ e, i })),
+    32,
+    async ({ e, i }) => {
+      infos[i] = await stat(join(at.top, e.path)).catch(() => null);
+    },
+  );
+  entries.forEach((e, i) => {
+    const info = infos[i];
     hash.update(`${e.code}${NUL}${e.path}${NUL}${info ? `${info.size}:${info.mtimeMs}` : "gone"}\n`);
-  }
+  });
   return hash.digest("hex");
 }
 

@@ -1,0 +1,22 @@
+[package]
+name = "faro-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Faro's tiny, dependency-free WASM accelerator for token estimates, clone fingerprints and line lexing"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+# Build with zero downloads and no third-party crates:
+#   cargo build --release --target wasm32-unknown-unknown
+# The resulting target/wasm32-unknown-unknown/release/faro_core.wasm is copied to
+# server/faro-core.wasm. Small on purpose: 64 KB is the budget, not the target.
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

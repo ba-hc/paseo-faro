@@ -4,7 +4,9 @@ import { windowPace, type QuotaInfo } from "../shared/router";
 export type PaceAlert = { key: string; title: string; body: string; resetMs: number };
 
 function until(iso: string, now: number): string {
-  const ms = Math.max(0, Date.parse(iso) - now);
+  const at = Date.parse(iso);
+  // A source can send an unreadable time. NaN would otherwise be printed as "NaNd".
+  const ms = Number.isFinite(at) ? Math.max(0, at - now) : 0;
   const h = ms / 3600_000;
   return h < 1 ? `${Math.max(1, Math.round(ms / 60_000))}m` : h < 48 ? `${Math.round(h)}h` : `${Math.round(h / 24)}d`;
 }
@@ -18,8 +20,11 @@ export function paceAlerts(quotas: readonly QuotaInfo[], now = Date.now()): Pace
   for (const q of quotas) {
     if (q.status !== "available") continue;
     for (const w of q.windows) {
+      const left = w.remainingPct;
+      // An unknown, non-finite or over-half window says nothing worth pushing.
+      if (left == null || !Number.isFinite(left) || left > 50) continue;
       const pace = windowPace(w, now);
-      if (!pace?.runsOutAt || (w.remainingPct ?? 100) > 50 || !w.resetsAt) continue;
+      if (!pace?.runsOutAt || !Number.isFinite(Date.parse(pace.runsOutAt)) || !w.resetsAt) continue;
       const resetMs = Date.parse(w.resetsAt);
       if (!Number.isFinite(resetMs)) continue;
       out.push({
@@ -28,7 +33,7 @@ export function paceAlerts(quotas: readonly QuotaInfo[], now = Date.now()): Pace
         key: `pace:${q.sourceId}:${w.id}:${Math.round(resetMs / 3600_000)}`,
         resetMs,
         title: `${q.label} runs out early`,
-        body: `${w.label}: ${Math.round(w.remainingPct ?? 0)}% left, empty in ${until(pace.runsOutAt, now)} at this pace; it resets in ${until(w.resetsAt, now)}. Auto routing leans on other models meanwhile.`,
+        body: `${w.label}: ${Math.round(left)}% left, empty in ${until(pace.runsOutAt, now)} at this pace; it resets in ${until(w.resetsAt, now)}. Auto routing leans on other models meanwhile.`,
       });
     }
   }

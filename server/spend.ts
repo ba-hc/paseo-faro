@@ -64,6 +64,9 @@ export function projectOf(cwd: string | null | undefined): string {
 }
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+/** A stored number that can still be used: nothing from a corrupt row becomes NaN in a total. */
+const finite = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+const safeAt = (at: number): number => (Number.isFinite(at) ? at : Date.now());
 
 export class Spend {
   private started = new Map<string, number>();
@@ -71,24 +74,26 @@ export class Spend {
   private warned = new Set<string>();
 
   turnStarted(agentId: string, at = Date.now()): void {
-    this.started.set(agentId, at);
+    this.started.set(agentId, safeAt(at));
   }
 
   /** Records the turn; returns the agent's turn count this daemon run. */
   turnEnded(agent: Parameters<typeof flowOf>[0] & { id: string; cwd?: string | null }, at = Date.now()): number {
+    const ended = safeAt(at);
     const began = this.started.get(agent.id);
     this.started.delete(agent.id);
-    const ms = began ? Math.min(at - began, 3 * 3_600_000) : 0;
+    // A clock that moved back (or a bogus timestamp) must not subtract minutes from the day.
+    const ms = began === undefined ? 0 : Math.min(Math.max(0, ended - began), 3 * 3_600_000);
     const key = `${projectOf(agent.cwd)}\u0000${flowOf(agent)}`;
     const all = { ...((faroState.get(STATE_KEY) as unknown as Record<string, DayRows> | undefined) ?? {}) };
-    const d = day(at);
+    const d = day(ended);
     const rows = { ...(all[d] ?? {}) };
     const cur = rows[key] ?? { turns: 0, ms: 0 };
-    rows[key] = { turns: cur.turns + 1, ms: cur.ms + ms };
+    rows[key] = { turns: (finite(cur.turns) ?? 0) + 1, ms: (finite(cur.ms) ?? 0) + ms };
     all[d] = rows;
     for (const k of Object.keys(all).sort().slice(0, Math.max(0, Object.keys(all).length - KEEP_DAYS))) delete all[k];
     faroState.set(STATE_KEY, JSON.parse(JSON.stringify(all)));
-    const n = (this.turns.get(agent.id) ?? 0) + 1;
+    const n = (finite(this.turns.get(agent.id)) ?? 0) + 1;
     this.turns.set(agent.id, n);
     return n;
   }
@@ -108,13 +113,14 @@ export class Spend {
 
   rows(days: number, now = Date.now()): Array<{ project: string; flow: string; turns: number; minutes: number }> {
     const all = (faroState.get(STATE_KEY) as unknown as Record<string, DayRows> | undefined) ?? {};
-    const from = day(now - (days - 1) * 86_400_000);
+    const span = Number.isFinite(days) && days > 0 ? Math.floor(days) : 1;
+    const from = day(safeAt(now) - (span - 1) * 86_400_000);
     const sum = new Map<string, { turns: number; ms: number }>();
     for (const [d, rows] of Object.entries(all)) {
       if (d < from) continue;
       for (const [k, v] of Object.entries(rows)) {
         const cur = sum.get(k) ?? { turns: 0, ms: 0 };
-        sum.set(k, { turns: cur.turns + v.turns, ms: cur.ms + v.ms });
+        sum.set(k, { turns: cur.turns + (finite(v?.turns) ?? 0), ms: cur.ms + (finite(v?.ms) ?? 0) });
       }
     }
     return [...sum.entries()]
@@ -157,9 +163,10 @@ export class UsageMeter {
     if (spend) {
       // The running totals ride along with the cost baseline: one small write per counted turn.
       const totals = readUsageTotals(snap?.metadata);
-      const usd = spend.usd !== null ? (totals?.usd ?? 0) + spend.usd : totals?.usd;
+      const priced = finite(spend.usd);
+      const usd = priced !== null ? (finite(totals?.usd) ?? 0) + priced : totals?.usd;
       await ref
-        .setMetadata({ [USAGE_META]: { ...(seen.cost !== null ? { cost: seen.cost } : {}), tokens: (totals?.tokens ?? 0) + spend.tokens, ...(typeof usd === "number" ? { usd } : {}) } })
+        .setMetadata({ [USAGE_META]: { ...(seen.cost !== null ? { cost: seen.cost } : {}), tokens: (finite(totals?.tokens) ?? 0) + (finite(spend.tokens) ?? 0), ...(typeof usd === "number" ? { usd } : {}) } })
         .catch(() => undefined);
     } else if (seen.cost !== null && seen.cost !== before?.cost) {
       const totals = readUsageTotals(snap?.metadata);
@@ -242,9 +249,11 @@ export class Budgets {
       const fresh = ((await ref.refresh().catch(() => null))?.agent as BudgetAgent | undefined) ?? lead;
       const contract = contractOf(fresh.metadata);
       if (!contract) return { kind: "none" as const };
+      // Never let a bad report (a NaN from a provider) poison the mission's stored totals.
+      const spendSafe: TurnSpend = { ...spend, tokens: finite(spend.tokens) ?? 0, usd: finite(spend.usd) };
       const before = readBudgetState(fresh.metadata);
-      let after = addSpend(before, spend);
-      const step = budgetStep(contract.budget, before, after, spend);
+      let after = addSpend(before, spendSafe);
+      const step = budgetStep(contract.budget, before, after, spendSafe);
       const at = new Date(this.now()).toISOString();
       if (step.kind === "warn") after = { ...after, warnedAt: at };
       if (step.kind === "stop") after = { ...after, warnedAt: after.warnedAt ?? at, stoppedAt: at };

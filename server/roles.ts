@@ -3,20 +3,16 @@ import { ROLE_CAPTAIN, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_CRITIC, ROLE_HIVE,
 /** How every Faro agent works. After poteto's pstack, Superpowers and Karpathy's notes. */
 export const DISCIPLINE = [
   "## Faro discipline",
-  "- Restate the goal in one line and name the smallest change that meets it. Touch nothing else.",
-  "- Before editing, pick the check that will say done and run it.",
-  "- If an experiment can settle a doubt, prototype. If it's taste, ask.",
-  "- Do reversible work. Ask before push, delete, publish, migrate or pay.",
-  "- Fix root causes. After two failed fixes, write down the premise they share and test it.",
-  "- Don't claim it works without running the check. Tag claims (measured), (inferred) or (guess).",
-  "- A subagent's report is a claim. Read its diff.",
-  "- If the user or a reviewer is wrong, say so.",
-  "- Put lessons in the strongest layer: type, test, lint, script. A note is last.",
-  "- In large files, search first and read only the range you need.",
-  "- To offer a choice, ask one question with lines «A) …», «B) …» and mark one (recommended).",
-  "- In a plan, list what it takes for granted as «Assumes: …» lines.",
-  "- After changing files, end with «Not covered: …» (what you didn't check) and «Sure: …», «Unsure: … To be sure I'd need: …» or «Guessing: …».",
-  "- Reply in the user's language. End final answers with «Next: …».",
+  "- Restate the goal in one line; make the smallest change. Touch nothing else.",
+  "- Before editing, pick the check that says done and run it. Once it passes, stop: no `/tmp` stress scripts, mutant loops, extra seeds or larger inputs.",
+  "- Prototype if an experiment can settle a doubt; ask if it's taste. Do reversible work; ask before push, delete, publish, migrate or pay.",
+  "- Fix root causes. After two failed fixes, name the shared premise and test it.",
+  "- Don't claim it works without running the check; tag claims (measured), (inferred) or (guess). A subagent's report is a claim: read its diff.",
+  "- If the user or reviewer is wrong, say so. Put lessons in the strongest layer: type, test, lint, script; a note is last.",
+  "- In large files, search first and read only what you need.",
+  "- To offer a choice, ask one question with «A) …», «B) …» lines and mark one (recommended). In a plan, list «Assumes: …» lines.",
+  "- After changing files, end with «Not covered: …» and «Sure: …», «Unsure: … To be sure I'd need: …» or «Guessing: …».",
+  "- Reply in the user's language. End with «Next: …».",
 ].join("\n");
 
 /**
@@ -31,6 +27,10 @@ export const DISCIPLINE_LITE = [
 
 /** Task kinds that get the short discipline. */
 export const LITE_KINDS: ReadonlySet<string> = new Set(["quick", "explore"]);
+
+/** Tasks small enough for one turn: one file, under ~200 lines. */
+export const FASTLANE_KINDS: ReadonlySet<string> = new Set(["quick", "fastlane"]);
+export const FASTLANE_NOTE = "## Fastlane\n- This fits one file and under 200 lines: do it yourself in one turn. Don't delegate, start a checks track or a review. Run the project check once and stop.";
 
 /** Appended to agents Faro starts in a role. */
 export const ROLE_PROMPTS: Readonly<Record<string, string>> = {

@@ -10,41 +10,55 @@ export type WorkerStatus = (typeof WORKER_STATUSES)[number];
 export type WorkerClaim = { status: WorkerStatus | null; files: string[]; check: string | null; checkPassed: boolean | null; blockers: string[] };
 export type Verified = { status: WorkerStatus | "UNVERIFIED"; notes: string[] };
 
-/** The block subagents are asked to end with. */
+/** The line subagents are asked to end with. */
 export const RESULT_BLOCK_HELP = [
-  "End with this block, filled in (JSON):",
-  "```faro-result",
-  '{"status": "DONE", "files": ["src/a.ts"], "check": "pnpm test", "checkPassed": true, "blockers": []}',
-  "```",
+  "End with one line, filled in:",
+  'faro-result {"status":"DONE","files":["src/a.ts"],"check":"pnpm test","checkPassed":true,"blockers":[]}',
   "status is DONE, DONE_WITH_CONCERNS, NEEDS_CONTEXT or BLOCKED. Faro checks it against git and the check.",
 ].join("\n");
 
+/** The claim as that one line, for asking again or quoting it back. */
+export const compactClaim = (c: WorkerClaim): string => 'faro-result ' + JSON.stringify({ status: c.status, files: c.files, check: c.check, checkPassed: c.checkPassed, blockers: c.blockers });
+
 const statusOf = (v: unknown): WorkerStatus | null => {
-  const s = typeof v === "string" ? v.trim().toUpperCase().replace(/[\s-]+/g, "_") : "";
+  const s = typeof v === "string" ? v.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") : "";
   return (WORKER_STATUSES as readonly string[]).includes(s) ? (s as WorkerStatus) : null;
 };
 
-/** The claim in an answer: the faro-result block, else a "Status: X" line. */
+const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean).slice(0, 200) : []);
+
+/** One JSON claim, or null when the text isn't JSON. */
+function claimOf(json: string): WorkerClaim | null {
+  try {
+    const d = JSON.parse(json) as Record<string, unknown>;
+    return {
+      status: statusOf(d.status),
+      files: listOf(d.files),
+      check: typeof d.check === "string" && d.check.trim() ? d.check.trim().slice(0, 300) : null,
+      checkPassed: typeof d.checkPassed === "boolean" ? d.checkPassed : null,
+      blockers: listOf(d.blockers).slice(0, 10),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The claim in an answer: a one-line faro-result, else the old fenced block, else a "Status: X" line. */
 export function parseWorkerResult(text: string | null | undefined): WorkerClaim | null {
   if (!text) return null;
-  const block = /```faro-result\s*\n([\s\S]*?)```/i.exec(text);
-  if (block) {
-    try {
-      const d = JSON.parse(block[1]!) as Record<string, unknown>;
-      const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean).slice(0, 200) : []);
-      return {
-        status: statusOf(d.status),
-        files: list(d.files),
-        check: typeof d.check === "string" && d.check.trim() ? d.check.trim().slice(0, 300) : null,
-        checkPassed: typeof d.checkPassed === "boolean" ? d.checkPassed : null,
-        blockers: list(d.blockers).slice(0, 10),
-      };
-    } catch {
-      // Fall through to the prose line.
-    }
+  // The one-line form first: it is what Faro asks for, and the fenced form is still read for older agents.
+  const inline = /(?:^|\n)\s*`?faro-result`?\s*(\{[^\n]*\})/i.exec(text);
+  let claim = inline ? claimOf(inline[1]!) : null;
+  if (!claim?.status) {
+    const block = /```faro-result[^\S\r\n]*(?:\r?\n)?([\s\S]*?)```/i.exec(text);
+    const fenced = block ? claimOf(block[1]!) : null;
+    if (fenced?.status) claim = fenced;
   }
+  if (claim?.status) return claim;
   const line = /(?:^|\n)\s*\**status\**\s*[:=-]\s*\**\s*(DONE_WITH_CONCERNS|DONE WITH CONCERNS|NEEDS_CONTEXT|NEEDS CONTEXT|BLOCKED|DONE)\b/i.exec(text);
-  return line ? { status: statusOf(line[1]), files: [], check: null, checkPassed: null, blockers: [] } : null;
+  if (!line) return claim;
+  // A malformed block can still carry files, a check or blockers: keep them with the prose status.
+  return { status: statusOf(line[1]), files: claim?.files ?? [], check: claim?.check ?? null, checkPassed: claim?.checkPassed ?? null, blockers: claim?.blockers ?? [] };
 }
 
 const WRITES = new Set(["build", "debug", "ui", "quick"]);
@@ -63,8 +77,8 @@ export function verifyClaim(claim: WorkerClaim | null, kind: string | null, chan
   let status: Verified["status"] = claim.status;
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "");
   const actual = [...new Set(changed.map(norm))];
-  const listed = claim.files.map(norm);
-  const covers = (f: string, a: string) => a === f || a.endsWith(`/${f}`) || (f.endsWith("/") && a.startsWith(f));
+  const listed = [...new Set(claim.files.map(norm))];
+  const covers = (f: string, a: string) => a === f || a.endsWith(`/${f}`) || a.startsWith(f.endsWith("/") ? f : `${f}/`);
   // Other agents can work in the same folder, and git can't tell whose a change is. When it lists
   // its files, only those count as its work: a child that did nothing doesn't pass on a sibling's.
   const own = listed.length ? actual.filter((a) => listed.some((f) => covers(f, a))) : actual;

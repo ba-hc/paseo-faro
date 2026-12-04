@@ -18,11 +18,14 @@ import { readQueue } from "../shared/queue";
 import { useT, type Translate } from "./i18n";
 import { editorUrl } from "./logic";
 import { Fold } from "./motion";
-import { MONO, R, SANS, T, alpha, hairline, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, T, alpha, hairline, isLight, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Chip, IconButton, Label, PixelLoader, Segmented, Sheen, Switch, Tag, listGlass, ring, soft, useArm, useEase, useNow } from "./ui";
 import { openExternal } from "./web";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** A URL from GitHub's API is opened only when it is a web link: PR data must not reach file: or a custom scheme. */
+const webUrl = (url: string | null | undefined): string | null => (url && /^https?:\/\//i.test(url) ? url : null);
 
 /** How many failing checks or review comments show before "Show all". */
 const SHOWN = 4;
@@ -124,7 +127,7 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
   const [draft, setDraft] = useState<Partial<CareModes>>({});
   const k = neutral(isLight(c.surface0));
   const q = useQuery({
-    queryKey: ["faro-pr", hostId, cwd],
+    queryKey: ["faro-pr", hostId, cwd, leadId ?? ""],
     queryFn: () => read({ cwd, agentId: leadId }),
     enabled: !!cwd,
     refetchInterval: (query) => (query.state.data?.checks.pending || query.state.data?.watching || query.state.data?.care ? 30_000 : 120_000),
@@ -190,6 +193,7 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
   }
   const pr = s.pr;
   const open = pr.state === "OPEN";
+  const prUrl = webUrl(pr.url);
   const root = cwd.replace(/[\\/]+$/, "");
   const checks = s.checks;
   const failing = s.failedChecks;
@@ -248,33 +252,36 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
     );
   };
 
-  const checkRow = (ch: (typeof failing)[number]) => (
-    <View key={ch.name} style={{ gap: 5 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name="CircleX" size={14} color={c.statusDanger} />
-        <Pressable
-          accessibilityRole={ch.url ? "link" : "text"}
-          disabled={!ch.url}
-          onPress={() => ch.url && void openExternal(ch.url).catch((e) => toast.error(errText(e)))}
-          style={{ flex: 1, minWidth: 0 }}
-        >
-          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12, fontFamily: MONO }}>
-            {ch.name}
-          </Text>
-        </Pressable>
-        {open && leadId ? (
-          <FixButton c={c} queued={queued.has(`check:${ch.name}`)} busy={busy === `check:${ch.name}`} disabled={!!busy} onPress={() => void doFix([{ kind: "check", name: ch.name }], `check:${ch.name}`)} label={t("Fix the failing check {name}", { name: ch.name })} />
+  const checkRow = (ch: (typeof failing)[number]) => {
+    const url = webUrl(ch.url);
+    return (
+      <View key={ch.name} style={{ gap: 5 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Icon name="CircleX" size={14} color={c.statusDanger} />
+          <Pressable
+            accessibilityRole={url ? "link" : "text"}
+            disabled={!url}
+            onPress={() => url && void openExternal(url).catch((e) => toast.error(errText(e)))}
+            style={{ flex: 1, minWidth: 0 }}
+          >
+            <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12, fontFamily: MONO }}>
+              {ch.name}
+            </Text>
+          </Pressable>
+          {open && leadId ? (
+            <FixButton c={c} queued={queued.has(`check:${ch.name}`)} busy={busy === `check:${ch.name}`} disabled={!!busy} onPress={() => void doFix([{ kind: "check", name: ch.name }], `check:${ch.name}`)} label={t("Fix the failing check {name}", { name: ch.name })} />
+          ) : null}
+        </View>
+        {ch.excerpt ? (
+          <View style={{ marginLeft: 22, paddingVertical: 6, paddingHorizontal: 9, borderRadius: R.control - 2, backgroundColor: k.code, ...ring(k.line2) }}>
+            <Text numberOfLines={3} selectable style={{ color: c.foregroundMuted, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
+              {ch.excerpt.split("\n").filter((l) => l.trim()).slice(-3).join("\n")}
+            </Text>
+          </View>
         ) : null}
       </View>
-      {ch.excerpt ? (
-        <View style={{ marginLeft: 22, paddingVertical: 6, paddingHorizontal: 9, borderRadius: R.control - 2, backgroundColor: k.code, ...ring(k.line2) }}>
-          <Text numberOfLines={3} selectable style={{ color: c.foregroundMuted, fontSize: 11, lineHeight: 15, fontFamily: MONO }}>
-            {ch.excerpt.split("\n").filter((l) => l.trim()).slice(-3).join("\n")}
-          </Text>
-        </View>
-      ) : null}
-    </View>
-  );
+    );
+  };
 
   // Merge: held by a skipped test, and a second tap to go past the hold.
   const heldLabel = hold.counts ? heldText(t, hold.counts) : hold.n === 1 ? t("Held: 1 skipped test") : t("Held: {n} skipped tests", { n: hold.n });
@@ -310,9 +317,10 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
       <View style={[listGlass(c), { borderRadius: R.card, overflow: "hidden", padding: 4, gap: 0 }]}>
         <Sheen c={c} />
         <Pressable
-          accessibilityRole="link"
+          accessibilityRole={prUrl ? "link" : "text"}
           accessibilityLabel={t("Open PR #{n} on GitHub", { n: pr.number })}
-          onPress={() => void openExternal(pr.url)}
+          disabled={!prUrl}
+          onPress={() => prUrl && void openExternal(prUrl).catch((e) => toast.error(errText(e)))}
           style={(st) => ({ gap: 2, padding: 8, borderRadius: R.control, backgroundColor: (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent" })}
         >
           <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>
@@ -378,7 +386,7 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
           {queued.size ? <QueuedTag c={c} long /> : null}
           {s.watching ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <Text style={{ flex: 1, minWidth: 120, color: c.accent, fontSize: 11.5, fontFamily: SANS }}>{t("Watching until green · {n}/{max} fixes sent", { n: s.watching.attempts, max: s.watching.max })}</Text>
+              <Text style={{ flex: 1, minWidth: 120, color: accentInk(c), fontSize: 11.5, fontFamily: SANS }}>{t("Watching until green · {n}/{max} fixes sent", { n: s.watching.attempts, max: s.watching.max })}</Text>
               <Chip
                 c={c}
                 icon="EyeOff"
@@ -496,8 +504,8 @@ export function PrPanel({ c, cwd, hostId, leadId, ahead, editor, onOpenChanges }
 function MoreLink({ c, open, n, onPress }: { c: Colors; open: boolean; n: number; onPress: () => void }) {
   const t = useT();
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={onPress} style={(st) => ({ alignSelf: "flex-start", paddingVertical: 2, opacity: (st as Hover).hovered ? 0.7 : 1 })}>
-      <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{open ? t("Show fewer") : t("Show all ({n})", { n })}</Text>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} onPress={onPress} style={(st) => ({ alignSelf: "flex-start", paddingVertical: 2, opacity: (st as Hover).hovered ? 0.7 : 1 })}>
+      <Text style={{ color: accentInk(c), fontSize: 11.5, fontWeight: "600", fontFamily: SANS }}>{open ? t("Show fewer") : t("Show all ({n})", { n })}</Text>
     </Pressable>
   );
 }

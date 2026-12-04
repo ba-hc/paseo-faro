@@ -30,7 +30,7 @@ import {
   type QueuedTask,
 } from "./load-state";
 import { openAgentRef } from "./nav";
-import { SANS, T, agentBucket, alpha, byActivity, isCaptain, isListed, type Colors, type Hover } from "./tokens";
+import { SANS, T, agentBucket, alpha, byActivity, isCaptain, isListed, type Colors, type Hover, accentInk } from "./tokens";
 import { readSnooze } from "../shared/waiting";
 import { offerUndo } from "./undo";
 
@@ -201,7 +201,7 @@ export function YourQueue({ c }: { c: Colors }) {
             if (ref) openAgentRef(ref);
           }}
         >
-          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>{t("{lines} lines to review {time}", { lines: digits(load.lines), time: time(load.lines) })}</Text>
+          <Text style={{ color: accentInk(c), fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>{t("{lines} lines to review {time}", { lines: digits(load.lines), time: time(load.lines) })}</Text>
         </Pressable>
       ) : (
         <Text style={{ color: c.statusSuccess, fontSize: 12.5, fontFamily: SANS }}>{t("Nothing to review")}</Text>
@@ -289,7 +289,7 @@ export function ReviewBrake({ c, brake, typed, onStart }: { c: Colors; brake: Re
           </Text>
           <Pressable
             accessibilityRole="switch"
-            accessibilityState={{ checked: queueOn }}
+            accessibilityState={{ checked: queueOn }} aria-checked={queueOn}
             accessibilityLabel={t("Queue this one")}
             onPress={() => brake.setQueueOn(!queueOn)}
             hitSlop={6}
@@ -310,7 +310,7 @@ export function ReviewBrake({ c, brake, typed, onStart }: { c: Colors; brake: Re
             {ready ? t("ready to start") : t("waits until you're under {n} lines", { n: digits(threshold) })}
           </Text>
           <Pressable accessibilityRole="button" accessibilityLabel={t("Start now")} onPress={() => { brake.drop(task.id); onStart(task); }} hitSlop={6}>
-            <Text style={{ color: c.accent, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{t("Start now")}</Text>
+            <Text style={{ color: accentInk(c), fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{t("Start now")}</Text>
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel={t("Drop it")} onPress={() => brake.drop(task.id)} hitSlop={6}>
             <Icon name="X" size={14} color={c.foregroundMuted} />

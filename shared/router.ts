@@ -3,6 +3,7 @@
  * host can run, the quota left on each subscription and a kind of task, it ranks every
  * provider/model/effort lane and explains the pick.
  */
+import { costClass, freeTwins, knownModel, spendAllows, type SpendPolicy } from "./prices";
 import { statKey, trackLane } from "./track";
 
 // ── Shapes ────────────────────────────────────────────────────────────────────────────────────
@@ -85,6 +86,17 @@ export type RoutePrefs = {
   workhorses?: string[];
   /** Which OpenCode models may be routed to: DeepSeek on Go only, all of Go, or everything. */
   opencode?: OpencodeScope;
+  /**
+   * Globs over lane keys Faro never routes to, not even when the main agent asks for them or a
+   * kind pins them (1.23): "claude*" keeps every delegated thread off Claude, "*fable*" off Fable.
+   */
+  blocked?: string[];
+  /**
+   * What OpenCode may cost (1.23): "free" keeps it to $0 models, "cheap" adds the cheap ones
+   * (DeepSeek, Hy4 and MiMo Flash, Haiku), "any" lifts the limit. A hard rule, like a block: a pin
+   * or the main agent's ask can't reach a lane above it. Subscription CLIs are not affected.
+   */
+  spend?: SpendPolicy;
 };
 
 export type OpencodeScope = "deepseek-go" | "go" | "all";
@@ -99,6 +111,14 @@ export type RouteRequest = {
   escalate?: boolean;
   /** Agents running right now per provider, so parallel work spreads across subscriptions. */
   load?: Record<string, number>;
+  /**
+   * Critical-path work (the checks writer, a review). It may take the best lane even with one
+   * agent already on that subscription; from two on the lane is saturated and the job spreads
+   * like any other, so a wave of parallel tasks does not pile every helper on Codex.
+   */
+  ignoreLoad?: boolean;
+  /** Keep the chosen effort at or below this id when the lane offers it (checks stay at medium). */
+  effortCeiling?: string;
   /** A word from the caller ("sonnet", "deepseek") that pins the lanes whose key contains it. */
   prefer?: string;
   /** A swarm: one tier down from the kind's own, and the premium lanes only as a last resort. */
@@ -114,7 +134,17 @@ export type RouteRequest = {
    * earned from your own verified and undone turns. Absent, routing is as before.
    */
   track?: ReadonlyMap<string, { nudge: number; reason: string | null }>;
+  /** Gateways or subscriptions out of quota right now ("opencode-go", "claude"): their paid lanes are skipped. */
+  exhausted?: string[];
+  /** A model that ran out: its free twin on another gateway is the first fallback (same model, $0). */
+  twinOf?: string;
   now?: number;
+};
+
+export type ScorePart = {
+  key: string;
+  label: string;
+  points: number;
 };
 
 export type Pick = {
@@ -122,6 +152,7 @@ export type Pick = {
   thinking: string | null;
   score: number;
   reasons: string[];
+  scoreParts?: ScorePart[];
   quota: { remaining: number; window: string; resetsAt: string | null } | null;
 };
 
@@ -151,6 +182,15 @@ export const VENDOR_LABEL: Record<string, string> = {
   opencode: "OpenCode",
   muse: "Muse",
   deepseek: "DeepSeek",
+  zhipu: "GLM",
+  alibaba: "Qwen",
+  minimax: "MiniMax",
+  xiaomi: "MiMo",
+  tencent: "Hunyuan",
+  moonshot: "Kimi",
+  xai: "Grok",
+  nvidia: "Nemotron",
+  meituan: "LongCat",
   pi: "Pi",
   other: "Otro",
 };
@@ -165,6 +205,16 @@ export function vendorOf(provider: string, model: string | null): string {
   if (/openai|gpt|codex|\bo\d/.test(m)) return "openai";
   if (/google|gemini/.test(m)) return "google";
   if (/deepseek/.test(m)) return "deepseek";
+  // 1.23: gateways serve many labs; a review "from another lab" needs to tell them apart.
+  if (/\bglm/.test(m)) return "zhipu";
+  if (/qwen/.test(m)) return "alibaba";
+  if (/minimax/.test(m)) return "minimax";
+  if (/mimo/.test(m)) return "xiaomi";
+  if (/\bhy\d|hunyuan/.test(m)) return "tencent";
+  if (/kimi/.test(m)) return "moonshot";
+  if (/grok/.test(m)) return "xai";
+  if (/nemotron/.test(m)) return "nvidia";
+  if (/longcat/.test(m)) return "meituan";
   if (p === "opencode") return "opencode";
   if (p === "pi") return "pi";
   return "other";
@@ -204,13 +254,13 @@ const WANTED_TIER: Record<TaskKind, Tier> = {
  * write the code (handled by avoidVendors).
  */
 const VENDOR_ORDER: Record<TaskKind, string[]> = {
-  plan: ["anthropic", "openai", "google"],
-  build: ["openai", "anthropic", "opencode", "google"],
-  debug: ["openai", "anthropic", "google"],
-  review: ["openai", "anthropic", "google"],
-  ui: ["anthropic", "openai", "google"],
-  explore: ["openai", "anthropic", "opencode", "google"],
-  quick: ["openai", "opencode", "anthropic", "google"],
+  plan: ["anthropic", "openai", "google", "deepseek"],
+  build: ["openai", "anthropic", "opencode", "deepseek", "google"],
+  debug: ["openai", "anthropic", "deepseek", "google"],
+  review: ["openai", "anthropic", "deepseek", "google"],
+  ui: ["anthropic", "openai", "deepseek", "google"],
+  explore: ["openai", "anthropic", "opencode", "deepseek", "google"],
+  quick: ["openai", "opencode", "anthropic", "deepseek", "google"],
 };
 
 /** Effort per kind, most wanted first; the first id the model offers wins. */
@@ -297,7 +347,12 @@ export function windowPace(w: PacedWindow, now = Date.now()): { elapsed: number;
   if (elapsed < 0.03 || elapsed > 1) return null;
   const used = Math.max(0, Math.min(1, 1 - w.remainingPct / 100));
   const pace = used / elapsed;
-  let runsOutAt = w.runsOutAt ?? null;
+  // A provider can send a run-out time that isn't a real clock time (or is already past): ignore it.
+  let runsOutAt = typeof w.runsOutAt === "string" ? w.runsOutAt : null;
+  if (runsOutAt) {
+    const reported = Date.parse(runsOutAt);
+    if (!Number.isFinite(reported) || reported <= now) runsOutAt = null;
+  }
   if (!runsOutAt && used > 0 && used < 1 && pace > 1) {
     const perMs = used / (elapsed * duration * 1000);
     runsOutAt = new Date(now + (1 - used) / perMs).toISOString();
@@ -405,28 +460,82 @@ export function laneNotes(lanes: Lane[]): Map<string, LaneNote> {
       age: Math.max(0, age.get(lane.key) ?? 0),
       experimental: EXPERIMENTAL.test(id.replace(/[-_]/g, " ")),
       // OpenCode Zen ("opencode/…") bills per token; OpenCode Go ("opencode-go/…") is a subscription.
-      payPerUse: lane.provider === "opencode" && /^opencode\//.test(lane.model ?? ""),
+      payPerUse: lane.provider === "opencode" && /^opencode\//.test(lane.model ?? "") && costClass(lane.provider, lane.model) !== "free",
       longContext: /\[1m\]|-1m\b/i.test(lane.model ?? ""),
     });
   }
   return notes;
 }
 
-/** OpenCode serves several gateways; keep only the ones the user wants to spend on. */
+/** OpenCode serves several gateways; keep only the ones the user wants to spend on. Free models cost nothing on any of them. */
 export function laneAllowed(lane: Lane, scope: OpencodeScope = "deepseek-go"): boolean {
   if (lane.provider !== "opencode" || scope === "all") return true;
+  if (costClass(lane.provider, lane.model) === "free") return true;
   const model = lane.model ?? "";
   if (!model.startsWith("opencode-go/")) return false;
   return scope === "go" || /deepseek/i.test(model);
 }
 
-/** Lanes the router may use under the user's preferences. */
-export function usableLanes(providers: ProviderInfo[], prefs: { opencode?: OpencodeScope }): Lane[] {
-  return lanesOf(providers).filter((l) => laneAllowed(l, prefs.opencode));
+/** Whether a lane matches one of the globs the user blocked. */
+export function isBlocked(lane: Lane, globs: string[] | undefined): boolean {
+  return keyBlocked(lane.key, globs);
 }
 
+/** Whether a "provider/model" key matches one of the blocked globs. */
+export function keyBlocked(key: string, globs: string[] | undefined): boolean {
+  return (globs ?? []).some((g) => matchesGlob(key, g));
+}
+
+/** Lanes the router may use under the user's preferences. */
+export function usableLanes(providers: ProviderInfo[], prefs: { opencode?: OpencodeScope; blocked?: string[]; spend?: SpendPolicy }): Lane[] {
+  return lanesOf(providers).filter((l) => laneAllowed(l, prefs.opencode) && spendAllows(costClass(l.provider, l.model), prefs.spend) && !isBlocked(l, prefs.blocked));
+}
+
+/** The gateway or subscription a lane draws on: "opencode-go", "opencode" (Zen), "claude", "codex"… */
+export function gatewayOf(provider: string, model: string | null): string {
+  const base = subscriptionOf(provider);
+  if (base !== "opencode") return base;
+  const m = model ?? "";
+  return m.includes("/") ? m.slice(0, m.indexOf("/")) : "opencode";
+}
+
+/**
+ * Trim, dedupe and bound a list of globs from settings or a repo config. Empty entries (a stray
+ * comma, a blank line) never reach the matcher, so " " can't become a match-everything pattern.
+ */
+export function cleanGlobs(globs: string[] | undefined, max = 16): string[] {
+  return [
+    ...new Set(
+      (globs ?? [])
+        .map((g) => (typeof g === "string" ? g.trim() : ""))
+        .filter((g) => g.length > 0 && g.length <= 200 && (g.match(/\*/g)?.length ?? 0) <= 3),
+    ),
+  ].slice(0, max);
+}
+
+/**
+ * One glob matcher for blocked lanes and workhorses alike: `*` is any run of characters and `?`
+ * one character, case-insensitive and anchored to the whole lane key. Compiled patterns are kept
+ * so routing a fleet does not rebuild them for every lane.
+ */
+const GLOB_CACHE = new Map<string, RegExp>();
+const GLOB_CACHE_MAX = 256;
+
 function globRe(glob: string): RegExp {
-  return new RegExp(`^${glob.trim().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "i");
+  const key = glob.trim().toLowerCase();
+  if (key.length > 200 || (key.match(/\*/g)?.length ?? 0) > 3) return /$^/;
+  const cached = GLOB_CACHE.get(key);
+  if (cached) return cached;
+  const re = new RegExp(`^${key.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "i");
+  if (GLOB_CACHE.size >= GLOB_CACHE_MAX) GLOB_CACHE.clear();
+  GLOB_CACHE.set(key, re);
+  return re;
+}
+
+/** Whether `key` matches one glob. Blank globs match nothing. */
+export function matchesGlob(key: string, glob: string | null | undefined): boolean {
+  const g = glob?.trim();
+  return !!g && globRe(g).test(key);
 }
 
 /**
@@ -442,7 +551,7 @@ export function splitHorse(entry: string): { glob: string; effort: string | null
 export function isWorkhorse(lane: Lane, globs: string[] | undefined): boolean {
   return (globs ?? []).some((g) => {
     const { glob } = splitHorse(g);
-    return !!glob && globRe(glob).test(lane.key);
+    return matchesGlob(lane.key, glob);
   });
 }
 
@@ -450,13 +559,16 @@ export function isWorkhorse(lane: Lane, globs: string[] | undefined): boolean {
 export function horseEffort(lane: Lane, globs: string[] | undefined): string | null {
   for (const entry of globs ?? []) {
     const { glob, effort } = splitHorse(entry);
-    if (effort && glob && globRe(glob).test(lane.key) && lane.thinkingOptions.includes(effort)) return effort;
+    if (effort && matchesGlob(lane.key, glob) && lane.thinkingOptions.includes(effort)) return effort;
   }
   return null;
 }
 
 /** Kinds the workhorses take first; planning, UI, hard bugs and reviews stay with the premium models. */
 const WORKHORSE_KINDS = new Set<TaskKind>(["build", "explore", "quick"]);
+
+/** Kinds a free model takes as readily as a paid one (1.23): the doing and a second pair of eyes. */
+const FREE_KINDS = new Set<TaskKind>(["build", "explore", "quick", "review"]);
 
 /** Lanes worth offering by hand: the newest of each family, nothing experimental. */
 /**
@@ -591,6 +703,28 @@ function pickEffort(lane: Lane, kind: TaskKind, strategy: Strategy, light = fals
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 
+/** Named efforts from cheapest to strongest; "default" is the middle when a lane reports it. */
+const EFFORT_RANK: Record<string, number> = { none: 0, minimal: 1, low: 2, medium: 3, default: 3, high: 4, xhigh: 5, max: 6 };
+
+/** Keep a critical job's effort at or below its ceiling when the lane offers a fitting effort. */
+function capEffort(lane: Lane, thinking: string | null, ceiling: string | undefined): string | null {
+  if (!thinking || !ceiling) return thinking;
+  const cap = EFFORT_RANK[ceiling.trim().toLowerCase()];
+  const rank = EFFORT_RANK[thinking.trim().toLowerCase()];
+  if (cap == null || rank == null || rank <= cap) return thinking;
+  let best: string | null = null;
+  let bestRank = -1;
+  for (const option of lane.thinkingOptions) {
+    const r = EFFORT_RANK[option.trim().toLowerCase()];
+    if (r == null || r > cap) continue;
+    if (r > bestRank) {
+      best = option;
+      bestRank = r;
+    }
+  }
+  return best ?? thinking;
+}
+
 export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: RoutePrefs, req: RouteRequest): RouteResult {
   const now = req.now ?? Date.now();
   const lanes = usableLanes(providers, prefs);
@@ -608,6 +742,9 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
   const reserve = prefs.reservePct / 100;
   const pinned = prefs.overrides[req.kind];
   const notes = laneNotes(lanes);
+  // A critical build is the checks writer: on the lead's path, so it runs at medium even when a
+  // workhorse is configured for max. Overflowing onto DeepSeek must not mean a 10-minute wait.
+  const effortCeiling = req.effortCeiling ?? (req.ignoreLoad && req.kind === "build" ? "medium" : undefined);
 
   const blocked: string[] = [];
   for (const p of providers) {
@@ -617,139 +754,110 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
 
   const ranked: Pick[] = lanes.map((lane) => {
     const reasons: string[] = [];
+    const scoreParts: ScorePart[] = [];
     let score = 0;
+    const add = (key: string, label: string, delta: number, reason?: string) => {
+      if (delta !== 0) {
+        score += delta;
+        scoreParts.push({ key, label, points: Math.round(delta * 100) / 100 });
+      }
+      if (reason) reasons.push(reason);
+    };
     const ultra = lane.tier === "ultra";
-    // An agent asking for Fable doesn't unlock it; only you can, by pinning that exact lane.
+    const cls = costClass(lane.provider, lane.model);
+    // "any" lifts the spend rule and keeps the old lean away from free and preview models.
+    const priced = (prefs.spend ?? "cheap") !== "any";
     const asked = !!prefer && !ultra && `${lane.key} ${lane.modelLabel ?? ""}`.toLowerCase().includes(prefer);
     const pin = pinned === lane.key || (pinned === lane.provider && !ultra) || asked;
     if (pin) {
-      score += 20;
       pinnedKeys.add(lane.key);
-      reasons.push(asked ? "asked by the main agent" : "pinned in settings");
+      add("pin", asked ? "Asked by lead" : "Pinned in settings", 20, asked ? "asked by the main agent" : "pinned in settings");
     } else if (ultra) {
-      score -= 10;
-      reasons.push("bills extra credits: pin it in settings to use it");
+      add("ultra", "Ultra paid tier", -10, "bills extra credits: pin it in settings to use it");
     }
-    // A swarm's first pass keeps to the fast tier: a workhorse above it (Sonnet, by default) carried
-    // a third of a "cheap" swarm's steps and most of its spend. An escalation lifts the ceiling.
     const horse = horses.has(lane.key) && !(req.cheap && !req.escalate && lane.tier !== "fast");
     if (workKind && horses.size > 0) {
-      // The user's workhorses carry building, exploring and quick jobs; the rest is overflow.
-      if (horse) {
-        score += 5;
-        reasons.push("workhorse");
-      } else if (!pin) {
-        score -= 2;
-        reasons.push("kept for heavy work");
-      }
+      if (horse) add("workhorse", "Workhorse", 5, "workhorse");
+      else if (!pin) add("workhorse", "Kept for heavy work", -2, "kept for heavy work");
     } else {
       const rank = order.indexOf(lane.vendor);
-      score += rank === 0 ? 3 : rank === 1 ? 2 : rank === 2 ? 1 : 0;
-      if (rank === 0) reasons.push(`${VENDOR_LABEL[lane.vendor] ?? lane.vendor} leads for ${KIND_LABEL[req.kind].toLowerCase()}`);
+      const pts = rank === 0 ? 3 : rank === 1 ? 2 : rank === 2 ? 1 : 0;
+      add("vendor", "Vendor preference", pts, rank === 0 ? `${VENDOR_LABEL[lane.vendor] ?? lane.vendor} leads for ${KIND_LABEL[req.kind].toLowerCase()}` : undefined);
     }
-    const running = req.load?.[subscriptionOf(lane.provider)] ?? 0;
+    const busy = req.load?.[subscriptionOf(lane.provider)] ?? 0;
+    const running = req.ignoreLoad && busy < 2 ? 0 : busy;
     if (running > 0) {
-      score -= Math.min(6, running * 1.2);
-      reasons.push(running === 1 ? "1 agent already on this plan" : `${running} agents already on this plan`);
+      add("load", "Parallel load", -Math.min(6, running * 1.2), running === 1 ? "1 agent already on this plan" : `${running} agents already on this plan`);
     }
     if (req.cheap && !pin) {
-      if (lane.tier === "max") {
-        score -= 3;
-        reasons.push("a swarm keeps to cheaper models");
-      } else if (req.escalate) {
-        // A step a cheap model failed goes one tier up, not to another cheap model.
-        if (lane.tier === "fast") {
-          score -= 4;
-          reasons.push("a cheap model already tried this");
-        }
-      } else if (lane.tier === "fast") {
-        score += 1;
-        reasons.push("cheap and fast");
-      } else {
-        score -= 1;
-        reasons.push("a swarm's first pass keeps to fast models");
-      }
+      if (lane.tier === "max") add("swarm", "Swarm avoids max tier", -3, "a swarm keeps to cheaper models");
+      else if (req.escalate) {
+        if (lane.tier === "fast") add("swarm", "Escalate off fast tier", -4, "a cheap model already tried this");
+      } else if (lane.tier === "fast") add("swarm", "Swarm fast tier", 1, "cheap and fast");
+      else add("swarm", "Swarm first pass prefers fast", -1, "a swarm's first pass keeps to fast models");
     }
     const gap = Math.abs(TIERS.indexOf(lane.tier) - TIERS.indexOf(wantTier));
-    score += gap === 0 ? 2.5 : gap === 1 ? 1 : -0.5;
-    if (lane.isDefault) score += 0.3;
+    add("tier", "Tier fit", gap === 0 ? 2.5 : gap === 1 ? 1 : -0.5);
+    if (lane.isDefault) add("default", "Provider default", 0.3);
     const note = notes.get(lane.key);
     if (note) {
-      if (note.age > 0) {
-        score -= Math.min(1.5, note.age * 0.5);
-        reasons.push(note.age === 1 ? "newer version exists" : `${note.age} versions behind`);
-      }
-      if (note.longContext) score -= 0.1;
-      if (note.experimental && !pin) {
-        score -= 3;
-        reasons.push("free or preview: uneven quality, may keep what you send");
-      }
-      if (note.payPerUse && !pin) {
-        score -= 1.5;
-        reasons.push("OpenCode Zen bills per use");
-      }
+      if (note.age > 0) add("age", "Newer version exists", -Math.min(1.5, note.age * 0.5), note.age === 1 ? "newer version exists" : `${note.age} versions behind`);
+      if (note.longContext) add("context", "Long-context variant", -0.1);
+      if (note.experimental && !pin && (cls !== "free" || !priced)) add("experimental", "Preview/free", -3, "free or preview: uneven quality, may keep what you send");
+      if (note.payPerUse && !pin) add("pay", "OpenCode Zen pay-per-use", -1.5, "OpenCode Zen bills per use");
     }
-    if (avoid.has(lane.vendor)) {
-      score -= 8;
-      reasons.push("same vendor as the author");
-    } else if (avoid.size) {
-      score += 1;
-      reasons.push("different vendor from the author");
-    }
-    // Your own record with this model for this kind of task, when there is enough of it.
+    // 1.23: price. Free lanes carry builds, reads, quick jobs and reviews; plans, hard bugs and UI
+    // keep a small lean toward stronger models. A free twin of a model that ran out comes first.
+    if (priced && cls === "free" && !pin) {
+      // A free twin of a known model is that model; a stealth or alpha one is an unknown.
+      const known = knownModel(lane.model);
+      if (FREE_KINDS.has(req.kind)) add("cost", known ? "Free ($0)" : "Free stealth model", known ? 1.5 : 0, known ? "free: costs nothing" : "free, but a stealth model of unknown quality");
+      else add("cost", "Free model on a critical job", known ? -1 : -3, "free: uneven on plans, hard bugs and UI");
+    } else if (priced && cls === "cheap" && !pin) add("cost", "Cheap", 0.5, "cheap per token");
+    const outOf = gatewayOf(lane.provider, lane.model);
+    if (cls !== "free" && req.exhausted?.includes(outOf)) add("quota", "Quota used up", -12, `${outOf} quota used up`);
+    if (req.twinOf && freeTwins(req.twinOf).includes((lane.model ?? "").toLowerCase())) add("twin", "Free twin", 8, "the same model, free, while the paid one is out");
+    if (avoid.has(lane.vendor)) add("avoid", "Same vendor as author", -8, "same vendor as the author");
+    else if (avoid.size) add("avoid", "Independent vendor", 1, "different vendor from the author");
     const learned = req.track?.get(statKey(trackLane(lane.provider, lane.model), req.kind));
     if (learned && learned.nudge) {
-      score += Math.max(-2, Math.min(2, learned.nudge));
-      if (learned.reason) reasons.push(learned.reason);
+      add("track", "Track history", Math.max(-2, Math.min(2, learned.nudge)), learned.reason ?? undefined);
     }
 
-    const base = health.get(subscriptionOf(lane.provider)) ?? null;
-    // A window that only counts for this model (a weekly cap on Fable, say) applies when tighter.
+    // A free lane draws on no quota; an OpenCode lane on its own gateway's when the host reports one.
+    const base = cls === "free" ? null : (health.get(subscriptionOf(lane.provider)) ?? (lane.provider === "opencode" ? health.get(outOf) : undefined) ?? null);
     const scoped = base && !base.problem ? base.models.find((m) => (lane.model ?? "").toLowerCase().includes(m.hint)) : undefined;
     const h = base && scoped && scoped.remaining < base.remaining ? { ...base, remaining: scoped.remaining, window: scoped.window, resetsAt: scoped.resetsAt } : base;
     let quota: Pick["quota"] = null;
     if (!h) {
-      // No usage report (a flat-rate plan such as OpenCode Go): assume half, neither bonus nor penalty.
-      if (!note?.payPerUse) score += 0.75;
+      if (!note?.payPerUse) add("quota", "Unmetered / flat plan", 0.75);
     } else if (h.problem) {
-      score -= 6;
-      reasons.push(h.problem);
+      add("quota", "Provider issue", -6, h.problem);
     } else if (h) {
       quota = { remaining: h.remaining, window: h.window, resetsAt: h.resetsAt };
       if (h.remaining < reserve) {
-        score -= 12;
-        reasons.push(`${h.window} quota nearly gone (${pct(h.remaining)})`);
+        add("quota", "Under reserve", -12, `${h.window} quota nearly gone (${pct(h.remaining)})`);
       } else {
-        score += h.remaining * 1.5;
-        if (h.runsOutSoon) {
-          score -= 1.5;
-          reasons.push("runs out before reset at this pace");
-        }
+        add("quota", "Remaining quota", h.remaining * 1.5);
+        if (h.runsOutSoon) add("pace", "Runs out before reset", -1.5, "runs out before reset at this pace");
         const premium = lane.tier === "max" || lane.tier === "ultra";
-        // When the week burns too fast, step down a tier rather than switch vendors.
         if (h.pace != null && h.pace > 1 && premium) {
-          score -= Math.min(2, (h.pace - 1) * 3);
-          reasons.push(`weekly pace high (${Math.round(h.pace * 100)}%): lighter model`);
+          add("pace", "High weekly burn pace", -Math.min(2, (h.pace - 1) * 3), `weekly pace high (${Math.round(h.pace * 100)}%): lighter model`);
         }
-        // Keep premium headroom for planning, review and hard bugs.
         if (premium && !PREMIUM_KINDS.has(req.kind) && h.weekly != null && h.weekly < 0.3) {
-          score -= 1.5;
-          reasons.push("saving premium quota for plan and review");
+          add("pace", "Save weekly quota", -1.5, "saving premium quota for plan and review");
         }
-        // Use it or lose it: plenty of the week left and it resets within a day.
         const resetIn = h.weeklyResetsAt ? Date.parse(h.weeklyResetsAt) - now : Infinity;
         if (h.weekly != null && resetIn > 0 && resetIn < 24 * 3600_000 && h.weekly > 0.4) {
-          score += 0.8;
-          reasons.push(`weekly quota resets soon with ${pct(h.weekly)} left`);
+          add("pace", "Weekly resets soon", 0.8, `weekly quota resets soon with ${pct(h.weekly)} left`);
         }
       }
     }
-    if (ceiling !== null && !pin && TIERS.indexOf(lane.tier) > ceiling) {
-      score -= 4;
-      reasons.push("more than this job needs");
-    }
-    const thinking = horseEffort(lane, prefs.workhorses) ?? pickEffort(lane, req.kind, prefs.strategy, light && !pin);
-    return { lane, thinking, score: Math.round(score * 100) / 100, reasons, quota };
+    if (ceiling !== null && !pin && TIERS.indexOf(lane.tier) > ceiling) add("ceiling", "Above tier ceiling", -4, "more than this job needs");
+    let thinking = horseEffort(lane, prefs.workhorses) ?? pickEffort(lane, req.kind, prefs.strategy, light && !pin);
+    thinking = capEffort(lane, thinking, effortCeiling);
+    const total = Math.round(scoreParts.reduce((s, p) => s + p.points, 0) * 100) / 100;
+    return { lane, thinking, score: total, reasons, scoreParts, quota };
   });
 
   ranked.sort((a, b) => b.score - a.score);

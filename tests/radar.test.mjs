@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,6 +11,15 @@ const S = await load("/server/radar.ts");
 const W = await load("/server/radar-wire.ts");
 const C = await load("/shared/contracts.ts");
 const RC = await load("/shared/radar-contracts.ts");
+const Mem = await load("/shared/memory.ts");
+
+// ── A drive root is a folder, not a drive-relative path ──
+assert.equal(Mem.projectFromCommonDir("C:/.git"), "C:/");
+// A file saved with a Windows byte-order mark still has its first record.
+{
+  const record = Mem.cleanRecord({ kind: "note", id: "bom", project: "p", said: "Still here", at: "2026-01-01T00:00:00.000Z" });
+  assert.equal(Mem.parseRecords(`\uFEFF${Mem.toLine(record)}`).length, 1);
+}
 
 // ── Reading git's answer: clean ──
 const T1 = "1b0c0fbbc4109ea90536915145c854b8550188e7";
@@ -222,6 +231,26 @@ assert.equal(R.gitAtLeast(""), false);
   assert.equal(C.faroSettings.schema.safeParse({ radarTell: "sometimes" }).success, false);
 }
 
+// ── The workspace list: a Windows network share is a folder too ──
+{
+  const paseo = {
+    workspaces: { list: async () => ({ entries: [{ id: "ws-unc", workspaceDirectory: "\\\\server\\share\\repo", title: "Share" }], pageInfo: { hasMore: false } }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+  assert.deepEqual((await W.readInput(paseo)).map((w) => w.id), ["ws-unc"]);
+}
+
+// A daemon that keeps answering "more" with the same cursor must not keep the radar reading for ever.
+{
+  let calls = 0;
+  const paseo = {
+    workspaces: { list: async () => (++calls, { entries: [], pageInfo: { hasMore: true, nextCursor: "same" } }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+  assert.deepEqual(await W.readInput(paseo), []);
+  assert.ok(calls <= 2, `workspace pages read: ${calls}`);
+}
+
 // ── Real git: two worktrees ──
 let hasGit = true;
 try {
@@ -338,6 +367,30 @@ else {
       assert.deepEqual(back.appeared, [back.collisions[0].id], "a collision that came back is new");
     }
 
+    // A pair that reaches the same state on both sides is not compared; when they diverge again, the
+    // clash is new (it was not on screen in the look between) and gets a fresh time.
+    {
+      const { a, b } = await makeRepo();
+      await edit(a, "a.txt", 1, "TWO from 1");
+      git(a, "commit", "-q", "-am", "w1 moves");
+      await edit(b, "a.txt", 1, "TWO from 2");
+      const radar = new S.Radar();
+      const first = await radar.check([ws("w1", a), ws("w2", b)], { fresh: new Set(["w1", "w2"]) });
+      assert.equal(first.collisions.length, 1);
+      const id = first.collisions[0].id;
+      // w2 jumps to w1's commit: both states are the same, so there is nothing to merge.
+      git(b, "reset", "--hard", "w1");
+      const same = await radar.check([ws("w1", a), ws("w2", b)], { fresh: new Set(["w1", "w2"]) });
+      assert.equal(same.collisions.length, 0);
+      // Both edit the same line again, differently: the pair is back, and it is a new collision.
+      await edit(a, "a.txt", 1, "TWO from 1 again");
+      await edit(b, "a.txt", 1, "TWO from 2 again");
+      const again = await radar.check([ws("w1", a), ws("w2", b)], { fresh: new Set(["w1", "w2"]) });
+      assert.equal(again.collisions.length, 1);
+      assert.deepEqual(again.appeared, [id], "the pair left the screen and came back");
+      assert.ok(again.collisions[0].since >= first.collisions[0].since, "its time starts over");
+    }
+
     // Different files: clean, and nothing to report.
     {
       const { a, b } = await makeRepo();
@@ -451,6 +504,28 @@ else {
       // And a left-over temporary index is never left behind.
       const left = (await readdir(tmpdir())).filter((f) => f.startsWith(`faro-radar-${process.pid}-`) && (f.endsWith(".idx") || f.endsWith(".lock")));
       assert.deepEqual(left, []);
+    }
+
+    // Sweeping old temporary indexes: the name says when one was made, because a live one carries the
+    // repository index's old mtime (so git's racy-clean check still sees a same-second edit).
+    {
+      const exists = (path) => stat(path).then(() => true, () => false);
+      const name = (age) => `faro-radar-${process.pid}-sweep-${(Date.now() - age).toString(36)}.idx`;
+      const oldPath = join(tmpdir(), name(20 * 60_000));
+      const livePath = join(tmpdir(), name(0));
+      const longAgo = new Date(Date.now() - 60 * 60_000);
+      try {
+        await writeFile(oldPath, "");
+        await writeFile(livePath, "");
+        // A snapshot copies the index's mtime; a live temporary index can look an hour old.
+        await utimes(livePath, longAgo, longAgo);
+        await S.sweepTemp();
+        assert.equal(await exists(livePath), true, "a temporary index younger than the sweep window is kept");
+        assert.equal(await exists(oldPath), false, "a crashed daemon's old temporary index goes, whatever its mtime");
+      } finally {
+        await rm(oldPath, { force: true });
+        await rm(livePath, { force: true });
+      }
     }
 
     // The default branch order matches the hard checks: origin's HEAD first, then main, then master.

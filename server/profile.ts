@@ -93,6 +93,10 @@ export class Profiles {
   private async write(): Promise<void> {
     if (!this.file) return;
     try {
+      // A turn added while the file was still loading must not write the in-memory part first:
+      // that write would replace the history the load is about to bring in, and nothing would
+      // save the merged result. Wait for the load, then write all of it.
+      await this.loaded?.catch(() => undefined);
       await writeFileAtomic(this.file, JSON.stringify({ v: 1, projects: storable(this.data) }));
     } catch (error) {
       console.error("Faro: profile save:", error);
@@ -186,7 +190,23 @@ export function registerProfile(server: PluginServerContext, deps: ProfileDeps):
   const runs = new Map<string, Run>();
   /** Profiles being read and written now, so a test (and a shutdown) can wait for them. */
   const jobs = new Set<Promise<unknown>>();
+  /** One profile at a time per agent: two turns finishing close together can't write the older
+   * summary last, and their turns reach the project's record in the order they ended. */
+  const chains = new Map<string, Promise<unknown>>();
   const removers: Array<() => void> = [];
+
+  function serial<T>(agentId: string, job: () => Promise<T>): Promise<T> {
+    const run = (chains.get(agentId) ?? Promise.resolve()).then(job, job);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    chains.set(agentId, tail);
+    void tail.then(() => {
+      if (chains.get(agentId) === tail) chains.delete(agentId);
+    });
+    return run;
+  }
 
   const runOf = (agentId: string): Run => {
     let run = runs.get(agentId);
@@ -199,7 +219,11 @@ export function registerProfile(server: PluginServerContext, deps: ProfileDeps):
     return run;
   };
 
-  async function afterTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, waits: readonly Wait[] = [], entries?: readonly ProfileEntry[]): Promise<Profile | null> {
+  function afterTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, waits: readonly Wait[] = [], entries?: readonly ProfileEntry[]): Promise<Profile | null> {
+    return serial(agent.id, () => profileTurn(paseo, agent, turnId, waits, entries));
+  }
+
+  async function profileTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, waits: readonly Wait[], entries?: readonly ProfileEntry[]): Promise<Profile | null> {
     try {
       if (agent.background || !agent.cwd) return null;
       const values = await deps.values().catch(() => null);
@@ -230,8 +254,20 @@ export function registerProfile(server: PluginServerContext, deps: ProfileDeps):
       if (agent.background) return;
       // A new turn starts its waits over; requests still open from before (they can't be) are not carried.
       runs.set(agent.id, { turnId, open: new Map(), waits: [] });
+      if (runs.size > 500) {
+        for (const id of runs.keys()) {
+          if (id !== agent.id) {
+            runs.delete(id);
+            break;
+          }
+        }
+      }
     }),
   );
+
+  // An archived thread never sends the turn end that would clear its run; its open permission
+  // timestamps (and the agent id) would otherwise stay here for the life of the daemon.
+  removers.push(server.addHook("agent.archive.after", async ({ agent }) => void runs.delete(agent.id)));
 
   // The time a turn spends waiting for your answer to a permission request, from the request to the answer.
   removers.push(
@@ -290,6 +326,7 @@ export function registerProfile(server: PluginServerContext, deps: ProfileDeps):
     dispose() {
       for (const remove of removers) remove();
       runs.clear();
+      chains.clear();
       void store.flush();
     },
   };

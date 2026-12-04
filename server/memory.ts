@@ -121,9 +121,12 @@ export class MemoryStore {
     if (!this.file) return;
     const file = this.file;
     this.chain(async () => {
-      this.persisted = this.seq;
+      // Only what the rewrite has actually put on disk may be skipped by a later append. Setting this
+      // before the write would lose a record for good when the write fails (a full disk, a locked file).
+      const folded = this.seq;
       const snapshot = this.list;
       await writeFileAtomic(file, snapshot.length ? `${snapshot.map(toLine).join("\n")}\n` : "");
+      this.persisted = Math.max(this.persisted, folded);
       this.fileLines = snapshot.length;
       this.fileBytes = snapshot.reduce((sum, r) => sum + lineBytes(r), 0);
     });
@@ -269,6 +272,8 @@ export const MEMORY_NOTE = "- `faro_recall` searches what earlier threads in thi
 
 /** One thread may leave this many notes: a runaway agent must not push the project's real history out. */
 export const NOTES_PER_THREAD = 10;
+/** Threads whose note count is remembered. Past this the oldest is forgotten (a thread may then leave ten more). */
+const NOTES_THREADS = 2000;
 
 export type MemoryToolDeps = {
   store: MemoryStore;
@@ -315,7 +320,11 @@ export function memoryTools(deps: MemoryToolDeps): AgentToolDefinition[] {
         const project = await projectFor(agent.cwd);
         const record = noteRecord({ text, ...(files ? { files } : {}), agent, project });
         if (!record) return { text: "Nothing to note.", isError: true };
-        if (await deps.store.add(record)) notes.set(agent.id, left + 1);
+        if (await deps.store.add(record)) {
+          // The count is per thread, and a daemon may see thousands: keep the map bounded.
+          if (!notes.has(agent.id) && notes.size >= NOTES_THREADS) notes.delete(notes.keys().next().value as string);
+          notes.set(agent.id, left + 1);
+        }
         return { text: "Noted for the next agent in this project." };
       },
     }),

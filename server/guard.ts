@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { normPath } from "../shared/path";
 import { git } from "./git";
 
 /**
@@ -21,6 +22,8 @@ export type TurnFacts = {
   edited: string[];
   /** The last check-like command that failed, normalised, or null when the last one passed or none ran. */
   failing: string | null;
+  /** The last check-like command that passed, normalised, or null when the last one failed or none ran. */
+  passed: string | null;
 };
 
 /** Test, build and lint runners: the commands whose failure means "the check is red". */
@@ -47,6 +50,7 @@ export function checkKey(command: string): string {
 export function turnFacts(entries: readonly Entry[], cwd: string): TurnFacts {
   const edited = new Set<string>();
   let failing: string | null = null;
+  let passed: string | null = null;
   let text: string | null = null;
   for (const { item } of entries) {
     if (item.type === "assistant_message" && item.text?.trim()) text = item.text.trim();
@@ -58,9 +62,10 @@ export function turnFacts(entries: readonly Entry[], cwd: string): TurnFacts {
       if (!key) continue;
       const failed = item.status === "failed" || (typeof d.exitCode === "number" && d.exitCode !== 0);
       failing = failed ? key : null;
+      passed = failed ? null : key;
     }
   }
-  return { text, edited: [...edited].sort(), failing };
+  return { text, edited: [...edited].sort(), failing, passed };
 }
 
 // ── Going in circles ───────────────────────────────────────────────────────────────────────────
@@ -100,7 +105,11 @@ export class Thrash {
     this.rounds.set(agentId, list);
     if (list.length < this.streak) return false;
     const same = list.every((r) => r.files === round.files && r.failing === round.failing);
-    if (!same) return false;
+    // A different round breaks the streak: the next three identical ones are a new one and can flag.
+    if (!same) {
+      this.flagged.delete(agentId);
+      return false;
+    }
     const key = `${round.files}|${round.failing}`;
     if (this.flagged.get(agentId) === key) return false;
     this.flagged.set(agentId, key);
@@ -157,18 +166,20 @@ export function escalationReason(status: WorkerStatus | null, failures: number):
 
 export type Touch = { agentId: string; title: string; cwd: string; files: readonly string[]; at: number };
 
-const norm = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/").toLowerCase() : p);
+/** How long an edit counts as a collision with another agent in the same folder. */
+export const TOUCH_WINDOW_MS = 30 * 60_000;
 
 /**
  * The other agents in the same folder that edited any of `mine.files` in the last `windowMs`.
  * Worktrees have their own folder, so they never collide here.
  */
-export function overlaps(mine: Touch, others: Iterable<Touch>, windowMs = 30 * 60_000): Array<{ agentId: string; title: string; files: string[] }> {
-  const files = new Set(mine.files.map(norm));
+export function overlaps(mine: Touch, others: Iterable<Touch>, windowMs = TOUCH_WINDOW_MS): Array<{ agentId: string; title: string; files: string[] }> {
+  const files = new Set(mine.files.map(normPath));
+  const cwd = normPath(mine.cwd);
   const out: Array<{ agentId: string; title: string; files: string[] }> = [];
   for (const o of others) {
-    if (o.agentId === mine.agentId || norm(o.cwd) !== norm(mine.cwd) || mine.at - o.at > windowMs) continue;
-    const shared = o.files.filter((f) => files.has(norm(f)));
+    if (o.agentId === mine.agentId || normPath(o.cwd) !== cwd || mine.at - o.at > windowMs) continue;
+    const shared = o.files.filter((f) => files.has(normPath(f)));
     if (shared.length) out.push({ agentId: o.agentId, title: o.title, files: shared });
   }
   return out;
@@ -429,7 +440,13 @@ export class Calm {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const note = this.drain();
-    if (note) await this.send(note).catch((error) => console.error("Faro: push:", error));
+    if (!note) return;
+    // A send that throws synchronously must not turn the timer's `void flush()` into an unhandled rejection.
+    try {
+      await this.send(note);
+    } catch (error) {
+      console.error("Faro: push:", error);
+    }
   }
 
   dispose(): void {

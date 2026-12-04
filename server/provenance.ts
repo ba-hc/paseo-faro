@@ -102,8 +102,11 @@ export class ProvStore {
   private rewrite(): void {
     if (!this.file) return;
     const file = this.file;
+    // The snapshot is taken now, not when the queued write runs: an `add` that lands between the two
+    // appends its records after this rewrite. Reading the list at execution time would write them in
+    // the rewrite and append them again (a duplicate line, and a fileLines count that disagrees).
+    const snapshot = this.list.slice();
     this.chain(async () => {
-      const snapshot = this.list;
       await writeFileAtomic(file, snapshot.length ? `${snapshot.map(provLine).join("\n")}\n` : "");
       this.fileLines = snapshot.length;
     });
@@ -163,6 +166,7 @@ function patchIdOutput(cwd: string, hashes: readonly string[], timeoutMs: number
       resolve(text);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
     const closing = (code: number | null) => {
       if (code !== 0) failed = true;
       if (++closed === 2) finish(failed ? null : out);

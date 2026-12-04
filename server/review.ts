@@ -138,8 +138,9 @@ export async function lookLeave(cwd: string, take: typeof takeCheckpoint = takeC
 function sinceBase(cwd: string): { base: string; at: string } | null {
   const b = lookStored()[normPath(cwd)]?.base;
   if (!b) return null;
-  const sha = (b.stash ?? b.head).toLowerCase();
-  return /^[0-9a-f]{7,40}$/.test(sha) ? { base: sha, at: b.at } : null;
+  const raw = b.stash ?? b.head;
+  const sha = typeof raw === "string" ? raw.toLowerCase() : "";
+  return /^[0-9a-f]{7,40}$/.test(sha) ? { base: sha, at: typeof b.at === "string" ? b.at : "" } : null;
 }
 
 export async function sinceChanges(cwd: string) {

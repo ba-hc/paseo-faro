@@ -1,6 +1,6 @@
 import { useAgent, useComposer, useRpc, useSettings, type PluginClientContext, type PluginComposerItemProps } from "@getpaseo/plugin/client";
 import { Action, Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { CWD_META, attachContext, faroSettings, projectTools, steerSend } from "../shared/contracts";
 import type { SendMode } from "../shared/steer";
@@ -184,7 +184,7 @@ function RowAction({ c, icon, label, onPress, tone, text, tip, active }: { c: Co
       {...tipProps}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={active === undefined ? undefined : { expanded: active }}
+      accessibilityState={active === undefined ? undefined : { expanded: active }} aria-expanded={active}
       hitSlop={6}
       onPress={(e) => {
         e.stopPropagation?.();
@@ -248,6 +248,11 @@ function SnippetEditor({ c, label, text, onSave, onCancel }: { c: Colors; label:
  */
 function Tools({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
+  // Reads and writes the draft as it is now, not as it was when an async attach/read began.
+  const composerRef = useRef(composer);
+  composerRef.current = composer;
+  const sendingRef = useRef(false);
+  const attachingRef = useRef<string | null>(null);
   const toast = useToast();
   const t = useT();
   const c = theme.colors;
@@ -297,7 +302,8 @@ function Tools({ theme }: PluginComposerItemProps) {
   }, [open, cwd]);
   const [attaching, setAttaching] = useState<string | null>(null);
   const attach = async (what: "diff" | "failure") => {
-    if (attaching) return;
+    if (attachingRef.current) return;
+    attachingRef.current = what;
     setAttaching(what);
     try {
       const result = await fetchAttach({ cwd, what });
@@ -305,14 +311,17 @@ function Tools({ theme }: PluginComposerItemProps) {
         toast.show(result.message);
         return;
       }
-      const current = composer.prompt.trimEnd();
-      composer.setPrompt(current ? `${current}\n\n${result.text}` : result.text);
+      // The draft may have changed while the daemon read the diff: append to what is there now.
+      const latest = composerRef.current;
+      const current = latest.prompt.trimEnd();
+      latest.setPrompt(current ? `${current}\n\n${result.text}` : result.text);
       close();
       toast.show(result.message);
       void focus();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
+      attachingRef.current = null;
       setAttaching(null);
     }
   };
@@ -324,18 +333,23 @@ function Tools({ theme }: PluginComposerItemProps) {
    */
   const sendWhile = async (mode: SendMode) => {
     const draft = composer.prompt.trim();
-    if (!self || !draft || sending) return;
+    if (!self || !draft || sendingRef.current) return;
+    // A double tap lands twice before React renders the busy state: the ref closes that window.
+    sendingRef.current = true;
     const notes = composer.attachments;
     setSending(mode);
     try {
       await sendWhileRpc({ agentId: self.agentId, text: [draft, ...notes.map((a) => a.item.text)].join(NL), mode, hold: mode === "steer" });
       for (const a of notes) composer.removeAttachment({ sourceId: a.sourceId, itemId: a.item.id });
-      composer.setPrompt("");
+      // Clear only the draft that was sent; text typed while the send was in flight stays.
+      const latest = composerRef.current;
+      if (latest.prompt.trim() === draft) latest.setPrompt("");
       close();
       if (mode === "interrupt" || holdSeconds === 0) toast.show(t(mode === "interrupt" ? "Sent. It stopped what it was doing." : "Sent. It joins at the next step."));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
+      sendingRef.current = false;
       setSending(null);
     }
   };
@@ -415,8 +429,10 @@ function Tools({ theme }: PluginComposerItemProps) {
         toast.show(t("No picked element on the clipboard. Use the Faro bookmarklet on your page first (Settings → Faro → DOM bridge)."));
         return;
       }
-      const current = composer.prompt.trimEnd();
-      composer.setPrompt(current ? `${current}\n\n${elementPrompt(el)}` : elementPrompt(el));
+      // The clipboard read is async too: append to the draft as it is now, not the one at the tap.
+      const latest = composerRef.current;
+      const current = latest.prompt.trimEnd();
+      latest.setPrompt(current ? `${current}\n\n${elementPrompt(el)}` : elementPrompt(el));
       close();
       void focus();
     } catch (e) {

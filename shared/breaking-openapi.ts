@@ -100,6 +100,9 @@ const enumOf = (s: Obj): string[] | null => (Array.isArray(s.enum) ? s.enum.map(
 function effective(ctx: Ctx, s: Obj, stack: Set<Obj>): Eff {
   const e: Eff = { type: null, nullable: false, enumVals: null, props: new Map(), required: new Set(), items: undefined, addl: undefined, description: null, parts: [s] };
   if (stack.has(s) || stack.size > 24) return e;
+  // A chain of `allOf`s that each name two copies of the next grows exponentially: the clock has
+  // to be read inside it, not only between the properties a schema lists.
+  tick(ctx);
   stack.add(s);
   try {
     let names: string[] = [];
@@ -515,10 +518,20 @@ function compareSpecs(path: string, was: string | null, before: string | null, a
   }
   const takenOld = new Set<Op>();
   const takenNew = new Set<Op>();
+  // A rename needs exactly one operation gone and one come for that URL shape. Counting each shape
+  // once, instead of scanning every other operation for each one, keeps a huge spec linear.
+  const cameByShape = new Map<string, Op[]>();
+  for (const b of came) {
+    const list = cameByShape.get(b.shape);
+    if (list) list.push(b);
+    else cameByShape.set(b.shape, [b]);
+  }
+  const goneByShape = new Map<string, number>();
+  for (const a of gone) goneByShape.set(a.shape, (goneByShape.get(a.shape) ?? 0) + 1);
   for (const a of gone) {
-    const mates = came.filter((b) => b.shape === a.shape && !takenNew.has(b));
-    const rivals = gone.filter((x) => x.shape === a.shape);
-    if (mates.length !== 1 || rivals.length !== 1) continue;
+    if (goneByShape.get(a.shape) !== 1) continue;
+    const mates = cameByShape.get(a.shape);
+    if (mates?.length !== 1) continue;
     const b = mates[0]!;
     takenOld.add(a);
     takenNew.add(b);

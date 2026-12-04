@@ -81,6 +81,16 @@ async function within<T>(job: Promise<T>, ms: number, none: T): Promise<T> {
   }
 }
 
+/** A synchronous reader can throw before `within` ever sees a promise: its line is left out instead. */
+async function optional<T>(read: (() => T) | undefined): Promise<Awaited<T> | null> {
+  if (!read) return null;
+  try {
+    return (await Promise.resolve().then(read)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Everything the block is made of, read now. */
 export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: string | null }): Promise<ShipFacts> {
   const { cwd } = input;
@@ -100,6 +110,14 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     // The first read of a commit builds its index (seconds on a big repo); later reads come from the cache.
     io.twice ? within(io.twice(cwd), 15_000, null) : Promise.resolve(null),
   ]);
+  // These readers are synchronous: a throw is caught here, not left to crash the whole gather.
+  const [cover, boot, problems, size, bench] = await Promise.all([
+    optional(io.coverage && (() => io.coverage!(cwd))),
+    optional(io.boot && (() => io.boot!(cwd))),
+    optional(io.problems && (() => io.problems!(cwd))),
+    optional(io.size && (() => io.size!(cwd))),
+    optional(io.bench && (() => io.bench!(cwd))),
+  ]);
   const proof = agent ? proofRecord.safeParse(agent.metadata[PROOF_META]) : null;
   const bite = agent ? mutateRecord.safeParse(agent.metadata[MUTATE_META]) : null;
   return {
@@ -110,11 +128,11 @@ export async function gatherShip(io: ShipIo, input: { cwd: string; agentId?: str
     // Reading the proof needs the agent: without one it is unknown, which is not the same as "not run".
     proof: agent ? (proof?.success ? proof.data : null) : undefined,
     bite: bite?.success ? bite.data : null,
-    cover: io.coverage?.(cwd) ?? null,
-    boot: io.boot?.(cwd) ?? null,
-    problems: io.problems?.(cwd) ?? null,
-    size: io.size?.(cwd) ?? null,
-    bench: io.bench?.(cwd) ?? null,
+    cover,
+    boot,
+    problems,
+    size,
+    bench,
     fragile,
     house,
     breaking,
@@ -218,7 +236,8 @@ export type ShipWire = {
 export function registerShip(server: PluginServerContext, deps: ShipDeps): ShipWire {
   const block = async (paseo: PaseoApi, cwd: string, agentId: string | null): Promise<{ enabled: boolean; markdown: string; lines: number }> => {
     if ((await deps.values().catch(() => null))?.prEvidence === false) return { enabled: false, markdown: "", lines: 0 };
-    if (!cwd || !/^(?:[A-Za-z]:[\\/]|\/)/.test(cwd)) return { enabled: true, markdown: "", lines: 0 };
+    // Absolute POSIX paths, drive-letter paths and Windows UNC paths (\\server\share) all count.
+    if (!cwd || !/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(cwd)) return { enabled: true, markdown: "", lines: 0 };
     try {
       const made = await shipFor(daemonIo(paseo, { radarFor: deps.radarFor }), { cwd, agentId });
       return { enabled: true, ...(made.markdown.length > 12_000 ? { markdown: "", lines: 0 } : made) };

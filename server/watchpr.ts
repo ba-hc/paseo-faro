@@ -59,6 +59,8 @@ type Care = {
   agentId: string;
   pr: number | null;
   settings: CareSettings;
+  /** Changes every time the care is turned on: a look or a turn that was under way for an older one never writes over it. */
+  token: string;
   startedAt: string;
   seen: PrSnap | null;
   /** When the timer last fired (or the care began): the next one is `timerMin` later. */
@@ -73,6 +75,10 @@ type Care = {
   held: string | null;
   lastTickAt: number | null;
 };
+
+let careSeq = 0;
+/** Unique per start, even when a care is turned on again in the same millisecond. */
+const careToken = (): string => `${Date.now().toString(36)}-${(++careSeq).toString(36)}`;
 
 export type CareDeps = {
   status: (cwd: string) => Promise<PrStatus>;
@@ -103,7 +109,7 @@ export function careDeps(paseo: PaseoApi, extra: { push: CareDeps["push"]; wakeC
         const ref = paseo.agents.ref(agentId);
         await ref.refresh();
         const snap = ref.current();
-        return snap ? { status: snap.status, metadata: (snap.metadata ?? null) as Record<string, unknown> | null } : null;
+        return snap ? { status: snap.status, metadata: (snap.metadata ?? null) as Record<string, unknown> | null, archived: !!(snap as { archivedAt?: string | null }).archivedAt } : null;
       },
       send: (agentId, text) => paseo.agents.ref(agentId).send(text),
       queue: extra.queue,
@@ -140,6 +146,8 @@ export type CareState = {
 
 export class PrCare {
   private ticking = false;
+  /** Ticks run one at a time: a forced "Check now" waits for one in flight instead of racing its writes. */
+  private queue: Promise<void> = Promise.resolve();
   private readonly make: (paseo: PaseoApi) => CareDeps;
 
   constructor(make: (paseo: PaseoApi) => CareDeps) {
@@ -166,6 +174,23 @@ export class PrCare {
     this.save(all);
   }
 
+  /**
+   * Whether this care is still the one saved for its folder. Turning the care off (or on again for
+   * another thread) replaces or removes it; an await that finishes afterwards must not write it back.
+   */
+  private isCurrent(care: Care): boolean {
+    const now = this.all()[normPath(care.cwd)];
+    if (!now) return false;
+    return care.token ? now.token === care.token : now.startedAt === care.startedAt && now.agentId === care.agentId;
+  }
+
+  /** Saves only while this care still owns its folder; false when it was stopped or replaced meanwhile. */
+  private putIfCurrent(care: Care): boolean {
+    if (!this.isCurrent(care)) return false;
+    this.put(care);
+    return true;
+  }
+
   /** What the panel shows for a folder: null when nobody looks after its PR. */
   view(cwd: string): CareState | null {
     const care = this.all()[normPath(cwd)];
@@ -180,6 +205,7 @@ export class PrCare {
       agentId,
       pr: null,
       settings: cleanCare(patch, { modes: DEFAULT_MODES, timerMin: DEFAULT_TIMER_MIN, autoMerge: false, archiveOnMerge: false }),
+      token: careToken(),
       startedAt: iso(deps.now()),
       seen: null,
       timerAt: deps.now(),
@@ -232,6 +258,14 @@ export class PrCare {
   /** Every watched PR, or one folder's (Check now). */
   async tick(paseo: PaseoApi, opts: { cwd?: string; force?: boolean } = {}): Promise<void> {
     if (this.ticking && !opts.force) return;
+    // A forced tick queues behind one in flight: both read and save the same care records.
+    const job = this.queue.then(() => this.runTick(paseo, opts));
+    this.queue = job.catch(() => undefined);
+    return job;
+  }
+
+  private async runTick(paseo: PaseoApi, opts: { cwd?: string; force?: boolean }): Promise<void> {
+    if (this.ticking && !opts.force) return;
     this.ticking = true;
     try {
       const deps = this.make(paseo);
@@ -244,13 +278,25 @@ export class PrCare {
     }
   }
 
-  /** A thread's turn ended: if its PR is looked after, say what it waits on, in the chat and on the agent. */
+  /**
+   * A thread's turn ended: if its PR is looked after, say what it waits on, in the chat and on the
+   * agent. It runs through the same queue as a look: a tick in flight may end (merge, close) or
+   * replace this care, and the turn must not write an ended one back.
+   */
   async afterTurn(paseo: PaseoApi, agent: { id: string; cwd?: string | null }): Promise<void> {
+    if (!agent.cwd) return;
+    const job = this.queue.then(() => this.runAfterTurn(paseo, agent));
+    this.queue = job.catch(() => undefined);
+    return job;
+  }
+
+  private async runAfterTurn(paseo: PaseoApi, agent: { id: string; cwd?: string | null }): Promise<void> {
     if (!agent.cwd) return;
     const care = this.all()[normPath(agent.cwd)];
     if (!care || care.agentId !== agent.id || care.merged) return;
     const deps = this.make(paseo);
     const status = await deps.status(care.cwd).catch(() => null);
+    if (!this.isCurrent(care)) return;
     const snap = status ? snapOf(status) : null;
     if (!snap || snap.state !== "OPEN") return;
     care.turnAt = iso(deps.now());
@@ -258,41 +304,66 @@ export class PrCare {
     care.pr = snap.number;
     this.put(care);
     await this.refreshWait(deps, care, snap, false);
+    if (!this.isCurrent(care)) return;
     await deps.append(care.agentId, `prwait-${care.agentId}-${care.turnAt}`, WAIT_KIND, { pr: snap.number, turnAt: care.turnAt }).catch((error) => console.error("Faro: PR wait card:", error));
   }
 
   // ── One look ──────────────────────────────────────────────────────────────────────────────────
 
   private async look(deps: CareDeps, care: Care, force: boolean): Promise<void> {
+    if (!this.isCurrent(care)) return;
     const now = deps.now();
-    if (!force && care.lastTickAt !== null && now - care.lastTickAt < MIN_GAP_MS) return;
-    // Merged and waiting out the archive grace period: nothing to read from GitHub.
+    // Merged and waiting out the archive grace period: nothing to read from GitHub, and the
+    // minute's "read at most this often" gap must not delay the archive by another minute.
     if (care.merged) {
       await this.archiveIfDue(deps, care, now);
       return;
     }
+    if (!force && care.lastTickAt !== null && now - care.lastTickAt < MIN_GAP_MS) return;
     const agent = await deps.fix.agent(care.agentId);
-    if (!agent) {
+    if (!this.isCurrent(care)) return;
+    // `archived`: the thread that looked after it is out of the sidebar, so nothing will act on a wake.
+    if (!agent || agent.archived) {
       this.drop(care.cwd);
+      if (agent) await deps.setMeta(care.agentId, { [PRWAIT_META]: null }).catch(() => undefined);
       await deps.push("Stopped looking after the PR", "The thread that looked after it is gone.", `care:${care.cwd}:gone`, null).catch(() => undefined);
       return;
     }
     const status = await deps.status(care.cwd).catch(() => null);
+    if (!this.isCurrent(care)) return;
     care.lastTickAt = now;
     const snap = status ? snapOf(status) : null;
     if (!status || !snap) {
-      this.put(care);
+      // GitHub's plain answer (not a failed read): the branch has no PR left to look after.
+      if (status && !status.pr && status.available && !status.reason) {
+        this.drop(care.cwd);
+        await deps.setMeta(care.agentId, { [PRWAIT_META]: null }).catch(() => undefined);
+        await deps.push("Stopped looking after the PR", "There's no pull request for this branch anymore.", `care:${care.cwd}:nopr`, null).catch(() => undefined);
+        return;
+      }
+      this.putIfCurrent(care);
       return;
     }
     const events = detect(care.seen, snap, { now, timerMin: care.settings.timerMin, timerAt: care.timerAt });
     let fixQueued = false;
+    let failed = false;
     for (const event of events) {
-      if (event.kind === "timer") care.timerAt = now;
-      const queued = await this.handle(deps, care, status, snap, event, agent.status === "running" || agent.status === "initializing").catch((error) => {
+      let queued: boolean;
+      try {
+        queued = await this.handle(deps, care, status, snap, event, agent.status === "running" || agent.status === "initializing");
+      } catch (error) {
+        // Don't mark this snapshot as seen: a send that failed (the daemon busy, the agent gone
+        // for a moment) is tried again at the next look instead of losing the fix for this head.
         console.error("Faro: PR event:", error);
-        return false;
-      });
+        failed = true;
+        break;
+      }
+      if (event.kind === "timer") care.timerAt = now;
       fixQueued = fixQueued || queued;
+    }
+    if (failed) {
+      this.putIfCurrent(care);
+      return;
     }
     care.seen = snap;
     care.pr = snap.number;
@@ -302,11 +373,12 @@ export class PrCare {
     // A merge already saved the care (waiting out the archive grace period) or dropped it.
     if (events.some((e) => e.kind === "merged")) return;
     if (events.some((e) => e.kind === "closed")) {
+      if (!this.isCurrent(care)) return;
       this.drop(care.cwd);
       await deps.setMeta(care.agentId, { [PRWAIT_META]: null }).catch(() => undefined);
       return;
     }
-    this.put(care);
+    if (!this.putIfCurrent(care)) return;
     await this.refreshWait(deps, care, snap, fixQueued);
     await this.maybeMerge(deps, care, snap, agent.status);
   }
@@ -338,6 +410,7 @@ export class PrCare {
     const vars: Record<string, string | number> = event.kind === "review" && event.fresh.length ? { n, k: event.fresh.length } : { n, what };
     const tone = event.kind === "timer" ? "note" : "bad";
     if (mode === "context") {
+      if (!this.isCurrent(care)) return false;
       await this.keepContext(deps, care, eventText(code, vars).slice(0, 300), code, vars);
       await card(code, tone, vars, "context");
       return false;
@@ -353,6 +426,8 @@ export class PrCare {
       return false;
     }
     const parts = await this.partsFor(deps, care, status, snap, event);
+    // The care may have been turned off while the log or the comments were being read.
+    if (!this.isCurrent(care)) return false;
     if (!parts.length) {
       await card(code, tone, vars, "you");
       return false;
@@ -389,27 +464,32 @@ export class PrCare {
 
   /** "As context": the event is kept on the agent for its next turn, and a card in the chat says so. */
   private async keepContext(deps: CareDeps, care: Care, text: string, code: string, vars: Record<string, string | number>): Promise<void> {
+    if (!this.isCurrent(care)) return;
     const agent = await deps.fix.agent(care.agentId);
+    if (!this.isCurrent(care)) return;
     const raw = agent?.metadata?.[PRCONTEXT_META] as { items?: Array<{ at: string; text: string; code: string; vars: Record<string, string | number> }> } | undefined;
     const items = [...(Array.isArray(raw?.items) ? raw.items : []), { at: iso(deps.now()), text, code, vars }].slice(-5);
     await deps.setMeta(care.agentId, { [PRCONTEXT_META]: { items } }).catch(() => undefined);
   }
 
   private async merged(deps: CareDeps, care: Care, snap: PrSnap, anyway: string | null): Promise<void> {
+    if (!this.isCurrent(care)) return;
     const at = iso(deps.now());
     const n = snap.number;
     await deps.append(care.agentId, `pr-${n}-merged`, PR_EVENT_KIND, { at, tone: "ok", code: anyway ? "merged-anyway" : "merged", vars: anyway ? { n, why: anyway } : { n }, how: null }).catch(() => undefined);
     await deps.setMeta(care.agentId, { [PRWAIT_META]: null }).catch(() => undefined);
+    if (!this.isCurrent(care)) return;
     care.merged = true;
     care.held = null;
     if (care.settings.archiveOnMerge) {
       care.archiveAt = deps.now() + ARCHIVE_GRACE_MS;
       await deps.append(care.agentId, `pr-${n}-archive`, PR_EVENT_KIND, { at, tone: "note", code: "archive-soon", vars: { n, s: Math.round(ARCHIVE_GRACE_MS / 1000) }, how: null }).catch(() => undefined);
-      this.put(care);
+      this.putIfCurrent(care);
     } else this.drop(care.cwd);
   }
 
   private async archiveIfDue(deps: CareDeps, care: Care, now: number): Promise<void> {
+    if (!this.isCurrent(care)) return;
     if (!care.archiveAt) {
       this.drop(care.cwd);
       return;
@@ -422,11 +502,11 @@ export class PrCare {
 
   /** Merge when ready, only with that switch on for this PR and only when every condition holds. */
   private async maybeMerge(deps: CareDeps, care: Care, snap: PrSnap, agentStatus: string | undefined): Promise<void> {
-    if (!care.settings.autoMerge || care.merged) return;
+    if (!this.isCurrent(care) || !care.settings.autoMerge || care.merged) return;
     if (!readyToMerge(snap)) {
       if (care.held) {
         care.held = null;
-        this.put(care);
+        this.putIfCurrent(care);
       }
       return;
     }
@@ -436,10 +516,11 @@ export class PrCare {
     try {
       result = await deps.merge(care.cwd);
     } catch (error) {
+      if (!this.isCurrent(care)) return;
       const message = error instanceof Error ? error.message : String(error);
       if (message !== care.held) {
         care.held = message;
-        this.put(care);
+        this.putIfCurrent(care);
         // A hold you can act on is worth one push; a transient refusal isn't.
         if (isHold(message)) await deps.push(`#${snap.number} is held`, message, `care:${care.cwd}:held:${snap.head}`, care.agentId).catch(() => undefined);
       }
@@ -453,6 +534,7 @@ export class PrCare {
 
   /** The thread's mark: what it waits on, and what wakes it. */
   private async refreshWait(deps: CareDeps, care: Care, snap: PrSnap | null, fixQueued: boolean): Promise<void> {
+    if (!this.isCurrent(care)) return;
     if (!snap || snap.state !== "OPEN" || care.merged) {
       await deps.setMeta(care.agentId, { [PRWAIT_META]: null }).catch(() => undefined);
       return;

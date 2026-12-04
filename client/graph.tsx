@@ -16,7 +16,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle
 import { COUNCIL_META, SWARM_META, archiveTree } from "../shared/contracts";
 import { readRecap } from "../shared/recap";
 import { EASE_FLUID, MONO, R, SANS, agentBucket, ago, alpha, byActivity, folderName, isLight, modelLabel, neutral, roleLabel, type Bucket, type Colors, type Hover } from "./tokens";
-import { Button, DiffStat, Dot, Elapsed, IconButton, Mark, dataAttr, edge, glass, morphMark, useArm, useEase, useReducedMotion } from "./ui";
+import { Button, DiffStat, Dot, Elapsed, IconButton, Mark, dataMark, edge, glass, morphMark, useArm, useEase, useReducedMotion } from "./ui";
 import { Chevron, Collapse, useTooltip } from "./motion";
 import { useT } from "./i18n";
 import { fuzzyHas } from "./fuzzy";
@@ -129,7 +129,7 @@ export function FoldButton({ c, open, label, onPress, size = 20, from = 0, to = 
       {...tip}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ expanded: open }}
+      accessibilityState={{ expanded: open }} aria-expanded={open}
       onPress={onPress}
       style={(st) => [{
         width: size,
@@ -194,7 +194,7 @@ function Flow({ c, axis, style }: { c: Colors; axis: "x" | "y"; style: ViewStyle
         backgroundImage: axis === "x" ? `linear-gradient(90deg, transparent, ${ink}, transparent)` : `linear-gradient(180deg, ${ink}, transparent 60%, ${ink})`,
       } as unknown as ViewStyle)
     : { backgroundColor: alpha(ink, 0.55) };
-  return <View pointerEvents="none" ref={WEB && !reduce ? dataAttr("data-faro-flow", axis) : undefined} style={[{ position: "absolute", borderRadius: 1 }, look, style]} />;
+  return <View pointerEvents="none" ref={dataMark("data-faro-flow", !reduce, axis)} style={[{ position: "absolute", borderRadius: 1 }, look, style]} />;
 }
 
 /** The links from the spine to one child: a tee, or an elbow for the last; lit while the branch works. */
@@ -589,14 +589,18 @@ export function MessageGraph({ c, hostId, touch, onOpen, isShown }: { c: Colors;
   };
 
   // The left and right arrows step through it (web), while this graph is the one on screen.
+  const shownRef = useRef(isShown);
+  useEffect(() => {
+    shownRef.current = isShown;
+  }, [isShown]);
   useEffect(() => {
     if (touch) return;
     return installKeys((key) => {
-      if (key.mod || key.alt || key.typing || key.dialog || (key.key !== "ArrowLeft" && key.key !== "ArrowRight") || !isShown()) return false;
+      if (key.mod || key.alt || key.typing || key.dialog || (key.key !== "ArrowLeft" && key.key !== "ArrowRight") || !shownRef.current()) return false;
       go(stepRef.current + (key.key === "ArrowRight" ? 1 : -1));
       return true;
     });
-  }, [touch, go, isShown]);
+  }, [touch, go]);
 
   const graph = useMemo(() => graphOf(events), [events]);
   const rows = Math.max(1, ...Array.from({ length: graph.cols }, (_, col) => graph.nodes.filter((n) => n.col === col).length));

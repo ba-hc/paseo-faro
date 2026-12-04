@@ -123,9 +123,13 @@ export type GModel = { types: Map<string, GType>; schema: boolean };
 
 const KEYWORDS = new Set(["type", "interface", "input", "enum", "union", "scalar", "schema", "extend", "directive", "query", "mutation", "subscription", "fragment"]);
 
+/** A type is a name wrapped in `[` and `!`; nothing real comes near this, and a fuzzed file can't exhaust the stack. */
+const MAX_TYPE_DEPTH = 32;
+
 /** One file's definitions. Throws `Bad` when the text isn't GraphQL. */
 function parseSdl(file: string, src: string, into: GModel): void {
-  const toks = tokenize(src);
+  const text = src.replace(/^\uFEFF/, "");
+  const toks = tokenize(text);
   let i = 0;
   const peek = (): Tok | undefined => toks[i];
   const is = (v: string): boolean => toks[i]?.t === "punct" && toks[i]!.v === v;
@@ -172,11 +176,12 @@ function parseSdl(file: string, src: string, into: GModel): void {
     return deprecated;
   };
 
-  const typeRef = (): string => {
+  const typeRef = (depth = 0): string => {
+    if (depth > MAX_TYPE_DEPTH) throw new Bad("a type is nested too deeply", lineNow());
     let s: string;
     if (is("[")) {
       i++;
-      s = `[${typeRef()}]`;
+      s = `[${typeRef(depth + 1)}]`;
       take("]");
     } else s = name().v;
     if (is("!")) {
@@ -193,7 +198,7 @@ function parseSdl(file: string, src: string, into: GModel): void {
     if (is("[") || is("{")) {
       const start = first.start;
       skipGroup();
-      return src.replace(/^\uFEFF/, "").slice(start, toks[i - 1]!.end).replace(/\s+/g, " ");
+      return text.slice(start, toks[i - 1]!.end).replace(/\s+/g, " ");
     }
     if (is("$")) {
       i++;
