@@ -362,4 +362,20 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   "Look on hover": "Mirar al pasar",
   "Rest on a card to read its live steps, its question or its summary without opening it. A long press does it on a phone.": "Quédate sobre una tarjeta para leer sus pasos en vivo, su pregunta o su resumen sin abrirla. Una pulsación larga lo hace en el móvil.",
   "Failures, limits and stopped threads go to the top of the board.": "Los fallos, los límites y los hilos detenidos van arriba en el tablero.",
+
+  // 1.25 Swimlane: one orchestrated job on four tracks (mission/Swimlane.tsx)
+  Orchestration: "Orquestación",
+  "Show orchestration": "Mostrar orquestación",
+  "Hide orchestration": "Ocultar orquestación",
+  Request: "Petición",
+  "Main session": "Sesión principal",
+  Workers: "Trabajadores",
+  "1 worker": "1 trabajador",
+  "{n} workers": "{n} trabajadores",
+  "1 wake-up": "1 despertar",
+  "No wake-up yet": "Aún sin despertar",
+  "waiting · turn stays open": "esperando · el turno sigue abierto",
+  "No workers yet": "Aún no hay trabajadores",
+  "Hover or focus a worker for details": "Pasa por encima o enfoca un trabajador para ver el detalle",
+  Briefing: "Instrucciones",
 };

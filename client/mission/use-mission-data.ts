@@ -5,6 +5,7 @@ import { useCallback, useMemo } from "react";
 import { listProfiles } from "../../shared/contracts";
 import type { MissionValues } from "../../shared/mission";
 import { isTaste, readRecap } from "../../shared/recap";
+import { swimlaneRead } from "../../shared/swimlane";
 import { readSnooze } from "../../shared/waiting";
 import { useCrewCount, useCrewProjects } from "../crew";
 import { fuzzyHas } from "../fuzzy";
@@ -72,6 +73,14 @@ export function useMissionData({
   const captainWorkspace = useAgent(captain ?? "", (a) => a.workspaceId);
   const captainWorking = captainStatus === "running" || captainStatus === "initializing";
   const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}), staleTime: 30_000 });
+  // 1.25 Swimlane: the newest orchestrated job on this host. Polls every 5 s only while one runs.
+  const fetchSwimlane = useRpc(swimlaneRead);
+  const swimlane = useQuery({
+    queryKey: ["faro-swimlane", host.id],
+    queryFn: () => fetchSwimlane({}),
+    staleTime: 5_000,
+    refetchInterval: (query) => (query.state.data?.snapshot?.spans.some((s) => s.endMs === null) ? 5_000 : 60_000),
+  });
   const tasteGroups = useAgents({ where: (a) => listed(a) && agentBucket(a) === "needs" && isTaste(readRecap(a.metadata)), groupBy: (a) => a.title?.trim() || "Untitled" });
 
   const cwdGroups = useAgents({ where: (a) => isListed(a) && !isCaptain(a), groupBy: (a) => a.cwd });
@@ -128,6 +137,7 @@ export function useMissionData({
     captainWorkspace,
     captainWorking,
     profiles,
+    swimlane: swimlane.data?.snapshot ?? null,
     tasteGroups,
     prs,
     pairs,

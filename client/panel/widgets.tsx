@@ -1,13 +1,14 @@
 import { useAgent, type AgentRef } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useRef, type ReactNode } from "react";
-import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { useRef, useState, type ReactNode } from "react";
+import { Platform, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import { CriticPanel, usePlanView } from "../contract-plan";
 import { useT } from "../i18n";
 import { DoneReviewing, useReviewLoad } from "../load";
 import { useFlash } from "../motion";
-import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, inkOn, isLight, modelLabel, neutral, type Colors, type Hover } from "../tokens";
-import { Dot, Mark, PixelLoader, dataAttr, edge, ring, soft, useEase } from "../ui";
+import { PROOF_LABELS, type BlastRadiusReport, type InterrogateReport, type ProofLevel } from "../../shared/pstack";
+import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, inkOn, isLight, legible, modelLabel, neutral, type Colors, type Hover } from "../tokens";
+import { Button, Dot, Mark, PixelLoader, dataAttr, edge, ring, soft, useEase, useReducedMotion } from "../ui";
 import { depthTokens } from "../ui/depth";
 import type { TrustKind } from "./types";
 
@@ -266,13 +267,37 @@ export function Fact({ c, label, children }: { c: Colors; label: string; childre
  * Commit or Open a pull request, docks under the scroll on elevated glass, reachable without
  * scrolling past every card. One primary button, 44 px tall for a thumb.
  */
-export function ShipBar({ c, icon, title, sub, busy, disabled, onPress }: { c: Colors; icon: string; title: string; sub: string; busy: boolean; disabled: boolean; onPress: () => void }) {
+export function ShipBar({
+  c,
+  icon,
+  title,
+  sub,
+  busy,
+  disabled,
+  onPress,
+  proof,
+}: {
+  c: Colors;
+  icon: string;
+  title: string;
+  sub: string;
+  busy: boolean;
+  disabled: boolean;
+  onPress: () => void;
+  /** 1.25: the pre-ship rigor beside the step, e.g. "L4 · 0 findings"; omitted until one ran. */
+  proof?: { level: ProofLevel | null; findings: number | null } | null;
+}) {
+  const t = useT();
   const light = isLight(c.surface0);
   const k = neutral(light);
   const off = busy || disabled;
+  const press = useEase("transform, opacity", 160);
+  const reduce = useReducedMotion();
+  const proofText = proof ? [proof.level ? `L${proof.level}` : null, proof.findings === null ? null : proof.findings === 1 ? t("1 finding") : t("{n} findings", { n: proof.findings })].filter(Boolean).join(" · ") : "";
   return (
     <View
       testID="faro-panel-shipbar"
+      ref={WEB ? (dataAttr("data-faro-depth", "floating") as never) : undefined}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -286,14 +311,24 @@ export function ShipBar({ c, icon, title, sub, busy, disabled, onPress }: { c: C
         ...edge(depthTokens(c.surface0, c.accent).floating.specular),
       } as ViewStyle}
     >
-      <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.small, lineHeight: 16, fontFamily: SANS }}>{sub}</Text>
+      <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+        <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: T.small, lineHeight: 16, fontFamily: SANS }}>{sub}</Text>
+        {proofText ? (
+          <View style={{ flexDirection: "row" }}>
+            <View style={{ height: 18, paddingHorizontal: 7, borderRadius: R.badge, justifyContent: "center", backgroundColor: k.well, ...ring(k.line2) }}>
+              <Text numberOfLines={1} style={{ color: c.foregroundMuted, ...MICRO, fontVariant: ["tabular-nums"] }}>{proofText}</Text>
+            </View>
+          </View>
+        ) : null}
+      </View>
       <Pressable
+        ref={WEB ? (dataAttr("data-faro-press", "") as never) : undefined}
         accessibilityRole="button"
-        accessibilityLabel={`${title}. ${sub}`}
+        accessibilityLabel={proofText ? `${title}. ${sub}. ${proofText}` : `${title}. ${sub}`}
         accessibilityState={{ disabled: off, busy }} aria-disabled={off} aria-busy={busy}
         disabled={off}
         onPress={onPress}
-        style={(st) => ({
+        style={(st) => [{
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
@@ -302,8 +337,9 @@ export function ShipBar({ c, icon, title, sub, busy, disabled, onPress }: { c: C
           borderRadius: 12,
           backgroundColor: c.accent,
           opacity: off ? 0.55 : 1,
-          transform: [{ scale: !off && (st as Hover).pressed ? 0.98 : 1 }],
-        })}
+          // Presses in on the spring; under reduced motion it stays put (no scale at all).
+          transform: [{ scale: !off && !reduce && (st as Hover).pressed ? 0.98 : 1 }],
+        } as ViewStyle, press]}
       >
         {busy ? <PixelLoader color={inkOn(c.accent)} /> : <Icon name={icon} size={16} color={inkOn(c.accent)} />}
         <Text numberOfLines={1} style={{ color: inkOn(c.accent), fontSize: 13, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
@@ -311,3 +347,276 @@ export function ShipBar({ c, icon, title, sub, busy, disabled, onPress }: { c: C
     </View>
   );
 }
+
+// ── 1.25 Pre-ship rigor: Interrogate and Blast Radius, each run only on your tap ─────────────────
+
+/** Micro-labels: 10.5 px, uppercase, +0.07em tracking. */
+const MICRO = { fontSize: 10.5, fontWeight: "600", letterSpacing: 0.07 * 10.5, textTransform: "uppercase", fontFamily: SANS } as const;
+const NUM: TextStyle = { fontVariant: ["tabular-nums"] };
+
+type FindingView = Pick<InterrogateReport["findings"][number], "id" | "title" | "vendor" | "command" | "observed" | "verified">;
+type RiskView = Pick<BlastRadiusReport["risks"][number], "title" | "location" | "boundary" | "likelihood" | "impact">;
+export type InterrogateView = Pick<InterrogateReport, "ranAt" | "droppedCount"> & { findings: readonly FindingView[] };
+export type BlastView = Pick<BlastRadiusReport, "ranAt" | "safeBecause" | "proofLevel" | "boundariesChecked" | "cleared"> & { proofCommand?: string; risks: readonly RiskView[] };
+
+/** Only proven findings count: an adversary's claim that didn't reproduce is dropped, never shown as a finding. */
+export function provenFindings<F extends { verified: boolean }>(report: { findings: readonly F[] } | null | undefined): F[] {
+  return report ? report.findings.filter((f) => f.verified) : [];
+}
+
+/** A small tinted badge: a level, a count. Its text is pushed to 4.5:1 against the surface it sits on. */
+function Badge({ c, label, tone, accessibilityLabel }: { c: Colors; label: string; tone?: string; accessibilityLabel?: string }) {
+  const k = neutral(isLight(c.surface0));
+  return (
+    <View
+      accessibilityLabel={accessibilityLabel}
+      style={{ height: 20, minWidth: 24, paddingHorizontal: 7, borderRadius: R.badge, alignItems: "center", justifyContent: "center", ...(tone ? { backgroundColor: alpha(tone, 0.14), ...ring(alpha(tone, 0.32)) } : { backgroundColor: k.well, ...ring(k.line2) }) }}
+    >
+      <Text numberOfLines={1} style={{ color: tone ? legible(tone, c) : c.foregroundMuted, fontSize: 11, fontWeight: "600", fontFamily: SANS, ...NUM }}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+/** One rigor row: icon, name, a badge, a one-line summary, Run, and a body that unfolds on tap. */
+function RigorRow({
+  c,
+  icon,
+  name,
+  badge,
+  summary,
+  runLabel,
+  busy,
+  disabled,
+  onRun,
+  canExpand,
+  children,
+}: {
+  c: Colors;
+  icon: string;
+  name: string;
+  badge: ReactNode;
+  summary: string;
+  runLabel: string;
+  busy: boolean;
+  disabled: boolean;
+  onRun: () => void;
+  canExpand: boolean;
+  children?: ReactNode;
+}) {
+  const k = neutral(isLight(c.surface0));
+  const [open, setOpen] = useState(false);
+  const ease = useEase("transform, background-color", 160);
+  const reduce = useReducedMotion();
+  const expanded = open && canExpand;
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 9, minHeight: 32 }}>
+        <Pressable
+          ref={WEB ? (dataAttr("data-faro-press", "") as never) : undefined}
+          accessibilityRole="button"
+          accessibilityState={{ expanded, disabled: !canExpand }}
+          accessibilityLabel={`${name}. ${summary}`}
+          disabled={!canExpand}
+          onPress={() => setOpen((v) => !v)}
+          style={(st) => [
+            {
+              flex: 1,
+              minWidth: 0,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 9,
+              minHeight: 32,
+              paddingHorizontal: 6,
+              marginLeft: -6,
+              borderRadius: 8,
+              backgroundColor: canExpand && (st as Hover).hovered ? k.hover : "transparent",
+              transform: [{ scale: canExpand && !reduce && (st as Hover).pressed ? 0.99 : 1 }],
+            } as ViewStyle,
+            ease,
+          ]}
+        >
+          <Icon name={icon} size={15} color={c.foregroundMuted} />
+          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>
+            {name}
+          </Text>
+          {badge}
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS, ...NUM }}>
+            {summary}
+          </Text>
+          {canExpand ? (
+            <View style={[{ transform: [{ rotate: expanded ? "180deg" : "0deg" }] }, ease]}>
+              <Icon name="ChevronDown" size={13} color={c.foregroundMuted} />
+            </View>
+          ) : null}
+        </Pressable>
+        <Button c={c} size="xs" variant="secondary" icon={busy ? undefined : "Play"} label={runLabel} busy={busy} disabled={disabled} accessibilityLabel={`${runLabel}: ${name}`} onPress={onRun} />
+      </View>
+      {expanded ? <View style={{ gap: 8, paddingLeft: 24 }}>{children}</View> : null}
+    </View>
+  );
+}
+
+/**
+ * The Overview's pre-ship rigor strip (1.25). Interrogate: only verified adversarial findings count, each with
+ * the command that reproduced it and what it printed; unproven claims are dropped and only counted. Blast
+ * Radius: the proof level (L1 asserted … L5 live repro), one line on why it is safe, the boundaries checked,
+ * and the risks against the invariants it cleared. Nothing runs until you tap Run.
+ */
+export function PreShipRigor({
+  c,
+  interrogate,
+  blast,
+  busy,
+  onInterrogate,
+  onBlast,
+  onVerifySetup,
+}: {
+  c: Colors;
+  interrogate: InterrogateView | null;
+  blast: BlastView | null;
+  busy: "interrogate" | "blast" | "verify" | null;
+  onInterrogate: () => void;
+  onBlast: () => void;
+  onVerifySetup?: () => void;
+}) {
+  const t = useT();
+  const k = neutral(isLight(c.surface0));
+  const proven = provenFindings(interrogate);
+  const dropped = interrogate?.droppedCount ?? 0;
+  const iSummary = !interrogate
+    ? t("Not run yet")
+    : [
+        proven.length === 0 ? t("No proven finding") : proven.length === 1 ? t("1 proven finding") : t("{n} proven findings", { n: proven.length }),
+        dropped ? t("{n} unproven dropped", { n: dropped }) : "",
+        t(ago(new Date(interrogate.ranAt).toISOString())),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+  const level = blast?.proofLevel ?? null;
+  const levelTone = level === null ? undefined : level >= 4 ? c.statusSuccess : level === 3 ? c.accent : c.statusWarning;
+  const bSummary = blast ? `${t("Safe because:")} ${blast.safeBecause}` : t("Not run yet");
+  return (
+    <View
+      testID="faro-panel-rigor"
+      ref={WEB ? (dataAttr("data-faro-depth", "surface") as never) : undefined}
+      style={{ gap: 6, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, backgroundColor: k.raised, ...edge(depthTokens(c.surface0, c.accent).surface.shadow) }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 22 }}>
+        <Text style={{ flex: 1, color: c.foregroundMuted, ...MICRO }}>{t("Pre-ship rigor")}</Text>
+        {onVerifySetup ? (
+          <Button c={c} size="xs" variant="ghost" icon="ClipboardCheck" label={t("Verify setup")} busy={busy === "verify"} disabled={!!busy} accessibilityLabel={t("Write .faro/verify.md for this repository")} onPress={onVerifySetup} />
+        ) : null}
+      </View>
+
+      <RigorRow
+        c={c}
+        icon="Crosshair"
+        name={t("Interrogate")}
+        badge={
+          <Badge
+            c={c}
+            label={interrogate ? String(proven.length) : "–"}
+            tone={interrogate ? (proven.length ? c.statusWarning : c.statusSuccess) : undefined}
+            accessibilityLabel={proven.length === 1 ? t("1 proven finding") : t("{n} proven findings", { n: proven.length })}
+          />
+        }
+        summary={iSummary}
+        runLabel={interrogate ? t("Run again") : t("Run")}
+        busy={busy === "interrogate"}
+        disabled={!!busy}
+        onRun={onInterrogate}
+        canExpand={proven.length > 0 || dropped > 0}
+      >
+        {proven.map((f) => (
+          <View key={f.id} style={{ gap: 4, padding: 9, borderRadius: 9, backgroundColor: k.well, ...ring(k.line2) }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <Icon name="CircleAlert" size={13} color={legible(c.statusWarning, c)} />
+              <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>
+                {f.title}
+              </Text>
+              <Text numberOfLines={1} style={{ color: c.foregroundMuted, ...MICRO }}>
+                {f.vendor}
+              </Text>
+            </View>
+            <Text style={{ color: c.foregroundMuted, ...MICRO }}>{t("Command")}</Text>
+            <Text selectable numberOfLines={2} style={{ color: c.foreground, fontSize: 11.5, fontFamily: MONO }}>
+              {f.command}
+            </Text>
+            <Text style={{ color: c.foregroundMuted, ...MICRO }}>{t("Observed")}</Text>
+            <Text selectable numberOfLines={4} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontFamily: MONO }}>
+              {f.observed}
+            </Text>
+          </View>
+        ))}
+        {dropped ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS, ...NUM }}>
+            {dropped === 1 ? t("1 unproven claim dropped: it didn't reproduce.") : t("{n} unproven claims dropped: they didn't reproduce.", { n: dropped })}
+          </Text>
+        ) : null}
+      </RigorRow>
+
+      <View style={{ height: 1, backgroundColor: k.line2 }} />
+
+      <RigorRow
+        c={c}
+        icon="Target"
+        name={t("Blast radius")}
+        badge={
+          <Badge
+            c={c}
+            label={level === null ? "–" : `L${level}`}
+            tone={levelTone}
+            accessibilityLabel={level === null ? t("No proof level yet") : t("Proof level {n}: {label}", { n: level, label: t(PROOF_LABELS[level]) })}
+          />
+        }
+        summary={bSummary}
+        runLabel={blast ? t("Run again") : t("Run")}
+        busy={busy === "blast"}
+        disabled={!!busy}
+        onRun={onBlast}
+        canExpand={!!blast}
+      >
+        {blast ? (
+          <>
+            <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{`${t(PROOF_LABELS[blast.proofLevel])}${blast.proofCommand ? ` · ${blast.proofCommand}` : ""}`}</Text>
+            <Text style={{ color: c.foregroundMuted, ...MICRO }}>{t("Boundaries checked")}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+              {blast.boundariesChecked.length ? (
+                blast.boundariesChecked.map((b) => <Badge key={b} c={c} label={b} />)
+              ) : (
+                <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{t("None crossed")}</Text>
+              )}
+            </View>
+            <Text style={{ color: c.foregroundMuted, ...MICRO, ...NUM }}>{blast.risks.length === 1 ? t("1 risk") : t("{n} risks", { n: blast.risks.length })}</Text>
+            {blast.risks.map((r, i) => (
+              <View key={`${r.boundary}-${i}`} style={{ flexDirection: "row", gap: 7, alignItems: "flex-start" }}>
+                <Icon name="ShieldAlert" size={13} color={r.impact === "high" ? legible(c.statusWarning, c) : c.foregroundMuted} />
+                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                  <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 16, fontFamily: SANS }}>{r.title}</Text>
+                  <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO }}>
+                    {`${r.boundary} · ${t(LEVEL_LABEL[r.likelihood])} / ${t(LEVEL_LABEL[r.impact])} · ${r.location}`}
+                  </Text>
+                </View>
+              </View>
+            ))}
+            <Text style={{ color: c.foregroundMuted, ...MICRO }}>{t("Cleared invariants")}</Text>
+            {blast.cleared.length ? (
+              blast.cleared.map((x, i) => (
+                <View key={`cleared-${i}`} style={{ flexDirection: "row", gap: 7, alignItems: "flex-start" }}>
+                  <Icon name="CircleCheck" size={13} color={legible(c.statusSuccess, c)} />
+                  <Text style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 12, lineHeight: 16, fontFamily: SANS }}>{x}</Text>
+                </View>
+              ))
+            ) : (
+              <Text style={{ color: c.foregroundMuted, fontSize: T.micro, fontFamily: SANS }}>{t("None yet")}</Text>
+            )}
+          </>
+        ) : null}
+      </RigorRow>
+    </View>
+  );
+}
+
+const LEVEL_LABEL: Readonly<Record<"low" | "medium" | "high", string>> = { low: "Low", medium: "Medium", high: "High" };

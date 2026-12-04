@@ -5,6 +5,7 @@ import type { FaroValues } from "../../shared/contracts";
 import { registerAccounts } from "../accounts";
 import { registerAffected } from "../affected-tool";
 import { registerBench } from "../bench";
+import { registerBlastRadius } from "../blast-radius";
 import { registerBoot } from "../boot";
 import { registerBreaking } from "../breaking-tool";
 import { registerComposer } from "../composer-wire";
@@ -16,6 +17,7 @@ import { registerEta } from "../eta";
 import { registerFragile } from "../fragile";
 import { registerHarvest } from "../harvest-wire";
 import { registerHouse } from "../house";
+import { registerInterrogate } from "../interrogate";
 import { registerMemory } from "../memory-wire";
 import { registerLab } from "../lab-wire";
 import { memory } from "../memory";
@@ -36,6 +38,7 @@ import { registerSyntax } from "../syntax";
 import { registerTokenPack } from "../token-wire";
 import { registerTwice } from "../twice";
 import { registerTurns } from "../turns-wire";
+import { registerVerifySetup } from "../verify-setup";
 import { track } from "../track";
 import { setTrackSource } from "../fleet";
 import type { FaroContext } from "./context";
@@ -187,6 +190,12 @@ export function createWires(ctx: FaroContext, services: FaroServices, runtime: F
   const stack = registerStack(server, { values, gate: lab.gate });
   const tokenPack = registerTokenPack(server);
 
+  // ── 1.25 pstack rigor ──
+  // Interrogate, blast radius and verify setup: RPCs run only on your tap. No hook, timer, prompt text or lead tool, so 0 Turn-1 tokens.
+  const interrogate = registerInterrogate(server, { values });
+  const blastRadius = registerBlastRadius(server);
+  const verifySetup = registerVerifySetup(server);
+
   void runtime;
 
   return {
@@ -219,6 +228,9 @@ export function createWires(ctx: FaroContext, services: FaroServices, runtime: F
     envs,
     stack,
     tokenPack,
+    interrogate,
+    blastRadius,
+    verifySetup,
     async dispose(): Promise<void> {
       // 1.13 dispose
       safety.dispose();
@@ -245,6 +257,10 @@ export function createWires(ctx: FaroContext, services: FaroServices, runtime: F
       twice.dispose();
       stack.dispose();
       tokenPack.dispose();
+      // 1.25 dispose
+      interrogate.dispose();
+      blastRadius.dispose();
+      verifySetup.dispose();
       turns.dispose();
       peeks.dispose();
       mission.dispose();

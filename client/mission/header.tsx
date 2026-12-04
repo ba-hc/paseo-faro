@@ -1,20 +1,26 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Text, TextInput, View, type ViewStyle } from "react-native";
+import { Platform, Text, TextInput, View, type ViewStyle } from "react-native";
 import { RollLine, SLOT } from "../flair";
 import { YourQueue } from "../load";
 import { openFaro } from "../nav";
 import { SANS, accentInk, alpha, isLight, neutral, type Colors } from "../tokens";
-import { Button, Dot, Enter, IconButton, Kbd, Segmented, edge, useReducedMotion } from "../ui";
+import { Button, Dot, Enter, IconButton, Kbd, Segmented, dataAttr, edge, useEase, useReducedMotion } from "../ui";
 import { useT } from "../i18n";
 import { depthTokens, specularTop } from "../ui/depth";
 import { telemetryCells, telemetryCollapsed, type TelemetryCell } from "./telemetry";
 import { MAX_W } from "./helpers";
 import { useMissionModel } from "./model";
 
+const WEB = Platform.OS === "web";
+
+/** Micro-labels: 10.5 px, uppercase, +0.07em tracking (Taste v2.5). */
+const MICRO_LABEL = { fontSize: 10.5, fontWeight: "600", letterSpacing: 0.07 * 10.5, textTransform: "uppercase", fontFamily: SANS } as const;
+
 export function MissionHeader() {
   const m = useMissionModel();
   const { c, k, t, layout, search, setSearch, searchFocused, setSearchFocused, openFirst, touch, pad } = m;
   const reduce = useReducedMotion();
+  const focusEase = useEase("box-shadow", 180);
 
   const summary =
     m.total === 0 ? (
@@ -25,7 +31,7 @@ export function MissionHeader() {
 
   const searchField = (
     <View
-      style={{
+      style={[{
         flexDirection: "row",
         alignItems: "center",
         gap: 7,
@@ -37,8 +43,9 @@ export function MissionHeader() {
         paddingRight: 5,
         borderRadius: 9,
         backgroundColor: k.well,
-        ...edge(`inset 0 0 0 1px ${searchFocused ? k.line : k.line2}${searchFocused ? `, 0 0 0 3px ${alpha(c.accent, 0.16)}` : ""}`),
-      }}
+        // Same two shadow layers focused or not (the halo only goes transparent), so the ring eases instead of snapping.
+        ...edge(`inset 0 0 0 1px ${searchFocused ? k.line : k.line2}, 0 0 0 3px ${alpha(c.accent, searchFocused ? 0.16 : 0)}`),
+      } as ViewStyle, focusEase]}
     >
       <Icon name="Search" size={14} color={c.foregroundMuted} />
       <TextInput
@@ -140,6 +147,7 @@ export function TelemetryRibbon({ c, cells, width }: { c: Colors; cells: readonl
   return (
     <View
       testID="faro-mission-telemetry"
+      ref={WEB ? (dataAttr("data-faro-depth", "surface") as never) : undefined}
       accessibilityRole="summary"
       accessibilityLabel={`${t("Mission telemetry")}: ${label}`}
       style={{
@@ -176,12 +184,12 @@ export function TelemetryRibbon({ c, cells, width }: { c: Colors; cells: readonl
             } as ViewStyle}
           >
             <Dot color={tone} live={cell.pulse} size={7} />
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, fontWeight: "500", letterSpacing: 0.1, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, ...MICRO_LABEL, fontVariant: ["tabular-nums"] }}>
               {t(cell.label)}
             </Text>
             <View style={{ flex: 1 }} />
             {/* Counts sit right-aligned in a fixed slot, so the columns line up as the numbers roll. */}
-            <View style={{ minWidth: 20, alignItems: "flex-end" }}>
+            <View style={{ minWidth: 28, alignItems: "flex-end" }}>
               <RollLine text={SLOT} n={cell.n} size={15} color={c.foreground} numberColor={cell.strong ? (cell.tone === "accent" ? accentInk(c) : c.foreground) : c.foreground} numberWeight={cell.strong ? "700" : "600"} />
             </View>
           </View>

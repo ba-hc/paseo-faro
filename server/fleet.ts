@@ -2,7 +2,19 @@ import type { PaseoApi } from "./paseo";
 import { isAbsolute } from "node:path";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { DEFAULT_WORKHORSES, DELEGATED_BY, ROUTE_META, taskKind, type FaroValues, type RoutePickOut } from "../shared/contracts";
+import {
+  DEFAULT_WORKHORSES,
+  DELEGATED_BY,
+  LABEL_ROLE,
+  ORCHESTRATOR_META,
+  ROLE_META,
+  ROLE_ORCHESTRATOR,
+  ROUTE_META,
+  isOrchestratorAgent,
+  taskKind,
+  type FaroValues,
+  type RoutePickOut,
+} from "../shared/contracts";
 import {
   KIND_LABEL,
   cleanGlobs,
@@ -463,6 +475,9 @@ async function collect(paseo: PaseoApi, agentId: string, seconds: number, verify
     // Marked here, before `collecting` is cleared, so the turn-after hook sees either "being
     // collected" or "collected" while this answer is on its way back to the lead.
     if ((result.status === "idle" || result.status === "error") && !checksLeadOf(agentId)) markReviewCollected(agentId);
+    // 1.25: a lead that collected its orchestrator itself (faro_result or wait=true) gets no second wake-up.
+    if ((result.status === "idle" || result.status === "error") && (orchestratorIds.has(agentId) || isOrchestratorAgent(snap?.metadata as Record<string, unknown> | null | undefined)))
+      remember(collectedOrchestrators, agentId);
     return { text: lines.join("\n"), status: result.status, isError: result.status === "error", ...(verified ? { verified: verified.status } : {}) };
   } finally {
     collectingEnd(agentId);
@@ -487,7 +502,19 @@ async function spawnDelegate(
   paseo: PaseoApi,
   current: FaroValues | null,
   caller: Caller,
-  req: { task: string; title?: string; kind: TaskKind; prefer?: string; avoid: string[]; escalate: boolean; ignoreLoad?: boolean; attempt?: number },
+  req: {
+    task: string;
+    title?: string;
+    kind: TaskKind;
+    prefer?: string;
+    avoid: string[];
+    escalate: boolean;
+    ignoreLoad?: boolean;
+    attempt?: number;
+    /** 1.25: what the child carries beyond its route (an orchestrator's role and isolation, a worker's layer). */
+    extraMeta?: Record<string, string | boolean>;
+    labels?: Record<string, string>;
+  },
 ): Promise<{ result: RouteResult; pick: Pick | null; childId: string | null; flight?: Flight; sizeBucket?: SizeBucket }> {
   // A review goes to a vendor other than the checks writer when one can take it: in r11b both
   // helpers stacked on Codex while every OpenCode lane stayed idle. If Codex is the only lane,
@@ -531,7 +558,8 @@ async function spawnDelegate(
     prompt: req.task,
     title,
     parent: caller.id,
-    metadata: { ...routeMeta(pick, req.kind), [DELEGATED_BY]: caller.id, [FLIGHT_META.size]: sizeBucket, [FLIGHT_META.mode]: flight.mode, [FLIGHT_META.ceiling]: flight.thinkingCeiling },
+    metadata: { ...routeMeta(pick, req.kind), [DELEGATED_BY]: caller.id, [FLIGHT_META.size]: sizeBucket, [FLIGHT_META.mode]: flight.mode, [FLIGHT_META.ceiling]: flight.thinkingCeiling, ...(req.extraMeta ?? {}) },
+    ...(req.labels ? { labels: req.labels } : {}),
   };
   const child = caller.workspaceId
     ? await paseo.workspaces.ref(caller.workspaceId).agents.create(options)
@@ -684,6 +712,10 @@ export async function checksHandover(paseo: PaseoApi, childId: string, failure?:
   const leadId = checksLeadOf(childId);
   const track = leadId ? checksTracks.get(leadId) : null;
   if (!leadId || !track || track.collected || track.expired) return null;
+  // 1.25: the lead handed its job to an isolated orchestrator and sleeps until the one wake-up; a checks
+  // steer now is the noisy intermediate step the orchestrator exists to keep away. The writer stays on
+  // the track (faro_result "checks" still reads it) and stops with the lead's turn (settleChecksTrack).
+  if (leadsWithOrchestrator.has(leadId)) return null;
   // The writer's turn failed or was cancelled: mark the track so faro_result "checks" answers at once,
   // and tell a lead that is still working now rather than leave it waiting on a dead writer.
   if (failure !== undefined) {
@@ -776,10 +808,31 @@ export function forgetFleetAgent(agentId: string): void {
   collectedReviews.delete(agentId);
   checksSkipped.delete(agentId);
   delegatedThreads.delete(agentId);
+  orchestratorIds.delete(agentId);
+  collectedOrchestrators.delete(agentId);
+  leadsWithOrchestrator.delete(agentId);
 }
 /** Sizes of the fleet's per-agent sets and maps, for tests and diagnostics. */
-export function fleetSizes(): { checksTracks: number; checksSkipped: number; collectedReviews: number; delegatedThreads: number; collecting: number; exhausted: number } {
-  return { checksTracks: checksTracks.size, checksSkipped: checksSkipped.size, collectedReviews: collectedReviews.size, delegatedThreads: delegatedThreads.size, collecting: collecting.size, exhausted: exhaustedUntil.size };
+export function fleetSizes(): {
+  checksTracks: number;
+  checksSkipped: number;
+  collectedReviews: number;
+  delegatedThreads: number;
+  collecting: number;
+  exhausted: number;
+  orchestrators: number;
+  collectedOrchestrators: number;
+} {
+  return {
+    checksTracks: checksTracks.size,
+    checksSkipped: checksSkipped.size,
+    collectedReviews: collectedReviews.size,
+    delegatedThreads: delegatedThreads.size,
+    collecting: collecting.size,
+    exhausted: exhaustedUntil.size,
+    orchestrators: orchestratorIds.size,
+    collectedOrchestrators: collectedOrchestrators.size,
+  };
 }
 function markReviewCollected(childId: string): void {
   if (collectedReviews.size >= 500) collectedReviews.delete(collectedReviews.values().next().value as string);
@@ -809,8 +862,13 @@ export async function reviewHandover(
   if (!meta || meta[ROUTE_META.kind] !== "review") return null;
   const leadId = typeof meta[DELEGATED_BY] === "string" ? (meta[DELEGATED_BY] as string) : null;
   if (!leadId) return null;
-  const lead = (await paseo.agents.ref(leadId).refresh().catch(() => null))?.agent as { status?: string } | undefined;
+  const lead = (await paseo.agents.ref(leadId).refresh().catch(() => null))?.agent as
+    | { status?: string; metadata?: Record<string, unknown> | null; labels?: Record<string, unknown> | null }
+    | undefined;
+  // Only the review's own lead hears it. Under an isolated orchestrator that is the orchestrator, never the
+  // main session above it: an orchestrator that is no longer running already gave its summary.
   if (lead?.status !== "running") return null;
+  const underOrchestrator = orchestratorIds.has(leadId) || isOrchestratorAgent(lead.metadata, lead.labels);
   const lane =
     typeof meta[ROUTE_META.lane] === "string" && meta[ROUTE_META.lane]
       ? (meta[ROUTE_META.lane] as string)
@@ -820,7 +878,7 @@ export async function reviewHandover(
     const why = failure?.trim().replace(/[.!?]+$/, "").slice(0, 300);
     return {
       leadId,
-      text: `Faro: your delegated review${lane ? ` (${lane})` : ""} stopped before it finished${why ? `: ${why}.` : "."} Verify your diff against the spec yourself and finish.`,
+      text: `Faro: your delegated review${lane ? ` (${lane})` : ""} stopped before it finished${why ? `: ${why}.` : "."} ${underOrchestrator ? ORCHESTRATOR_REVIEW_FAILED : "Verify your diff against the spec yourself and finish."}`,
     };
   }
   const raw = (await lastMessages(paseo, childId)).answer;
@@ -830,12 +888,78 @@ export async function reviewHandover(
   // 1.25: a review that answered with JSON findings is kept per lead (CriticFindings), so a later
   // review settles this one and a finding raised again is called out. Prose reviews change nothing.
   const critic = recordCriticFindings(leadId, raw);
-  const lines = [`Faro: your delegated review${lane ? ` (${lane})` : ""} finished. Its findings:`, "", answer, "", "Fix the findings that are right, skip the rest, run the check once, and stop."];
+  const lines = [`Faro: your delegated review${lane ? ` (${lane})` : ""} finished. Its findings:`, "", answer, "", underOrchestrator ? ORCHESTRATOR_REVIEW_NEXT : "Fix the findings that are right, skip the rest, run the check once, and stop."];
   if (critic && critic.ignored > 0) {
     const one = critic.ignored === 1;
     lines.push("", `${critic.ignored} of these ${one ? "was" : "were"} raised by an earlier review too and ${one ? "is" : "are"} still open: fix ${one ? "it" : "them"} or say why not.`);
   }
   return { leadId, text: lines.join("\n"), ...(critic ? { critic } : {}) };
+}
+
+// ── 1.25: the isolated orchestrator ("1 solo wake-up") ───────────────────────────────────────────
+
+/** Orchestrators faro_delegate started (`orchestrate: true`), bounded like the other id sets. */
+const orchestratorIds = new Set<string>();
+/** Leads that handed their job to an orchestrator: their own checks track no longer steers them. */
+const leadsWithOrchestrator = new Set<string>();
+/** Orchestrators whose final answer already reached their main session (handover, faro_result or wait=true). */
+export const collectedOrchestrators = new Set<string>();
+const ORCHESTRATOR_SET_MAX = 500;
+
+function remember(set: Set<string>, id: string): void {
+  if (set.has(id)) return;
+  if (set.size >= ORCHESTRATOR_SET_MAX) set.delete(set.values().next().value as string);
+  set.add(id);
+}
+
+/** Whether `agentId` is an isolated orchestrator this daemon started: its sub-tree's notices stay with it. */
+export function isSilentOrchestrator(agentId: string | null | undefined): boolean {
+  return !!agentId && orchestratorIds.has(agentId);
+}
+
+export const ORCHESTRATOR_REVIEW_NEXT =
+  "Fix the findings that reproduce with one surgical fix delegate, run the checks once more, then end with your final summary for the main session.";
+const ORCHESTRATOR_REVIEW_FAILED = "Read that slice's diff against the contract yourself, run the checks, and go on to your final summary.";
+/** How much of the orchestrator's final summary the main session wakes up to. */
+export const ORCHESTRATOR_HANDOVER_MAX = 4000;
+
+/**
+ * An isolated orchestrator ended its turn (or failed): its main session gets exactly one wake-up with the
+ * final summary, unless it already collected it with faro_result or wait=true. The id is claimed before
+ * the main session is read, so two turn ends (or a retry) never wake the main session twice. Returns what
+ * to send to `mainId`, or null.
+ */
+export async function orchestratorHandover(
+  paseo: PaseoApi,
+  childId: string,
+  failure?: string | null,
+  /** What the caller already holds of the orchestrator (the turn-after hook has it), saving a refresh. */
+  info?: { metadata?: Record<string, unknown> | null; labels?: Record<string, unknown> | null; title?: string | null },
+): Promise<{ mainId: string; text: string } | null> {
+  if (collecting.has(childId) || collectedOrchestrators.has(childId)) return null;
+  const child = (info && info.metadata !== undefined ? info : (await paseo.agents.ref(childId).refresh().catch(() => null))?.agent) as
+    | { metadata?: Record<string, unknown> | null; labels?: Record<string, unknown> | null; title?: string | null }
+    | undefined;
+  const meta = child?.metadata;
+  if (!meta || !(orchestratorIds.has(childId) || isOrchestratorAgent(meta, child?.labels))) return null;
+  const mainId = typeof meta[DELEGATED_BY] === "string" ? (meta[DELEGATED_BY] as string) : null;
+  if (!mainId) return null;
+  // The refresh above may have raced a faro_result call or another turn end.
+  if (collecting.has(childId) || collectedOrchestrators.has(childId)) return null;
+  remember(collectedOrchestrators, childId);
+  const main = (await paseo.agents.ref(mainId).refresh().catch(() => null))?.agent as { archivedAt?: string | null } | undefined;
+  if (!main || main.archivedAt) return null;
+  const name = child?.title?.trim() ? ` "${child.title.trim().slice(0, 70)}"` : "";
+  const last = (await lastMessages(paseo, childId).catch(() => ({ answer: null as string | null }))).answer;
+  if (failure !== undefined) {
+    const why = failure?.trim().replace(/[.!?]+$/, "").slice(0, 300);
+    const lines = [`Faro: your orchestrator${name} (${childId}) stopped before it finished${why ? `: ${why}.` : "."}`];
+    if (last?.trim()) lines.push("", "Its last answer:", "", handoverAnswer(last, ORCHESTRATOR_HANDOVER_MAX));
+    lines.push("", "Look at what its workers changed (git status), then finish the job or tell the user what is left.");
+    return { mainId, text: lines.join(NL_CHAR) };
+  }
+  const summary = last?.trim() ? handoverAnswer(last, ORCHESTRATOR_HANDOVER_MAX) : "(no final summary: read its thread and git status)";
+  return { mainId, text: [`Faro: your orchestrator${name} (${childId}) finished. Its final summary:`, "", summary, "", "Check the claims you need, then answer the user."].join(NL_CHAR) };
 }
 
 /**
@@ -978,8 +1102,169 @@ async function collectCouncil(paseo: PaseoApi, chairId: string, ms: number): Pro
 
 const NL_CHAR = String.fromCharCode(10);
 
+/** faro_delegate's input for every lead. Its fields and bounds are a contract (tests/token-budget.test.mjs). */
+const delegateInput = z.object({
+  task: z.string().min(1).max(32_000).describe("Self-contained brief"),
+  title: z.string().max(70).optional(),
+  kind: taskKind.optional(),
+  model: z.string().max(40).optional(),
+  avoid: z.array(z.string().max(80)).max(16).optional(),
+  attempt: z.number().int().min(1).max(10).optional(),
+  escalate: z.boolean().optional(),
+  wait: z.boolean().optional(),
+  wait_seconds: z.number().int().min(10).max(1500).optional(),
+});
+/** 1.25, Orchestrator leads only: hand the whole job to an isolated orchestrator that wakes the lead once. */
+const delegateLayered = delegateInput.extend({
+  orchestrate: z.boolean().optional().describe("Lead-tier orchestrator runs it all, wakes you once"),
+});
+const waitSecondsInput = z.number().int().min(0).max(1500).optional().describe("0 peeks");
+/** faro_result's input for every lead (one agent). */
+const resultInput = z.object({
+  agent: z.string().min(1).describe(`Id or "${CHECKS_ALIAS}"`),
+  wait_seconds: waitSecondsInput,
+});
+/** 1.25, Orchestrator leads and orchestrators: several agents collected in one held-open call. */
+const resultBatch = z.object({
+  agent: z.string().min(1).max(120).optional().describe(`Id or "${CHECKS_ALIAS}"`),
+  agents: z.array(z.string().min(1).max(120)).max(16).optional().describe("Ids, collected together"),
+  wait_seconds: waitSecondsInput,
+});
+
+/**
+ * 1.25: `faro_delegate({ orchestrate: true })`. Starts the isolated orchestrator on a lead-tier lane (routed
+ * as `plan`, the best lane for the job rather than the least busy or a fast worker), tagged so its own
+ * workers, checks and reviews report to it and only its final summary reaches the lead, once.
+ */
+async function startOrchestrator(
+  paseo: PaseoApi,
+  current: FaroValues | null,
+  lead: Caller,
+  req: { task: string; title?: string; model?: string; avoid: string[]; wait: boolean; wait_seconds?: number },
+): Promise<{ text: string; isError?: boolean; structuredContent?: unknown }> {
+  const { result, pick, childId } = await spawnDelegate(paseo, current, lead, {
+    task: req.task,
+    title: req.title ?? `Orchestrator · ${req.task.split("\n")[0] ?? ""}`.slice(0, 70),
+    kind: "plan",
+    prefer: req.model,
+    avoid: req.avoid,
+    escalate: false,
+    ignoreLoad: true,
+    extraMeta: { [ROLE_META]: ROLE_ORCHESTRATOR, [ORCHESTRATOR_META.silent]: true, [ORCHESTRATOR_META.layer]: "orchestrator" },
+    labels: { [LABEL_ROLE]: ROLE_ORCHESTRATOR },
+  });
+  if (!pick || !childId) return { isError: true, text: `Nobody to orchestrate.\n${describe(result)}` };
+  remember(orchestratorIds, childId);
+  remember(leadsWithOrchestrator, lead.id);
+  const head = `Orchestrator ${childId} started on ${laneLabel(pick)}. It runs the whole job (workers, checks, reviews) and wakes you once with its verified summary.`;
+  if (!req.wait) {
+    const text = `${head}\nDon't poll it: end your turn now, or collect it with faro_result (agent "${childId}").`;
+    return { text, structuredContent: { report: text, agentId: childId, pick: pickOut(pick), kind: "orchestrate" } };
+  }
+  const done = await collect(paseo, childId, req.wait_seconds ?? TOOL_WAIT_MAX_S, current?.verifyResults !== false);
+  const text = `${head}\n\n${done.text}`;
+  return { text, isError: done.isError, structuredContent: { report: text, agentId: childId, pick: pickOut(pick), kind: "orchestrate", status: done.status } };
+}
+
+/**
+ * 1.25: which variant of the tools an agent gets. Absent: a normal lead, whose Turn-1 schemas stay as
+ * they were. "lead": an Orchestrator lead (Home → Orchestrator), which may also delegate with
+ * `orchestrate: true` and collect in batches. "orchestrator": the isolated orchestrator itself, which
+ * batches but never starts another orchestrator.
+ */
+export type ToolLayer = "lead" | "orchestrator";
+
+/** How much of one agent's report a batch keeps, so sixteen answers don't flood the caller. */
+const BATCH_TEXT_MAX = 24_000;
+
+/** `isError` is absent where faro_result never set it (a skipped or stopped checks track): its answers keep their shape. */
+type ResultOne = { agentId: string; text: string; isError?: boolean; status: string; verified?: string };
+
 /** Tools for the main agent: pick a model, delegate, collect, convene a council. */
-export function routingTools(values: () => Promise<FaroValues | null>, convene?: Convene): AgentToolDefinition[] {
+export function routingTools(values: () => Promise<FaroValues | null>, convene?: Convene, layer?: ToolLayer): AgentToolDefinition[] {
+  /** One faro_result answer: the checks alias, a council, or a subagent. */
+  async function resultOne(given: string, wait_seconds: number | undefined, agent: { id: string }, paseo: PaseoApi): Promise<ResultOne> {
+    let id = given;
+    const track = checksTrackOf(agent.id);
+    if (given.trim().toLowerCase() === CHECKS_ALIAS) {
+      if (track?.failed) return { agentId: track.agentId, text: track.failed, isError: true, status: "failed" };
+      if (track?.expired) return { agentId: track.agentId, text: CHECKS_EXPIRED, status: "stopped" };
+      if (!track && checksSkipped.has(agent.id)) return { agentId: "", text: CHECKS_SKIPPED, status: "skipped" };
+      if (!track?.agentId) {
+        // A claimed track is routing its writer right now: saying "none" would send the lead
+        // to start a second one, so name the short wait instead.
+        const text = track
+          ? "Faro is starting the checks track now: call faro_result again in a few seconds, before writing tests of your own."
+          : "No checks track was started for this turn. If the job is more than a few lines, start one with faro_delegate as your notes say.";
+        return { agentId: "", text, status: track ? "starting" : "none" };
+      }
+      id = track.agentId;
+    }
+    if (track && track.agentId === id) {
+      // A writer that already failed answers at once, not with a wait on a dead agent.
+      if (track.failed) return { agentId: id, text: track.failed, isError: true, status: "failed" };
+      if (track.expired) return { agentId: id, text: CHECKS_EXPIRED, status: "stopped" };
+      // A lead waiting on a writer past its deadline gets told to write the tests itself.
+      if (Date.now() - track.at > CHECKS_DEADLINE_MS) {
+        const stopped = await expireChecksTrack(paseo, agent.id).catch(() => null);
+        if (stopped !== null) return { agentId: id, text: stopped, status: "stopped" };
+      }
+    }
+    // Only a thread that could be a council chair is probed: the checks writer and threads
+    // faro_delegate started never are, and the probe is a refresh RPC per call.
+    const knownThread = (track && track.agentId === id) || delegatedThreads.has(id) || checksLeadOf(id) !== null;
+    const council = knownThread ? null : await councilOf(paseo, id);
+    const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? TOOL_WAIT_MAX_S) * 1000) : await collect(paseo, id, wait_seconds ?? TOOL_WAIT_MAX_S, (await values())?.verifyResults !== false);
+    // The timer may have stopped the writer while this call waited on it.
+    if (track && track.agentId === id) {
+      if (track.failed) return { agentId: id, text: track.failed, isError: true, status: "failed" };
+      if (track.expired) return { agentId: id, text: CHECKS_EXPIRED, status: "stopped" };
+      // Delivered (or dead): the deadline timer has nothing left to watch. A peek or timeout keeps it.
+      if (done.status === "idle" || done.status === "error") {
+        track.collected = true;
+        if (track.timer) {
+          clearTimeout(track.timer);
+          delete track.timer;
+        }
+      }
+    }
+    const verified = "verified" in done ? (done.verified as string | undefined) : undefined;
+    // The checks are in: the next step of the playbook, said when it applies rather than once at the start.
+    const text = track?.agentId === id && done.status === "idle" ? `${done.text}\n\n${CHECKS_NEXT}` : done.text;
+    return { agentId: id, text, isError: done.isError, status: done.status, ...(verified ? { verified } : {}) };
+  }
+
+  /** 1.25: several agents in ONE held-open call: all waited on at once, one consolidated report. */
+  async function resultBatchOf(ids: string[], wait_seconds: number | undefined, agent: { id: string }, paseo: PaseoApi) {
+    const settled = await Promise.allSettled(ids.map((id) => resultOne(id, wait_seconds, agent, paseo)));
+    const results: ResultOne[] = settled.map((s, i) =>
+      s.status === "fulfilled"
+        ? s.value
+        : { agentId: ids[i]!, text: `Subagent ${ids[i]}: could not be read: ${s.reason instanceof Error ? s.reason.message : String(s.reason)}`, isError: true, status: "error" },
+    );
+    const count = (pred: (r: ResultOne) => boolean) => results.filter(pred).length;
+    const done = count((r) => r.status === "idle");
+    const failed = count((r) => r.isError || r.status === "error" || r.status === "failed");
+    const waiting = results.filter((r) => r.status === "timeout" || r.status === "starting").map((r) => r.agentId || "checks");
+    const per = Math.max(2000, Math.floor(BATCH_TEXT_MAX / Math.max(1, results.length)));
+    const lines = [`Batch of ${results.length}: ${done} done, ${failed} failed, ${waiting.length} still working.`];
+    if (waiting.length) lines.push(`Still working: call faro_result again with agents ${JSON.stringify(waiting)}.`);
+    results.forEach((r, i) => {
+      const body = r.text.length > per ? `${r.text.slice(0, per)}\n…(clipped)` : r.text;
+      lines.push("", `### ${i + 1}/${results.length} · ${r.agentId || ids[i]}`, body);
+    });
+    const text = lines.join(NL_CHAR);
+    return {
+      text,
+      isError: results.length > 0 && failed === results.length,
+      structuredContent: {
+        report: text,
+        results: results.map((r, i) => ({ agentId: r.agentId || ids[i]!, status: r.status, isError: r.isError === true, ...(r.verified ? { verified: r.verified } : {}) })),
+        pending: waiting,
+      },
+    };
+  }
+
   return [
     defineAgentTool({
       name: "faro_route",
@@ -1007,19 +1292,16 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
       title: "Delegate",
       description:
         "Starts a subagent; returns its id for faro_result, or its answer with wait=true.",
-      input: z.object({
-        task: z.string().min(1).max(32_000).describe("Self-contained brief"),
-        title: z.string().max(70).optional(),
-        kind: taskKind.optional(),
-        model: z.string().max(40).optional(),
-        avoid: z.array(z.string().max(80)).max(16).optional(),
-        attempt: z.number().int().min(1).max(10).optional(),
-        escalate: z.boolean().optional(),
-        wait: z.boolean().optional(),
-        wait_seconds: z.number().int().min(10).max(1500).optional(),
-      }),
-      async execute({ task, title: given, kind: givenKind, model, avoid: avoided, attempt, escalate, wait, wait_seconds }, { agent, paseo }) {
+      // A normal lead's schema is unchanged; only an Orchestrator lead sees `orchestrate` (the cast is for
+      // the types: the schema decides at run time, and `orchestrate` is undefined without it).
+      input: (layer === "lead" ? delegateLayered : delegateInput) as typeof delegateLayered,
+      async execute({ task, title: given, kind: givenKind, model, avoid: avoided, attempt, escalate, wait, wait_seconds, orchestrate }, { agent, paseo }) {
         const current = await values();
+        const callerIsOrchestrator = orchestratorIds.has(agent.id) || isOrchestratorAgent(agent.metadata);
+        if (orchestrate === true) {
+          if (callerIsOrchestrator) return { isError: true, text: "You are the orchestrator: delegate workers, not another orchestrator." };
+          return startOrchestrator(paseo, current, agent, { task, title: given, model, avoid: avoided ?? [], wait: wait === true, wait_seconds });
+        }
         const kind = givenKind ?? (await decideKind(task, current)).kind;
         // A small spec (task-size.ts): in the 1.23 bench a max-effort review there took 3-5 minutes the
         // lead then waited out, on tasks a plain agent finished in 7-10. Answer at once instead.
@@ -1037,6 +1319,8 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
           // 1.23: a review is the lead's last wait: the best other-vendor reviewer, not the least busy lane.
           ignoreLoad: kind === "review",
           attempt: attempt ?? 1,
+          // 1.25: what an orchestrator starts is the swimlane's worker layer.
+          ...(callerIsOrchestrator ? { extraMeta: { [ORCHESTRATOR_META.layer]: "worker" } } : {}),
         });
         if (!pick || !childId) return { isError: true, text: `Nobody to delegate to.\n${describe(result)}` };
         const head = `Subagent ${childId} started on ${laneLabel(pick)} (${KIND_LABEL[kind].toLowerCase()}). Why: ${pick.reasons.slice(0, 3).join("; ") || "top score"}.`;
@@ -1053,61 +1337,25 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
       name: "faro_result",
       title: "Collect result",
       description: `Waits up to ${TOOL_WAIT_MAX_S} s per call for a subagent or council.`,
-      input: z.object({
-        agent: z.string().min(1).describe(`Id or "${CHECKS_ALIAS}"`),
-        wait_seconds: z.number().int().min(0).max(1500).optional().describe("0 peeks"),
-      }),
-      async execute({ agent: given, wait_seconds }, { agent, paseo }) {
-        let id = given;
-        const track = checksTrackOf(agent.id);
-        if (given.trim().toLowerCase() === CHECKS_ALIAS) {
-          if (track?.failed) return { text: track.failed, isError: true, structuredContent: { report: track.failed, agentId: track.agentId, status: "failed" } };
-          if (track?.expired) return { text: CHECKS_EXPIRED, structuredContent: { report: CHECKS_EXPIRED, agentId: track.agentId, status: "stopped" } };
-          if (!track && checksSkipped.has(agent.id)) {
-            return { text: CHECKS_SKIPPED, structuredContent: { report: CHECKS_SKIPPED, agentId: null, status: "skipped" } };
-          }
-          if (!track?.agentId) {
-            // A claimed track is routing its writer right now: saying "none" would send the lead
-            // to start a second one, so name the short wait instead.
-            const text = track
-              ? "Faro is starting the checks track now: call faro_result again in a few seconds, before writing tests of your own."
-              : "No checks track was started for this turn. If the job is more than a few lines, start one with faro_delegate as your notes say.";
-            return { text, structuredContent: { report: text, agentId: null, status: track ? "starting" : "none" } };
-          }
-          id = track.agentId;
+      // A normal lead's schema is unchanged (one required `agent`); Orchestrator leads and orchestrators
+      // also get `agents`. The cast is for the types only.
+      input: (layer ? resultBatch : resultInput) as typeof resultBatch,
+      async execute({ agent: given, agents: many, wait_seconds }, { agent, paseo }) {
+        if (many?.length) {
+          // Dedupe, keep order; a single `agent` beside the list joins it.
+          const ids = [...new Set([...many, ...(given ? [given] : [])].map((s) => s.trim()).filter(Boolean))].slice(0, 16);
+          if (ids.length) return resultBatchOf(ids, wait_seconds, agent, paseo);
         }
-        if (track && track.agentId === id) {
-          // A writer that already failed answers at once, not with a wait on a dead agent.
-          if (track.failed) return { text: track.failed, isError: true, structuredContent: { report: track.failed, agentId: id, status: "failed" } };
-          if (track.expired) return { text: CHECKS_EXPIRED, structuredContent: { report: CHECKS_EXPIRED, agentId: id, status: "stopped" } };
-          // A lead waiting on a writer past its deadline gets told to write the tests itself.
-          if (Date.now() - track.at > CHECKS_DEADLINE_MS) {
-            const stopped = await expireChecksTrack(paseo, agent.id).catch(() => null);
-            if (stopped !== null) return { text: stopped, structuredContent: { report: stopped, agentId: id, status: "stopped" } };
-          }
+        if (!given?.trim()) {
+          const text = 'Name the subagent: `agent: "<id>"` (or `agents: [...]` for several at once).';
+          return { isError: true, text, structuredContent: { report: text, agentId: null, status: "error" } };
         }
-        // Only a thread that could be a council chair is probed: the checks writer and threads
-        // faro_delegate started never are, and the probe is a refresh RPC per call.
-        const knownThread = (track && track.agentId === id) || delegatedThreads.has(id) || checksLeadOf(id) !== null;
-        const council = knownThread ? null : await councilOf(paseo, id);
-        const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? TOOL_WAIT_MAX_S) * 1000) : await collect(paseo, id, wait_seconds ?? TOOL_WAIT_MAX_S, (await values())?.verifyResults !== false);
-        // The timer may have stopped the writer while this call waited on it.
-        if (track && track.agentId === id) {
-          if (track.failed) return { text: track.failed, isError: true, structuredContent: { report: track.failed, agentId: id, status: "failed" } };
-          if (track.expired) return { text: CHECKS_EXPIRED, structuredContent: { report: CHECKS_EXPIRED, agentId: id, status: "stopped" } };
-          // Delivered (or dead): the deadline timer has nothing left to watch. A peek or timeout keeps it.
-          if (done.status === "idle" || done.status === "error") {
-            track.collected = true;
-            if (track.timer) {
-              clearTimeout(track.timer);
-              delete track.timer;
-            }
-          }
-        }
-        const verified = "verified" in done ? done.verified : undefined;
-        // The checks are in: the next step of the playbook, said when it applies rather than once at the start.
-        const text = track?.agentId === id && done.status === "idle" ? `${done.text}\n\n${CHECKS_NEXT}` : done.text;
-        return { text, isError: done.isError, structuredContent: { report: text, agentId: id, status: done.status, ...(verified ? { verified } : {}) } };
+        const one = await resultOne(given, wait_seconds, agent, paseo);
+        return {
+          text: one.text,
+          ...(one.isError !== undefined ? { isError: one.isError } : {}),
+          structuredContent: { report: one.text, agentId: one.agentId || null, status: one.status, ...(one.verified ? { verified: one.verified } : {}) },
+        };
       },
     }),
     ...(convene

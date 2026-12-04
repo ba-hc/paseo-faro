@@ -1,112 +1,195 @@
 # Faro
 
-**Run many coding agents without watching them.** Faro is a [Paseo](https://paseo.sh) plugin. Your agents report back when they finish and ask only when they need you, and their work is checked before anything merges.
+**Hand off the work. Get one message when it's done.**
 
-![Home](docs/screenshots/home.jpg)
+Faro is a [Paseo](https://paseo.sh) plugin for running many coding agents without watching them. Agents report back when they finish, ask only when they need you, and prove their work before anything merges.
 
-**v1.24.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
+![Home](docs/screenshots/home.png)
 
-<sub>Screenshots come from a demo host with made-up projects, taken on Faro 1.11. Home, the sidebar and the panels look different now.</sub>
+**v1.25.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
 
-[Install](#install) · [First steps](#first-steps) · [Commands](#commands) · [Documentation](#documentation) · [Development](#development)
+[Why Faro](#why-faro) · [Showcase](#highlights--ui-showcase) · [Architecture](#architecture--measured-performance) · [Install](#install--first-steps) · [Commands](#slash-commands) · [Docs](#documentation)
 
 ---
 
 ## Why Faro
 
-Most agent apps assume you sit in front of them and read every chat. In practice you start five agents, walk away, and come back to a wall of "Done". Faro is built for the other way of working:
+- **Notification-first.** Start a task and walk away. A push brings back the summary and the next step, or the question with its options as buttons. Every notice has a level, so only what needs you breaks through.
+- **Three layers, one wake-up.** Your main session hands a big job to an isolated orchestrator and stays free. The orchestrator runs the workers, checks and reviews, then wakes your session once, with the result.
+- **Proof before trust.** Under every answer that changed files, a card lists what actually ran. It only says Verified when a check passed after the last edit. `/interrogate` keeps a finding only if its command fails again in your repo.
+- **No always-on prose.** A lead pays 1,208 tokens of Faro on turn 1, and a small Fastlane task pays 40. Summaries, questions and options are parsed from the agent's own last answer, so they cost no model call.
 
-1. **Agents report to you.** When one finishes you get a push with its summary and its next step, or with its question and the options. If it claimed success without running a check, the push says so.
-2. **Only what needs you rises, at its own volume.** Every notice has a level, from a quiet dot to a critical one that always breaks through.
-3. **No model reads your agents to do this.** Summaries, questions and options are parsed from the agent's last answer. That costs no extra tokens, and nothing leaves the machine.
-4. **A claim is checked, not trusted.** Under an answer that changed files, a card lists what actually ran. It reads Verified only when a check passed after the last edit.
+## Highlights & UI showcase
 
-## What it does
+### Mission Control swimlane
 
-- **Your attention:** one inbox for approvals, questions and failures, levelled notices, pushes with the summary or the question, Mission Control, one-tap answers and Rule of Two.
-- **Models and routing:** Auto picks provider, model and effort per task from remaining quota; cheap workhorses build and search; on OpenCode only free or cheap models.
-- **Many models, one task:** Council, Arena and Swarm.
-- **Proof before merge:** evidence under every answer, a [proof lab](docs/FLOWS.md#proof-lab) and [safety checks](docs/FLOWS.md#safety-checks).
-- **Review and ship:** the Overview panel, a [guided review](docs/FLOWS.md#guided-review) from another vendor, Verify, Commit and Open PR.
+One orchestrated job as a Gantt chart on four tracks: you, the main session, the orchestrator, and its workers (build, checks, reviews, fix). The main session sleeps until the single wake-up at the end.
 
-How each piece runs, as diagrams: **[Flows](docs/FLOWS.md)**.
+![Mission Control swimlane](docs/screenshots/mission-swimlane.png)
 
-## Install
+### Routing simulator
+
+See what Auto would pick for a task before you spend anything: provider, model, effort, the fast → balanced → frontier cascade, and the blended price.
+
+![Routing simulator](docs/screenshots/route-sim.png)
+
+### Review and interrogate
+
+The Overview panel shows what changed and what really ran. Its rigor row runs **Interrogate** (two vendors try to break the diff), **Blast radius** (which boundaries the diff crosses, with an L1–L5 proof level) and **Verify setup**.
+
+![Review and interrogate](docs/screenshots/review-interrogate.png)
+
+### Capabilities
+
+27 capabilities in 4 pillars, one tap away from Home.
+
+![Capabilities](docs/screenshots/capabilities-bento.png)
+
+### Themes
+
+Liquid Glass themes with painted wallpapers, legible at WCAG AA contrast in light and dark.
+
+![Themes](docs/screenshots/themes.png)
+
+## Architecture & measured performance
+
+### The 3-layer isolated orchestrator
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor You
+    participant Main as Main session<br/>(always free)
+    participant Orch as Isolated orchestrator<br/>(turn stays open)
+    participant Workers as Cheap workers
+    You->>Main: Task
+    Main->>Orch: faro_delegate({ orchestrate: true })
+    Note over Main: Sleeps. No intermediate steers reach it.
+    par Build
+        Orch->>Workers: Build slices
+    and Checks
+        Orch->>Workers: Checks track
+    and Reviews
+        Orch->>Workers: One review per slice
+    end
+    Workers-->>Orch: faro_result({ agents }), collected as a batch
+    Orch->>Workers: One fix round, if a review found something
+    Orch-->>Main: Final summary: 1 wake-up
+    Main-->>You: Push with the result and the next step
+```
+
+The main session never sees worker chatter, so it stays cheap and ready for your next request. Every flow is drawn in [docs/FLOWS.md](docs/FLOWS.md).
+
+### Measured on this tree
+
+Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1.0, measured with `scripts/bench-micro.mjs`, `scripts/bench-ab.mjs` and `scripts/soak-247.mjs`.
+
+| What | Result |
+|---|---|
+| Turn-1 lead overhead | **1,208 tokens**: 652 open-hook notes + 556 tool schemas. 40 tokens for a Fastlane small task. The longest `mainNote` variant measures 1,223 in `tests/arch-lint.test.mjs`. |
+| Quality/price routing vs fixed frontier Opus pricing | **73.02 %** saved (balanced), **80.52 %** (saver), **87.55 %** (fast → balanced → frontier cascade) |
+| Check-log compression (vitest, node, tsc) | **92.72 %** fewer tokens on average: 15,021 → 1,094 |
+| Rate-limit 429 storms (1,000 storms) | **1,543** wasted retries prevented, **5,851,056** prompt tokens saved; 0-token micro-rungs handle 487 storms |
+| Parallel DAG scheduling (cap = 4) | Median makespan speedup over serial: **1.625×** (n = 8), **2.269×** (n = 16), **3.202×** (n = 32; 3.955× p90) |
+| Native sidecar vs `git` CLI | `rev-parse HEAD` **17.2×** p50 / 23.5× p95 (2.97 ms vs 51.24 ms) · `status --porcelain` **6.55×** p50 / 9.13× p95 (20.55 ms vs 134.58 ms) · `rev-list --count HEAD` **12.77×** p50 / 19.73× p95 (3.88 ms vs 49.61 ms) |
+| WASM accelerator | `estimateTokens` **2.20×** p50 on a 1 MB source corpus, same count as JS (257,741 = 257,741) · `kgrams + winnow` fingerprints **1.74×** p95 |
+| Router decision | **0.032 ms** p50 / 0.109 ms p95 over 1,000 `route-sim` calls |
+| 24/7 soak | 400 cycles (80 h simulated): **0** errors, 0 unhandled rejections, 0 leaked claims or timers; 2,800 routes at 0.059 ms p50 |
+
+### The stack
+
+| Folder | Runs in | Holds |
+|---|---|---|
+| `client/` | Every Paseo app | The UI, written with React Native primitives so one codebase covers desktop, web, iOS and Android. Ships as `client/faro.bundle.js` (~1.85 MB). |
+| `server/` | The Paseo daemon | Hooks, routing, fleet, checks and RPCs. Ships as `server/faro.bundle.js` (~2.44 MB). |
+| `shared/` | Both | Pure logic with no `node:*` imports, held to the invariants in [docs/INVARIANTS.md](docs/INVARIANTS.md). |
+| `native/` | Optional accelerators | `faro-core` (Rust → WASM: tokens, fingerprints) and `faro-native` (Rust sidecar: git). Prebuilt for win32-x64, linux-x64, linux-arm64 and darwin-arm64, each checked by SHA-256 against [the manifest](native/faro-native/manifest.json). Without them, Faro falls back to TypeScript and the `git` CLI. |
+
+## Install & first steps
 
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.24.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.25.0
 ```
 
-There is nothing to build and nothing to install with npm: the repository carries Faro prebuilt. Then, in the app:
+Faro ships prebuilt, so there's nothing to build and no npm install. To update, install the new tag and run `paseo plugin reload faro`.
 
-1. **Settings → Sidebar → View → Faro** for the sidebar.
+Then, in the app:
+
+1. **Settings → Sidebar → View → Faro** to add the sidebar.
 2. **Settings → Appearance** to pick a Faro theme.
-3. **Settings → Notifications**: keep plugin notifications on.
+3. **Settings → Notifications**, and keep plugin notifications on.
 
-To update, install the new tag and run `paseo plugin reload faro`.
+First steps:
 
-## First steps
+1. **Type a task on Home** and leave **Auto** on. The model pill shows what Faro picked and why.
+2. **Walk away.** When the agent finishes, a push brings the summary and the next step.
+3. **Answer from anywhere**: the push, the inbox, the header status button, or Mission Control.
+4. **Open the Overview panel** to see what changed and what ran, then Verify, Commit and Open PR.
+5. **For bigger work**, pick Orchestrator on Home, or try Arena, Council or Swarm.
 
-1. **Type a task on Home** and leave **Auto** on. The model pill shows which model Faro picked, and why.
-2. **Walk away.** When the agent finishes, a push brings its summary and next step. A question comes with its options as buttons.
-3. **Answer from wherever you are**: the push, the inbox, the status button in the header, or Mission Control.
-4. **Open the Overview panel** to see what changed and what really ran, then Verify, Commit and Open PR.
-5. **For bigger work**, try Arena (several models race), Council (several models decide) or Swarm (cheap models build the parts at once).
+## Slash commands
 
-## Commands
-
-| Command | Does |
+| Command | What it does |
 |---|---|
 | `/captain <task>` | Open Mission Control with the task drafted for the Captain. |
-| `/arena <task>` | The same task, several models. |
-| `/swarm <task>` | A bigger task, split and built by cheap models at once. |
-| `/council <decision>` | Several models debate a decision. |
-| `/project <name>: <what to build>` | A new folder with git and an agent. |
+| `/arena <task>` | Run the same task on several models. |
+| `/swarm <task>` | Cheap models split a task and build the parts at once. |
+| `/council <decision>` | Models from several vendors debate a decision. |
+| `/project <name>: <what to build>` | Create a new folder with git and an agent. |
 | `/contract <goal>` | Agree a mission contract before long work. |
 | `/btw <question>` | Ask about this thread on the side. A cheap helper reads it and changes nothing. |
-| `/inbox`, `/mission`, `/next` | Open the inbox, Mission Control, or the next agent waiting. |
-| `/digest` | Push what waits on you now. |
-| `/restart`, `/handoff`, `/branch [turn]` | Continue in a fresh agent, hand the thread off, or branch from before a turn. |
-| `/recall <words>`, `/why <path>[:line]` | Search what earlier threads found; see which thread made a line. |
+| `/interrogate [intent]` | Two vendors try to break your diff. A finding stays only if its command fails again in the repo. |
+| `/blast-radius` | What your diff could break, by boundary, with an L1–L5 proof from the project's check. |
+| `/verify-setup` | Work out how to launch, drive and check this app end to end, and save it to `.faro/verify.md`. |
+| `/inbox [process]` | Open the inbox. Add `process` to take items one at a time. |
+| `/mission` | Open Mission Control. |
+| `/next` | Open the next agent waiting (Ctrl+Shift+.; unread: Ctrl+Shift+,). |
+| `/digest` | Push what's waiting on you now. |
+| `/restart` | Save progress and continue in a fresh agent. |
+| `/handoff` | Hand this thread to a fresh one, with a note you check. |
+| `/branch [turn]` | Start a new thread on its own worktree from before a turn. |
+| `/recall <words>` | Search what earlier threads of this project found. |
+| `/why <path>[:line]` | See which thread made a line, and what it was asked. |
 | `/someday <task>` | Keep a task for when there's spare quota. |
-| `/doctor` | Check the setup: CLIs, quotas, keys, paintings, the project check. |
+| `/doctor` | Check the setup: CLIs, quotas, keys and the project check. |
 
-## How it's built
+## 24/7 operations & privacy
 
-A [Paseo](https://paseo.sh) 0.18 plugin in TypeScript: `client/` runs in every app (React Native primitives, so one codebase covers desktop, web, iOS and Android), `server/` runs in the daemon, and `shared/` is the pure logic both use. Two prebuilt bundles are committed, so installing needs no build.
+Faro runs inside the Paseo daemon. For overnight work, run a standalone daemon as a boot service (on Linux, a systemd user unit with linger) and connect every device to it. Faro's state and timers survive a restart. The full runbook is in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
-## Running it 24/7
-
-Faro runs inside the Paseo daemon. For overnight work, run a standalone daemon as a boot service (on Linux, a systemd user unit with linger) and connect every device to it. Faro's state and timers survive a restart.
-
-## Privacy
-
-There is no telemetry and no account. Faro makes no model call unless a feature says it does, and those calls go to your own providers through Paseo, with secrets masked. What Faro keeps stays on your own machines, mostly in `~/.paseo/` on the host.
+There is no telemetry and no account. Faro makes no model call unless a feature says it does, and those calls go to your own providers through Paseo, with secrets masked. What Faro keeps stays on your machines, mostly in `~/.paseo/` on the host.
 
 ## Documentation
 
-[Docs index](docs/README.md) · [Flows](docs/FLOWS.md) · [Running Faro](docs/OPERATIONS.md) · [Changelog](CHANGELOG.md)
+| Doc | For |
+|---|---|
+| [docs/README.md](docs/README.md) | Index of all docs |
+| [docs/FLOWS.md](docs/FLOWS.md) | Every flow, as diagrams |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Running Faro 24/7 |
+| [docs/INVARIANTS.md](docs/INVARIANTS.md) | Formal invariants of `shared/` |
+| [OVERVIEW.md](OVERVIEW.md) | Codebase overview |
+| [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Development
 
 ```bash
 npm ci
-npm run build       # the two bundles
+npm run build       # rebuilds both bundles
 npm run typecheck
 npm test
 ```
 
-Run `npm run build` before committing: a test fails when a committed bundle doesn't match the source.
+Run `npm run build` before committing. A test fails when a committed bundle doesn't match its source.
 
 ## Credits
 
 - [Paseo](https://paseo.sh) for the app and the plugin API.
-- Working patterns from [Superpowers](https://github.com/obra/superpowers), poteto's pstack and `/sharpen`, Karpathy's notes on working with LLMs, and Anthropic's writing on long-running agent harnesses.
+- Working patterns from [Superpowers](https://github.com/obra/superpowers), poteto's pstack (the source of Interrogate, Blast radius and Verify setup) and `/sharpen`, Karpathy's notes on working with LLMs, and Anthropic's writing on long-running agent harnesses.
 - Ideas borrowed from other agent workspaces: Capy, Orca, T3 Code, Factory Droid, Conductor, Emdash, Nimbalyst, Warp and Cursor's agents.
 - The paintings were generated for Faro.
-- The vendor marks are vector copies from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Vendor marks are vector copies from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 

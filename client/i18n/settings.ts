@@ -391,4 +391,13 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   "Estimated savings: {pct}%": "Ahorro estimado: {pct}%",
   "Fast": "Rápido",
   "Frontier": "Frontera",
+
+  // ── 1.25 rigor slash commands (composer-wire.tsx) ──
+  "Two vendors try to break your diff; only findings that re-run in the repo are kept.":
+    "Dos proveedores intentan romper tu diff; solo se guardan los hallazgos que se reproducen en el repo.",
+  "[what the change should do]": "[qué debería hacer el cambio]",
+  "What your diff could break, by boundary, with an L1–L5 proof from the project's check.":
+    "Qué podría romper tu diff, por frontera, con una prueba L1–L5 de la comprobación del proyecto.",
+  "Work out how to launch, drive and check this app end to end; saves .faro/verify.md.":
+    "Averigua cómo arrancar, recorrer y comprobar esta app de punta a punta; guarda .faro/verify.md.",
 };

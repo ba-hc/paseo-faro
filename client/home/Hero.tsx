@@ -130,6 +130,18 @@ function useScramble(text: string, reduce: boolean): string {
   return shown;
 }
 
+/**
+ * 1.25 optical tracking for the hero's upright faces: large sans display type reads loose at its
+ * default spacing, so it pulls in to −0.028em. Italic serif faces keep their own tighter-than-text em.
+ */
+export const HERO_TRACKING_EM = -0.028;
+
+/** The hero's letter-spacing in px for `display` at `size`. */
+export function heroTracking(display: Pick<DisplayFace, "italic" | "em">, size: number): number {
+  const em = display.italic ? display.em : HERO_TRACKING_EM;
+  return Math.round(em * size * 100) / 100;
+}
+
 export type DisplayFace = { family: string; italic?: boolean; weight: string; size: number; em: number };
 
 /**
@@ -159,7 +171,8 @@ export function Headline({
   const shown = useScramble(text, reduce);
   const size = narrow ? narrowSize(display.size) : display.size;
   const ink = heroInk(light);
-  const line = Math.round(size * 1.08);
+  // A balanced, serene line: tight enough for display type, open enough that two lines breathe.
+  const line = Math.round(size * 1.1);
   return (
     <Animated.View style={[{ alignItems: "center", marginBottom: subtitle ? (narrow ? 12 : 16) : narrow ? 16 : 22, minHeight: line, paddingHorizontal: narrow ? 4 : 12 }, rise]}>
       {glow && WEB ? (
@@ -187,7 +200,7 @@ export function Headline({
           fontWeight: display.weight as "600",
           fontSize: size,
           lineHeight: line,
-          letterSpacing: Math.round(display.em * size * 100) / 100,
+          letterSpacing: heroTracking(display, size),
           textAlign: "center",
           textShadowColor: ink.shadow,
           textShadowRadius: 30,
@@ -205,7 +218,7 @@ export function Headline({
             color: ink.color,
             opacity: 0.7,
             fontSize: 13,
-            lineHeight: 18,
+            lineHeight: 19,
             letterSpacing: -0.08,
             textAlign: "center",
             fontFamily: SANS,

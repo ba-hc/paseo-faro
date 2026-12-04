@@ -5,7 +5,7 @@ import { Text, View } from "react-native";
 import { faroSettings } from "../../shared/contracts";
 import { useT } from "../i18n";
 import { SANS, type Colors } from "../tokens";
-import { Segmented, Switch } from "../ui";
+import { Segmented, Switch, useEase } from "../ui";
 import { MenuHeader, MenuRule } from "./Chips";
 import { DIM_STEPS, nearestDim } from "./fx";
 
@@ -48,8 +48,9 @@ function usePatch(onError: (message: string) => void): (next: Partial<Values>) =
 }
 
 function Line({ c, icon, label, children, disabled }: { c: Colors; icon: string; label: string; children?: ReactNode; disabled?: boolean }) {
+  const fade = useEase("opacity", 220);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 9, minHeight: 36, paddingHorizontal: 8, opacity: disabled ? 0.55 : 1 }}>
+    <View style={[{ flexDirection: "row", alignItems: "center", gap: 9, minHeight: 36, paddingHorizontal: 8, opacity: disabled ? 0.55 : 1 }, fade]}>
       <Icon name={icon} size={14} color={c.foregroundMuted} />
       <Text style={{ flex: 1, color: c.foreground, fontSize: 13, fontFamily: SANS }}>{label}</Text>
       {children ?? null}
@@ -67,9 +68,12 @@ export function BackdropPanel({ c, themeName }: { c: Colors; themeName: string |
   const toast = useToast();
   const settings = useSettings(faroSettings);
   const patch = usePatch((m) => toast.error(m));
+  const fadeEase = useEase("opacity", 220);
   if (settings.status !== "ready") return <View style={{ height: 120 }} />;
   const v = settings.values;
   const plain = v.backdrop === "plain";
+  // 1.25: rows dim and return on the glass spring as the backdrop changes, never with a jump.
+  const fade = { opacity: plain ? 0.55 : 1, ...fadeEase };
   return (
     <View style={{ padding: 6, gap: 2 }}>
       <MenuHeader c={c} title={t("Backdrop")} note={themeName} />
@@ -88,7 +92,7 @@ export function BackdropPanel({ c, themeName }: { c: Colors; themeName: string |
         />
       </View>
       <Line c={c} icon="Moon" label={t("Dim")} disabled={plain} />
-      <View style={{ paddingHorizontal: 4, paddingBottom: 4, opacity: plain ? 0.55 : 1 }} pointerEvents={plain ? "none" : "auto"}>
+      <View style={{ paddingHorizontal: 4, paddingBottom: 4, ...fade }} pointerEvents={plain ? "none" : "auto"}>
         <Segmented
           c={c}
           label={t("Dim")}
@@ -105,7 +109,7 @@ export function BackdropPanel({ c, themeName }: { c: Colors; themeName: string |
       </Line>
       <MenuRule c={c} />
       <Line c={c} icon="PanelLeft" label={t("Glass")} disabled={plain} />
-      <View style={{ paddingHorizontal: 4, paddingBottom: 2, opacity: plain ? 0.55 : 1 }} pointerEvents={plain ? "none" : "auto"}>
+      <View style={{ paddingHorizontal: 4, paddingBottom: 2, ...fade }} pointerEvents={plain ? "none" : "auto"}>
         <Segmented
           c={c}
           label={t("Glass")}

@@ -28,7 +28,7 @@ import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
 import { SANS, agentBucket, alpha, ago, folderName, hairline, isLight, isListed, isUnread, modelLabel, neutral, type Colors, type Hover } from "./tokens";
-import { Chip, Dot, Enter, IconButton, PixelLoader, Segmented, StatusSquare, dataAttr, edge, useEase } from "./ui";
+import { Chip, Dot, Enter, IconButton, PixelLoader, Segmented, StatusSquare, dataAttr, edge, micro, useEase } from "./ui";
 import { onHomeProject, openFaro, shareNavigation, takeHomeProject, type HomeAsk } from "./nav";
 import { activeFaroTheme, canPickFiles, currentThemeKey, pickFiles, switchTheme, type PickedFile } from "./web";
 import { WherePicker } from "./home/ProjectSelector";
@@ -50,7 +50,7 @@ import { useT } from "./i18n";
 import { useDraft } from "./draft";
 import { ReviewBrake, useReviewBrake } from "./load";
 import { FaroFeeds } from "./inbox";
-import { focusGlow, specularTop } from "./ui/depth";
+import { focusGlow, specularTop, wallpaperScrim } from "./ui/depth";
 import { ELEMENT_TAG, elementPrompt, parseElement, speechRecognizer, structureDictation } from "./bridge";
 
 const WEB = Platform.OS === "web";
@@ -313,6 +313,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const startHive = useRpc(hiveStart);
   // The composer's moving ring of light (web.ts draws it on anything with this attribute).
   const beam = useMemo(() => dataAttr("data-faro-beam", "1"), []);
+  // 1.25: the send button gives under a press (ui/depth.ts `[data-faro-press]`).
+  const pressRef = useMemo(() => micro({ press: true }), []);
+  const scrimEase = useEase("opacity, background-color", 600);
 
   /** Changing mode closes the open panel, so the layout doesn't jump under it. */
   const setMode = (next: Mode) => {
@@ -762,7 +765,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         // swaps the hairline for the accent glow in the same slot, so the shadow eases across.
         ...edge(`${specularTop(light)}, inset 0 0 0 0.5px ${(light ? HOME_GLASS.light : HOME_GLASS.dark).edge}, ${k.shadowHome}`),
       } as ViewStyle,
-      composerFocused: edge(`${specularTop(light)}, ${focusGlow(c.accent, light)}, ${k.shadowHome}`),
+      // 1.25: a refined focus ring: the specular top stays lit, a crisp inner accent hairline sits
+      // inside the glass edge and the soft glow outside it, so focus reads without a heavy outline.
+      composerFocused: edge(`${specularTop(light)}, ${focusGlow(c.accent, light)}, inset 0 0 0 0.5px ${alpha(c.accent, light ? 0.34 : 0.46)}, ${k.shadowHome}`),
       input: {
         color: c.foreground,
         fontSize: 14.5,
@@ -848,10 +853,17 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const recentSummary = [waiting > 0 ? t("{count} need you", { count: waiting }) : null, working > 0 ? t("{count} working", { count: working }) : null].filter(Boolean).join(" · ") || t("Recent");
   const currentLabel = mode === "new" ? t("New project") : t(MODES.find((m) => m.key === mode)?.label ?? "Project");
   const glow = busyBackdrop ? alpha(c.surface0, light ? 0.5 : 0.42) : null;
+  // 1.25: a contrast-preserving scrim over a busy wallpaper, just enough that the cards' ink holds AA.
+  const scrim = wallpaperScrim(c.surface0, (light ? HOME_GLASS.light : HOME_GLASS.dark).ink);
 
   return (
     <View testID="faro-home" style={{ flex: 1, backgroundColor: "transparent" }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <FaroFeeds />
+      <View
+        pointerEvents="none"
+        testID="faro-home-scrim"
+        style={[{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: scrim.color, opacity: busyBackdrop && scrim.alpha > 0 ? 1 : 0 }, scrimEase]}
+      />
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{ flexGrow: 1, alignItems: "center", paddingHorizontal: narrow ? 16 : 32, paddingTop: homeTop(win.height, narrow), paddingBottom: 110 }}
@@ -1159,7 +1171,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                     }}
                   />
                 ) : null}
-                <View style={{ marginLeft: 2 }}>
+                <View ref={pressRef as never} style={{ marginLeft: 2 }}>
                   <IconButton
                     c={c}
                     icon="ArrowUp"

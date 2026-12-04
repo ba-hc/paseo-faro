@@ -7,11 +7,14 @@ import { useArmedKey } from "../picker";
 import { useTooltip } from "../motion";
 import { Popover } from "../popover";
 import { R, SANS, alpha, isLight, type Colors, type Hover } from "../tokens";
-import { useEase } from "../ui";
+import { micro, useEase } from "../ui";
 import { ComposerIcon, MenuHeader, MenuRow, MenuRule } from "./Chips";
 
 /** The most presets a host keeps; Save goes quiet at the cap. */
 export const MAX_PRESETS = 12;
+
+/** 1.25: a preset row gives under a press on web (ui/depth.ts `[data-faro-press]`). */
+const PRESS = micro({ press: true });
 
 /** A small icon button inside a preset row; its press doesn't apply the preset. */
 function RowAction({ c, icon, label, onPress, tone }: { c: Colors; icon: string; label: string; onPress: () => void; tone?: string }) {
@@ -102,6 +105,7 @@ function PresetRow({
   }
   return (
     <Pressable
+      ref={PRESS as never}
       accessibilityRole="button"
       accessibilityLabel={t("Preset {name}", { name })}
       accessibilityState={{ selected: active }} aria-selected={active}

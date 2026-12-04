@@ -2,12 +2,17 @@ import { useMemo, useState } from "react";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import type { FaroValues } from "../shared/contracts";
+import { blendedCostPerM } from "../shared/prices";
 import { ROUTE_PRESETS, prefsFromValues, type RoutePresetId } from "../shared/route-presets";
 import { cascadeLadder, diffRouteMatrices, routeSimulate, simulateMatrix } from "../shared/route-sim";
 import { KIND_LABEL, TASK_KINDS, type TaskKind } from "../shared/router";
 import { useFleet, vendorColor } from "./fleet";
 import { useT } from "./i18n";
 import { MONO, R, SANS, alpha, hairline, isLight, type Colors, type Hover, accentInk } from "./tokens";
+import { edge, micro, useEase } from "./ui";
+
+/** Crisp, even-width digits for every price, score and percent the simulator shows. */
+const NUMS = { fontFamily: MONO, fontVariant: ["tabular-nums"] as ["tabular-nums"] };
 
 /** A candidate's blended price as a pill: `$0 Free`, `$0.49/1M`, or `Plan` for a flat subscription. */
 export function costLabel(usdPerM: number | null | undefined, free = "Free", plan = "Plan"): string {
@@ -41,6 +46,10 @@ export function RoutingSimulator({
   const light = isLight(c.surface0);
   const border = hairline(c);
   const activePreset = useMemo(() => ROUTE_PRESETS.find((p) => p.id === presetId) ?? null, [presetId]);
+  // 1.25: pills give under a press and ease their fill on the glass spring; rung cards lift and settle in turn.
+  const press = useMemo(() => micro({ press: true }), []);
+  const rungRefs = useMemo(() => CASCADE_RUNGS.map((_, i) => micro({ lift: true, rise: true, delayMs: i * 60 })), []);
+  const pillEase = useEase("background-color, border-color, opacity", 180);
 
   const draftValues = useMemo(
     () => (activePreset ? { ...values, ...activePreset.patch } : values),
@@ -74,7 +83,7 @@ export function RoutingSimulator({
         <Text style={{ color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS, flex: 1, minWidth: 180 }}>
           {t("Preview presets across all 7 task kinds without saving until you apply.")}
         </Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>
+        <Text style={{ color: c.foregroundMuted, fontSize: 11, ...NUMS }}>
           {`${sim.detail.elapsedMs.toFixed(2)} ms`}
         </Text>
       </View>
@@ -85,22 +94,26 @@ export function RoutingSimulator({
           return (
             <Pressable
               key={p.id}
+              ref={press as never}
               testID={`faro-route-preset-${p.id}`}
               accessibilityRole="button"
               accessibilityLabel={t(p.label)}
               accessibilityState={{ selected: picked }} aria-selected={picked}
               onPress={() => setPresetId(picked ? null : p.id)}
-              style={(st) => ({
-                minHeight: 44,
-                minWidth: 44,
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: R.control,
-                borderWidth: 1,
-                borderColor: picked ? c.accent : border,
-                backgroundColor: picked ? alpha(c.accent, light ? 0.14 : 0.22) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
-                justifyContent: "center",
-              })}
+              style={(st) => [
+                {
+                  minHeight: 44,
+                  minWidth: 44,
+                  paddingHorizontal: 14,
+                  paddingVertical: 8,
+                  borderRadius: 999,
+                  borderWidth: 1,
+                  borderColor: picked ? alpha(c.accent, 0.7) : border,
+                  backgroundColor: picked ? alpha(c.accent, light ? 0.14 : 0.22) : (st as Hover).hovered ? alpha(c.foreground, 0.05) : "transparent",
+                  justifyContent: "center",
+                },
+                pillEase,
+              ]}
             >
               <Text style={{ color: picked ? c.accent : c.foreground, fontSize: 12.5, fontWeight: picked ? "600" : "500", fontFamily: SANS }}>
                 {t(p.label)}
@@ -157,23 +170,27 @@ export function RoutingSimulator({
           return (
             <Pressable
               key={row.kind}
+              ref={press as never}
               testID={`faro-sim-kind-${row.kind}`}
               accessibilityRole="button"
               accessibilityLabel={`${t(KIND_LABEL[row.kind])}: ${row.after?.label ?? t("None")}`}
               accessibilityState={{ selected: active }} aria-selected={active}
               onPress={() => setSelectedKind(row.kind)}
-              style={{
-                minHeight: 44,
-                minWidth: 96,
-                flexGrow: 1,
-                paddingHorizontal: 10,
-                paddingVertical: 7,
-                borderRadius: R.control,
-                borderWidth: 1,
-                borderColor: active ? c.accent : row.changed ? alpha(c.accent, 0.5) : border,
-                backgroundColor: active ? alpha(c.accent, light ? 0.1 : 0.16) : "transparent",
-                gap: 2,
-              }}
+              style={(st) => [
+                {
+                  minHeight: 44,
+                  minWidth: 96,
+                  flexGrow: 1,
+                  paddingHorizontal: 10,
+                  paddingVertical: 7,
+                  borderRadius: R.control,
+                  borderWidth: 1,
+                  borderColor: active ? c.accent : row.changed ? alpha(c.accent, 0.5) : border,
+                  backgroundColor: active ? alpha(c.accent, light ? 0.1 : 0.16) : (st as Hover).hovered ? alpha(c.foreground, 0.04) : "transparent",
+                  gap: 2,
+                },
+                pillEase,
+              ]}
             >
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                 <Text style={{ color: active ? c.accent : c.foreground, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>
@@ -203,21 +220,39 @@ export function RoutingSimulator({
                 accessibilityLabel={t("Estimated savings: {pct}%", { pct: sim.ladder.estimatedSavingsPct })}
                 style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: alpha(c.accent, light ? 0.12 : 0.2) }}
               >
-                <Text style={{ color: accentInk(c), fontSize: 11, fontWeight: "600", fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{`-${sim.ladder.estimatedSavingsPct}%`}</Text>
+                <Text style={{ color: accentInk(c), fontSize: 11, fontWeight: "600", ...NUMS }}>{`-${sim.ladder.estimatedSavingsPct}%`}</Text>
               </View>
             ) : null}
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
             {CASCADE_RUNGS.map((rung, ri) => {
               const pick = sim.ladder[rung.key];
+              const price = pick ? costLabel(blendedCostPerM(pick.lane.provider, pick.lane.model ?? null), t("Free"), t("Plan")) : null;
               return (
                 <View key={rung.key} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexGrow: 1, flexBasis: 120, minWidth: 0 }}>
                   {ri > 0 ? <Icon name="ChevronRight" size={12} color={c.foregroundMuted} /> : null}
                   <View
+                    ref={rungRefs[ri] as never}
                     testID={`faro-route-rung-${rung.key}`}
-                    style={{ flex: 1, minWidth: 0, paddingHorizontal: 8, paddingVertical: 5, borderRadius: R.control, backgroundColor: alpha(c.foreground, light ? 0.04 : 0.06), gap: 1 }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      paddingHorizontal: 9,
+                      paddingVertical: 6,
+                      borderRadius: R.control,
+                      backgroundColor: alpha(c.foreground, light ? 0.04 : 0.06),
+                      ...edge(`inset 0 1px 0 0 rgba(255, 255, 255, ${light ? 0.7 : 0.08}), inset 0 0 0 0.5px ${border}`),
+                      gap: 2,
+                    }}
                   >
-                    <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t(rung.label)}</Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                      <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "600", letterSpacing: 0.2, fontFamily: SANS }}>{t(rung.label)}</Text>
+                      {price ? (
+                        <Text testID={`faro-route-rung-price-${rung.key}`} numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10, ...NUMS }}>
+                          {price}
+                        </Text>
+                      ) : null}
+                    </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0 }}>
                       {pick ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: vendorColor(pick.lane.vendor) }} /> : null}
                       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: pick ? c.foreground : c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
@@ -244,9 +279,9 @@ export function RoutingSimulator({
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <View testID={`faro-route-cost-${idx}`} style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, borderWidth: 1, borderColor: border }}>
-                  <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{costLabel(cand.blendedUsdPerM, t("Free"), t("Plan"))}</Text>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 10.5, ...NUMS }}>{costLabel(cand.blendedUsdPerM, t("Free"), t("Plan"))}</Text>
                 </View>
-                <Text style={{ color: idx === 0 ? c.accent : c.foregroundMuted, fontSize: 12, fontWeight: "600", fontFamily: MONO, fontVariant: ["tabular-nums"] }}>
+                <Text style={{ color: idx === 0 ? c.accent : c.foregroundMuted, fontSize: 12, fontWeight: "600", ...NUMS }}>
                   {`${cand.score >= 0 ? "+" : ""}${cand.score.toFixed(2)}`}
                 </Text>
               </View>
@@ -264,7 +299,7 @@ export function RoutingSimulator({
                       backgroundColor: alpha(pos ? c.accent : c.statusDanger, light ? 0.1 : 0.16),
                     }}
                   >
-                    <Text style={{ color: pos ? c.foreground : c.statusDanger, fontSize: 10.5, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>
+                    <Text style={{ color: pos ? c.foreground : c.statusDanger, fontSize: 10.5, ...NUMS }}>
                       {`${pos ? "+" : ""}${part.points.toFixed(2)} ${t(part.label)}`}
                     </Text>
                   </View>

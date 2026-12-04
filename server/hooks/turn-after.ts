@@ -1,13 +1,13 @@
 /** What Faro does when a turn ends: settle cards, record the turn, notify, and hand on failures. */
 
 import { AUTORUN_META } from "../autorun";
-import { DELEGATED_BY, ROUTE_META, SWARM_META } from "../../shared/contracts";
+import { DELEGATED_BY, ROUTE_META, SWARM_META, isOrchestratorAgent } from "../../shared/contracts";
 import { HIVE_META } from "../../shared/hive";
 import { asksUser } from "../../shared/recap";
 import { redactSecrets } from "../../shared/redact";
 import { FAILED_META } from "../../shared/waiting";
 import { doneNote, failNote, finishPushOn, quietFinish } from "../done";
-import { checksHandover, reviewHandover, settleChecksTrack, sizeBucketOfAgent } from "../fleet";
+import { checksHandover, isSilentOrchestrator, orchestratorHandover, reviewHandover, settleChecksTrack, sizeBucketOfAgent } from "../fleet";
 import { invalidateGitCache } from "../git";
 import { recordTurnEnd } from "../handback";
 import { invalidateCheck } from "../check";
@@ -76,6 +76,19 @@ export function registerTurnAfterHook(
       void reviewNote
         .then((result) => (result ? steering.send(paseo, { agentId: result.leadId, text: result.text, mode: "steer", hold: false }, 0) : undefined))
         .catch((error) => console.error("Faro: review handover:", error));
+    // 1.25: an isolated orchestrator ended: its main session wakes once, with the final summary (or why it
+    // stopped). Its workers' handovers went to the orchestrator above, never here; orchestratorHandover
+    // claims the id first, so a second turn end or a faro_result that already read it sends nothing.
+    if (isOrchestratorAgent(agent.metadata as Record<string, unknown> | null | undefined)) {
+      const orchestratorInfo = { metadata: agent.metadata as Record<string, unknown> | null | undefined, title: agent.title };
+      void (
+        outcome.kind === "completed"
+          ? orchestratorHandover(paseo, agent.id, undefined, orchestratorInfo)
+          : orchestratorHandover(paseo, agent.id, outcome.kind === "failed" ? outcome.error.message : outcome.reason, orchestratorInfo)
+      )
+        .then((result) => (result ? steering.send(paseo, { agentId: result.mainId, text: result.text, mode: "steer", hold: false }, 0) : undefined))
+        .catch((error) => console.error("Faro: orchestrator handover:", error));
+    }
     void maintenance.maybeSweep(paseo);
     void services.waits.settle(paseo, agent.id, agent.metadata).catch((error) => console.error("Faro: waiting mark:", error));
     // The turn may have changed package.json or .faro/check; the next read re-detects.
@@ -213,7 +226,9 @@ export function registerTurnAfterHook(
     if (outcome.kind !== "canceled") arena.settleArena(agent, outcome.kind === "failed", paseo).catch((error) => console.error("Arena:", error));
     if (agent.title) runtime.titles.set(agent.id, agent.title);
     const parent = runtime.parentOf.get(agent.id) ?? agent.parentAgentId ?? null;
-    if (!parent || agent.background) return;
+    // 1.25: an isolated orchestrator's workers make no "threads done" push: their parent is the
+    // orchestrator, and you hear about the job once, when it ends.
+    if (!parent || agent.background || isSilentOrchestrator(parent)) return;
     const siblings = runtime.threads.get(parent);
     if (!siblings) return;
     siblings.set(agent.id, outcome.kind === "failed" ? "failed" : "done");

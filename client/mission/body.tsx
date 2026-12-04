@@ -16,6 +16,7 @@ import { NeedCell } from "./board";
 import { MoreLink } from "./parts";
 import { ShowMore } from "./windowed";
 import { accentInk } from "../tokens";
+import { Swimlane, swimlaneVisible } from "./Swimlane";
 
 export function MissionBody() {
   const m = useMissionModel();
@@ -32,6 +33,11 @@ export function MissionBody() {
       keyboardShouldPersistTaps="handled"
     >
       <View style={{ width: "100%", maxWidth: MAX_W }} onLayout={(e) => m.setContentW(Math.round(e.nativeEvent.layout.width))}>
+        {swimlaneVisible(m.swimlane, Date.now()) ? (
+          <Enter key="swimlane">
+            <Swimlane c={c} snapshot={m.swimlane} compact={m.layout.compact} />
+          </Enter>
+        ) : null}
         <MissionCaptain />
         {layoutPref === "board" && needs.length > 0 ? (
           <Enter key="inbox" delay={80} style={{ marginBottom: 18 }}>

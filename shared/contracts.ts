@@ -536,6 +536,28 @@ export const READ_ONLY_ROLES: ReadonlySet<string> = new Set([ROLE_CRITIC, ROLE_J
  * agent's routing tools (faro_delegate, faro_council), so a cheap swarm can't start premium runs.
  */
 export const WORKER_ROLES: ReadonlySet<string> = new Set([ROLE_SWARM, ROLE_HIVE, ROLE_JUDGE, ROLE_CRITIC, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR]);
+/**
+ * 1.25: the isolated orchestrator a lead starts with `faro_delegate({ orchestrate: true })`. It sits
+ * between the main session and the workers: it fans the build out, collects it in one held-open
+ * `faro_result({ agents })`, runs the checks and reviews, and wakes the main session once, when it ends.
+ * Deliberately in neither set above: it keeps faro_delegate, faro_result, faro_claim and faro_board, and
+ * it edits and runs checks, so it never starts read-only. It gets ROLE_PROMPTS[ROLE_ORCHESTRATOR] instead
+ * of the lead's mainNote.
+ */
+export const ROLE_ORCHESTRATOR = "orchestrator";
+/**
+ * On an orchestrator: `silent` (true) keeps its workers' handovers, checks and reviews inside its own
+ * sub-tree, so the main session hears only the one final wake-up; `layer` names the swimlane row
+ * ("orchestrator" on it, "worker" on what it starts).
+ */
+export const ORCHESTRATOR_META = { silent: "faro.orchestrator.silent", layer: "faro.layer" } as const;
+/** Metadata key some Faro helpers carry their role in (the label `faro/role` is the other place). */
+export const ROLE_META = "faro.role";
+
+/** Whether an agent's metadata or labels name it Faro's isolated orchestrator. */
+export function isOrchestratorAgent(metadata: Readonly<Record<string, unknown>> | null | undefined, labels?: Readonly<Record<string, unknown>> | null): boolean {
+  return metadata?.[ROLE_META] === ROLE_ORCHESTRATOR || labels?.[LABEL_ROLE] === ROLE_ORCHESTRATOR;
+}
 
 /**
  * The mode a new agent starts in, or undefined to leave the request as it is. A judge, council

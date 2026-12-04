@@ -2,13 +2,13 @@
 
 import { isAbsolute } from "node:path";
 import type { AgentToolDefinition } from "@getpaseo/plugin/server";
-import { LABEL_ROLE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROUTE_META, WORKER_ROLES, crewOf } from "../../shared/contracts";
+import { LABEL_ROLE, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_ORCHESTRATOR, ROUTE_META, WORKER_ROLES, crewOf, isOrchestratorAgent } from "../../shared/contracts";
 import { portEnv } from "../bootstrap";
 import { checkCommand, checkNote, fullCheckCommand } from "../check";
 import { contextTool } from "../context-tool";
 import { INSPECT_TOOL_NAMES, inspectOps, inspectTool, toolNamed, type InspectTools } from "../inspect-tool";
 import { memory, projectOf } from "../memory";
-import { DELEGATED_BY } from "../fleet";
+import { DELEGATED_BY, routingTools, type ToolLayer } from "../fleet";
 import { gitRevCount } from "../git";
 import { projectConfig, rulesNote } from "../project";
 import { DISCIPLINE, DISCIPLINE_LITE, FASTLANE_KINDS, FASTLANE_NOTE, LITE_KINDS, ROLE_PROMPTS } from "../roles";
@@ -39,10 +39,23 @@ async function capsuleNotes(cwd: string): Promise<Array<{ text: string; files: s
 export type LateWires = { wires: Wires | null };
 
 export function registerOpenHook(ctx: FaroContext, services: FaroServices, runtime: FaroRuntime, late: LateWires): () => void {
+  // 1.25: the batch and orchestrate variants of the routing tools, built once each and only for the agents
+  // that get them (Orchestrator leads and isolated orchestrators): a normal lead keeps services.tools.
+  const layered = new Map<ToolLayer, ReturnType<typeof routingTools>>();
+  const layeredTools = (layer: ToolLayer) => {
+    let tools = layered.get(layer);
+    if (!tools) {
+      tools = routingTools(ctx.valuesOrNull, async (paseo, input) => services.councils.start(paseo, await ctx.valuesOrNull(), input), layer);
+      layered.set(layer, tools);
+    }
+    return tools;
+  };
   return ctx.server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     const wires = late.wires;
     if (!wires) throw new Error("Faro's feature wires are not ready.");
-    const role = request.labels?.[LABEL_ROLE];
+    // 1.25: the isolated orchestrator (faro_delegate orchestrate: true), by label or by metadata.
+    const orchestrator = isOrchestratorAgent(request.metadata, request.labels);
+    const role = request.labels?.[LABEL_ROLE] ?? (orchestrator ? ROLE_ORCHESTRATOR : undefined);
     // Fixed order, static text first, nothing time-dependent: DISCIPLINE → role → check → repo
     // rules → notes. The same prefix on every turn keeps the providers' prompt cache warm.
     const extra: string[] = [];
@@ -57,14 +70,18 @@ export function registerOpenHook(ctx: FaroContext, services: FaroServices, runti
     const fastlane = !role && !plainChat && !!kind && FASTLANE_KINDS.has(kind);
     const lite = !role && (plainChat || (!!kind && LITE_KINDS.has(kind)));
     const delegated = typeof request.metadata?.[DELEGATED_BY] === "string";
-    const worker = delegated || (!!role && WORKER_ROLES.has(role));
+    // An orchestrator is delegated but no worker: it keeps the routing and claim tools, and gets its
+    // role prompt in place of the lead's mainNote. Faro never starts a checks track for it (turn-before
+    // skips delegated agents): it runs the checks and reviews itself, in parallel.
+    const worker = !orchestrator && (delegated || (!!role && WORKER_ROLES.has(role)));
     // 1.23: Home's mode. Single agent gets no crew tools at all; Orchestrator gets them even when
     // the routing tools are off in settings, and always the checks track.
-    const crew = worker || plainChat ? null : (crewOf(request.metadata) ?? crewOf(request.labels));
+    const crew = worker || plainChat || orchestrator ? null : (crewOf(request.metadata) ?? crewOf(request.labels));
     // 1.24: Single agent is the plain model with the lite discipline: no crew tools, no project tools,
     // none of their reads (wants(), git rev-list), so it costs nothing over Claude Code on its own.
     const solo = crew === "solo";
-    const withTools = solo ? false : crew === "orchestrator" ? !fastlane : !!current?.routeTools && !worker && !plainChat && !fastlane;
+    const withTools = orchestrator ? !plainChat : solo ? false : crew === "orchestrator" ? !fastlane : !!current?.routeTools && !worker && !plainChat && !fastlane;
+    const layer: ToolLayer | undefined = orchestrator ? "orchestrator" : crew === "orchestrator" ? "lead" : undefined;
     const inProject = !solo && !!current?.routeTools && !plainChat && !fastlane;
     const gitAsk = { cwd: request.cwd, role, kind };
     // 1.21: every read the prompt below needs starts here, at once, and the answers are put in the
@@ -78,7 +95,7 @@ export function registerOpenHook(ctx: FaroContext, services: FaroServices, runti
     const repoP = current && !plainChat ? projectConfig(request.cwd).catch(() => null) : Promise.resolve(null);
     // Non-interactive opens have no settings, so claudeEnv returns {}: skip the provider read.
     const claudeP = settings ? claudeProviders(paseo) : Promise.resolve(new Set<string>());
-    const horsesP = withTools ? runtime.workhorseNames(paseo, current) : Promise.resolve([] as string[]);
+    const horsesP = withTools && !orchestrator ? runtime.workhorseNames(paseo, current) : Promise.resolve([] as string[]);
     const affectedP = current?.affectedTool && inProject ? wires.affected.wants(gitAsk).catch(() => false) : no;
     const houseP = current?.houseChecks
       ? repoP.then((repo) => wires.house.note({ cwd: request.cwd, role, kind, plainChat, checks: repo?.checks })).catch(() => null)
@@ -108,17 +125,17 @@ export function registerOpenHook(ctx: FaroContext, services: FaroServices, runti
     // Claude Code's context budget: compact earlier and cap single reads (helpers too).
     // The open request names no model: the lane Faro routed it to (every swarm worker has one) says whether it is a Haiku.
     const modelHint = `${request.provider} ${typeof request.metadata?.[ROUTE_META.lane] === "string" ? request.metadata[ROUTE_META.lane] : ""}`;
-    const env = { ...((await claudeP).has(request.provider.split("/")[0] ?? request.provider) ? claudeEnv(settings, modelHint, { unattended: worker, idleMinutes: runtime.idleMinutes(request.agentId, request.reason === "create") }) : {}), ...portEnv(request.cwd) };
+    const env = { ...((await claudeP).has(request.provider.split("/")[0] ?? request.provider) ? claudeEnv(settings, modelHint, { unattended: worker || orchestrator, idleMinutes: runtime.idleMinutes(request.agentId, request.reason === "create") }) : {}), ...portEnv(request.cwd) };
     const withEnv = Object.keys(env).length > 0;
-    if (current?.routeTools && delegated) extra.push(WORKER_NOTE);
+    if (current?.routeTools && delegated && !orchestrator) extra.push(WORKER_NOTE);
     // 1.24: whether `faro_inspect` will be there (the same rule as below), so the lead's note names it only then.
     const inspectOn =
       inProject && (!!current?.contextTool || (deepRepo && (!!current?.provenance || !!current?.rippleTool || (await affectedP) || (await breakingP) || (await twiceP))));
-    if (withTools) extra.push(mainNote(await horsesP, current?.routeBlocked, current?.autoChecks === true || crew === "orchestrator", inspectOn));
+    if (withTools && !orchestrator) extra.push(mainNote(await horsesP, current?.routeBlocked, current?.autoChecks === true || crew === "orchestrator", inspectOn));
     if (withTools && crew === "orchestrator") extra.push(ORCHESTRATOR_NOTE);
     if (solo && interactive) extra.push(SOLO_NOTE);
     // Claims for everyone who edits in a project: the lead and its subagents alike.
-    const withClaims = !!current?.routeTools && !plainChat && (withTools || delegated);
+    const withClaims = !plainChat && (orchestrator || (!!current?.routeTools && (withTools || delegated)));
     // 1.13: tools and notes for agents that work in a project (memory, context, ...). Each feature
     // pushes into `more` (tools) and `extra` (static instructions, after everything above).
     const more: AgentToolDefinition[] = [];
@@ -179,7 +196,7 @@ export function registerOpenHook(ctx: FaroContext, services: FaroServices, runti
       more.push(inspectTool({ tools: inspect, capsule: withCapsule, memoryNotes: current?.memory ? capsuleNotes : undefined }));
     }
     if (extra.length === 0 && !withEnv && more.length === 0) return undefined;
-    const faroTools = [...(withTools ? services.tools : []), ...(withClaims ? services.claimToolset : []), ...more];
+    const faroTools = [...(withTools ? (layer ? layeredTools(layer) : services.tools) : []), ...(withClaims ? services.claimToolset : []), ...more];
     return {
       ...request,
       ...(withEnv ? { env: { ...request.env, ...env } } : {}),

@@ -276,3 +276,24 @@ export function Resolved({ c, label, detail, icon = "CircleCheck", tone, onPress
     </Pressable>
   );
 }
+
+/**
+ * 1.25 micro-interactions (ui/depth.ts MICRO_CSS) as one web ref: `press` gives a tactile 0.985
+ * scale under a press, `lift` a 1px rise with a brighter top edge on hover, `rise` a 6px settle as
+ * it arrives (`delayMs` staggers a list), `depth` a glass level. All of it stops under Motion:
+ * Reduced and the system's reduce-motion. A no-op on native, where Pressable styles do the work.
+ */
+export function micro(opts: { press?: boolean; lift?: boolean; rise?: boolean; delayMs?: number; depth?: "surface" | "elevated" | "floating" }) {
+  if (!WEB) return undefined;
+  return (node: unknown) => {
+    const el = node as { setAttribute?: (k: string, v: string) => void; style?: { setProperty?: (k: string, v: string) => void } } | null;
+    if (!el?.setAttribute) return;
+    if (opts.press) el.setAttribute("data-faro-press", "");
+    if (opts.lift) el.setAttribute("data-faro-lift", "");
+    if (opts.rise) {
+      if (opts.delayMs) el.style?.setProperty?.("--faro-rise-delay", `${Math.max(0, Math.round(opts.delayMs))}ms`);
+      el.setAttribute("data-faro-rise", "");
+    }
+    if (opts.depth) dataAttr("data-faro-depth", opts.depth)(node);
+  };
+}

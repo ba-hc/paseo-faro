@@ -64,6 +64,44 @@ export function springTransition(props: readonly string[], ms: number, reduced: 
 }
 
 /**
+ * Impeccable + Taste v2.5 (1.25) micro-interactions, all transform/opacity only so nothing reflows:
+ * - `[data-faro-press]`: a tactile give under a press (scale 0.985), released fast on the spring.
+ * - `[data-faro-lift]`: a 1px rise under the pointer with the top specular edge brightening.
+ * - `faro-rise`: a gentle 6px settle and fade-in for content arriving (`[data-faro-rise]`, with an
+ *   optional `--faro-rise-delay` for staggered lists).
+ * - `faro-pulse-dot`: a calm 2.4 s breathing status dot (`[data-faro-breathe]`).
+ */
+export const PRESS_SCALE = 0.985;
+export const RISE_PX = 6;
+export const PULSE_DOT_MS = 2400;
+
+const MICRO_CSS = `[data-faro-press] { transition: transform 160ms var(--faro-spring), box-shadow 220ms var(--faro-spring), background-color 160ms var(--faro-spring); }
+[data-faro-press]:active { transform: scale(${PRESS_SCALE}); transition-duration: 70ms; }
+[data-faro-lift] { transition: transform 220ms var(--faro-spring), box-shadow 220ms var(--faro-spring); }
+[data-faro-lift]:not([data-faro-glow])::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: var(--faro-specular-top-hi); opacity: 0; transition: opacity 220ms var(--faro-spring); }
+@media (hover: hover) {
+  [data-faro-lift]:hover { transform: translateY(-1px); }
+  [data-faro-lift]:hover::before { opacity: 1; }
+  [data-faro-lift][data-faro-press]:hover:active { transform: translateY(0) scale(${PRESS_SCALE}); }
+}
+@keyframes faro-rise { from { opacity: 0; transform: translateY(${RISE_PX}px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes faro-pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
+[data-faro-rise] { animation: faro-rise 420ms var(--faro-spring) backwards; animation-delay: var(--faro-rise-delay, 0ms); }
+[data-faro-breathe] { animation: faro-pulse-dot ${PULSE_DOT_MS / 1000}s ease-in-out infinite; }`;
+
+/** What stops under Faro's Motion: Reduced and under the system's reduce-motion: no transition, transform or animation. */
+const STILL_RULES: ReadonlyArray<readonly [selectors: readonly string[], body: string]> = [
+  [["[data-faro-press]", "[data-faro-lift]", "[data-faro-lift]::before", "[data-faro-rise]", "[data-faro-breathe]"], "transition: none !important; animation: none !important;"],
+  [["[data-faro-lift]", "[data-faro-press]", "[data-faro-lift]:hover", "[data-faro-press]:active"], "transform: none !important;"],
+  [["[data-faro-rise]"], "opacity: 1 !important;"],
+];
+
+/** The still rules, each selector scoped under `scope` (empty for the media query). */
+function stillCss(scope: string, indent: string): string {
+  return STILL_RULES.map(([sel, body]) => `${indent}${sel.map((x) => scope + x).join(", ")} { ${body} }`).join("\n");
+}
+
+/**
  * The depth tokens as custom properties for the page (chrome CSS): `--faro-depth-<level>`,
  * `--faro-specular-top` and `--faro-spring`. Under prefers-reduced-motion, or Faro's own Motion:
  * Reduced (STILL_ATTR on the root), the spring falls back to `linear` and glass transitions stop.
@@ -71,17 +109,20 @@ export function springTransition(props: readonly string[], ms: number, reduced: 
 export function depthCss(surface0: string, accent: string): string {
   const d = depthTokens(surface0, accent);
   const vars = DEPTH_LEVELS.map((l) => `--faro-depth-${l}: ${d[l].shadow};`).join(" ");
-  return `:root { ${vars} --faro-specular-top: ${d.elevated.specular}; --faro-spring: ${SPRING_EASE}; }
+  return `:root { ${vars} --faro-specular-top: ${d.elevated.specular}; --faro-specular-top-hi: ${d.floating.specular}; --faro-spring: ${SPRING_EASE}; }
 [data-faro-depth] { transition: ${springTransition(["box-shadow", "transform", "background-color"], 220, false)}; }
 [data-faro-depth="surface"] { box-shadow: var(--faro-depth-surface); }
 [data-faro-depth="elevated"] { box-shadow: var(--faro-depth-elevated); }
 [data-faro-depth="floating"] { box-shadow: var(--faro-depth-floating); }
 [data-faro-depth]:focus-visible, [data-faro-depth="focus"] { box-shadow: var(--faro-depth-focus); }
+${MICRO_CSS}
 :root[${STILL_ATTR}] { --faro-spring: linear; }
 :root[${STILL_ATTR}] [data-faro-depth] { transition: none !important; }
+${stillCss(`:root[${STILL_ATTR}] `, "")}
 @media (prefers-reduced-motion: reduce) {
   :root { --faro-spring: linear; }
   [data-faro-depth] { transition: none !important; }
+${stillCss("", "  ")}
 }`;
 }
 
@@ -135,4 +176,29 @@ export function diffPill(tone: string, surface: string, foreground: string): Dif
   if (pills.size >= 64) pills.clear();
   pills.set(key, look);
   return look;
+}
+
+/** WCAG AA for body text. */
+export const AA_TEXT = 4.5;
+
+/**
+ * The quiet scrim Home lays over a wallpaper (assets/wallpapers/*.webp) so its glass cards read on
+ * any painting: the theme's paper at the least opacity at which `ink`, on a glass card of
+ * `cardAlpha` paper, holds `target` contrast even over the worst patch the painting could show
+ * (black under a light theme, white under a dark one). Capped at 0.6 so the painting always shows;
+ * `alpha` is 0 when the card alone already reads on the worst case.
+ */
+export function wallpaperScrim(surface0: string, ink: string, cardAlpha = 0.5, target = AA_TEXT): { color: string; alpha: number; ratio: number } {
+  const s = rgbOf(surface0);
+  if (!s) return { color: "transparent", alpha: 0, ratio: 0 };
+  const worst = isLight(surface0) ? [0, 0, 0] : [255, 255, 255];
+  const mix = (under: readonly number[], a: number) => under.map((u, i) => u + (s[i]! - u) * a);
+  const card = (a: number) => hex(mix(mix(worst, a), cardAlpha));
+  let a = 0;
+  let ratio = contrastRatio(ink, card(0)) ?? 0;
+  while (ratio < target && a < 0.6) {
+    a = Math.min(0.6, Math.round((a + 0.02) * 100) / 100);
+    ratio = contrastRatio(ink, card(a)) ?? 0;
+  }
+  return { color: alpha(surface0, a), alpha: a, ratio };
 }

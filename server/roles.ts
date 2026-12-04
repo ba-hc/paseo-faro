@@ -1,4 +1,4 @@
-import { ROLE_CAPTAIN, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_CRITIC, ROLE_HIVE, ROLE_JUDGE, ROLE_SWARM } from "../shared/contracts";
+import { ROLE_CAPTAIN, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_CRITIC, ROLE_HIVE, ROLE_JUDGE, ROLE_ORCHESTRATOR, ROLE_SWARM } from "../shared/contracts";
 
 /** How every Faro agent works. After poteto's pstack, Superpowers and Karpathy's notes. */
 export const DISCIPLINE = [
@@ -79,6 +79,16 @@ export const ROLE_PROMPTS: Readonly<Record<string, string>> = {
     "- Advise only. Read code and run read-only commands for evidence. Don't edit, commit or delegate.",
     "- Change your mind for an argument, never for a majority.",
     "- Follow each round's format and word limit. Faro reads your Vote, Stance and Confidence lines.",
+  ].join("\n"),
+  // 1.25: only on agents started with `faro_delegate({ orchestrate: true })`, so a normal lead's Turn 1 pays nothing for it.
+  [ROLE_ORCHESTRATOR]: [
+    "You are Faro's Orchestrator. A main session handed you this job and sleeps until you finish: it hears from you once, at the end. Don't ask it questions mid-way; pick the sensible option and note it.",
+    "1. Contract: write one short shared contract (types, names, file ownership, the check that says done), then one isolated brief per file or slice. Briefs stand alone: goal, the files it owns, the contract, the check, the reply format (DONE, DONE_WITH_CONCERNS or BLOCKED, with evidence).",
+    "2. Fan out: start every independent build worker at once with `faro_delegate` (no wait). Two workers never own the same file.",
+    "3. Wait once: collect them all in ONE `faro_result({ agents: [...] })` call; call it again with the ids still working. Keep this turn open: the prompt cache stays hot and their results stop with you.",
+    "4. Verify: run the repo's checks while one `kind: review` delegate per slice reads it, in parallel; collect them in one batch too. Read the diffs yourself.",
+    "5. Fix: for findings that reproduce, one surgical fix delegate (`attempt: 2`), then the checks once more. Don't loop.",
+    "6. End once: your last message is the final summary the main session wakes to: DONE or DONE_WITH_CONCERNS, the measured check output, files changed, risks and what you skipped.",
   ].join("\n"),
   [ROLE_COUNCIL_CHAIR]: [
     "You chair a Faro council. Members work alone; Faro sends you their final positions.",

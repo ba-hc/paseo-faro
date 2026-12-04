@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.25.0 — 2026-12-04
+
+A big job now goes to an isolated orchestrator, and your main session wakes once, when the job is done. Three rigor commands check a diff before you trust it, and the README was rewritten from scratch.
+
+### Wave 1: the 3-layer isolated orchestrator ("1 wake-up")
+- `faro_delegate({ orchestrate: true })` starts an isolated sub-orchestrator. The main session stays free and gets no intermediate checks steers.
+- The orchestrator keeps its turn open and runs build, checks and per-slice reviews in parallel. It collects workers with a batch `faro_result({ agents })` and does one fix round.
+- Delegated review results go to their own lead, the orchestrator, never the main session above it. A main session that already collected its orchestrator gets no second wake-up.
+- Orchestrator id sets are bounded (500), and `fleetSizes()` reports them.
+- Mission Control has a **Swimlane**: one orchestrated job drawn as a Gantt chart on four tracks (`shared/swimlane.ts`, `server/swimlane.ts`, `client/mission/Swimlane.tsx`).
+
+### Wave 2: rigor on demand (after pstack)
+- `/interrogate [intent]`: two read-only adversaries on different vendors try to break the working diff. A finding is kept only when its command, re-run read-only in the repo, proves it. Style nits and unproven claims are dropped and counted.
+- `/blast-radius`: sorts the branch diff onto the boundaries a grep can't follow (wire contracts, shared types, WASM/FFI, the native sidecar, hooks, config, UI) and gives an L1–L5 proof level.
+- `/verify-setup`: works out how to launch, check, drive and clean up the app from its own files, and writes `.faro/verify.md`.
+- All three run only when you ask, in the Overview panel's rigor row or from the composer. A normal lead pays 0 Turn-1 tokens for them (`shared/pstack.ts`).
+
+### Wave 3: Turn-1 cut, UI polish and docs
+- Always-on prompts shrank: `DISCIPLINE` 255 → 212, `mainNote` 906 → 455, `ORCHESTRATOR_NOTE` 333 → 230 tokens. A lead's Turn-1 overhead is 1,208 tokens (652 open-hook notes + 556 tool schemas), and a Fastlane small task pays 40.
+- UI polish: micro-interaction CSS with a reduced-motion guard, a wallpaper scrim at WCAG AA contrast, vector feature glyphs, optical tracking in the Home hero, and a capability sheet with 27 capabilities in 4 pillars.
+- New screenshots in `docs/screenshots/` (`scripts/render-screenshots.mjs`), and a ground-up README with the 3-layer diagram and the measured benchmarks.
+
 ## 1.24.0 — 2026-12-04
 
 Faro routes on quality per dollar and paces itself against the 5-hour session, spends far fewer tokens before the first answer, and is hardened for 24/7 use, with formal invariants behind it.

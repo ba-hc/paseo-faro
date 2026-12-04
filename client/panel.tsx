@@ -1,7 +1,9 @@
-import { type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { useEffect } from "react";
+import { useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Platform, ScrollView, View, type ViewStyle } from "react-native";
 import { trustView } from "../shared/evidence";
+import { blastRead, blastRun, interrogateRead, interrogateRun, verifySetup } from "../shared/pstack";
 import { afterSend } from "../shared/hunks";
 import { useT } from "./i18n";
 import { shareNavigation, useCoarsePointer } from "./nav";
@@ -17,7 +19,7 @@ import { Enter, IconButton, Loading, Segmented, Tag } from "./ui";
 import { reviewMessage } from "./workbench";
 import { useHouseNoteSender } from "./house";
 import { FaroFeeds } from "./inbox";
-import { ShipBar } from "./panel/widgets";
+import { PreShipRigor, ShipBar, provenFindings } from "./panel/widgets";
 
 const WEB = Platform.OS === "web";
 
@@ -55,6 +57,43 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
   const hostTrust = trustState(localCheck && localCheck.at > (typeof q.leadCheck?.at === "string" ? q.leadCheck.at : "") ? localCheck : q.leadCheck, q.checkpointAt ?? null);
   const trust = trustView(hostTrust, q.leadEvidence);
   const act = usePanelActions(q, { theme, workspaceId, navigation, host }, trust.kind === "ok");
+
+  // 1.25 Pre-ship rigor: the last Interrogate and Blast Radius reports for this folder. Reads only; a run is your tap.
+  const queryClient = useQueryClient();
+  const readInterrogate = useRpc(interrogateRead);
+  const readBlast = useRpc(blastRead);
+  const runInterrogate = useRpc(interrogateRun);
+  const runBlast = useRpc(blastRun);
+  const runVerifySetup = useRpc(verifySetup);
+  const rigorCwd = q.cwd;
+  const interrogate = useQuery({ queryKey: ["faro-interrogate", host.id, rigorCwd], queryFn: () => readInterrogate({ cwd: rigorCwd }), enabled: !!rigorCwd, staleTime: 60_000 });
+  const blast = useQuery({ queryKey: ["faro-blast", host.id, rigorCwd], queryFn: () => readBlast({ cwd: rigorCwd }), enabled: !!rigorCwd, staleTime: 60_000 });
+  const [rigorBusy, setRigorBusy] = useState<"interrogate" | "blast" | "verify" | null>(null);
+  const rigor = async (kind: "interrogate" | "blast" | "verify") => {
+    if (!rigorCwd || rigorBusy) return;
+    setRigorBusy(kind);
+    try {
+      if (kind === "interrogate") {
+        const out = await runInterrogate({ cwd: rigorCwd, adversaries: true });
+        if (out.report) queryClient.setQueryData(["faro-interrogate", host.id, rigorCwd], { report: out.report });
+        if (out.ok) act.toast.show(t("Interrogate finished: {n} proven, {d} dropped", { n: provenFindings(out.report).length, d: out.report?.droppedCount ?? 0 }));
+        else act.toast.error(out.message);
+      } else if (kind === "blast") {
+        const out = await runBlast({ cwd: rigorCwd });
+        if (out.report) queryClient.setQueryData(["faro-blast", host.id, rigorCwd], { report: out.report });
+        if (out.ok && out.report) act.toast.show(t("Blast radius: proof level L{n}", { n: out.report.proofLevel }));
+        else act.toast.error(out.message);
+      } else {
+        const out = await runVerifySetup({ cwd: rigorCwd, write: true });
+        if (out.writtenPath) act.toast.show(t("Wrote {path}", { path: out.writtenPath }));
+        else act.toast.error(out.message);
+      }
+    } catch (error) {
+      act.toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRigorBusy(null);
+    }
+  };
 
   if (!q.ws) {
     return (
@@ -117,54 +156,67 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
       >
         <Enter key={q.tab} style={{ gap: 16 }}>
           {q.tab === "overview" ? (
-            <PanelOverviewTab
-              c={c}
-              workspaceId={workspaceId}
-              hostId={host.id}
-              cwd={q.cwd}
-              wsKind={q.ws.kind}
-              navigation={navigation}
-              compact={layout.compact}
-              touch={touch}
-              data={data}
-              agents={q.agents}
-              lead={q.lead}
-              leadProvider={q.leadProvider}
-              leadModel={q.leadModel}
-              leadEffort={q.leadEffort}
-              leadContext={q.leadContext}
-              leadRunning={q.leadRunning}
-              leadKind={q.leadKind}
-              editor={q.editor}
-              openFilePath={q.openFile?.path ?? null}
-              approvalsOn={q.approvals.on}
-              extra={q.extra}
-              busy={q.busy}
-              busyAction={q.busyAction}
-              canConfigure={canConfigure}
-              canVerify={act.canVerify}
-              inspect={q.inspect}
-              onSetInspect={q.setInspect}
-              onSetInspectBool={q.setInspect}
-              repo={q.repo as never}
-              ship={ship}
-              shipDocked={dockShip}
-              trust={trust as never}
-              checkRun={q.checkRun}
-              driftNote={driftNote}
-              driftFiles={driftFiles}
-              moreGroups={act.moreGroups}
-              onSetTab={q.setTab}
-              onRestartFresh={() => void act.guarded("restart", act.restartFresh)}
-              onTrustDetected={act.trustDetected}
-              onTrustFiles={act.trustFiles}
-              onConfigure={() => void act.guarded("configure", act.configure)}
-              onVerify={() => void act.guarded("verify", act.verify)}
-              onCommit={() => void act.guarded("commit", act.commit)}
-              onOpenPr={act.openPr}
-              onStartAgent={() => void act.guarded("start", act.startAgent)}
-              onScopeDrift={(msg) => void act.guarded("scope", () => act.send(msg, t("Sent")))}
-            />
+            <>
+              <PanelOverviewTab
+                c={c}
+                workspaceId={workspaceId}
+                hostId={host.id}
+                cwd={q.cwd}
+                wsKind={q.ws.kind}
+                navigation={navigation}
+                compact={layout.compact}
+                touch={touch}
+                data={data}
+                agents={q.agents}
+                lead={q.lead}
+                leadProvider={q.leadProvider}
+                leadModel={q.leadModel}
+                leadEffort={q.leadEffort}
+                leadContext={q.leadContext}
+                leadRunning={q.leadRunning}
+                leadKind={q.leadKind}
+                editor={q.editor}
+                openFilePath={q.openFile?.path ?? null}
+                approvalsOn={q.approvals.on}
+                extra={q.extra}
+                busy={q.busy}
+                busyAction={q.busyAction}
+                canConfigure={canConfigure}
+                canVerify={act.canVerify}
+                inspect={q.inspect}
+                onSetInspect={q.setInspect}
+                onSetInspectBool={q.setInspect}
+                repo={q.repo as never}
+                ship={ship}
+                shipDocked={dockShip}
+                trust={trust as never}
+                checkRun={q.checkRun}
+                driftNote={driftNote}
+                driftFiles={driftFiles}
+                moreGroups={act.moreGroups}
+                onSetTab={q.setTab}
+                onRestartFresh={() => void act.guarded("restart", act.restartFresh)}
+                onTrustDetected={act.trustDetected}
+                onTrustFiles={act.trustFiles}
+                onConfigure={() => void act.guarded("configure", act.configure)}
+                onVerify={() => void act.guarded("verify", act.verify)}
+                onCommit={() => void act.guarded("commit", act.commit)}
+                onOpenPr={act.openPr}
+                onStartAgent={() => void act.guarded("start", act.startAgent)}
+                onScopeDrift={(msg) => void act.guarded("scope", () => act.send(msg, t("Sent")))}
+              />
+              {data?.isRepo ? (
+                <PreShipRigor
+                  c={c}
+                  interrogate={interrogate.data?.report ?? null}
+                  blast={blast.data?.report ?? null}
+                  busy={rigorBusy}
+                  onInterrogate={() => void rigor("interrogate")}
+                  onBlast={() => void rigor("blast")}
+                  onVerifySetup={() => void rigor("verify")}
+                />
+              ) : null}
+            </>
           ) : q.tab === "changes" ? (
             <PanelChangesTab
               c={c}
@@ -293,6 +345,11 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
           busy={q.busyAction === (ship.kind === "commit" ? "commit" : "pr")}
           disabled={!!q.busyAction}
           onPress={ship.kind === "commit" ? () => void act.guarded("commit", act.commit) : act.openPr}
+          proof={
+            blast.data?.report || interrogate.data?.report
+              ? { level: blast.data?.report?.proofLevel ?? null, findings: interrogate.data?.report ? provenFindings(interrogate.data.report).length : null }
+              : null
+          }
         />
       ) : null}
     </View>

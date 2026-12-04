@@ -6,7 +6,7 @@ import { useTooltip } from "../motion";
 import { Popover } from "../popover";
 import { FARO_FAMILIES, themeByKey, type FaroFamily, type FaroThemeKey } from "../themes";
 import { EASE_FLUID, EASE_OUT, R, isLight, neutral, type Colors, type Hover } from "../tokens";
-import { edge, useReducedMotion } from "../ui";
+import { edge, micro, useEase, useReducedMotion } from "../ui";
 import { anchorRect, toggledTheme } from "../web";
 import { BackdropPanel } from "./Backdrop";
 import { HOME_GLASS } from "./constants";
@@ -14,6 +14,7 @@ import { magnify } from "./fx";
 import { homeGlass } from "./Hero";
 
 const WEB = Platform.OS === "web";
+const LIFT_PRESS = micro({ lift: true, press: true });
 const DOT = 12;
 const GAP = 12;
 const PAD_LEFT = 12;
@@ -138,12 +139,15 @@ function BarButton({ c, icon, label, anchor, onPress }: { c: Colors; icon: strin
   const tip = useTooltip(c, label);
   const node = useRef<unknown>(null);
   const light = isLight(c.surface0);
+  const barEase = useEase("background-color", 160);
   const tipRef = (tip as { ref?: (x: unknown) => void }).ref;
   const setNode = useCallback(
     (n: unknown) => {
       tipRef?.(n);
       node.current = n;
       if (anchor) anchor.current = n;
+      // 1.25: on web the button lifts a hair under the pointer and gives under a press (ui/depth.ts).
+      LIFT_PRESS?.(n);
     },
     [tipRef, anchor],
   );
@@ -161,7 +165,9 @@ function BarButton({ c, icon, label, anchor, onPress }: { c: Colors; icon: strin
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: (st as Hover).hovered ? (light ? HOME_GLASS.light.hover : HOME_GLASS.dark.hover) : "transparent",
-        transform: [{ scale: (st as Hover).pressed ? 0.92 : 1 }],
+        // Native keeps its own give; web's comes from `[data-faro-press]`, which an inline transform would block.
+        ...(WEB ? null : { transform: [{ scale: (st as Hover).pressed ? 0.92 : 1 }] }),
+        ...barEase,
       })}
     >
       <Icon name={icon} size={14} color={light ? HOME_GLASS.light.ink2 : HOME_GLASS.dark.ink2} />

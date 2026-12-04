@@ -282,3 +282,50 @@ export function StatusSquare({ color, size = 7 }: { color: string; size?: number
     />
   );
 }
+
+/**
+ * 1.25 feature glyphs: crisp, geometric strokes on a 24-unit grid (whole and half units only, so
+ * every line lands on the pixel grid at 12, 16 and 24 px). Web draws them as inline SVG; native,
+ * which has no SVG here, falls back to the nearest Lucide icon so it is never an emoji or a bitmap.
+ */
+export type FeatureGlyphKind = "swimlane" | "orchestrate" | "interrogate" | "blast" | "verify" | "router";
+
+export const FEATURE_GLYPHS: Readonly<Record<FeatureGlyphKind, { paths: readonly string[]; dots?: ReadonlyArray<readonly [number, number]>; fallback: string }>> = {
+  // Three lanes of bars, staggered like a Gantt: the batch wait and its swimlane.
+  swimlane: { paths: ["M4 6h9", "M8 12h12", "M6 18h7", "M3 3v18"], fallback: "Layers" },
+  // Three layers: one lead, two sub-leads, four workers, joined by straight ties.
+  orchestrate: { paths: ["M12 6.6V10", "M7 10h10", "M7 10v2.9", "M17 10v2.9", "M7 16l-2 2", "M7 16l2 2", "M17 16l-2 2", "M17 16l2 2"], dots: [[12, 5], [7, 14.5], [17, 14.5], [5, 19.5], [9, 19.5], [15, 19.5], [19, 19.5]], fallback: "Workflow" },
+  // A lens over a crossed mark: two adversaries trying to break the diff.
+  interrogate: { paths: ["M10.5 4.5a6 6 0 1 0 0 12a6 6 0 1 0 0-12z", "M15 15l5 5", "M8.5 8.5l4 4", "M12.5 8.5l-4 4"], fallback: "SearchCheck" },
+  // A shield holding five proof rungs (L1–L5) inside a ring of the radius.
+  blast: { paths: ["M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5c-4-1.7-7-5-7-9.5V6z", "M9 9.5h6", "M9 12.5h6", "M10 15.5h4"], fallback: "ShieldCheck" },
+  // A play triangle that ends in a check: launch, drive, evidence.
+  verify: { paths: ["M5 4.5v15l7-4.5", "M5 4.5l11 7", "M13.5 17.5l2.5 2.5l4.5-5"], fallback: "ListChecks" },
+  // Three rungs rising in quality, one path choosing between them.
+  router: { paths: ["M4 18h4", "M10 13h4", "M16 8h4", "M6 18l6-5l6-5", "M18 8V4"], dots: [[18, 4]], fallback: "Route" },
+};
+
+/** One feature glyph in `color`, `size` px square. */
+export function FeatureGlyph({ kind, color, size = 14, weight = 1.6 }: { kind: FeatureGlyphKind; color: string; size?: number; weight?: number }) {
+  const g = FEATURE_GLYPHS[kind];
+  if (!WEB) return <Icon name={g.fallback} size={size} color={color} />;
+  return createElement(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: color,
+      strokeWidth: weight,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      shapeRendering: "geometricPrecision",
+      "aria-hidden": true,
+      "data-faro-glyph-kind": kind,
+      style: { display: "block", flexShrink: 0 },
+    },
+    ...g.paths.map((d, i) => createElement("path", { key: `p${i}`, d })),
+    ...(g.dots ?? []).map(([cx, cy], i) => createElement("circle", { key: `d${i}`, cx, cy, r: 1.6, fill: color, stroke: "none" })),
+  );
+}

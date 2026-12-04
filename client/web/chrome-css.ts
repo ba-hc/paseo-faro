@@ -3,7 +3,7 @@ import { EASE_FLUID, EASE_OUT, MONO, R, SANS, alpha, isLight, isStepped, neutral
 import { ASLEEP_ATTR, LOOK_MARK, PANE, SIDE_MARK } from "./types";
 import { depthCss } from "../ui/depth";
 
-export const ASLEEP_CSS = `:root[${ASLEEP_ATTR}] :is([data-faro-pulse], [data-faro-logo], [data-faro-px], [data-faro-flow], [data-faro-glyph], [data-faro-ping], [data-faro-wave], [data-faro-lane], [data-faro-sk], [data-faro-shimmer], [data-testid="turn-working-indicator"] div[dir="auto"]),
+export const ASLEEP_CSS = `:root[${ASLEEP_ATTR}] :is([data-faro-pulse], [data-faro-breathe], [data-faro-logo], [data-faro-px], [data-faro-flow], [data-faro-glyph], [data-faro-ping], [data-faro-wave], [data-faro-lane], [data-faro-sk], [data-faro-shimmer], [data-testid="turn-working-indicator"] div[dir="auto"]),
 :root[${ASLEEP_ATTR}] :is([data-testid="message-input-root"], [data-faro-beam])::after { animation-play-state: paused !important; }`;
 
 export function buildChromeCss(c: Colors, glassy: boolean, lite: boolean, gap: string): string {
