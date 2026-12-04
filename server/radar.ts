@@ -101,17 +101,35 @@ export const FIXED = {
 
 let sequence = 0;
 
+/**
+ * `faro-radar-<pid>-<sequence base36>-<made at base36>.idx` and git's `.lock` beside it. The date is in
+ * the name because a snapshot copies the repository index's own mtime onto its temporary index (so
+ * git's racy-clean check still sees a same-second edit): the file can look hours old while it is in use.
+ */
+const TEMP_INDEX = /^faro-radar-\d+-[^-]+-([0-9a-z]+)\.idx(?:\.lock)?$/i;
+const TEMP_OLD_MS = 10 * 60_000;
+
 /** Temporary indexes a crashed daemon left behind (a snapshot removes its own): the ones over ten minutes old. */
 export async function sweepTemp(): Promise<void> {
+  let names: string[];
   try {
-    const old = Date.now() - 10 * 60_000;
-    for (const name of await readdir(tmpdir())) {
-      if (!/^faro-radar-\d+-.+\.idx(?:\.lock)?$/.test(name)) continue;
-      const path = join(tmpdir(), name);
-      if ((await stat(path)).mtimeMs < old) await rm(path, { force: true });
-    }
+    names = await readdir(tmpdir());
   } catch {
-    // Nothing to clean, or not ours to remove.
+    return; // No temporary folder to look in.
+  }
+  const now = Date.now();
+  for (const name of names) {
+    const made = TEMP_INDEX.exec(name)?.[1];
+    if (!made) continue;
+    const at = Number.parseInt(made, 36);
+    // The name, not the mtime: a live index carries the old index's time. One file that can't be
+    // removed does not stop the rest.
+    if (!Number.isFinite(at) || now - at < TEMP_OLD_MS) continue;
+    try {
+      await rm(join(tmpdir(), name), { force: true });
+    } catch {
+      // Busy, already gone, or not ours to remove.
+    }
   }
 }
 
@@ -202,6 +220,9 @@ const SIZE_FILES = 100;
 /** git's marker lines (any of the four, seven or more): `markOf` then keeps the real ones. */
 const MARKERS = "^(<{7,}|[|]{7,}|={7,}|>{7,})([[:space:]]|$)";
 
+/** A path that looks like a secret, tolerating the whitespace a native filename may carry. */
+const secretPath = (path: string): boolean => isSecretPath(path) || isSecretPath(path.trim());
+
 /**
  * The size of a clash from the merged tree: regions and lines, which is what tells a one-minute fix
  * from an afternoon. One `git grep` over the conflicted files finds the marker lines and their
@@ -210,7 +231,7 @@ const MARKERS = "^(<{7,}|[|]{7,}|={7,}|>{7,})([[:space:]]|$)";
  * Null when git could not say.
  */
 export async function sizeOf(dir: string, tree: string, files: readonly Conflict[]): Promise<Size | null> {
-  const readable = files.filter((f) => !isSecretPath(f.path)).slice(0, SIZE_FILES).map((f) => f.path);
+  const readable = files.filter((f) => !secretPath(f.path)).slice(0, SIZE_FILES).map((f) => f.path);
   if (!readable.length) return { regions: 0, lines: 0, other: files.length };
   // -I leaves binary files out; -z keeps a path with a colon or an accent in one piece.
   const out = await gitx(dir, ["--literal-pathspecs", "grep", "-I", "-n", "-z", "-E", MARKERS, tree, "--", ...readable], { timeout: 15_000 });
@@ -225,7 +246,9 @@ export async function sizeOf(dir: string, tree: string, files: readonly Conflict
     const n = Number(num);
     if (!mark || !Number.isInteger(n) || n < 1) continue;
     const path = head.slice(prefix.length);
-    byPath.set(path, [...(byPath.get(path) ?? []), { i: n - 1, ...mark }]);
+    const marks = byPath.get(path);
+    if (marks) marks.push({ i: n - 1, ...mark });
+    else byPath.set(path, [{ i: n - 1, ...mark }]);
   }
   let regions = 0;
   let lines = 0;
@@ -439,8 +462,18 @@ export class Radar {
 
     // Which repository each workspace belongs to; the most recent few of each, and no more than 40 in all.
     const placed = (await inBatches(input.map((ws) => async () => ({ ws, repo: await this.repo(ws.dir) })), 4)).filter((p): p is { ws: WorkspaceIn; repo: string } => !!p.repo);
+    // Archived workspaces no longer ask, so their answers are dropped: otherwise a daemon that runs for
+    // months keeps a folder and a tip for every workspace that ever existed.
+    const listed = new Set(input.map((ws) => normPath(ws.dir)));
+    for (const key of this.repos.keys()) if (!listed.has(key)) this.repos.delete(key);
+    const liveRepos = new Set(placed.map((p) => p.repo));
+    for (const key of this.tips.keys()) if (!liveRepos.has(key)) this.tips.delete(key);
     const byRepo = new Map<string, WorkspaceIn[]>();
-    for (const p of placed) byRepo.set(p.repo, [...(byRepo.get(p.repo) ?? []), p.ws]);
+    for (const p of placed) {
+      const list = byRepo.get(p.repo);
+      if (list) list.push(p.ws);
+      else byRepo.set(p.repo, [p.ws]);
+    }
     const chosen = recentFirst([...byRepo.values()].flatMap((list) => recentFirst(list, MAX_PER_REPO)), MAX_TOTAL);
     const repoOfWs = new Map(placed.map((p) => [p.ws.id, p.repo]));
 
@@ -464,7 +497,6 @@ export class Radar {
     const dirs = new Set(chosen.map((w) => normPath(w.dir)));
     for (const key of this.snaps.keys()) if (!dirs.has(key)) this.snaps.delete(key);
     for (const key of this.backoff.keys()) if (!dirs.has(key)) this.backoff.delete(key);
-    const known = new Set(parts.map((p) => p.key));
     const decided = new Set<string>();
     const collisions: Collision[] = [];
     const cleans: CleanPair[] = [];
@@ -534,11 +566,9 @@ export class Radar {
       });
     }
 
-    // A pair that isn't there any more (merged, or a workspace archived) forgets its time and what it was told.
-    for (const [id, first] of this.since) {
-      if (decided.has(id)) continue;
-      if (!known.has(first.a) || !known.has(first.b)) this.since.delete(id);
-    }
+    // A pair not decided this look is not on screen: merged, archived, at the same state on both sides,
+    // or unreadable for a moment. It forgets its time, so when it clashes again it is a new collision.
+    for (const id of this.since.keys()) if (!decided.has(id)) this.since.delete(id);
     const live = new Set(collisions.map((c) => c.id));
     for (const id of this.tells.keys()) if (!live.has(id)) this.tells.delete(id);
     for (const id of this.updates.keys()) if (!live.has(id)) this.updates.delete(id);
@@ -560,7 +590,7 @@ export class Radar {
   /** What `side` changed in the clashing files since the two forked, trimmed and with secrets masked: what the other agent is told. */
   async diffOf(c: Collision, side: "a" | "b"): Promise<string> {
     const sha = side === "a" ? c.aSha : c.bSha;
-    const shown = c.conflicts.filter((f) => !isSecretPath(f.path)).slice(0, 10);
+    const shown = c.conflicts.filter((f) => !secretPath(f.path)).slice(0, 10);
     const hidden = c.conflicts.length - shown.length;
     const raw = shown.length
       ? await git(c.dir, ["--literal-pathspecs", "diff", "--no-color", "--unified=3", c.base, sha, "--", ...shown.map((f) => f.path)], { timeout: 20_000 }).catch(() => "")
@@ -645,7 +675,7 @@ export class Radar {
     const file = c.conflicts.find((f) => f.path === path);
     if (!file) throw new Error("That file doesn't conflict any more.");
     // A secrets file is named in the list but its lines are never read, as in the note.
-    if (isSecretPath(path)) return { status: "secret" };
+    if (secretPath(path)) return { status: "secret" };
     const key = `${c.aSha}:${c.bSha}:${path}`;
     const hit = this.shown.get(key);
     if (hit) return hit;

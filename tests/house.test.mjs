@@ -79,13 +79,14 @@ const files = (...parts) => HC.parseDiff(parts.join(""));
   // Windows separators are slashes.
   assert.equal(m("src\\**", "src/a.ts"), true);
   assert.equal(H.inScope("src\\a.ts", [H.compileGlob("src/**")], []), true);
-  // Limits: empty, over 200 characters, more than 8 stars, braces nested 4 deep.
+  // Limits: empty, over 200 characters, more than 3 star runs (a `**` is one), braces nested 4 deep.
   assert.equal(H.compileGlob(""), null);
   assert.equal(H.compileGlob("   "), null);
   assert.equal(H.compileGlob("x".repeat(201)), null);
   assert.ok(H.compileGlob("x".repeat(200)));
-  assert.equal(H.compileGlob("*a*b*c*d*e*f*g*h*i"), null);
-  assert.ok(H.compileGlob("*a*b*c*d*e*f*g*h"));
+  assert.equal(H.compileGlob("*a*b*c*d*"), null, "four star runs: the old eight-star matcher was a ReDoS");
+  assert.ok(H.compileGlob("*a*b*c"));
+  assert.ok(H.compileGlob("**/*.test.*"), "a globstar and two stars are three runs");
   assert.equal(H.compileGlob("{{{{a}}}}"), null);
   assert.ok(H.compileGlob("{{{a}}}"));
   assert.equal(H.compileGlob("a\u0000b"), null);
@@ -97,6 +98,18 @@ const files = (...parts) => HC.parseDiff(parts.join(""));
   assert.equal(H.inScope("lib/a.ts", g("src/**", "app/**"), []), false);
   assert.equal(H.inScope("app/a.ts", g("src/**", "app/**"), []), true);
   assert.equal(H.inScope("x/".repeat(600), [], []), false, "a path over 1000 characters is skipped");
+  // Windows separators, `.` and `..` are normalized before scope matching.
+  assert.equal(H.inScope("src\\deep\\a.ts", g("src/**"), []), true);
+  assert.equal(H.inScope("src\\a.test.ts", g("src/**"), g("**/*.test.*")), false);
+  assert.equal(H.inScope(".\\src\\a.ts", g("src/**"), []), true);
+  assert.equal(H.inScope("src\\..\\lib\\a.ts", g("src/**"), []), false, "a path that climbs out of src is not in src");
+  assert.equal(H.inScope("SRC\\a.ts", g("src/**"), []), false, "paths and globs stay case-sensitive");
+  // The matcher never backtracks: three stars against a 1,000-character near miss is instant.
+  const hostile = H.compileGlob("*a*a*x");
+  assert.ok(hostile);
+  const started = Date.now();
+  assert.equal(hostile.test("a".repeat(1000)), false);
+  assert.ok(Date.now() - started < 500, `non-backtracking glob (${Date.now() - started} ms)`);
 }
 
 // ── The pattern guard: what can run away on a long line is refused ──
@@ -353,6 +366,8 @@ const files = (...parts) => HC.parseDiff(parts.join(""));
   assert.equal(H.allows("<!-- faro-allow: A -->", "A"), true);
   assert.equal(H.allows("x // faro-allow: AB", "A"), false);
   assert.equal(H.allows("x // faro-allow: A-B", "A"), false);
+  assert.equal(H.allows("x // faro-allow: No console.log in src", "No", ["No", "No console.log in src"]), false, "the longest check name owns the opt-out");
+  assert.equal(H.allows("x // faro-allow: No console.log in src", "No console.log in src", ["No", "No console.log in src"]), true);
   assert.equal(H.allows("no marker", "A"), false);
 
   // Lines are cut to 2,000 characters before matching.
@@ -711,6 +726,13 @@ const files = (...parts) => HC.parseDiff(parts.join(""));
     again.enable(file);
     assert.deepEqual((await again.notesOf("repo-a")).map((n) => n.note), ["Use the logger, not [key]", "Use the logger", "Use the logger", "twice"]);
     assert.deepEqual(await again.notesOf("repo-b"), []);
+    // A load already in flight when the store switches files must not restore the old file's notes.
+    const switched = new S.HouseStore();
+    switched.enable(file);
+    const oldLoad = switched.notesOf("repo-a");
+    switched.enable(null);
+    await oldLoad;
+    assert.deepEqual(await switched.notesOf("repo-a"), []);
     await writeFile(file, `${text}not json\n{"t":"note","repo":"r","note":"no day"}\n[1]\n\n{"t":"note","repo":"repo-c","path":"p","line":2,"note":"kept","excerpt":"","thread":"","day":"2026-11-05","at":""}\n`);
     const hand = new S.HouseStore();
     hand.enable(file);
@@ -879,12 +901,13 @@ const files = (...parts) => HC.parseDiff(parts.join(""));
   assert.ok(C2.houseNote.input.safeParse({ cwd: "/p", notes: [{ ...note, line: null }] }).success);
   assert.ok(!C2.houseAccept.input.safeParse({ cwd: "/p", key: "k" }).success, "withCheck is said either way");
   // The words of the card and of the daemon's messages are translated, with the same placeholders.
-  const index = await readFile(join(root, "server", "main.ts"), "utf8");
-  assert.match(index, /const houseWire = registerHouse\(server, \{ values: valuesOrNull, file: join\(faroHome, "faro-house\.jsonl"\) \}\);/);
+  // 1.23: main.ts is a barrel; the wire lives in server/plugin/wires.ts and the note in server/hooks/open.ts.
+  const index = (await Promise.all(["main.ts", "plugin/wires.ts", "hooks/open.ts"].map((f) => readFile(join(root, "server", ...f.split("/")), "utf8")))).join("\n");
+  assert.match(index, /const house = registerHouse\(server, \{ values, file: join\(ctx\.faroHome, "faro-house\.jsonl"\) \}\);/);
   // 1.21: read while the open hook's other reads run, and put in its place in the prompt.
-  assert.match(index, /const houseP = current\?\.houseChecks\s*\? repoP\.then\(\(repo\) => houseWire\.note\(\{ cwd: request\.cwd, role, kind, plainChat, checks: repo\?\.checks \}\)\)/);
+  assert.match(index, /const houseP = current\?\.houseChecks\s*\? repoP\.then\(\(repo\) => wires\.house\.note\(\{ cwd: request\.cwd, role, kind, plainChat, checks: repo\?\.checks \}\)\)/);
   assert.match(index, /const house = await houseP;\s*if \(house\) extra\.push\(house\);/);
-  assert.match(index, /houseWire\.dispose\(\);/);
+  assert.match(index, /house\.dispose\(\);/);
   for (const file of ["shared/house.ts", "server/house.ts", "shared/house-contracts.ts", "client/house.tsx", "client/settings-house.tsx"]) {
     const text = await readFile(join(root, file), "utf8");
     assert.doesNotMatch(text, /\bfetch\(|node:https?|node:net|XMLHttpRequest|WebSocket|npx |npm install/, `${file} reaches nowhere`);

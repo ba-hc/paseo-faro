@@ -31,12 +31,15 @@ export type PrSnap = {
   failed: string[];
   /** Unresolved review threads, by key. */
   threads: string[];
+  /** False when the unresolved threads couldn't be read: "none" and "unknown" must not look the same. */
+  threadsKnown: boolean;
 };
 
 type StatusLike = {
   pr: { number: number; head: string; state: string; draft: boolean; mergeable: string; review: string | null } | null;
   checks: { passing: number; failing: number; pending: number; failed: string[] };
   threads: ReadonlyArray<{ id?: string; path: string; line: number | null }>;
+  threadsKnown?: boolean;
 };
 
 /** A status as a snapshot; null when there is no PR. */
@@ -54,6 +57,7 @@ export function snapOf(s: StatusLike): PrSnap | null {
     checks: word,
     failed: checks.failed.slice(0, 8),
     threads: s.threads.map((t) => t.id ?? `${t.path}:${t.line ?? 0}`).slice(0, 100),
+    threadsKnown: s.threadsKnown !== false,
   };
 }
 
@@ -65,17 +69,19 @@ export type CareEvent =
   | { kind: "closed" };
 
 /**
- * What happened between two looks. The first look only records (turning the watch on while CI is
- * already red is not news; the panel shows it). Checks finishing, new unresolved threads, a changed
- * decision and a due timer are events; a merge or a close ends the watch.
+ * What happened between two looks. The first look only records an open PR (turning the watch on
+ * while CI is already red is not news; the panel shows it); a first look that finds the PR already
+ * merged or closed ends the watch instead of leaving it to poll a PR that has nothing left to do.
+ * Checks finishing, new unresolved threads, a changed decision and a due timer are events; a merge
+ * or a close ends the watch.
  */
 export function detect(prev: PrSnap | null, cur: PrSnap, opts: { now: number; timerMin: number; timerAt: number | null }): CareEvent[] {
+  if (cur.state !== "OPEN") {
+    const end: CareEvent[] = prev && prev.state !== "OPEN" ? [] : [{ kind: cur.state === "MERGED" ? "merged" : "closed" }];
+    return end;
+  }
   if (!prev) return [];
   const out: CareEvent[] = [];
-  if (cur.state !== "OPEN") {
-    if (prev.state === "OPEN") out.push(cur.state === "MERGED" ? { kind: "merged" } : { kind: "closed" });
-    return out;
-  }
   const finished = cur.checks === "pass" || cur.checks === "fail";
   if (finished && (prev.checks === "pending" || prev.head !== cur.head)) out.push({ kind: "ci", result: cur.checks === "pass" ? "pass" : "fail", failed: cur.failed });
   const fresh = cur.threads.filter((k) => !prev.threads.includes(k));
@@ -98,11 +104,12 @@ export function modeFor(e: CareEvent, modes: CareModes): Mode | null {
 
 /**
  * Whether "Merge when ready" may merge: open, not a draft, no conflict, every check green (none
- * running, none failed, at least one that passed), nothing left unresolved, and the review approved
- * or not required. Anything short of that waits. The merge itself re-reads all of it.
+ * running, none failed, at least one that passed), nothing left unresolved (and that list actually
+ * read), and the review approved or not required. Anything short of that waits. The merge itself
+ * re-reads all of it.
  */
 export function readyToMerge(s: PrSnap): boolean {
-  return s.state === "OPEN" && !s.draft && s.mergeable !== "CONFLICTING" && s.checks === "pass" && s.threads.length === 0 && (s.review === "APPROVED" || s.review === null);
+  return s.state === "OPEN" && !s.draft && s.mergeable !== "CONFLICTING" && s.checks === "pass" && s.threadsKnown && s.threads.length === 0 && (s.review === "APPROVED" || s.review === null);
 }
 
 // ── What the thread waits on ───────────────────────────────────────────────────────────────────

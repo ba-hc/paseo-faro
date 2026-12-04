@@ -82,7 +82,11 @@ export class Waits {
   /** A turn that ended isn't waiting on anything. */
   async settle(paseo: PaseoApi, agentId: string, metadata: Readonly<Record<string, unknown>> | null | undefined): Promise<void> {
     this.open.delete(agentId);
-    if (!this.shown.get(agentId) && !readWaiting(metadata)) return;
+    if (!this.shown.get(agentId) && !readWaiting(metadata)) {
+      // No mark to clear, but a wait that began earlier must not time the next one.
+      this.since.delete(agentId);
+      return;
+    }
     await this.write(paseo, agentId);
   }
 
@@ -121,7 +125,14 @@ export class Waits {
     // one write here and its own queue, so running them side by side can't reorder an agent's marks.
     const jobs: Array<() => Promise<string | null>> = [];
     for (const a of agents) {
-      if (a.archivedAt) continue;
+      if (a.archivedAt) {
+        // An archive removed the agent from the daemon; its waiting bookkeeping goes with it.
+        this.open.delete(a.id);
+        this.shown.delete(a.id);
+        this.since.delete(a.id);
+        this.context.delete(a.id);
+        continue;
+      }
       if (a.cwd || a.workspaceId) this.context.set(a.id, { cwd: a.cwd ?? null, workspaceId: a.workspaceId ?? null });
       const pending = a.pendingPermissions ?? [];
       if (pending.length) this.open.set(a.id, new Map(pending.map((r) => [r.id, r])));
@@ -171,8 +182,13 @@ export class Waits {
     const best = want ? pickRequest(list) : null;
     // A failed lookup only costs the card its detail: it then sends you to the chat, as before.
     const detail = best && this.enrich ? await this.enrich(paseo, agentId, best, this.context.get(agentId) ?? {}).catch(() => null) : null;
+    // `enrich` can take a moment. If the request was answered, replaced, or the agent archived
+    // meanwhile, this write is already stale: the queued write behind it owns the newer state.
+    const nowList = [...(this.open.get(agentId)?.values() ?? [])];
+    if (!sameWaiting(pickWaiting(nowList), want) || pickRequest(nowList)?.id !== best?.id) return;
     const mark = want ? { ...want, ...(detail ?? {}), v: 1 as const } : null;
     await paseo.agents.ref(agentId).setMetadata({ [WAITING_META]: mark });
-    this.shown.set(agentId, want);
+    if (want) this.shown.set(agentId, want);
+    else this.shown.delete(agentId);
   }
 }

@@ -2,9 +2,9 @@
  * Build a plan in parallel, and split what was built into pull requests.
  *
  * Both start only from your tap, and "Build in parallel" only with the setting on. A build makes
- * one worktree for the whole build (where the finished steps are merged, locally, in wave order)
- * and one worktree per step, branched from it, so a later wave sees what an earlier one built. A
- * step is merged only after the project check passes in its own worktree. Nothing is pushed, and
+ * one worktree for the whole build (where finished steps are merged locally as they pass) and one
+ * worktree per step, branched from it, so a step starts only after the steps it needs are merged.
+ * A step is merged only after the project check passes in its own worktree. Nothing is pushed, and
  * nothing touches your branch: "Split into PRs" is the only part that goes to a remote, as draft
  * PRs, and only from its own tap.
  */
@@ -13,21 +13,34 @@ import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
 import type { FaroValues } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
+import { LIMIT_CONTINUE_TEXT, LIMIT_RETRIES, LIMIT_RETRY_MS } from "../shared/hive";
 import { normPath } from "../shared/path";
-import { planBatches, planSteps, tickTask, wavesOf, type PlanStep } from "../shared/plan";
-import { laneLabel, pickConfig } from "../shared/router";
+import { planSteps, tickTask, type PlanStep } from "../shared/plan";
+import { buildDag, criticalWeights, nextReady, type Dag } from "../shared/dag";
+import { laneLabel, pickConfig, type Pick } from "../shared/router";
 import { stageTask } from "./autorun";
 import { runCheck, runnableCheck } from "./check";
 import { routeMeta, routeNow } from "./fleet";
 import { PRSPLIT_KIND } from "../shared/contract-rpc";
 import { COMMIT_TIMEOUT_MS, dirtyPaths, git } from "./git";
+import { isLimitError } from "./limits";
 import { openDraftPr } from "./pr";
 import { faroState } from "./state";
 
 const KEY = "pbuild";
 const AGENT_WAIT_MS = 60 * 60_000;
 
+/** A timer that never keeps the process up on its own. */
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    (t as { unref?: () => void }).unref?.();
+  });
+
+type TurnEnd = { status: string; error?: string | null };
+
 export type StepRun = { state: "wait" | "run" | "ok" | "failed"; agentId: string | null; branch: string | null; cwd: string | null; note: string | null };
+type StepOutcome = Partial<StepRun> & { state: StepRun["state"] };
 export type BuildState = {
   cwd: string;
   workspaceId: string;
@@ -37,8 +50,9 @@ export type BuildState = {
   /** The user's branch when the build started: the first PR's base. */
   baseBranch: string | null;
   baseSha: string | null;
-  /** Step indexes (0-based) per batch, in the order they run. */
+  /** Step indexes (0-based) per topological level, in the order they may run. */
   batches: number[][];
+  /** The earliest topo level with work left, for the card's "Batch X of Y". */
   batch: number;
   steps: StepRun[];
   integration: { cwd: string; branch: string; workspaceId: string } | null;
@@ -51,11 +65,70 @@ export type BuildState = {
 
 export type PrPart = { number: number | null; title: string; branch: string; base: string; url: string | null; added: number; removed: number; draft: boolean };
 
+/** The open steps of a plan as a graph and its topo levels. Done and HUMAN lines are satisfied. */
+export type BuildSchedule = {
+  /** Original plan indexes of the steps this build will run, in plan order. */
+  indexes: number[];
+  /** Those steps, with `needs` remapped to positions in this list. */
+  steps: Array<{ needs: number[]; files: string[]; minutes: number | null }>;
+  /** Original index -> position in `steps`, or -1 for a step this run skips. */
+  positions: number[];
+  dag: Dag;
+  /** Longest chain of dependencies before each position, from 0. */
+  levels: number[];
+  /** One batch per topological level, as original plan indexes. */
+  batches: number[][];
+  weights: number[];
+};
+
+/**
+ * The plan as the DAG scheduler sees it: only open steps, with edges to the done/HUMAN steps
+ * dropped (they are checkpoints, not work this run does). `batches` is kept for the existing UI,
+ * but it is now derived from topo levels rather than used as a run barrier.
+ */
+export function buildSchedule(steps: ReadonlyArray<PlanStep>): BuildSchedule {
+  const indexes: number[] = [];
+  for (let index = 0; index < steps.length; index++) if (!steps[index]!.done && !steps[index]!.human) indexes.push(index);
+  const positions = steps.map(() => -1);
+  indexes.forEach((original, position) => (positions[original] = position));
+  const nodes = indexes.map((original) => {
+    const step = steps[original]!;
+    const needs = step.needs
+      .filter((needed) => {
+        const position = positions[needed];
+        return Number.isInteger(needed) && position !== undefined && position >= 0;
+      })
+      .map((needed) => positions[needed]!);
+    return { needs, files: [...step.files], minutes: step.minutes };
+  });
+  const dag = buildDag(nodes);
+  const levels = dag.nodes.map(() => 0);
+  for (const index of dag.order) {
+    for (const needed of dag.nodes[index]!.needs) levels[index] = Math.max(levels[index]!, levels[needed]! + 1);
+  }
+  const batches: number[][] = [];
+  const top = Math.max(-1, ...levels);
+  for (let level = 0; level <= top; level++) {
+    const batch = dag.order.filter((index) => levels[index] === level).map((index) => indexes[index]!);
+    if (batch.length) batches.push(batch);
+  }
+  return { indexes, steps: nodes, positions, dag, levels, batches, weights: criticalWeights(nodes) };
+}
+
+/** The cycle as plan step numbers, for a message a person can act on. */
+function cycleText(schedule: BuildSchedule): string {
+  const cycle = (schedule.dag.cycle ?? []).map((position) => schedule.indexes[position]! + 1);
+  return [...cycle, cycle[0] ?? 1].join(" → ");
+}
+
 // ── Pure pieces ───────────────────────────────────────────────────────────────────────────────
 
-/** A branch-safe name from a title: lower case, dashes, short. */
+/** A branch-safe name from a title: lower case, dashes, short, and never a Windows device name. */
 export function slug(text: string, max = 28): string {
-  return text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "") || "plan";
+  const name = text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "") || "plan";
+  // Windows reserves CON, PRN, AUX, NUL, COM1-9 and LPT1-9 as file names, and a branch name
+  // becomes a path under .git/refs: "faro/con/wave-1" cannot be created there.
+  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name) ? `plan-${name}` : name;
 }
 
 /** What one step's agent is told: its step, the plan for context, and the rules of the build. */
@@ -99,7 +172,8 @@ export function wavePrs(steps: ReadonlyArray<{ text: string; needs: readonly num
 /** Merges `branch` into the worktree's branch with a merge commit; a conflict is undone and reported. */
 export async function mergeBranch(cwd: string, branch: string, message: string): Promise<{ ok: true; head: string } | { ok: false; conflict: string }> {
   try {
-    await git(cwd, ["merge", "--no-ff", "-m", message, branch], { timeout: COMMIT_TIMEOUT_MS });
+    // `--` keeps a ref whose name begins with "-" from being read as a git option.
+    await git(cwd, ["merge", "--no-ff", "-m", message, "--", branch], { timeout: COMMIT_TIMEOUT_MS });
     return { ok: true, head: (await git(cwd, ["rev-parse", "HEAD"])).trim() };
   } catch (error) {
     // The conflicting files are only listed while the merge is still open: read them, then undo it.
@@ -116,7 +190,7 @@ export async function currentBranch(cwd: string): Promise<string | null> {
 }
 
 async function shortstat(cwd: string, base: string, head: string): Promise<{ added: number; removed: number }> {
-  const raw = await git(cwd, ["diff", "--shortstat", `${base}...${head}`]).catch(() => "");
+  const raw = await git(cwd, ["diff", "--shortstat", "--", `${base}...${head}`]).catch(() => "");
   return { added: Number(/(\d+) insertion/.exec(raw)?.[1] ?? 0), removed: Number(/(\d+) deletion/.exec(raw)?.[1] ?? 0) };
 }
 
@@ -139,11 +213,61 @@ export type BuildNotice = { title: string; body: string; key: string };
 
 export class Builds {
   private readonly live = new Set<string>();
+  /** Builds still in preflight: a second tap must not start the same folder twice. */
+  private readonly starting = new Set<string>();
   private readonly stops = new Set<string>();
+  /** Wakes a running step when Stop is pressed, so it doesn't wait up to an hour for its model. */
+  private readonly wakes = new Map<string, { promise: Promise<void>; wake: () => void }>();
+  /** Folders whose PRs are being pushed/opened: two taps must not open the same stack twice. */
+  private readonly splitting = new Set<string>();
   private readonly notify: (note: BuildNotice) => Promise<void>;
+  /** Tests: the quota cooldown between a rate-limited turn and its retry, and how many retries. */
+  private readonly clock: { limitMs?: number; limitTries?: number; crossVendorFallback?: boolean };
 
-  constructor(notify: (note: BuildNotice) => Promise<void>) {
+  constructor(notify: (note: BuildNotice) => Promise<void>, clock: { limitMs?: number; limitTries?: number; crossVendorFallback?: boolean } = {}) {
     this.notify = notify;
+    this.clock = clock;
+  }
+
+  /** Resolves when Stop is pressed, or at once when this build is no longer live. */
+  private stopSignal(key: string): Promise<void> {
+    if (!this.live.has(key)) return Promise.resolve();
+    let entry = this.wakes.get(key);
+    if (!entry) {
+      let wake = () => undefined as void;
+      const promise = new Promise<void>((resolve) => (wake = resolve));
+      entry = { promise, wake };
+      this.wakes.set(key, entry);
+    }
+    return entry.promise;
+  }
+
+  /** Waits out a provider's quota after a rate limit; true when Stop cut the wait short. */
+  private async coolDown(key: string, stopped: Promise<unknown>): Promise<boolean> {
+    if (this.stops.has(key)) return true;
+    const wait = Math.max(0, this.clock.limitMs ?? LIMIT_RETRY_MS);
+    if (!wait) return false;
+    const woke = await Promise.race([sleep(wait).then(() => false), stopped.then(() => true)]);
+    return woke || this.stops.has(key);
+  }
+
+  /**
+   * Another vendor's lane at the same tier as `failed`, with quota as it is now. A build step is
+   * pinned for the auto-handoff in limits.ts, so a long quota window needs this same-rung hop.
+   */
+  private async fallbackPick(paseo: PaseoApi, values: FaroValues | null, cwd: string, failed: Pick, tried: ReadonlySet<string>): Promise<Pick | null> {
+    const r = await routeNow(paseo, values, { kind: "build", count: 6 }, cwd, { fresh: true }).catch(() => null);
+    if (!r) return null;
+    return (
+      r.ranked.find(
+        (p) =>
+          p.score > -5 &&
+          p.lane.key !== failed.lane.key &&
+          !tried.has(p.lane.key) &&
+          p.lane.tier === failed.lane.tier &&
+          p.lane.vendor !== failed.lane.vendor,
+      ) ?? null
+    );
   }
 
   private all(): Record<string, BuildState> {
@@ -168,10 +292,19 @@ export class Builds {
     return next;
   }
 
-  stop(cwd: string): boolean {
-    if (!this.live.has(normPath(cwd))) return false;
-    this.stops.add(normPath(cwd));
+  stop(cwd: string, paseo: PaseoApi | null = null): boolean {
+    const key = normPath(cwd);
+    if (!this.live.has(key) || this.status(cwd)?.state !== "running") return false;
+    this.stops.add(key);
     this.patch(cwd, { message: "Stopping after this batch." });
+    this.stopSignal(key);
+    this.wakes.get(key)?.wake();
+    // Archive the models at work now, the way a swarm's Stop does, so a stuck turn doesn't hold
+    // the build for its full hour. Best effort: the state is what says it stopped.
+    if (paseo) {
+      const active = (this.status(cwd)?.steps ?? []).filter((s) => s.state === "run" && s.agentId).map((s) => s.agentId!);
+      if (active.length) void Promise.allSettled(active.map((agentId) => paseo.agents.ref(agentId).archive())).catch(() => undefined);
+    }
     return true;
   }
 
@@ -181,7 +314,13 @@ export class Builds {
     let changed = false;
     for (const [k, s] of Object.entries(all)) {
       if (s.state === "running" && !this.live.has(k)) {
-        all[k] = { ...s, state: "stopped", message: "The daemon restarted. The worktrees are still there." };
+        all[k] = {
+          ...s,
+          state: "stopped",
+          message: "The daemon restarted. The worktrees are still there.",
+          // The step rows are read by the card: a row left "run" would show work that no longer exists.
+          steps: s.steps.map((x) => (x.state === "run" ? { ...x, state: "failed" as const, note: "Stopped by a restart." } : x)),
+        };
         changed = true;
       }
     }
@@ -193,107 +332,197 @@ export class Builds {
     const key = normPath(cwd);
     const cap = values?.parallelBuild ?? 0;
     if (cap < 2) throw new Error("Build in parallel is off. Turn it on in Settings → Long work.");
-    if (this.live.has(key)) throw new Error("A build is already running here.");
-    const check = await runnableCheck(cwd);
-    if (!check) throw new Error("A parallel build needs a project check you allowed: it decides when a step may be merged. Allow it on the repo's card first.");
-    const plan = await readFile(join(cwd, ".faro", "plan.md"), "utf8").catch(() => null);
-    const steps = plan ? planSteps(plan) : [];
-    const open = steps.filter((s) => !s.done && !s.human);
-    if (!plan || !open.length) throw new Error("There are no open steps in .faro/plan.md.");
-    const dirty = (await dirtyPaths(cwd)).filter((p) => !p.startsWith(".faro/"));
-    if (dirty.length) throw new Error(`Commit or stash your ${dirty.length} changed file${dirty.length === 1 ? "" : "s"} first: each step's worktree starts from your last commit.`);
-    const projectId = await projectFor(paseo, cwd);
-    if (!projectId) throw new Error(`${cwd} isn't a Paseo project yet: open it once in Paseo.`);
-    const batches = planBatches(
-      steps.map((s) => ({ needs: s.needs, files: s.files })),
-      cap,
-    ).map((b) => b.filter((i) => !steps[i]!.done && !steps[i]!.human)).filter((b) => b.length);
-    const state: BuildState = {
-      cwd,
-      workspaceId,
-      agentId,
-      state: "running",
-      baseBranch: await currentBranch(cwd),
-      baseSha: (await git(cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim() || null,
-      batches,
-      batch: 0,
-      steps: steps.map(() => ({ state: "wait" as const, agentId: null, branch: null, cwd: null, note: null })),
-      integration: null,
-      waveHeads: [],
-      message: "Starting.",
-      startedAt: new Date().toISOString(),
-      prs: null,
-    };
-    this.put(state);
-    this.live.add(key);
-    this.stops.delete(key);
-    void this.run(paseo, values, cwd, projectId, plan, steps, check.command)
-      .catch((error) => {
-        this.patch(cwd, { state: "failed", message: error instanceof Error ? error.message : String(error) });
-        void this.notify({ title: "Parallel build stopped", body: error instanceof Error ? error.message : String(error), key: `pbuild:${key}:error` });
-      })
-      .finally(() => {
-        this.live.delete(key);
-        this.stops.delete(key);
-      });
-    return state;
+    // Reserve the folder before any await: two taps used to pass this check together and start two
+    // builds (two integration worktrees, two sets of agents) over each other's state.
+    if (this.live.has(key) || this.starting.has(key)) throw new Error("A build is already running here.");
+    this.starting.add(key);
+    try {
+      const check = await runnableCheck(cwd);
+      if (!check) throw new Error("A parallel build needs a project check you allowed: it decides when a step may be merged. Allow it on the repo's card first.");
+      const plan = await readFile(join(cwd, ".faro", "plan.md"), "utf8").catch(() => null);
+      const steps = plan ? planSteps(plan) : [];
+      const open = steps.filter((s) => !s.done && !s.human);
+      if (!plan || !open.length) throw new Error("There are no open steps in .faro/plan.md.");
+      const schedule = buildSchedule(steps);
+      if (schedule.dag.cycle?.length) throw new Error(`The plan's steps wait on each other in a circle: ${cycleText(schedule)}.`);
+      const dirty = (await dirtyPaths(cwd)).filter((p) => !p.startsWith(".faro/"));
+      if (dirty.length) throw new Error(`Commit or stash your ${dirty.length} changed file${dirty.length === 1 ? "" : "s"} first: each step's worktree starts from your last commit.`);
+      const projectId = await projectFor(paseo, cwd);
+      if (!projectId) throw new Error(`${cwd} isn't a Paseo project yet: open it once in Paseo.`);
+      const state: BuildState = {
+        cwd,
+        workspaceId,
+        agentId,
+        state: "running",
+        baseBranch: await currentBranch(cwd),
+        baseSha: (await git(cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim() || null,
+        batches: schedule.batches,
+        batch: 0,
+        steps: steps.map(() => ({ state: "wait" as const, agentId: null, branch: null, cwd: null, note: null })),
+        integration: null,
+        waveHeads: [],
+        message: "Starting.",
+        startedAt: new Date().toISOString(),
+        prs: null,
+      };
+      this.put(state);
+      this.live.add(key);
+      this.stops.delete(key);
+      void this.run(paseo, values, cwd, projectId, plan, steps, check.command, cap)
+        .catch((error) => {
+          this.patch(cwd, { state: "failed", message: error instanceof Error ? error.message : String(error) });
+          void this.notify({ title: "Parallel build stopped", body: error instanceof Error ? error.message : String(error), key: `pbuild:${key}:error` });
+        })
+        .finally(() => {
+          this.live.delete(key);
+          this.starting.delete(key);
+          this.stops.delete(key);
+          this.wakes.delete(key);
+        });
+      return state;
+    } finally {
+      this.starting.delete(key);
+    }
   }
 
-  private async run(paseo: PaseoApi, values: FaroValues | null, cwd: string, projectId: string, plan: string, steps: PlanStep[], check: string): Promise<void> {
+  private async run(paseo: PaseoApi, values: FaroValues | null, cwd: string, projectId: string, plan: string, steps: PlanStep[], check: string, cap: number): Promise<void> {
     const key = normPath(cwd);
     const title = (steps[0]?.text ?? "plan").slice(0, 40);
     // One worktree holds the whole build; steps branch from it and merge back, so your branch stays as it was.
     const int = await paseo.workspaces.create({ source: { kind: "worktree", cwd, projectId, action: "branch-off" }, title: `Build · ${title}`.slice(0, 70) } as never);
     const intCwd = (int as { directory?: string | null }).directory;
-    if (!intCwd) throw new Error("The build's worktree has no folder.");
+    if (!intCwd) {
+      // No folder to build in: archive the empty worktree so a retry doesn't pile another one up.
+      await Promise.resolve(paseo.workspaces.archive?.((int as { id: string }).id)).catch(() => undefined);
+      throw new Error("The build's worktree has no folder.");
+    }
     const intBranch = (await currentBranch(intCwd)) ?? `faro/${slug(title)}`;
     this.patch(cwd, { integration: { cwd: intCwd, branch: intBranch, workspaceId: (int as { id: string }).id }, message: "Building." });
     const planPath = join(cwd, ".faro", "plan.md");
-    const waves = wavesOf(steps);
-    const batches = this.status(cwd)!.batches;
-    for (const [b, batch] of batches.entries()) {
-      if (this.stops.has(key)) {
-        this.patch(cwd, { state: "stopped", message: "Stopped. The worktrees are still there." });
-        return;
-      }
-      this.patch(cwd, (s) => ({ batch: b, message: `Batch ${b + 1} of ${batches.length}: ${batch.length} agent${batch.length === 1 ? "" : "s"} at once.`, steps: s.steps.map((x, i) => (batch.includes(i) ? { ...x, state: "run" as const } : x)) }));
-      const results = await Promise.all(batch.map((i) => this.step(paseo, values, cwd, projectId, intCwd, plan, steps[i]!, check)));
-      for (const [j, i] of batch.entries()) {
-        const r = results[j]!;
-        this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === i ? { ...x, ...r } : x)) }));
-      }
-      const failed = batch.filter((_, j) => results[j]!.state === "failed");
-      // Merge what passed even when a sibling failed: its work is not lost, and the run stops after this batch.
-      for (const [j, i] of batch.entries()) {
-        const r = results[j]!;
-        if (r.state !== "ok" || !r.branch) continue;
-        if (r.branch === intBranch) continue;
-        const merged = await mergeBranch(intCwd, r.branch, `Build: ${steps[i]!.text}`.slice(0, 200));
-        if (!merged.ok) {
-          this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === i ? { ...x, state: "failed" as const, note: `Conflicts with the build: ${merged.conflict}` } : x)) }));
-          failed.push(i);
-          continue;
-        }
-        const fresh = await readFile(planPath, "utf8").catch(() => null);
-        if (fresh) await writeFile(planPath, tickTask(fresh, steps[i]!.line), "utf8").catch(() => undefined);
-      }
-      const head = (await git(intCwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
-      const wave = waves[batch[0]!]!;
-      if (head) {
-        this.patch(cwd, (s) => {
-          const last = s.waveHeads.at(-1);
-          const done = batch.filter((i) => !failed.includes(i));
-          return { waveHeads: last && last.wave === wave ? [...s.waveHeads.slice(0, -1), { wave, sha: head, steps: [...last.steps, ...done] }] : [...s.waveHeads, { wave, sha: head, steps: done }] };
+    const schedule = buildSchedule(steps);
+    if (schedule.dag.cycle?.length) throw new Error(`The plan's steps wait on each other in a circle: ${cycleText(schedule)}.`);
+    const width = Number.isFinite(cap) ? Math.max(1, Math.floor(cap)) : 1;
+    /** The lanes with an agent at work, so starters spread instead of all taking the first pick. */
+    const lanes = new Map<string, number>();
+    /** Positions in `schedule.steps`, not plan indexes. */
+    const done = new Set<number>();
+    const running = new Set<number>();
+    const failed = new Set<number>();
+    const jobs = new Map<number, Promise<{ position: number; result: StepOutcome }>>();
+    /** Plan indexes merged per topo level, for one stacked PR per wave. */
+    const pending: number[][] = schedule.batches.map(() => []);
+    let wave = (this.status(cwd)?.waveHeads.at(-1)?.wave ?? 0) + 1;
+    let firstFailure: number | null = null;
+    let stopLaunching = false;
+
+    /** The earliest topo level with work left, or `batches.length` when everything is settled. */
+    const frontier = (): number => {
+      for (let level = 0; level < schedule.batches.length; level++) {
+        const finished = schedule.batches[level]!.every((original) => {
+          const position = schedule.positions[original]!;
+          return position < 0 || done.has(position) || failed.has(position);
         });
+        if (!finished) return level;
       }
-      if (failed.length) {
-        const note = this.status(cwd)!.steps[failed[0]!]?.note ?? "A step didn't pass.";
-        this.patch(cwd, { state: "failed", message: `Step ${failed[0]! + 1} didn't make it: ${note}` });
-        await this.notify({ title: "Parallel build stopped", body: `Step ${failed[0]! + 1}: ${note}`.slice(0, 200), key: `pbuild:${key}:step` });
+      return schedule.batches.length;
+    };
+    const batchNumber = (): number => Math.min(frontier(), Math.max(0, schedule.batches.length - 1));
+
+    /** Cut a stacked PR for every topo level that has settled; `force` takes what is left. */
+    const flushWave = async (force = false): Promise<void> => {
+      const upTo = force ? pending.length : frontier();
+      if (!pending.slice(0, upTo).some((list) => list.length)) return;
+      const head = (await git(intCwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+      if (!head) return;
+      const merged: number[] = [];
+      for (let level = 0; level < upTo; level++) {
+        if (!pending[level]!.length) continue;
+        merged.push(...pending[level]!.sort((a, b) => a - b));
+        pending[level] = [];
+      }
+      if (!merged.length) return;
+      const at = wave++;
+      this.patch(cwd, (s) => ({ waveHeads: [...s.waveHeads, { wave: at, sha: head, steps: merged }] }));
+    };
+
+    /** One finished agent: merge its branch before its dependents may start. */
+    const settle = async (position: number, result: StepOutcome): Promise<void> => {
+      running.delete(position);
+      const original = schedule.indexes[position]!;
+      this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === original ? { ...x, ...result } : x)) }));
+      let ok = result.state === "ok" && !!result.branch;
+      if (result.state === "ok" && !result.branch) {
+        this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === original ? { ...x, state: "failed" as const, note: "Its branch is missing." } : x)) }));
+      }
+      if (ok && result.branch !== intBranch) {
+        const merged = await mergeBranch(intCwd, result.branch!, `Build: ${steps[original]!.text}`.slice(0, 200));
+        if (!merged.ok) {
+          this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === original ? { ...x, state: "failed" as const, note: `Conflicts with the build: ${merged.conflict}` } : x)) }));
+          ok = false;
+        }
+      }
+      if (!ok) {
+        // A Stop is the user's call, not a failed step: let the final state be "stopped".
+        if (!this.stops.has(key)) {
+          failed.add(position);
+          firstFailure ??= original;
+          stopLaunching = true;
+        }
         return;
       }
+      const fresh = await readFile(planPath, "utf8").catch(() => null);
+      if (fresh) await writeFile(planPath, tickTask(fresh, steps[original]!.line), "utf8").catch(() => undefined);
+      pending[schedule.levels[position]!]!.push(original);
+      done.add(position);
+    };
+
+    /** Start every step the graph allows now, never more than `cap` agents at once. */
+    const startReady = (): void => {
+      const picks = nextReady({ steps: schedule.steps, done, running, failed, weights: schedule.weights }, width);
+      if (!picks.length) return;
+      const batch = batchNumber();
+      const originals = new Set(picks.map((position) => schedule.indexes[position]!));
+      const atOnce = running.size + picks.length;
+      this.patch(cwd, (s) => ({
+        batch,
+        message: `Batch ${batch + 1} of ${Math.max(1, schedule.batches.length)}: ${atOnce} agent${atOnce === 1 ? "" : "s"} at once.`,
+        steps: s.steps.map((x, k) => (originals.has(k) ? { ...x, state: "run" as const } : x)),
+      }));
+      for (const position of picks) {
+        running.add(position);
+        const original = schedule.indexes[position]!;
+        const job = this.step(paseo, values, cwd, projectId, intCwd, plan, steps[original]!, check, lanes).then((result) => ({ position, result }));
+        jobs.set(position, job);
+      }
+    };
+
+    for (;;) {
+      if (this.stops.has(key)) stopLaunching = true;
+      if (!stopLaunching) startReady();
+      if (!running.size) {
+        await flushWave(true);
+        break;
+      }
+      const { position, result } = await Promise.race(jobs.values());
+      jobs.delete(position);
+      await settle(position, result);
+      await flushWave();
+      this.patch(cwd, { batch: batchNumber() });
     }
-    this.patch(cwd, { state: "done", message: `Built ${steps.filter((s) => !s.done).length} steps in ${new Set(waves).size} waves.` });
+
+    // A Stop pressed while steps ran wins over a step that failed alongside them: the user asked
+    // to stop, not to see the build's failure as its outcome.
+    if (this.stops.has(key)) {
+      this.patch(cwd, { state: "stopped", message: "Stopped. The worktrees are still there." });
+      return;
+    }
+    if (firstFailure !== null) {
+      const note = this.status(cwd)!.steps[firstFailure]?.note ?? "A step didn't pass.";
+      this.patch(cwd, { state: "failed", message: `Step ${firstFailure + 1} didn't make it: ${note}` });
+      await this.notify({ title: "Parallel build stopped", body: `Step ${firstFailure + 1}: ${note}`.slice(0, 200), key: `pbuild:${key}:step` });
+      return;
+    }
+    this.patch(cwd, { state: "done", message: `Built ${schedule.indexes.length} steps in ${schedule.batches.length} batches.` });
     const asker = this.status(cwd)?.agentId;
     if (asker) {
       await paseo.agents
@@ -305,33 +534,106 @@ export class Builds {
   }
 
   /** One step: its own worktree off the build, an agent, the check, a commit. */
-  private async step(paseo: PaseoApi, values: FaroValues | null, cwd: string, projectId: string, intCwd: string, plan: string, step: PlanStep, check: string): Promise<Partial<StepRun> & { state: StepRun["state"] }> {
+  private async step(paseo: PaseoApi, values: FaroValues | null, cwd: string, projectId: string, intCwd: string, plan: string, step: PlanStep, check: string, lanes: Map<string, number>): Promise<StepOutcome> {
+    let lane: string | null = null;
     try {
-      const pick = (await routeNow(paseo, values, { kind: "build" }, cwd)).picks[0];
-      if (!pick || pick.score <= -5) return { state: "failed", note: "No model has quota for it." };
+      // Route as the step starts, and take the best lane this batch has fewest agents on: three
+      // steps at once used to herd onto the same provider.
+      const picks = (await routeNow(paseo, values, { kind: "build", count: 3 }, cwd)).picks.filter((p) => p.score > -5);
+      let pick = [...picks].sort((a, b) => (lanes.get(a.lane.key) ?? 0) - (lanes.get(b.lane.key) ?? 0))[0];
+      if (!pick) return { state: "failed", note: "No model has quota for it." };
+      const tried = new Set([pick.lane.key]);
+      lane = pick.lane.key;
+      lanes.set(lane, (lanes.get(lane) ?? 0) + 1);
       const ws = await paseo.workspaces.create({ source: { kind: "worktree", cwd: intCwd, projectId, action: "branch-off" }, title: `Step ${step.index + 1} · ${step.text}`.slice(0, 70) } as never);
       const dir = (ws as { directory?: string | null }).directory;
       if (!dir) return { state: "failed", note: "Its worktree has no folder." };
       const branch = await currentBranch(dir);
-      const agent = await (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
-        config: pickConfig(pick),
-        prompt: buildPrompt(plan, step, check),
-        title: `▦ ${step.text}`.slice(0, 70),
-        metadata: { ...routeMeta(pick, "build"), "faro.build": { step: step.index, cwd } },
-      });
-      this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === step.index ? { ...x, agentId: agent.id, branch, cwd: dir } : x)) }));
-      const handle = paseo.agents.ref(agent.id);
-      let done = await handle.waitForFinish(AGENT_WAIT_MS);
-      while (done.status === "timeout" && !this.stops.has(normPath(cwd))) done = await handle.waitForFinish(AGENT_WAIT_MS);
-      if (done.status === "permission") return { state: "failed", agentId: agent.id, branch, cwd: dir, note: `Waiting for a permission (${laneLabel(pick)}). Answer it, then build again.` };
-      if (done.status !== "idle") return { state: "failed", agentId: agent.id, branch, cwd: dir, note: `The agent stopped: ${(done.error ?? done.status).split("\n")[0]!.slice(0, 160)}` };
-      const run = await runCheck(dir);
-      if (!run.ok) return { state: "failed", agentId: agent.id, branch, cwd: dir, note: `The check failed: ${failureExcerpt(run.output, 300).split("\n")[0] ?? ""}` };
+      const startAgent = async (chosen: Pick) =>
+        (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
+          config: pickConfig(chosen),
+          prompt: buildPrompt(plan, step, check),
+          title: `▦ ${step.text}`.slice(0, 70),
+          metadata: { ...routeMeta(chosen, "build"), "faro.build": { step: step.index, cwd } },
+        });
+      const agent = await startAgent(pick);
+      let activeAgent = agent.id;
+      this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === step.index ? { ...x, agentId: activeAgent, branch, cwd: dir } : x)) }));
+      let handle = paseo.agents.ref(agent.id);
+      const key = normPath(cwd);
+      // Stop landed while this worktree's agent was being made: it must go with the rest.
+      if (this.stops.has(key)) {
+        await handle.archive().catch(() => undefined);
+        return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: "Stopped." };
+      }
+      const stopped = this.stopSignal(key).then(() => true);
+      const waitTurn = (pending: Promise<TurnEnd>): Promise<TurnEnd> => Promise.race([pending, stopped.then((): TurnEnd => ({ status: "stopped" }))]);
+      let done = await waitTurn(handle.waitForFinish(AGENT_WAIT_MS));
+      let limits = 0;
+      const tries = this.clock.limitTries ?? LIMIT_RETRIES;
+      for (;;) {
+        if (done.status === "timeout") {
+          if (this.stops.has(key)) {
+            done = { status: "stopped" };
+            break;
+          }
+          done = await waitTurn(handle.waitForFinish(AGENT_WAIT_MS));
+          continue;
+        }
+        if (this.stops.has(key)) {
+          done = { status: "stopped" };
+          break;
+        }
+        // A provider quota/rate limit is a cooldown, not a failed step: let the same agent continue
+        // after a short wait before this batch is told the step didn't make it. Once its retries
+        // are gone, a pinned build step may hop to another vendor at the same tier.
+        if (isLimitError(done.error) && done.status !== "permission" && done.status !== "stopped") {
+          if (limits >= tries) {
+            const next = this.clock.crossVendorFallback !== false ? await this.fallbackPick(paseo, values, cwd, pick, tried).catch(() => null) : null;
+            if (next) {
+              await handle.archive().catch(() => undefined);
+              tried.add(next.lane.key);
+              if (lane) lanes.set(lane, Math.max(0, (lanes.get(lane) ?? 1) - 1));
+              lanes.set(next.lane.key, (lanes.get(next.lane.key) ?? 0) + 1);
+              lane = next.lane.key;
+              pick = next;
+              const hopped = await startAgent(pick);
+              activeAgent = hopped.id;
+              this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === step.index ? { ...x, agentId: activeAgent, note: `Its provider is rate-limited: handed to ${laneLabel(pick)}.` } : x)) }));
+              handle = paseo.agents.ref(hopped.id);
+              limits = 0;
+              done = await waitTurn(handle.waitForFinish(AGENT_WAIT_MS));
+              continue;
+            }
+            break;
+          }
+          limits++;
+          this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === step.index ? { ...x, note: "Its provider is rate-limited: waiting for the quota to cool down." } : x)) }));
+          if (await this.coolDown(key, stopped)) {
+            done = { status: "stopped" };
+            break;
+          }
+          done = await waitTurn(handle.run(LIMIT_CONTINUE_TEXT, { timeoutMs: AGENT_WAIT_MS }).catch((error: unknown): TurnEnd => ({ status: "error", error: error instanceof Error ? error.message : String(error) })));
+          continue;
+        }
+        break;
+      }
+      if (done.status === "permission") return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: `Waiting for a permission (${laneLabel(pick)}). Answer it, then build again.` };
+      if (done.status !== "idle") {
+        const why = isLimitError(done.error) ? "Its provider is out of quota: paused, retried after a cooldown, and still could not run." : `The agent stopped: ${(done.error ?? done.status).split("\n")[0]!.slice(0, 160)}`;
+        return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: why };
+      }
+      // An empty step is not a built step: stage first, so no check is spent on nothing.
       const { staged } = await stageTask(dir);
-      if (staged) await git(dir, ["commit", "-q", "-m", `Step ${step.index + 1}: ${step.text}`.slice(0, 200)], { timeout: COMMIT_TIMEOUT_MS });
-      return { state: "ok", agentId: agent.id, branch, cwd: dir, note: null };
+      if (!staged) return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: "It changed nothing." };
+      const run = await runCheck(dir);
+      if (!run.ok) return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: `The check failed: ${failureExcerpt(run.output, 300).split("\n")[0] ?? ""}` };
+      await git(dir, ["commit", "-q", "-m", `Step ${step.index + 1}: ${step.text}`.slice(0, 200)], { timeout: COMMIT_TIMEOUT_MS });
+      return { state: "ok", agentId: activeAgent, branch, cwd: dir, note: null };
     } catch (error) {
       return { state: "failed", note: error instanceof Error ? error.message.split("\n")[0]!.slice(0, 200) : String(error) };
+    } finally {
+      if (lane) lanes.set(lane, Math.max(0, (lanes.get(lane) ?? 1) - 1));
     }
   }
 
@@ -361,14 +663,25 @@ export class Builds {
       parts.push({ number: null, title: p.title, branch: p.branch, base, url: null, ...stat, draft: true });
     }
     if (preview) return { parts, message: "", opened: false };
-    const open = deps.open ?? openDraftPr;
-    for (const [i, p] of planned.entries()) {
-      // The branch for a wave is cut where the build stood after it; the one-PR branch is the build's own.
-      if (mode === "stack") await git(int.cwd, ["branch", "-f", p.branch, state.waveHeads[i]!.sha]);
-      const res = await open({ cwd: int.cwd, base: parts[i]!.base, head: p.branch, title: p.title, body: p.body, push: true });
-      parts[i] = { ...parts[i]!, number: res.number, url: res.url };
-      this.patch(cwd, { prs: parts });
+    const key = normPath(cwd);
+    // A second tap (or two clients together) must not push the same branches or open the same
+    // stack twice. Re-read the state inside the lock: the first call may have just finished.
+    if (this.splitting.has(key)) throw new Error("This build's PRs are already being opened.");
+    this.splitting.add(key);
+    try {
+      const already = this.status(cwd);
+      if (already?.prs?.length) return { parts: already.prs, message: "Already opened.", opened: true };
+      const open = deps.open ?? openDraftPr;
+      for (const [i, p] of planned.entries()) {
+        // The branch for a wave is cut where the build stood after it; the one-PR branch is the build's own.
+        if (mode === "stack") await git(int.cwd, ["branch", "-f", p.branch, state.waveHeads[i]!.sha]);
+        const res = await open({ cwd: int.cwd, base: parts[i]!.base, head: p.branch, title: p.title, body: p.body, push: true });
+        parts[i] = { ...parts[i]!, number: res.number, url: res.url };
+        this.patch(cwd, { prs: parts });
+      }
+      return { parts, message: parts.length === 1 ? `Opened draft #${parts[0]!.number}.` : `Opened ${parts.length} draft PRs, stacked.`, opened: true };
+    } finally {
+      this.splitting.delete(key);
     }
-    return { parts, message: parts.length === 1 ? `Opened draft #${parts[0]!.number}.` : `Opened ${parts.length} draft PRs, stacked.`, opened: true };
   }
 }

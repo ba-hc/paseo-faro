@@ -9,7 +9,7 @@
  * read again until something changes. At most 50 files, 2 MB each, 10 seconds in all; what wasn't reached is said.
  */
 import { createHash } from "node:crypto";
-import { open, readFile, stat } from "node:fs/promises";
+import { lstat, open, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { git, parseStatus } from "./git";
 import { normPath } from "../shared/path";
@@ -37,6 +37,14 @@ import {
 const NUL = "\u0000";
 const CACHE_MAX = 20;
 const READ_TIMEOUT_MS = 6_000;
+/**
+ * The GraphQL and protobuf readers are synchronous, so a pathological schema can't be interrupted
+ * once it starts. Give each parse pass a 5 s budget and a cap on the text it may see; a file that
+ * would go over is reported as skipped instead of stalling the daemon.
+ */
+const PARSE_BUDGET_MS = 5_000;
+const PARSE_MAX_CHARS = 512 * 1024;
+const PARSE_TOTAL_CHARS = 2 * 1024 * 1024;
 
 type Changed = { path: string; was: string | null; status: "A" | "M" | "D" | "R" };
 type Candidate = Changed & { format: Format; sniff: boolean };
@@ -137,10 +145,13 @@ async function fingerprint(cwd: string, run: typeof git): Promise<string | null>
   if (!at || status === null) return null;
   const hash = createHash("sha1").update(`${head}${NUL}${refs}${NUL}`);
   const entries = parseStatus(status).entries.filter((e) => contractKind(e.path));
-  for (const e of entries.slice(0, 200)) {
-    const info = await stat(join(at.top, e.path)).catch(() => null);
+  const shown = entries.slice(0, 200);
+  // One stat per contract file at once: this is what a Changes tab polls, so the wait is the slowest stat, not their sum.
+  const infos = await Promise.all(shown.map((e) => stat(join(at.top, e.path)).catch(() => null)));
+  shown.forEach((e, i) => {
+    const info = infos[i];
     hash.update(`${e.code}${NUL}${e.path}${NUL}${info ? `${info.size}:${info.mtimeMs}` : "gone"}\n`);
-  }
+  });
   return hash.digest("hex");
 }
 
@@ -173,7 +184,8 @@ async function readTexts(cwd: string, prefix: string, target: string | null, c: 
   try {
     if (c.status !== "D") {
       const full = join(cwd, c.path);
-      const info = await stat(full);
+      // lstat: a symlink is a path in the repository, not permission to read what it points at.
+      const info = await lstat(full);
       if (!info.isFile()) return { ok: false, skipped: null };
       if (c.sniff && !sniffOpenApi(await head(full))) return { ok: false, skipped: null };
       if (info.size > MAX_BYTES) return { ok: false, skipped: tooBig(c.path) };
@@ -236,10 +248,30 @@ async function compute(cwd: string, run: typeof git, now: number): Promise<Break
     if (done.status === "skipped" && done.why?.kind === "skipped-time") skipped.push({ path: done.path, why: done.why });
     else results.push(done);
   }
-  const graphql = read.filter((r) => r.format === "graphql").map((r) => r.texts);
+  // A schema pass gets its own 5 s and text budget: the synchronous parsers can't be timed out,
+  // so what they are given is bounded before they start.
+  const parseable = (format: "graphql" | "proto"): Texts[] => {
+    const passStart = Date.now();
+    let chars = 0;
+    const out: Texts[] = [];
+    for (const r of read) {
+      if (r.format !== format) continue;
+      const size = (r.texts.before?.length ?? 0) + (r.texts.after?.length ?? 0);
+      if (Date.now() - passStart > PARSE_BUDGET_MS || size > PARSE_MAX_CHARS || chars + size > PARSE_TOTAL_CHARS) {
+        skipped.push({ path: r.texts.path, why: { kind: "skipped-time", d: { file: r.texts.path } } });
+        continue;
+      }
+      chars += size;
+      out.push(r.texts);
+    }
+    return out;
+  };
+  const graphql = parseable("graphql");
   if (graphql.length) results.push(...compareGraphql(graphql));
-  const proto = read.filter((r) => r.format === "proto").map((r) => r.texts);
+  const proto = parseable("proto");
   if (proto.length) results.push(...compareProto(proto));
+  // The reads finish in whatever order the disk answers; the card always lists the skipped ones by path.
+  skipped.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return redactView(assemble(results, skipped, base, at));
 }
 
@@ -276,7 +308,10 @@ export async function readBreaking(cwd: string, opts: { run?: typeof git; fresh?
       }
     }
     const view = await pending;
-    lastRead.set(normPath(cwd), { view, state: state ?? "" });
+    const folder = normPath(cwd);
+    // Most recently read goes last, so the 20 kept folders are the 20 last read.
+    lastRead.delete(folder);
+    lastRead.set(folder, { view, state: state ?? "" });
     while (lastRead.size > CACHE_MAX) lastRead.delete(lastRead.keys().next().value as string);
     return view;
   } catch {

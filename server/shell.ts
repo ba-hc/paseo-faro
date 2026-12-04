@@ -46,12 +46,16 @@ export async function runShell(
 ): Promise<ShellRun> {
   const keep = options.keep ?? KEEP;
   const tail = options.tail ?? TAIL;
+  const win = process.platform === "win32";
+  // cmd.exe silently truncates a longer command line; refuse it before anything runs.
+  const raw = command.trim();
+  if (win && raw.length > 8191) return { command: raw, ok: false, code: null, output: "Refused: command exceeds Windows 8191-character limit.", ms: 0, timedOut: false };
   const line = safeCommand(command);
   if (!line) return { command, ok: false, code: null, output: "Refused: the command must be one line with no backticks.", ms: 0, timedOut: false };
+  if (win && line.length > 8191) return { command: line, ok: false, code: null, output: "Refused: command exceeds Windows 8191-character limit.", ms: 0, timedOut: false };
   const started = Date.now();
   if (options.signal?.aborted) return { command: line, ok: false, code: null, output: "Stopped.", ms: 0, timedOut: false, stopped: true };
   const { spawn } = await import("node:child_process");
-  const win = process.platform === "win32";
   return await new Promise<ShellRun>((done) => {
     const child = spawn(line, {
       cwd,
@@ -99,6 +103,9 @@ export async function runShell(
       grace = setTimeout(() => finish(null, false), STOP_WAIT_MS);
     };
     options.signal?.addEventListener("abort", stop, { once: true });
+    // The abort may have landed between the check before the spawn and this listener; an abort
+    // event that already fired is not replayed by addEventListener.
+    if (options.signal?.aborted) stop();
     child.on("error", (error) => finish(null, false, error.message));
     child.on("exit", (code) => {
       if (grace) clearTimeout(grace);

@@ -24,9 +24,11 @@ const BY_EXT: Readonly<Record<string, Lang>> = {
 
 /** The grammar for a file, or null for one Faro doesn't colour. tsconfig and VS Code files allow comments. */
 export function langOf(path: string): Lang | null {
-  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  // Git writes "/", but a path can reach here from a Windows API or a test as "C:\repo\a.ts".
+  const slashed = path.replace(/\\/g, "/").toLowerCase();
+  const name = slashed.slice(slashed.lastIndexOf("/") + 1);
   if (name === "dockerfile" || name.endsWith(".dockerfile")) return "docker";
-  if (/^(tsconfig|jsconfig)(\..*)?\.json$/.test(name) || path.includes(".vscode/")) return "jsonc";
+  if (/^(tsconfig|jsconfig)(\..*)?\.json$/.test(name) || slashed.includes(".vscode/")) return "jsonc";
   const dot = name.lastIndexOf(".");
   return dot > 0 ? BY_EXT[name.slice(dot + 1)] ?? null : null;
 }
@@ -58,9 +60,25 @@ export function pairLines(lines: readonly DiffLine[]): Map<number, number> {
 
 export type Range = readonly [from: number, to: number];
 
-const WORD = /\w+|\s+|[^\w\s]/g;
 /** Longer lines than this, in words, aren't compared: a minified line would cost too much. */
 const MAX_WORDS = 240;
+
+/**
+ * A line's words, or null once there are more than MAX_WORDS. The loop is lazy: a minified line of
+ * a million marks stops after the cap instead of building a million strings just to reject them.
+ * The `u` flag keeps an astral character one word, so a changed emoji is marked whole, not as one
+ * half of a surrogate pair.
+ */
+function wordsOf(text: string): string[] | null {
+  const out: string[] = [];
+  const word = /\w+|\s+|[^\w\s]/gu;
+  let match: RegExpExecArray | null;
+  while ((match = word.exec(text))) {
+    if (out.length >= MAX_WORDS) return null;
+    out.push(match[0]);
+  }
+  return out;
+}
 
 /**
  * The ranges, by character, that differ between an old line and its new one, word by word (a
@@ -68,9 +86,9 @@ const MAX_WORDS = 240;
  * read as an edit of one another, or when either is too long: then the whole line speaks for itself.
  */
 export function changedRanges(a: string, b: string): { a: Range[]; b: Range[] } | null {
-  const wa = a.match(WORD) ?? [];
-  const wb = b.match(WORD) ?? [];
-  if (!wa.length || !wb.length || wa.length > MAX_WORDS || wb.length > MAX_WORDS) return null;
+  const wa = wordsOf(a);
+  const wb = wordsOf(b);
+  if (!wa || !wb || !wa.length || !wb.length) return null;
   const n = wa.length;
   const m = wb.length;
   // dp[i][j]: the common length of wa[i..] and wb[j..], in words.

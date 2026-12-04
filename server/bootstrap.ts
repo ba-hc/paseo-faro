@@ -12,7 +12,7 @@
  *
  * Records live in `~/.paseo/faro-state.json`, so ports and teardowns survive a daemon restart.
  */
-import { copyFile, mkdir, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { projectConfig, type WorktreeSetup } from "./project";
 import { runShell, type ShellRun } from "./shell";
@@ -110,7 +110,9 @@ async function copyListed(source: string, dest: string, files: readonly string[]
     const from = join(source, rel);
     const to = join(dest, rel);
     try {
-      const info = await stat(from);
+      // lstat, not stat: a `.env.local` that is a link to your keys is not a file to copy into a
+      // worktree an agent can read and commit. (The same rule boot.ts's copy has.)
+      const info = await lstat(from);
       if (!info.isFile() || info.size > COPY_MAX_BYTES) {
         missing.push(rel);
         continue;
@@ -129,6 +131,8 @@ async function copyListed(source: string, dest: string, files: readonly string[]
 
 export class Bootstrap {
   private running = new Map<string, Promise<ShellRun>>();
+  /** The stop switch of each running setup, so archiving its worktree doesn't leave it writing there. */
+  private readonly stopping = new Map<string, AbortController>();
 
   private readonly onSetupDone: (rec: WorktreeRecord) => void;
 
@@ -148,8 +152,16 @@ export class Bootstrap {
     let port = setup.ports ? await freePortFor(worktree.path, takenIn(records())) : null;
     // Read the records again after the awaits: another worktree made meanwhile keeps its record
     // and its block, and nothing between here and the save yields.
-    const all = records();
-    if (port !== null && takenIn(all).has(port)) port = portFor(worktree.path, takenIn(all));
+    let all = records();
+    // Another worktree took that block while this one was copying: pick again, past blocks that
+    // something outside Faro already listens on too.
+    if (port !== null && takenIn(all).has(port)) {
+      port = await freePortFor(worktree.path, takenIn(all));
+      // A second worktree can be made during that probe: the last pick is synchronous, and the
+      // records are read once more before the save, so two records never hold one block.
+      all = records();
+      if (port !== null && takenIn(all).has(port)) port = portFor(worktree.path, takenIn(all));
+    }
     const rec: WorktreeRecord = {
       path: worktree.path,
       source: worktree.sourceCheckout,
@@ -163,7 +175,7 @@ export class Bootstrap {
     };
     all[key] = rec;
     save(all);
-    if (setup.setup) void this.runSetup(worktree.path, setup.setup);
+    if (setup.setup) void this.runSetup(worktree.path, setup.setup)?.catch((error) => console.error("Faro: worktree setup:", error));
     return rec;
   }
 
@@ -176,13 +188,29 @@ export class Bootstrap {
     const line = command ?? rec?.setup?.command;
     if (!rec || !line) return null;
     this.update(key, { setup: { command: line, state: "running", output: "", at: new Date().toISOString(), ms: 0 } });
-    const job = runShell(rec.path, line, { timeoutMs: SETUP_TIMEOUT_MS, env: { ...portEnv(rec.path), FARO_SOURCE: rec.source } })
+    const started = Date.now();
+    const stop = new AbortController();
+    this.stopping.set(key, stop);
+    const job = runShell(rec.path, line, { timeoutMs: SETUP_TIMEOUT_MS, env: { ...portEnv(rec.path), FARO_SOURCE: rec.source }, signal: stop.signal })
       .then((run) => {
         const next = this.update(key, { setup: { command: line, state: run.ok ? "ok" : "failed", output: run.output, at: new Date().toISOString(), ms: run.ms } });
         if (next) this.onSetupDone(next);
         return run;
       })
-      .finally(() => this.running.delete(key));
+      .catch((error: unknown) => {
+        // The shell itself failing to start is still a failed setup with a reason, not a rejection
+        // nobody awaits (the hook that ran it returns as soon as it starts).
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("Faro: worktree setup:", message);
+        const ms = Date.now() - started;
+        const next = this.update(key, { setup: { command: line, state: "failed", output: message.slice(-4000), at: new Date().toISOString(), ms } });
+        if (next) this.onSetupDone(next);
+        return { command: line, ok: false, code: null, output: message, ms, timedOut: false } satisfies ShellRun;
+      })
+      .finally(() => {
+        this.running.delete(key);
+        if (this.stopping.get(key) === stop) this.stopping.delete(key);
+      });
     this.running.set(key, job);
     return job;
   }
@@ -195,6 +223,11 @@ export class Bootstrap {
     const rec = all[key]!;
     delete all[key];
     save(all);
+    // A setup still writing in a worktree that is being archived would keep its files open (Windows
+    // holds them) and could start something the teardown never stops. Stop it and wait for it first.
+    this.stopping.get(key)?.abort();
+    const setupJob = this.running.get(key);
+    if (setupJob) await setupJob.catch(() => undefined);
     if (!rec.teardown) return null;
     // The checkout may already be gone: then the teardown runs in the source repo, told which worktree it was.
     const here = await stat(rec.path).then((s) => s.isDirectory(), () => false);

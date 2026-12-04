@@ -29,6 +29,10 @@ export class Overlaps {
     const edited = turnFacts(entries as never, agent.cwd).edited;
     if (!edited.length) return [];
     const now = this.now();
+    // A turn that never comes back (or an agent archived without a hook) would otherwise keep its
+    // files for the life of the daemon. Nothing older than the window can pair again.
+    for (const [id, touch] of this.touches) if (now - touch.at > WINDOW_MS) this.touches.delete(id);
+    this.pairs = livePairs(this.pairs, () => true, now, WINDOW_MS);
     const mine: Touch = { agentId: agent.id, title: agent.title ?? agent.id.slice(0, 8), cwd: agent.cwd, files: edited, at: now };
     const hits = overlaps(mine, this.touches.values(), WINDOW_MS);
     this.touches.set(agent.id, mine);
@@ -39,7 +43,9 @@ export class Overlaps {
 
   /** The pairs worth showing now. */
   view(): Pair[] {
-    this.pairs = livePairs(this.pairs, () => true, this.now(), WINDOW_MS);
+    const now = this.now();
+    for (const [id, touch] of this.touches) if (now - touch.at > WINDOW_MS) this.touches.delete(id);
+    this.pairs = livePairs(this.pairs, () => true, now, WINDOW_MS);
     return this.pairs.map((p) => ({ ...p, files: [...p.files] }));
   }
 

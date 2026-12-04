@@ -104,7 +104,7 @@ function PresetRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={t("Preset {name}", { name })}
-      accessibilityState={{ selected: active }}
+      accessibilityState={{ selected: active }} aria-selected={active}
       onPress={onApply}
       onLongPress={() => setDraft(name)}
       style={(st) => [

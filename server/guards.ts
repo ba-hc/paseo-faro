@@ -6,7 +6,9 @@ import { firstRequest, latestExchange } from "./timeline";
 import {
   STEERS,
   Strikes,
+  TOUCH_WINDOW_MS,
   Thrash,
+  checkKey,
   coordinatePrompt,
   escalationReason,
   overlaps,
@@ -19,8 +21,11 @@ import {
   type Touch,
   type TurnFacts,
 } from "./guard";
+import { normPath } from "../shared/path";
+import { knownRun } from "../shared/together";
 import { git } from "./git";
 import { invalidateCheck } from "./check";
+import { runsOf, treeOf } from "./lab";
 import type { TurnEntry } from "./turns";
 import { recordSwitch } from "./modellog";
 
@@ -41,12 +46,57 @@ export type EscalateRoute = (
   input: { kind: string; cwd: string; avoidVendors: string[] },
 ) => Promise<{ config: Record<string, unknown>; metadata: Record<string, string>; label: string } | null>;
 
+/**
+ * The post-green guard: the files a turn's passing check was run on, remembered per folder. Once
+ * that same check runs again on that same tree, the agent is told to stop once instead of looping
+ * on more checks and stress scripts after the work is already done.
+ */
+export class GreenState {
+  /** Folder -> the content id its check last passed on. */
+  private trees = new Map<string, string>();
+  /** Agent -> the trees it was already denied on, so one denial per tree can't trap it forever. */
+  private denied = new Map<string, Set<string>>();
+
+  /** Remembers the tree only when this turn ended on a passing check (not when none ran). */
+  async note(cwd: string, facts: Pick<TurnFacts, "passed" | "failing">): Promise<void> {
+    if (!facts.passed || facts.failing) return;
+    const tree = await treeOf(cwd, 5_000).catch(() => null);
+    if (tree) this.trees.set(normPath(cwd), tree);
+  }
+
+  /** True for the project check on the exact tree it passed on, unless this agent was denied there already. */
+  isPostGreen(cwd: string, command: string | null, agentId?: string): boolean {
+    if (!command) return false;
+    const key = checkKey(command);
+    if (!key || key !== command.trim()) return false;
+    const tree = this.trees.get(normPath(cwd));
+    if (!tree || knownRun(runsOf(cwd), tree, key) !== "pass") return false;
+    return !agentId || !this.denied.get(agentId)?.has(tree);
+  }
+
+  /** Notes that this agent was told to stop on the tree in `cwd`; it gets one denial per tree. */
+  deny(cwd: string, agentId: string): void {
+    const tree = this.trees.get(normPath(cwd));
+    if (!tree) return;
+    const trees = this.denied.get(agentId) ?? new Set<string>();
+    trees.add(tree);
+    this.denied.set(agentId, trees);
+  }
+
+  /** Drops an agent's denials (a new episode may stop it again). */
+  forget(agentId: string): void {
+    this.denied.delete(agentId);
+  }
+}
+
 /** Per-daemon memory of turns: streaks, strikes and who touched what. Lost on restart, which is fine. */
 export class Guards {
   private thrash = new Thrash();
   private strikes = new Strikes();
   private touches = new Map<string, Touch>();
   private raised = new Set<string>();
+  /** The trees each folder's check last passed on, for the post-green guard. */
+  readonly green = new GreenState();
   /** Per agent: the last write to its done marks, so two marks in a row both land. */
   private marking = new Map<string, Promise<void>>();
   private readonly route: EscalateRoute | null;
@@ -67,6 +117,37 @@ export class Guards {
     return !agent.background && !agent.parentAgentId && !this.parentOf(agent);
   }
 
+  /** True when this card has not been raised yet. Bounded, so a long-lived daemon keeps no key forever. */
+  private remember(key: string): boolean {
+    if (this.raised.has(key)) return false;
+    this.raised.add(key);
+    if (this.raised.size > 5_000) {
+      // A Set keeps insertion order: drop the oldest half, not the card just raised.
+      let drop = 2_500;
+      for (const old of this.raised) {
+        this.raised.delete(old);
+        if (--drop <= 0) break;
+      }
+    }
+    return true;
+  }
+
+  /** Forgets the cards raised for a thread, so a new episode can raise one again. */
+  private clearRaised(agentId: string, kind?: "escalate" | "overlap"): void {
+    if (!this.raised.size) return;
+    for (const key of this.raised) {
+      if (key.startsWith(`escalate:${agentId}:`)) {
+        if (!kind || kind === "escalate") this.raised.delete(key);
+        continue;
+      }
+      if (!key.startsWith("overlap:")) continue;
+      if (kind === "escalate") continue;
+      // overlap:<raisedBy>:<others>:<files>; the first two fields never contain a comma or a colon.
+      const [, raisedBy, others] = key.split(":");
+      if (raisedBy === agentId || others?.split(",").includes(agentId)) this.raised.delete(key);
+    }
+  }
+
   /**
    * Checkpoint before a top-level turn. Waits up to 3 s so the first edit lands after it. A repo
    * too slow for that gets no checkpoint this turn: one finished after the turn started could hold
@@ -80,7 +161,13 @@ export class Guards {
       if (state === "late") return;
       state = "taken";
       // No checkpoint this turn (git failed, no HEAD yet): the last turn's must not stand in for it.
-      await ref.setMetadata({ [CHECKPOINT_META]: cp ?? null });
+      try {
+        await ref.setMetadata({ [CHECKPOINT_META]: cp ?? null });
+      } catch (error) {
+        console.error("Faro: checkpoint:", error);
+        // If the new mark couldn't be written, clear the old one: a stale checkpoint would rewind the wrong turn.
+        await ref.setMetadata({ [CHECKPOINT_META]: null }).catch((again) => console.error("Faro: checkpoint:", again));
+      }
     });
     const timeout = new Promise<void>((resolve) =>
       setTimeout(() => {
@@ -103,7 +190,9 @@ export class Guards {
     values: FaroValues | null,
   ): Promise<void> {
     if (values?.guardTurns === false || agent.background || values?.chatCards === false) return;
-    const facts: TurnFacts = entries ? turnFacts(entries as never, agent.cwd) : { text: null, edited: [], failing: null };
+    const facts: TurnFacts = entries ? turnFacts(entries as never, agent.cwd) : { text: null, edited: [], failing: null, passed: null };
+    // A green turn marks the tree: the next request to run that check on it can be refused once.
+    void this.green.note(agent.cwd, facts).catch(() => undefined);
     const parent = this.parentOf(agent);
     if (parent) {
       await this.thread(paseo, agent, parent, outcome, facts);
@@ -123,13 +212,14 @@ export class Guards {
     }
     if (!facts.edited.length || !agent.cwd) return;
     const mine: Touch = { agentId: agent.id, title: agent.title ?? agent.id.slice(0, 8), cwd: agent.cwd, files: facts.edited, at: Date.now() };
+    // Forget edits too old to collide: the map would otherwise grow for the daemon's whole life.
+    for (const [id, touch] of this.touches) if (Math.abs(mine.at - touch.at) > TOUCH_WINDOW_MS) this.touches.delete(id);
     const hits = overlaps(mine, this.touches.values());
     this.touches.set(agent.id, mine);
     if (!hits.length) return;
     const files = [...new Set(hits.flatMap((h) => h.files))].sort();
     const key = `overlap:${agent.id}:${hits.map((h) => h.agentId).sort().join(",")}:${files.join(",")}`;
-    if (this.raised.has(key)) return;
-    this.raised.add(key);
+    if (!this.remember(key)) return;
     const names = hits.map((h) => `"${h.title}"`).join(", ");
     await this.card(paseo, agent.id, {
       at,
@@ -141,16 +231,37 @@ export class Guards {
     });
   }
 
+  /**
+   * Answers a shell permission from the post-green guard: the project check already passed on this
+   * exact tree, so deny it once and say why. False leaves the request to the normal flow.
+   */
+  async respondToPermission(
+    paseo: PaseoApi,
+    agentId: string,
+    request: { id: string; command: string | null; cwd: string },
+  ): Promise<boolean> {
+    if (!this.green.isPostGreen(request.cwd, request.command, agentId)) return false;
+    await paseo.agents.ref(agentId).respondToPermission({
+      requestId: request.id,
+      response: { behavior: "deny", message: "The project check already passed on this exact tree. Stop here (post-green guard)." },
+    });
+    this.green.deny(request.cwd, agentId);
+    return true;
+  }
+
   private async thread(paseo: PaseoApi, agent: HookAgent, parent: string, outcome: { kind: string; error?: { message: string } }, facts: TurnFacts): Promise<void> {
     if (outcome.kind === "canceled") return;
     const failures = outcome.kind === "failed" ? this.strikes.fail(agent.id) : 0;
     const status = outcome.kind === "completed" ? statusOf(facts.text) : null;
-    if (status === "DONE") this.strikes.clear(agent.id);
+    if (status === "DONE") {
+      this.strikes.clear(agent.id);
+      // A thread that got unstuck can be flagged again if it later gets stuck.
+      this.clearRaised(agent.id, "escalate");
+    }
     const reason = escalationReason(status, failures);
     if (!reason) return;
     const key = `escalate:${agent.id}:${reason}`;
-    if (this.raised.has(key)) return;
-    this.raised.add(key);
+    if (!this.remember(key)) return;
     const title = agent.title ?? "A thread";
     const detail = outcome.kind === "failed" ? (outcome.error?.message.split(/\r?\n/)[0] ?? "") : (concerns(facts.text) ?? "");
     await this.card(paseo, parent, {
@@ -223,10 +334,15 @@ export class Guards {
       await ref.send(coordinatePrompt([{ title: other?.title ?? "another agent", files: shared }]), { activeTurnBehavior: "steer" });
       return { ok: true, message: "Asked it to coordinate before editing those files again." };
     }
-    const agent = (await ref.refresh())?.agent as { status?: string; metadata?: Record<string, unknown> | null } | undefined;
+    const agent = (await ref.refresh())?.agent as { status?: string; cwd?: string; metadata?: Record<string, unknown> | null } | undefined;
     if (agent?.status === "running" || agent?.status === "initializing") return { ok: false, message: "Stop the agent first: it is still working." };
     const cp = readCheckpoint(agent?.metadata?.[CHECKPOINT_META]);
     if (!cp) return { ok: false, message: "No checkpoint for this agent yet." };
+    // A checkpoint names the folder it was taken in; never reset a different repo from a moved or forged mark.
+    if (agent?.cwd && normPath(agent.cwd) !== normPath(cp.cwd)) {
+      await ref.setMetadata({ [CHECKPOINT_META]: null }).catch(() => undefined);
+      return { ok: false, message: "That checkpoint belongs to another folder." };
+    }
     try {
       const message = await rewindTo(cp);
       await ref.setMetadata({ [CHECKPOINT_META]: null });
@@ -251,9 +367,11 @@ export class Guards {
    * re-delegate when Faro can't route it itself.
    */
   private async escalate(paseo: PaseoApi, parentId: string, threadId: string): Promise<{ ok: boolean; message: string; agentId?: string | null }> {
-    type ThreadAgent = { title?: string | null; cwd?: string; workspaceId?: string | null; provider?: string; model?: string | null; metadata?: Record<string, unknown> | null };
+    type ThreadAgent = { title?: string | null; cwd?: string; workspaceId?: string | null; provider?: string; model?: string | null; status?: string; metadata?: Record<string, unknown> | null };
     const thread = (await paseo.agents.ref(threadId).refresh())?.agent as ThreadAgent | undefined;
     if (!thread?.cwd) return { ok: false, message: "That thread is gone." };
+    // The card may be pressed after the thread was resumed: escalating it again would run the task twice.
+    if (thread.status === "running" || thread.status === "initializing") return { ok: false, message: "That thread is still working: stop it before escalating." };
     const title = thread.title?.trim() || threadId.slice(0, 8);
     const stat = (await git(thread.cwd, ["diff", "--stat", "HEAD"]).catch(() => "")).trim().split("\n").slice(-25).join("\n");
     const { answer, page } = await latestExchange(paseo, threadId);
@@ -306,6 +424,8 @@ export class Guards {
     this.thrash.forget(agentId);
     this.strikes.clear(agentId);
     this.touches.delete(agentId);
+    this.clearRaised(agentId);
+    this.green.forget(agentId);
   }
 }
 

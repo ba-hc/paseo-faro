@@ -22,7 +22,9 @@ var lab=document.createElement('div');
 lab.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;max-width:60vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:5px;background:#7c5cff;color:#fff;font:600 11px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;box-shadow:0 2px 8px rgba(0,0,0,.25)';
 document.body.appendChild(box);document.body.appendChild(lab);
 var cur=null,hover=null,trail=[],raf=0,next=null,spin=0;
-function sel(el){var parts=[];while(el&&el.nodeType===1&&parts.length<6){var s=el.tagName.toLowerCase();if(el.id){parts.unshift(s+'#'+el.id);break;}var t=el.getAttribute('data-testid');if(t){parts.unshift(s+'[data-testid="'+t+'"]');break;}var cls=(el.className&&typeof el.className==='string')?el.className.trim().split(/\\s+/).filter(function(c){return c&&c.length<30;}).slice(0,2):[];if(cls.length)s+='.'+cls.join('.');var p=el.parentElement;if(p){var same=[].filter.call(p.children,function(x){return x.tagName===el.tagName;});if(same.length>1)s+=':nth-of-type('+(same.indexOf(el)+1)+')';}parts.unshift(s);el=p;}return parts.join(' > ');}
+function css(s){s=String(s);return(window.CSS&&window.CSS.escape)?window.CSS.escape(s):s.replace(/[^a-zA-Z0-9_-]/g,function(c){return '\\\\'+c;});}
+function attr(s){return String(s).replace(/["\\\\]/g,'\\\\$&');}
+function sel(el){var parts=[];while(el&&el.nodeType===1&&parts.length<6){var s=el.tagName.toLowerCase();if(el.id){parts.unshift(s+'#'+css(el.id));break;}var t=el.getAttribute('data-testid');if(t){parts.unshift(s+'[data-testid="'+attr(t)+'"]');break;}var cls=(el.className&&typeof el.className==='string')?el.className.trim().split(/\\s+/).filter(function(c){return c&&c.length<30;}).slice(0,2):[];if(cls.length)s+='.'+cls.map(css).join('.');var p=el.parentElement;if(p){var same=[].filter.call(p.children,function(x){return x.tagName===el.tagName;});if(same.length>1)s+=':nth-of-type('+(same.indexOf(el)+1)+')';}parts.unshift(s);el=p;}return parts.join(' > ');}
 function comp(el){for(var k in el){if(k.indexOf('__reactFiber$')===0||k.indexOf('__reactInternalInstance$')===0){var f=el[k],names=[];while(f&&names.length<3){var ty=f.type;if(ty&&typeof ty!=='string'){var n=ty.displayName||ty.name;if(n&&names.indexOf(n)<0)names.push(n);}f=f.return;}return names.join(' < ');}}return '';}
 function draw(){if(!cur)return;var r=cur.getBoundingClientRect();box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';var c=comp(cur).split(' < ')[0];lab.textContent=(c?c+' \\u00b7 ':'')+cur.tagName.toLowerCase()+'   \\u2191\\u2193';var w=lab.offsetWidth,h=lab.offsetHeight,top=r.top-h-4;if(top<2)top=Math.min(r.bottom+4,window.innerHeight-h-2);lab.style.left=Math.max(2,Math.min(r.left,window.innerWidth-w-2))+'px';lab.style.top=Math.max(2,top)+'px';}
 function set(el){if(!el||el===document.documentElement)return;cur=el;draw();}
@@ -97,7 +99,10 @@ export function structureDictation(raw: string): string {
   const text = raw.replace(/\s+/g, " ").trim();
   if (!text) return "";
   const sentences = text
-    .split(/(?<=[.!?])\s+|\s+(?:and then|then|also|además|luego|después)\s+/i)
+    // No regex lookbehind: Hermes and Safari before 16.4 throw on it at parse time. The marker keeps
+    // the sentence's punctuation while splitting on it as the lookbehind did.
+    .replace(/([.!?])\s+/g, "$1\u0000")
+    .split(/\u0000|\s+(?:and then|then|also|además|luego|después)\s+/i)
     .map((s) => s.trim())
     .filter(Boolean)
     .map((s) => s.charAt(0).toUpperCase() + s.slice(1));

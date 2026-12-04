@@ -96,6 +96,8 @@ Select it in **Settings → Sidebar → View → Faro**.
 - **Hold the list while you read.** While the pointer rests on the list, rows keep the order they had and a "New order waits" pill shows the new one when you press it or look away.
 - **A stall line.** A working thread with no output for a minute reads "No output for 1:05", with **Nudge**, a steer that asks it for its status (the next Nudge waits a minute). A tool that runs long on purpose reads "running `npm test` 2:10", and a shell the agent left running is counted, never nudged.
 - Checkouts named after a branch (`main`, `master`, `dev`…) show the lead agent's title instead.
+- **Branch and changes on each row** (after [Sidebar+](https://paseo.sh/plugins/finly/sidebar-plus)): a worktree's row shows its branch, and a row with uncommitted work shows `+12 −3`, in colours that keep 4.5:1 contrast.
+- **Collapse all, Expand all and Jump to the open thread** in the view menu. Jump opens the section that holds the thread you have open, clears the filter and scrolls it into view.
 - In the project view each project is a line with its initial, and its threads sit under its name. Unread finishes are bold with a dot.
 - The window title counts what's in the inbox: `(2) Paseo`.
 - **+** on a project (on hover) starts a thread there. Nested worktrees sit indented under their workspace. While you filter, folded groups open and empty ones hide.
@@ -179,12 +181,13 @@ One composer, a router that picks the model, and ways to put several models on o
 
 ### Home
 
-One composer, five modes, as icons in a capsule under a headline that fits the mode ("What's on your mind?" for a chat, "What should we decide?" for a council). Faro's logo sits on the Home row in the sidebar, and a theme dock under the composer has a dot per painting and a light/dark switch.
+One composer, six modes, as icons in a capsule under a headline that fits the mode ("What's on your mind?" for a chat, "What should we decide?" for a council). Faro's logo sits on the Home row in the sidebar, and a theme dock under the composer has a dot per painting and a light/dark switch.
 
 | Mode | What it does |
 |---|---|
 | **Chat** | A quick agent in `~/Paseo/Chats`, no project needed. |
-| **Project** | The default. An agent in one of your projects, in its folder or (Worktree) a new worktree. **New project…** in the where-picker creates a folder with `git init` under `~/Work` and starts an agent in it; `/project` does the same. |
+| **Single agent** | One agent in one of your projects, alone: no Faro delegation tools and no checks track, so nothing waits on a second model. The fastest on small tasks. From the CLI: `paseo run --label faro.crew=solo`. |
+| **Orchestrator** | The default (it was called Project): the agent leads a crew. It gets Faro's delegation tools even when the routing tools are off in settings, the [checks track](#routing-and-delegation) always starts on its first build turn, and its notes carry the crew's three loops: a build-and-test gate with one retry, a two-strike cap before a step goes up a tier, and rules worth keeping saved with `faro_note`. From the CLI: `paseo run --label faro.crew=orchestrator`. Like Project before it, an agent in one of your projects, in its folder or (Worktree) a new worktree. **New project…** in the where-picker creates a folder with `git init` under `~/Work` and starts an agent in it; `/project` does the same. |
 | **Swarm** | A bigger task split by a planner and built by 3–8 cheap models at once, each step in its own worktree, checked and merged. See [Swarm](#swarm). |
 | **Arena** | Same task to 2–4 models in separate worktrees, then a judge. |
 | **Council** | 2–4 models debate a decision, a chair decides. |
@@ -219,7 +222,7 @@ The main agent gets these tools:
 |---|---|
 | `faro_route` | Advice only: which provider, model and effort fit a task, and why. |
 | `faro_delegate` | Starts a subagent in the same workspace on the model Faro picks. Returns at once, or waits and returns the answer. |
-| `faro_result` | Waits for a subagent or council and returns its state and last answer. |
+| `faro_result` | Waits for a subagent, a council, or the checks track (`agent: "checks"`) and returns its state and last answer. |
 | `faro_council` | Convenes a council from inside a chat. |
 | `faro_claim` / `faro_board` | Claim the files you'll edit before editing; see who holds what. Subagents get these too. |
 | `faro_ask` | Only with **While it asks** on Keep going: several questions in one call, each with the default the agent assumes. |
@@ -234,11 +237,15 @@ The main agent gets these tools:
 
 **Typed, checked results.** Subagents end with a small `faro-result` JSON block (status, files, check, whether it passed, blockers). Before the main agent reads the answer, the daemon checks it against git and, for writing work that says DONE and changed files, runs the project check itself (when the repo trusts it or you allowed it). "DONE" with no file changed becomes **UNVERIFIED**; a failing check turns it into **DONE_WITH_CONCERNS**; files it lists that git doesn't show, or changes it didn't list, are noted. The verdict comes right after the line with the subagent's state.
 
-**Checks while it builds.** On a coding task with a spec, the main agent first starts one quick thread (Haiku when Claude is among your workhorses) that writes black-box checks from the spec alone, then builds the code itself. Those checks are the test suite: the main agent writes no tests of its own, waits for them with `faro_result` when its code is ready first, and stops when they and the project check pass. It measures speed only at the sizes the spec states, and before it finishes it deletes placeholder tests the starter left. On ten benchmark tasks this made a Sonnet lead on Faro about a quarter quicker and cheaper than plain Claude Code on the same model, with the same results (see the [1.22.0 changelog](../CHANGELOG.md#1220--2026-12-03)).
+**Checks while it builds.** On a coding task with a spec, the main agent delegates one quick thread that writes black-box checks from the spec alone, then builds the code itself. With **Checks from the start** on, Faro starts that thread for it; otherwise the lead's notes ask it to, naming Haiku when Claude is among your workhorses and Haiku isn't blocked. Those checks are the test suite: the main agent writes no tests of its own, waits for them with `faro_result` when its code is ready first, and stops when they and the project check pass and the review is handled. It measures speed only at the sizes the spec states, and before it finishes it deletes placeholder tests the starter left. On ten benchmark tasks this made a Sonnet lead on Faro about a quarter quicker and cheaper than plain Claude Code on the same model, with the same results (see the [1.22.0 changelog](../CHANGELOG.md#1220--2026-12-03)).
+
+**Checks from the start** (`autoChecks`, off by default). Left to the main agent, the checks track came late or not at all: a Sonnet lead thinks for two to four minutes before its first tool call, and with no Claude workhorse it often wrote its own tests instead. With this on, Faro starts the checks writer itself the moment a main agent's first build, debug or UI turn begins, on the best lane for the job and another vendor when one is free. Its brief is your request, with instructions to find the spec and write the checks from it. The lead creates no test files while it writes. Faro hands the checks to the lead in its turn as soon as they are ready, together with the next step: run them and the project check, then send the diff to a reviewer from another vendor. If the lead asks for the checks after six minutes and the writer is still running, Faro stops it and tells the lead to write one suite itself. See [Checks from the start](FLOWS.md#checks-from-the-start).
+
+**Never route to** (`routeBlocked`, empty by default). Globs over lanes Faro never delegates to, even when an agent asks for that model by name or a kind is pinned to it. With `claude*`, delegation stays on your other subscriptions when they have quota, while the main agent you started on Claude keeps it. The settings lists hide blocked lanes; your own manual picks are not affected. The Haiku hint for the checks track goes away when Haiku is blocked.
 
 **File claims.** Parallel agents in one folder claim files or folders (`src/api/`) before editing. A claim another agent holds comes back as a conflict with who holds it. Claims are advisory, in memory, released when a subagent's turn ends, when an agent is archived, or two hours after the last refresh. The Overview panel lists them while agents work.
 
-Build, explore and quick jobs go to two **workhorses** (by default the latest Sonnet, and DeepSeek Flash on OpenCode Go at `max` effort). A workhorse can keep a fixed effort; otherwise the effort follows the task kind. Planning, UI, hard bugs and reviews stay on strong models. A delegated review is steered away from the calling agent's vendor. Each delegated thread shows as a card in the parent's chat, with model, time and state.
+Build, explore and quick jobs go to the **workhorses** (by default DeepSeek v4.1 Flash on OpenCode Go at `max` effort, its free twin on OpenCode Zen, Gemini Hydrogen through Antigravity, and the latest Sonnet). A workhorse can keep a fixed effort; otherwise the effort follows the task kind. Planning, UI, hard bugs and reviews stay on strong models. A delegated review is steered away from the calling agent's vendor and ignores lane load, so the best reviewer is chosen rather than the least busy one. Each delegated thread shows as a card in the parent's chat, with model, time and state.
 
 The router scores every provider/model lane from:
 
@@ -255,8 +262,15 @@ The router scores every provider/model lane from:
 **What worked for you.** Each top-level turn that changes files leaves one line on the host: which model, what kind of task, and what its evidence said (verified, failed, stale or unverified). Restoring a turn, rejecting its before/after, a loop the guard caught and a thread you had to escalate count against that model for that kind; the restore's Undo takes it back. After six turns of a kind, Auto moves the model up or down by two points at most, measured against how every model did on that kind, with recent weeks counting more. The picker says why ("verified 14 of 16 debug turns for you"), Settings → Routing → **What worked for you** shows the table, and **Forget the record** clears it. It's on by default and stays on the host.
 
 Faro doesn't reach for models that bill extra credits (Fable, Astra) on its own: unpinned, they carry a heavy penalty, so one wins only when every other lane is out of quota or broken. Pin the exact lane for a task kind in settings to use one. Plans, council seats and the Captain prefer `high` effort, unless the saver strategy, a workhorse's fixed effort or a pinned profile says otherwise. The full scoring is in [Picking a model](FLOWS.md#picking-a-model).
-
 Every pick carries its reasons, so the picker can say "Claude leads for plan · 1 agent already on this plan".
+
+**Only free or cheap OpenCode models** (`routeSpend`, `cheap` by default). OpenCode Go draws on a weekly dollar limit and Zen bills per token, so Faro keeps to models that cost nothing or very little: at most $0.20 in and $0.70 out per million tokens (DeepSeek v4.1 Flash, Hy4 Flash, MiMo Flash, GLM 5.3 Flash, Qwen 3.8 Flash, MiniMax M3.1 Flash, GPT-6 Luna, Haiku) and every `-free` model. The prices are models.dev's of 2026-12-04, and a model the table doesn't know counts as expensive. It is a filter, not a preference: neither a pin nor an agent asking for a model by name gets past it. `free` keeps OpenCode to $0 models and `any` lifts the rule. Subscriptions you sign in with (Claude, Codex, Antigravity) are not priced here.
+
+Free models with a track record (DeepSeek, GLM, Qwen, MiniMax…) get a small lift for builds, reads, quick jobs and reviews. Stealth and alpha models of unknown quality get none, and lose points on plans, hard bugs and UI. Reviews tell apart the labs behind one gateway (Zhipu, Alibaba, MiniMax, Xiaomi, Tencent, Moonshot, xAI, NVIDIA, Meituan), so "another vendor" holds between OpenCode models too.
+
+**When a gateway runs out.** A quota error on one OpenCode Go thread means the whole gateway is out. Faro marks it until its reset (six hours when none is given, eight days at most), and its paid lanes drop 12 points on every route until then. The limit card's **Continue on**, and a hand-off when **Hand off on quota** allows one, go to the same model's free twin (`opencode-go/deepseek-v4.1-flash` → `opencode/deepseek-v4.1-flash-free`) when there is one, else to another vendor.
+
+**Routing simulator** (Settings). Five presets: Balanced multi-vendor, Save Claude quota, Claude lead only, Max quality, and OpenCode Go & fast. For each, the pick for all seven task kinds before and after, the top candidates with every factor's points, and **Apply**. Every preset keeps `routeSpend` at `cheap`.
 
 ### Council
 
@@ -288,6 +302,11 @@ For a task too big for one turn but made of parts: an endpoint, the screen that 
 4. **Land.** The merged whole gets a last check and one notification: done, with gaps, or failed. Your branch is untouched and nothing is pushed. Review the swarm's worktree like any other: its Overview has the changes, Verify and Open a pull request.
 
 The **swarm card** heads the Overview of the swarm's workspace: four numbers that roll as they change (Merged, Working, Missed, and Spent: what the planner and every worker have cost so far, summed from each one's own totals after every step; Models until the first turn reports) and the models at work as a stack of marks; a honeycomb with a cell for the planner and one per step, each coloured by its state and pinging while its model works; a progress bar and a clock; a line for each gate that fired (the plan's lint, a check that fails or flakes on your branch, a plan that runs one step at a time); a timeline, with the plan and each step as a bar where it ran on the swarm's clock, its model, its time, what its models spent on it and its files; the final check with its output; **The plan**, **Review changes** and **Stop**, which archives the models at work and ends the swarm now. On Home the why line names today's picks ("Today: Haiku 5.5, DeepSeek V4.1 Flash, GPT-6.1 mini") and **How it works** shows the four stages. After a daemon restart a swarm that was running reads Stopped, and its worktrees are still there.
+
+- **DAG view.** The card switches between the honeycomb and a graph of the steps. A step opens its diff (up to 50 files, 120 KB), **Retry failed (n)** reruns only the failed steps in the worktrees they kept, and a rate-limited step reads "attempt 2/3, retry in 40 s".
+- **Rate limits are not failures.** A 429 retries the same model up to twice with backoff (20 s base, 5 min at most, retry-after honoured); then the step's checks and merge run again on its worktree without a model, then it moves to another vendor at the same tier.
+- **Lanes per subscription.** At most three running steps each on Claude, Codex and Google, four on DeepSeek and OpenCode, first come first served across swarms. Two running steps never write the same file.
+- **Restarts.** A running step holds a 3-minute lease; after a daemon restart a step whose lease ran out is queued again with its worktree kept. Archiving the workspace stops the swarm.
 
 ### Contracts and questions
 
@@ -593,7 +612,7 @@ Under **Settings → Plugins → Faro**, in four tabs: Appearance, Agents & Aler
 
 ![Interruptions, Levels and your rules](screenshots/settings-interrupt.jpg)
 
-Further down the same tab, in this order: **Long work** and **Questions** (see [Contracts and questions](#contracts-and-questions)); **Sounds**, **Status companion**, **Motion** and **Review** (the brake on new work); **Mission Control**; **Composer** (how long a steer waits, whether answers offer Run, whether answering opens the next agent); **Transcript and cost**; the workbench settings (subagent checks, Auto-Run retries, CI fixes for a PR, editor, before/after, turn budget, webhook); **Review and approvals** (evidence and Approve for me); schedules; the DOM bridge; and folders. **Routing** adds **Accounts and credits** and **Outages and model changes**. Sounds, the status companion, motion, the brake and Mission Control are per device; the rest are per host.
+Further down the same tab, in this order: **Long work** and **Questions** (see [Contracts and questions](#contracts-and-questions)); **Sounds**, **Status companion**, **Motion** and **Review** (the brake on new work); **Mission Control**; **Composer** (how long a steer waits, whether answers offer Run, whether answering opens the next agent); **Transcript and cost**; the workbench settings (subagent checks, Auto-Run retries, CI fixes for a PR, editor, before/after, turn budget, webhook); **Review and approvals** (evidence and Approve for me); schedules; the DOM bridge; and folders. **Routing** adds **Never route to**, **Checks from the start**, **Accounts and credits** and **Outages and model changes**. Sounds, the status companion, motion, the brake and Mission Control are per device; the rest are per host.
 
 ## Commands and keys
 

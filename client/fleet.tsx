@@ -358,7 +358,7 @@ export function FleetDock({ c, hostId }: { c: Colors; hostId: string }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={legend ? t("Hide what the tick means") : t("What does the tick mean?")}
-              accessibilityState={{ expanded: legend }}
+              accessibilityState={{ expanded: legend }} aria-expanded={legend}
               hitSlop={6}
               onPress={() => setLegend((v) => !v)}
               style={(s) => ({
@@ -433,7 +433,7 @@ export function QuotaPill({ c, hostId, onRouting }: { c: Colors; hostId: string;
                   .join(", ")
               : t("Quotas")
           }
-          accessibilityState={{ expanded: open }}
+          accessibilityState={{ expanded: open }} aria-expanded={open}
           onPress={() => setOpen((v) => !v)}
           style={(s) => ({
             flexDirection: "row",

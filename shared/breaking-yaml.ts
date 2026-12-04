@@ -138,6 +138,53 @@ function readQuoted(text: string, more: () => string | null, line: number | null
 
 // ── Flow collections ───────────────────────────────────────────────────────────────────────────
 
+/**
+ * A quoted scalar inside a flow collection, which never runs over a line there: read from `start`
+ * in the same text, so a line of ten thousand quoted values isn't sliced once per value.
+ */
+function readQuotedAt(text: string, start: number, line: number | null): { value: string; end: number } {
+  const q = text[start]!;
+  let out = "";
+  let p = start + 1;
+  for (;;) {
+    const ch = text[p];
+    if (ch === undefined) throw invalid("a quoted string is never closed", line);
+    if (q === "'") {
+      if (ch === "'") {
+        if (text[p + 1] === "'") {
+          out += "'";
+          p += 2;
+          continue;
+        }
+        return { value: out, end: p + 1 };
+      }
+      out += ch;
+      p++;
+      continue;
+    }
+    if (ch === '"') return { value: out, end: p + 1 };
+    if (ch === "\\") {
+      const next = text[p + 1];
+      if (next === undefined) throw invalid("a quoted string is never closed", line);
+      if (next === "x" || next === "u" || next === "U") {
+        const n = next === "x" ? 2 : next === "u" ? 4 : 8;
+        const hex = text.slice(p + 2, p + 2 + n);
+        if (hex.length === n && /^[0-9a-fA-F]+$/.test(hex)) {
+          const code = parseInt(hex, 16);
+          out += code <= 0x10ffff ? String.fromCodePoint(code) : "";
+          p += 2 + n;
+          continue;
+        }
+      }
+      out += ESCAPES[next] ?? next;
+      p += 2;
+      continue;
+    }
+    out += ch;
+    p++;
+  }
+}
+
 /** `[a, b]`, `{a: b}` and their nests, of the text that holds exactly one. Comments are already gone. */
 function parseFlow(text: string, lines: Lines, line: number | null, depth = 0): unknown {
   if (depth > MAX_DEPTH) throw invalid("nested too deep", line);
@@ -224,9 +271,9 @@ function parseFlow(text: string, lines: Lines, line: number | null, depth = 0): 
         refuse(text[p]);
         let key: string;
         if (text[p] === '"' || text[p] === "'") {
-          const q = readQuoted(text.slice(p), () => null, line);
+          const q = readQuotedAt(text, p, line);
           key = q.value;
-          p = text.length - q.tail.length;
+          p = q.end;
         } else key = scalarIn(true);
         ws();
         let value: unknown = null;
@@ -251,8 +298,8 @@ function parseFlow(text: string, lines: Lines, line: number | null, depth = 0): 
     }
     refuse(ch);
     if (ch === '"' || ch === "'") {
-      const q = readQuoted(text.slice(p), () => null, line);
-      p = text.length - q.tail.length;
+      const q = readQuotedAt(text, p, line);
+      p = q.end;
       return q.value;
     }
     return plainScalar(scalarIn(inMap));
@@ -396,6 +443,9 @@ function readYaml(source: string, whereLines: Lines): { doc: Doc; extra: boolean
     let acc = "";
     let depthHere = 0;
     let q = "";
+    // The last character `acc.trimEnd()` would end with, kept by hand: reading the whole text so
+    // far once per character makes a long flow collection quadratic.
+    let last = "";
     let cur = i;
     let text = rest;
     for (;;) {
@@ -408,19 +458,24 @@ function readYaml(source: string, whereLines: Lines): { doc: Doc; extra: boolean
             if (q === "'" && text[p + 1] === "'") {
               acc += "'";
               p++;
-            } else q = "";
+            } else {
+              q = "";
+              last = ch;
+            }
           }
           continue;
         }
-        const prev = acc.trimEnd().slice(-1);
+        const prev = last;
         if ((ch === '"' || ch === "'") && (prev === "" || "[{,:".includes(prev))) {
           q = ch;
           acc += ch;
+          last = ch;
           continue;
         }
         if (ch === "#" && (p === 0 || isSpace(text[p - 1]))) break;
         if (ch === "[" || ch === "{") depthHere++;
         acc += ch;
+        if (!isSpace(ch)) last = ch;
         if (ch === "]" || ch === "}") {
           depthHere--;
           if (depthHere === 0) {

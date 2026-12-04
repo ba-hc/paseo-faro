@@ -10,7 +10,7 @@ import { Text, View } from "react-native";
 import { queueAction } from "../shared/contracts";
 import { assumptionNo } from "../shared/review-contracts";
 import { useT } from "./i18n";
-import { MONO, R, SANS, alpha, isLight, neutral, type Colors } from "./tokens";
+import { MONO, R, SANS, alpha, isLight, neutral, type Colors, accentInk } from "./tokens";
 import { Button, IconButton, Tag, ring, soft } from "./ui";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -119,7 +119,7 @@ export function ClaimRow({ c, agentId, claim }: { c: Colors; agentId: string; cl
           />
         ) : (
           <View style={{ height: 20, paddingHorizontal: 7, borderRadius: R.badge, justifyContent: "center", backgroundColor: alpha(c.accent, 0.12) }}>
-            <Text style={{ color: c.accent, fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("proof asked")}</Text>
+            <Text style={{ color: accentInk(c), fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("proof asked")}</Text>
           </View>
         )}
       </View>

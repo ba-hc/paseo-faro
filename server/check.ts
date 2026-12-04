@@ -6,6 +6,7 @@
  */
 import { readFile, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { normPath } from "../shared/path";
 import { runShell } from "./shell";
 import { CONFIG_FILE, parseProjectConfig, projectConfig, type ProjectConfig } from "./project";
 import { COMMAND_FILE_MAX_BYTES, allowedCheck, safeCommand, trustGeneration, trustState, type TrustState } from "./trust";
@@ -75,7 +76,7 @@ async function stampOf(cwd: string): Promise<string> {
 
 /** Forget the cached check of `cwd` (or of every folder), so the next read detects it again. */
 export function invalidateCheck(cwd?: string): void {
-  if (cwd) cache.delete(cwd);
+  if (cwd) cache.delete(normPath(cwd));
   else cache.clear();
 }
 const TARGET_ORDER = ["verify", "check", "test"];
@@ -188,6 +189,10 @@ export type PendingCommands = {
   tooBig: string[];
   /** Set when what waits is a check Faro detected (its source), not .faro files. */
   detected: string | null;
+  /** The URL a UI turn would capture, when the config names a preview, so the trust card can show it. */
+  preview?: { url: string; capture: string } | null;
+  /** The same URL on its own, for callers that only need the address. */
+  previewUrl?: string | null;
 };
 
 /**
@@ -214,6 +219,7 @@ export async function pendingRepoCommands(cwd: string): Promise<PendingCommands 
       commands: configCommands(config),
       tooBig: state.oversized,
       detected: null,
+      ...(config?.preview ? { preview: config.preview, previewUrl: config.preview.url } : {}),
     };
   }
   // Trusted .faro files cover the repo; with none, a detected check still waits for your OK.
@@ -324,7 +330,10 @@ async function fromLanguage(cwd: string): Promise<Check | null> {
  */
 export async function checkCommand(cwd: string, now = Date.now()): Promise<Check | null> {
   if (!cwd || !isAbsolute(cwd)) return null;
-  const hit = cache.get(cwd);
+  // One key per folder: `C:\Repo` and `c:\repo` are the same folder on Windows, and an edit's
+  // invalidation must reach every spelling.
+  const key = normPath(cwd);
+  const hit = cache.get(key);
   const stamp = hit && now - hit.at < CACHE_MS ? await stampOf(cwd) : null;
   if (hit && stamp !== null && stamp === hit.stamp) return hit.value;
   let value: Check | null = null;
@@ -344,7 +353,7 @@ export async function checkCommand(cwd: string, now = Date.now()): Promise<Check
   } catch {
     value = null;
   }
-  cache.set(cwd, { at: now, stamp: fresh, value });
+  cache.set(key, { at: now, stamp: fresh, value });
   if (cache.size > 200) cache.delete(cache.keys().next().value as string);
   return value;
 }
@@ -375,7 +384,7 @@ const running = new Map<string, Promise<CheckRun>>();
 const lastRuns = new Map<string, CheckRun & { at: string }>();
 
 export function lastCheckRun(cwd: string): (CheckRun & { at: string }) | null {
-  return lastRuns.get(cwd) ?? null;
+  return lastRuns.get(normPath(cwd)) ?? null;
 }
 
 /**
@@ -398,11 +407,12 @@ export function observeChecks(observer: CheckObserver): () => void {
  * from trusted files or one you allowed; otherwise it reports no check (command null).
  */
 export function runCheck(cwd: string, opts: { asked?: boolean } = {}): Promise<CheckRun> {
-  const flight = `${opts.asked ? "asked" : "auto"}\u0000${cwd}`;
+  const key = normPath(cwd);
+  const flight = `${opts.asked ? "asked" : "auto"}\u0000${key}`;
   const inFlight = running.get(flight);
   if (inFlight) return inFlight;
   const job = (async (): Promise<CheckRun> => {
-    cache.delete(cwd);
+    cache.delete(key);
     const found = await checkCommand(cwd);
     const check = opts.asked ? found : await runnableCheck(cwd);
     if (found && !check) {
@@ -412,7 +422,10 @@ export function runCheck(cwd: string, opts: { asked?: boolean } = {}): Promise<C
     const watching = [...observers];
     const started = watching.map((o) => {
       try {
-        return o.start?.(cwd);
+        const answer = o.start?.(cwd);
+        // An observer that answers with a promise that rejects is ignored too: `done` gets a
+        // promise that resolves to undefined, never an unhandled rejection on the daemon.
+        return answer && typeof (answer as PromiseLike<unknown>).then === "function" ? Promise.resolve(answer).catch(() => undefined) : answer;
       } catch {
         return undefined;
       }
@@ -431,7 +444,7 @@ export function runCheck(cwd: string, opts: { asked?: boolean } = {}): Promise<C
   })()
     .then((result) => {
       if (result.command) {
-        lastRuns.set(cwd, { ...result, at: new Date().toISOString() });
+        lastRuns.set(key, { ...result, at: new Date().toISOString() });
         if (lastRuns.size > 100) lastRuns.delete(lastRuns.keys().next().value as string);
       }
       return result;

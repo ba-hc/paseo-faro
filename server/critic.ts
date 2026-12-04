@@ -114,6 +114,8 @@ export type CriticDeps = {
 export class Critics {
   private readonly deps: CriticDeps;
   private readonly running = new Set<string>();
+  /** One resolve per folder at a time: two taps read the same plan and one would write over the other. */
+  private readonly resolving = new Map<string, Promise<unknown>>();
 
   constructor(deps: CriticDeps) {
     this.deps = deps;
@@ -175,6 +177,13 @@ export class Critics {
       }
       this.put(cwd, { at: started, hash: planHash(plan), state: "done", who: run.label, notes: parsed.notes, why: parsed.why, edited: {}, gate: false, message: null });
       return this.view(cwd);
+    } catch (error) {
+      // The helper (or the settings read) failed after "running" was stored: without this the card
+      // would say it is reading the plan forever.
+      const why = error instanceof Error ? error.message : String(error);
+      const line = why.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "The critic couldn't read the plan.";
+      this.put(cwd, { at: started, hash: planHash(plan), state: "failed", who: null, notes: [], why: [], edited: {}, gate: false, message: line.slice(0, 300) });
+      return this.view(cwd);
     } finally {
       this.running.delete(key);
     }
@@ -182,6 +191,25 @@ export class Critics {
 
   /** Applies note `index` to the plan, or marks it ignored. A note applied to a changed plan is refused. */
   async resolve(cwd: string, index: number, how: "apply" | "ignore"): Promise<CriticView> {
+    const key = normPath(cwd);
+    const previous = this.resolving.get(key) ?? Promise.resolve();
+    const job = previous.then(
+      () => this.resolveNow(cwd, index, how),
+      () => this.resolveNow(cwd, index, how),
+    );
+    const tail = job.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.resolving.set(key, tail);
+    try {
+      return await job;
+    } finally {
+      if (this.resolving.get(key) === tail) this.resolving.delete(key);
+    }
+  }
+
+  private async resolveNow(cwd: string, index: number, how: "apply" | "ignore"): Promise<CriticView> {
     const key = normPath(cwd);
     const stored = this.all()[key];
     const note = stored?.notes[index];

@@ -24,6 +24,9 @@ export type ChangeHunk = {
   excerpt: string;
 };
 
+/** A path as one key on every platform: `.\src\a.ts` and `src/a.ts` are the same change. */
+const slashPath = (path: string): string => path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+
 /** A short, stable hash (djb2, base 36) of a change's text. */
 function hash(text: string): string {
   let h = 5381;
@@ -48,7 +51,7 @@ export function changeHunks(path: string, lines: readonly HunkLine[]): ChangeHun
       to: run.to,
       plus,
       minus,
-      key: `${path}|${hash(body)}`,
+      key: `${slashPath(path)}|${hash(body)}`,
       first,
       newNo: at.newNo,
       oldNo: at.oldNo,
@@ -74,7 +77,7 @@ export type HunkNote = { path: string; line: number | null; side: "new" | "old";
 
 /** The review note an Undo adds. It rides along with Send review. */
 export function undoNote(path: string, h: ChangeHunk): HunkNote {
-  return { path, line: h.newNo ?? h.oldNo, side: h.newNo !== null ? "new" : "old", excerpt: h.excerpt, note: undoText(h.first) };
+  return { path: slashPath(path), line: h.newNo ?? h.oldNo, side: h.newNo !== null ? "new" : "old", excerpt: h.excerpt, note: undoText(h.first) };
 }
 
 export type HunkDecision = "keep" | "sent";
@@ -86,7 +89,8 @@ export type HunkState = "pending" | "keep" | "queued" | "sent";
  */
 export function hunkStateOf(h: ChangeHunk, path: string, notes: ReadonlyArray<{ path: string; note: string }>, decisions: Readonly<Record<string, HunkDecision | undefined>>): HunkState {
   if (decisions[h.key] === "sent") return "sent";
-  if (notes.some((n) => n.path === path && n.note === undoText(h.first))) return "queued";
+  const here = slashPath(path);
+  if (notes.some((n) => slashPath(n.path) === here && n.note === undoText(h.first))) return "queued";
   return decisions[h.key] === "keep" ? "keep" : "pending";
 }
 

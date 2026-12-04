@@ -5,7 +5,7 @@
  * review is kept per folder with each finding's state (To address, Fixing, Fixed in <sha>, Not
  * valid); a finding you call not valid is remembered for this folder and kept out of the next review.
  */
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { faroState } from "./state";
 import { normPath } from "../shared/path";
@@ -65,10 +65,16 @@ export const dismissedFor = (cwd: string): string[] => dismissedAll()[normPath(c
 /** Three lines of the file around `line`, each as "<number>\t<text>", for the stop card. Nothing when the file isn't readable. */
 export async function excerptOf(cwd: string, file: string, line: number, radius = 2): Promise<string[]> {
   try {
-    const full = join(cwd, file);
-    const info = await stat(full);
+    // The reviewer's answer is model output: a `../` or a symlink must not read a file outside
+    // the project and show it in a card. Resolve both sides and keep the real path under cwd.
+    const root = await realpath(cwd);
+    const real = await realpath(join(cwd, file));
+    const rootKey = normPath(root);
+    const realKey = normPath(real);
+    if (realKey !== rootKey && !realKey.startsWith(`${rootKey}/`)) return [];
+    const info = await stat(real);
     if (!info.isFile() || info.size > 512 * 1024) return [];
-    const lines = (await readFile(full, "utf8")).split(/\r?\n/);
+    const lines = (await readFile(real, "utf8")).split(/\r?\n/);
     const from = Math.max(1, line - radius);
     const to = Math.min(lines.length, line + radius);
     const out: string[] = [];
@@ -107,24 +113,28 @@ export class Reviewer {
     const now = this.deps.now();
     const running = this.get(cwd);
     if (this.active.has(key) || (running?.status === "running" && now - Date.parse(running.at) < STUCK_MS)) throw new Error("A review is already running here.");
-    const material = await this.deps.material(cwd);
-    if (!material.files.length) throw new Error("There are no changes to review.");
-    const pick = await this.deps.route(opts.leadVendor ? [opts.leadVendor] : []);
-    if (!pick) throw new Error("No reviewer from another vendor has quota right now.");
-    const previous = this.get(cwd);
-    const fixedTitles = opts.again && previous?.doc ? previous.doc.findings.filter((f) => previous.states[f.id]?.state === "fixed").map((f) => `${f.file}: ${f.title}`) : [];
-    const prompt = reviewPromptText({ branch: material.branch, files: material.files, diff: material.diff, cut: material.cut, dismissed: dismissedFor(cwd), fixed: fixedTitles });
+    // Reserve before the first await: two taps must not both pass the check, read the diff and
+    // start a reviewer each (the slower one would overwrite the record and leak its agent).
     this.active.add(key);
-    let agentId: string;
+    let agentId: string | null = null;
     try {
+      const material = await this.deps.material(cwd);
+      if (!material.files.length) throw new Error("There are no changes to review.");
+      const pick = await this.deps.route(opts.leadVendor ? [opts.leadVendor] : []);
+      if (!pick) throw new Error("No reviewer from another vendor has quota right now.");
+      const previous = this.get(cwd);
+      const fixedTitles = opts.again && previous?.doc ? previous.doc.findings.filter((f) => previous.states[f.id]?.state === "fixed").map((f) => `${f.file}: ${f.title}`) : [];
+      const prompt = reviewPromptText({ branch: material.branch, files: material.files, diff: material.diff, cut: material.cut, dismissed: dismissedFor(cwd), fixed: fixedTitles });
       agentId = await this.deps.spawn({ prompt, config: pick.config, title: `Review · ${pick.label}`.slice(0, 70), metadata: { "faro.review": "1" } });
+      this.put(cwd, { head: material.head, at: new Date(now).toISOString(), by: pick.label, vendor: pick.vendor, status: "running", agentId, error: null, doc: opts.again ? (previous?.doc ?? null) : null, states: opts.again ? (previous?.states ?? {}) : {}, plain: null });
+      const done = this.collect(cwd, agentId, material.head, pick, opts.again ? (previous ?? null) : null).finally(() => this.active.delete(key));
+      return { by: pick.label, done };
     } catch (error) {
       this.active.delete(key);
+      // A reviewer spawned before a later failure (the record write) must not be left running.
+      if (agentId) await this.deps.archive(agentId).catch(() => undefined);
       throw error;
     }
-    this.put(cwd, { head: material.head, at: new Date(now).toISOString(), by: pick.label, vendor: pick.vendor, status: "running", agentId, error: null, doc: opts.again ? (previous?.doc ?? null) : null, states: opts.again ? (previous?.states ?? {}) : {}, plain: null });
-    const done = this.collect(cwd, agentId, material.head, pick, opts.again ? (previous ?? null) : null).finally(() => this.active.delete(key));
-    return { by: pick.label, done };
   }
 
   private async collect(cwd: string, agentId: string, head: string, pick: { label: string; vendor: string }, previous: ReviewRecord | null): Promise<void> {
@@ -135,22 +145,26 @@ export class Reviewer {
     } catch (error) {
       result = { text: null, error: error instanceof Error ? error.message : String(error) };
     }
-    const { doc, error } = parseReview(result.text);
-    const base = { head, at, by: pick.label, vendor: pick.vendor, agentId: null as string | null };
-    if (!doc) {
-      this.put(cwd, { ...base, status: "failed", error: result.error ?? error, doc: previous?.doc ?? null, states: previous?.states ?? {}, plain: result.text ? result.text.slice(0, 3000) : null });
-    } else {
-      for (const stop of doc.stops) stop.excerpt = await excerptOf(cwd, stop.file, stop.line);
-      // States carry over by finding id; what you called not valid before stays that way, without asking the reviewer twice.
-      const dismissed = new Set(dismissedFor(cwd));
-      const states: Record<string, FindingState> = {};
-      for (const f of doc.findings) {
-        const was = previous?.states[f.id];
-        states[f.id] = dismissed.has(fingerprint(f)) ? { state: "invalid", sha: null, headAtFix: null, at } : was && was.state !== "fixing" ? was : OPEN;
+    try {
+      const { doc, error } = parseReview(result.text);
+      const base = { head, at, by: pick.label, vendor: pick.vendor, agentId: null as string | null };
+      if (!doc) {
+        this.put(cwd, { ...base, status: "failed", error: result.error ?? error, doc: previous?.doc ?? null, states: previous?.states ?? {}, plain: result.text ? result.text.slice(0, 3000) : null });
+      } else {
+        for (const stop of doc.stops) stop.excerpt = await excerptOf(cwd, stop.file, stop.line);
+        // States carry over by finding id; what you called not valid before stays that way, without asking the reviewer twice.
+        const dismissed = new Set(dismissedFor(cwd));
+        const states: Record<string, FindingState> = {};
+        for (const f of doc.findings) {
+          const was = previous?.states[f.id];
+          states[f.id] = dismissed.has(fingerprint(f)) ? { state: "invalid", sha: null, headAtFix: null, at } : was && was.state !== "fixing" ? was : OPEN;
+        }
+        this.put(cwd, { ...base, status: "ready", error: null, doc, states, plain: null });
       }
-      this.put(cwd, { ...base, status: "ready", error: null, doc, states, plain: null });
+    } finally {
+      // The reviewer is a hidden helper: archive it even if storing its answer failed.
+      await this.deps.archive(agentId).catch(() => undefined);
     }
-    await this.deps.archive(agentId).catch(() => undefined);
   }
 
   /** Marks findings fixing, not valid (remembered), or open again. */

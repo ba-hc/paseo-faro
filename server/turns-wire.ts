@@ -142,6 +142,8 @@ export function registerTurns(server: PluginServerContext, deps: TurnsWireDeps):
       clock.begin(agent.id);
       outages.turnStarted(paseo, agent as never);
       void outages.recover(paseo);
+      // A restart's pending quota resumes are re-armed here too, not only when a client asks.
+      void deps.limits.recover(paseo).catch((error) => console.error("Faro: auto-resume recover:", error));
     }),
   );
 
@@ -164,16 +166,19 @@ export function registerTurns(server: PluginServerContext, deps: TurnsWireDeps):
           await budgets.record(paseo, hook, spend);
         })().catch((error) => console.error("Faro: usage:", error));
       } else if (outcome.kind === "canceled") {
-        outages.forget(agent.id);
+        // Stopping the turn also ends a queued outage try: its timer goes, and so does the mark a
+        // restart would otherwise wake into a "continue" you cancelled.
+        void outages.abandon(paseo, hook).catch((error) => console.error("Faro: outage clear:", error));
       }
     }),
   );
 
   removers.push(
-    server.addHook("agent.archive.after", async ({ agent }) => {
+    server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
       clock.forget(agent.id);
       meter.forget(agent.id);
-      outages.forget(agent.id);
+      // Drop the queued retry and its mark too: an unarchived thread must not wake to an old one.
+      void outages.abandon(paseo, agent).catch((error) => console.error("Faro: outage clear:", error));
       rewinds.forget(agent.id);
     }),
   );
@@ -190,7 +195,9 @@ export function registerTurns(server: PluginServerContext, deps: TurnsWireDeps):
   // After a daemon restart the tries that were waiting are armed again, as soon as there is an API to use.
   const recoverTimer = setInterval(() => {
     const paseo = deps.paseo();
-    if (paseo) void outages.recover(paseo);
+    if (!paseo) return;
+    void outages.recover(paseo);
+    void deps.limits.recover(paseo).catch((error) => console.error("Faro: auto-resume recover:", error));
   }, 15_000);
   (recoverTimer as { unref?: () => void }).unref?.();
 

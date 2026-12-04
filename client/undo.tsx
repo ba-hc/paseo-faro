@@ -59,13 +59,14 @@ type Store = {
   /** Newest first. Replaced, never mutated, so a snapshot can tell it changed. */
   jobs: readonly Live[];
   timers: Map<number, ReturnType<typeof setTimeout>>;
+  releaseTimers: Set<ReturnType<typeof setTimeout>>;
   holds: Set<string>;
   listeners: Set<() => void>;
   hidden: Set<string>;
   seq: number;
 };
 
-const store: Store = { jobs: [], timers: new Map(), holds: new Set(), listeners: new Set(), hidden: new Set(), seq: 0 };
+const store: Store = { jobs: [], timers: new Map(), releaseTimers: new Set(), holds: new Set(), listeners: new Set(), hidden: new Set(), seq: 0 };
 const OWNER = `undo:${Math.random().toString(36).slice(2)}`;
 
 function emit(): void {
@@ -115,10 +116,13 @@ function unhide(ids: readonly string[] | undefined): void {
 /** Unhides a job's cards a moment after it lands, so they don't flash back before the mark clears. */
 function release(ids: readonly string[] | undefined, delay: number): void {
   if (!ids?.length) return;
-  setTimeout(() => {
+  const timer = setTimeout(() => {
+    store.releaseTimers.delete(timer);
     unhide(ids);
     emit();
   }, delay);
+  (timer as { unref?: () => void }).unref?.();
+  store.releaseTimers.add(timer);
 }
 
 async function send(job: Live): Promise<void> {

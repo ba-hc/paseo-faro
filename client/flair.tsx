@@ -13,7 +13,7 @@ import { Animated, Easing, Platform, Pressable, Text, View, type TextStyle, type
 import { useTooltip } from "./motion";
 import { ModelMark } from "./picker";
 import { SANS, alpha, modelLabel, springCss, type Colors } from "./tokens";
-import { cssMotion, useReducedMotion, useStillLoops } from "./ui";
+import { cssMotion, useReducedMotion, useStillLoops } from "./ui/motion-store";
 
 const WEB = Platform.OS === "web";
 const NATIVE = !WEB;

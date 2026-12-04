@@ -204,7 +204,7 @@ export function SomedaySection({ c, hostId, touch = false, cwd = null, open = fa
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("Someday")}
-        accessibilityState={{ expanded }}
+        accessibilityState={{ expanded }} aria-expanded={expanded}
         onPress={() => setPref(!expanded)}
         style={(st) => [{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: touch ? 44 : 32, paddingHorizontal: 8, borderRadius: 10, backgroundColor: (st as Hover).hovered ? k.hover : "transparent" } as ViewStyle, ease]}
       >

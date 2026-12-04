@@ -70,7 +70,7 @@ export function SideIconButton({
         {...tip}
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityState={{ selected: on }}
+        accessibilityState={{ selected: on }} aria-selected={on}
         hitSlop={2}
         onPress={onPress}
         style={(s) => [
@@ -128,7 +128,7 @@ export function SideBrand({ c, compact }: { c: Colors; compact: boolean }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("Faro menu")}
-          accessibilityState={{ expanded: menu }}
+          accessibilityState={{ expanded: menu }} aria-expanded={menu}
           onPress={() => setMenu((v) => !v)}
           style={(s) => [
             {
@@ -286,7 +286,7 @@ export function NewThreadRow({ c, compact, tuned, menu }: { c: Colors; compact: 
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("New thread")}
-        accessibilityState={{ selected: on }}
+        accessibilityState={{ selected: on }} aria-selected={on}
         onPress={() => openFaro("home")}
         style={(s) => [
           {

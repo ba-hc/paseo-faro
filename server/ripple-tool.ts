@@ -60,6 +60,20 @@ export type RippleWire = {
 
 export function registerRipple(server: PluginServerContext, deps: RippleDeps): RippleWire {
   const tool = rippleTool({ enabled: async () => (await deps.values())?.rippleTool !== false });
+  /** One Tell at a time per agent, so two taps can't both read an empty queue and add the same list twice. */
+  const tells = new Map<string, Promise<unknown>>();
+  const serialTell = <T>(agentId: string, job: () => Promise<T>): Promise<T> => {
+    const run = (tells.get(agentId) ?? Promise.resolve()).then(job, job);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    tells.set(agentId, tail);
+    void tail.then(() => {
+      if (tells.get(agentId) === tail) tells.delete(agentId);
+    });
+    return run;
+  };
 
   // The card reads the same answer the tool gives, with the lists; it works whether or not the tool is on.
   server.handle(rippleRead, async ({ cwd, fresh }) => {
@@ -69,25 +83,27 @@ export function registerRipple(server: PluginServerContext, deps: RippleDeps): R
 
   // Sent now, or queued for the end of the turn when the agent is working, through the same send and
   // queue Fix uses. The text is built here from a fresh read; the client sends only whom to tell.
-  server.handle(rippleTell, async ({ cwd, agentId }, { paseo }) => {
-    const via = fixDepsOf(paseo);
-    try {
-      const agent = await via.agent(agentId);
-      if (!agent) return { ok: false, message: "That agent is gone.", queued: false };
-      const text = tellText(await readRipple(cwd, { fresh: true }));
-      if (!text) return { ok: false, message: "Nothing to send: every use is already updated.", queued: false };
-      const message = redactSecrets(text);
-      if (!busy(agent.status)) {
-        await via.send(agentId, message);
-        return { ok: true, queued: false, message: "Sent to the agent." };
+  server.handle(rippleTell, async ({ cwd, agentId }, { paseo }) =>
+    serialTell(agentId, async () => {
+      const via = fixDepsOf(paseo);
+      try {
+        const agent = await via.agent(agentId);
+        if (!agent) return { ok: false, message: "That agent is gone.", queued: false };
+        const text = tellText(await readRipple(cwd, { fresh: true }));
+        if (!text) return { ok: false, message: "Nothing to send: every use is already updated.", queued: false };
+        const message = redactSecrets(text);
+        if (!busy(agent.status)) {
+          await via.send(agentId, message);
+          return { ok: true, queued: false, message: "Sent to the agent." };
+        }
+        if ((await via.queue.read(agentId)).includes(message)) return { ok: true, queued: true, message: "That is already queued for the agent." };
+        await via.queue.add(agentId, message);
+        return { ok: true, queued: true, message: "Queued for when the turn ends." };
+      } catch (error) {
+        return { ok: false, message: firstLine(error) || "Couldn't reach the agent.", queued: false };
       }
-      if ((await via.queue.read(agentId)).includes(message)) return { ok: true, queued: true, message: "That is already queued for the agent." };
-      await via.queue.add(agentId, message);
-      return { ok: true, queued: true, message: "Queued for when the turn ends." };
-    } catch (error) {
-      return { ok: false, message: firstLine(error) || "Couldn't reach the agent.", queued: false };
-    }
-  });
+    }),
+  );
 
   return {
     tools: () => [tool],

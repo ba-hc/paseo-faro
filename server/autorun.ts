@@ -6,7 +6,7 @@
  */
 import type { PaseoApi } from "./paseo";
 import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { FaroValues } from "../shared/contracts";
 import { failureExcerpt } from "../shared/clean";
 import { nextTask, planProgress, tickTask, type PlanTask } from "../shared/plan";
@@ -77,6 +77,9 @@ export function autorunPrompt(plan: string, task: PlanTask, check: string, failu
 /** Faro's own scratch under any .faro/ in the repository: screenshots, Restart fresh notes and a captain's ledger. The plan and config are kept. */
 export const SCRATCH_PATHSPECS = [":(top,exclude,glob)**/.faro/shots/**", ":(top,exclude,glob)**/.faro/progress-*.md", ":(top,exclude,glob)**/.faro/progress.md", ":(top,exclude,glob)**/.faro/ledger.md"];
 
+/** Git matches pathspecs case-sensitively even on Windows; `.FARO` is the same folder there. */
+const scratchPathspecs = (): string[] => (process.platform === "win32" ? SCRATCH_PATHSPECS.map((s) => s.replace(/^:\(/, ":(icase,")) : SCRATCH_PATHSPECS);
+
 /**
  * Files Auto-Run never commits for you: env files (not their .example/.sample/.template), private
  * keys, and credential or secret *data* files. Code named after secrets (src/lib/secrets.ts) is
@@ -94,12 +97,26 @@ export const isCommitSecret = (path: string): boolean => COMMIT_SECRET.test(path
  * subfolder unstages the right files. Exported for tests.
  */
 export async function stageTask(cwd: string): Promise<{ staged: number; held: string[] }> {
-  await git(cwd, ["add", "-A", "--", ":/", ...SCRATCH_PATHSPECS]);
-  const names = (await git(cwd, ["diff", "--cached", "--name-only", "-z"])).split("\0").filter(Boolean);
+  // Staging the whole repository can take longer than a quick git read on a big Windows tree.
+  await git(cwd, ["add", "-A", "--", ":/", ...scratchPathspecs()], { timeout: COMMIT_TIMEOUT_MS });
+  const names = (await git(cwd, ["diff", "--cached", "--name-only", "-z"], { timeout: COMMIT_TIMEOUT_MS })).split("\0").filter(Boolean);
   const held = names.filter(isCommitSecret);
-  if (held.length) await git(cwd, ["reset", "-q", "--", ...held.map((name) => `:(top,literal)${name}`)]).catch((error: unknown) => console.error("Faro: autorun unstage:", error));
+  if (held.length) {
+    // A secret that can't be unstaged must stop the commit, never ride along in it. Pathspecs are
+    // batched: Windows caps a process command line, and a repository can hold many such files.
+    const specs = held.map((name) => `:(top,literal)${name}`);
+    for (let i = 0; i < specs.length; i += 100) {
+      await git(cwd, ["reset", "-q", "--", ...specs.slice(i, i + 100)], { timeout: COMMIT_TIMEOUT_MS });
+    }
+  }
   return { staged: names.length - held.length, held };
 }
+
+/** Any path under `.faro/` (whatever its case on a case-insensitive file system), for the dirty check. */
+const faroScratch = (path: string): boolean => {
+  const p = norm(path);
+  return p === ".faro" || p.startsWith(".faro/");
+};
 
 /** Asked before the first step: may the run go ahead? (The critic, when "Critic before Auto-Run" is on.) */
 export type AutoRunGate = (paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string) => Promise<{ proceed: boolean; message: string | null }>;
@@ -107,6 +124,8 @@ export type AutoRunGate = (paseo: PaseoApi, values: FaroValues | null, cwd: stri
 export class AutoRun {
   private stops = new Set<string>();
   private live = new Set<string>();
+  /** A start that is still checking the repository: a second tap must not start a second loop. */
+  private starting = new Set<string>();
   private gate: AutoRunGate | null = null;
 
   private readonly notify: (note: AutoRunNotice) => Promise<void>;
@@ -137,31 +156,38 @@ export class AutoRun {
    */
   async start(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, retries: number, opts: { skipGate?: boolean } = {}): Promise<AutoRunState> {
     const key = norm(cwd);
-    if (this.live.has(key)) throw new Error("Auto-Run is already running here.");
-    const found = await checkCommand(cwd);
-    if (!found) throw new Error("Auto-Run needs a project check: it decides when a task is done.");
-    // Auto-Run runs the check after every task with nobody watching: only one you trusted or allowed.
-    const check = await runnableCheck(cwd);
-    if (!check) throw new Error(`Auto-Run runs \`${found.command}\` after every task. Allow it first on the repo's card in Faro's panel.`);
-    const plan = await readFile(join(cwd, ".faro", "plan.md"), "utf8").catch(() => null);
-    if (!plan || !nextTask(plan)) throw new Error("No open tasks in .faro/plan.md (lines like - [ ] …).");
-    const dirty = (await dirtyPaths(cwd)).filter((p) => !p.startsWith(".faro/"));
-    if (dirty.length) throw new Error(`Commit or stash your ${dirty.length} changed file${dirty.length === 1 ? "" : "s"} first: Auto-Run commits after each task.`);
-    const { done, total } = planProgress(plan);
-    const state: AutoRunState = { cwd, workspaceId, state: "running", task: null, agentId: null, attempt: 0, done, total, message: "Starting.", log: [], startedAt: new Date().toISOString() };
-    this.put(key, state);
-    this.live.add(key);
-    this.stops.delete(key);
-    void this.loop(paseo, values, cwd, workspaceId, check.command, Math.max(0, Math.min(5, retries)), !opts.skipGate && !!values?.criticBeforeAutorun)
-      .catch((error) => {
-        this.update(cwd, { state: "failed", message: error instanceof Error ? error.message : String(error) });
-        void this.notify({ title: "Auto-Run stopped", body: error instanceof Error ? error.message : String(error), key: `autorun:${key}:error`, agentId: null });
-      })
-      .finally(() => {
-        this.live.delete(key);
-        this.stops.delete(key);
-      });
-    return state;
+    if (this.live.has(key) || this.starting.has(key)) throw new Error("Auto-Run is already running here.");
+    this.starting.add(key);
+    try {
+      const found = await checkCommand(cwd);
+      if (!found) throw new Error("Auto-Run needs a project check: it decides when a task is done.");
+      // Auto-Run runs the check after every task with nobody watching: only one you trusted or allowed.
+      const check = await runnableCheck(cwd);
+      if (!check) throw new Error(`Auto-Run runs \`${found.command}\` after every task. Allow it first on the repo's card in Faro's panel.`);
+      const plan = await readFile(join(cwd, ".faro", "plan.md"), "utf8").catch(() => null);
+      if (!plan || !nextTask(plan)) throw new Error("No open tasks in .faro/plan.md (lines like - [ ] …).");
+      // Faro's own plan and notes don't block the start: it rewrites the plan after every task.
+      const dirty = (await dirtyPaths(cwd)).filter((p) => !faroScratch(p));
+      if (dirty.length) throw new Error(`Commit or stash your ${dirty.length} changed file${dirty.length === 1 ? "" : "s"} first: Auto-Run commits after each task.`);
+      const { done, total } = planProgress(plan);
+      const state: AutoRunState = { cwd, workspaceId, state: "running", task: null, agentId: null, attempt: 0, done, total, message: "Starting.", log: [], startedAt: new Date().toISOString() };
+      this.put(key, state);
+      this.live.add(key);
+      this.stops.delete(key);
+      void this.loop(paseo, values, cwd, workspaceId, check.command, Math.max(0, Math.min(5, retries)), !opts.skipGate && !!values?.criticBeforeAutorun)
+        .catch((error) => {
+          this.update(cwd, { state: "failed", message: error instanceof Error ? error.message : String(error) });
+          // A notification can fail (no push service); that must not become an unhandled rejection.
+          void this.notify({ title: "Auto-Run stopped", body: error instanceof Error ? error.message : String(error), key: `autorun:${key}:error`, agentId: null }).catch(() => undefined);
+        })
+        .finally(() => {
+          this.live.delete(key);
+          this.stops.delete(key);
+        });
+      return state;
+    } finally {
+      this.starting.delete(key);
+    }
   }
 
   private async loop(paseo: PaseoApi, values: FaroValues | null, cwd: string, workspaceId: string, check: string, retries: number, gated = false): Promise<void> {
@@ -188,7 +214,7 @@ export class AutoRun {
       const { done, total } = planProgress(plan);
       if (!task) {
         this.update(cwd, { state: "done", task: null, agentId: null, done, total, message: `All ${total} tasks done.` });
-        await this.notify({ title: "Auto-Run finished", body: `${total} tasks done in ${cwd.split(/[\\/]/).pop()}.`, key: `autorun:${key}:done`, agentId: null });
+        await this.notify({ title: "Auto-Run finished", body: `${total} tasks done in ${basename(cwd) || cwd}.`, key: `autorun:${key}:done`, agentId: null });
         return;
       }
       if (task.human) {
@@ -233,7 +259,17 @@ export class AutoRun {
         if (run.ok) {
           const fresh = await readFile(planPath, "utf8");
           await writeFile(planPath, tickTask(fresh, task.line), "utf8");
-          const { staged, held } = await stageTask(cwd);
+          let stagedInfo: { staged: number; held: string[] };
+          try {
+            stagedInfo = await stageTask(cwd);
+          } catch (error) {
+            // Staging failed (a locked index, a secret that couldn't be unstaged): the task was not
+            // committed, so its plan line goes back to open and nothing hides from you.
+            await writeFile(planPath, fresh, "utf8").catch(() => undefined);
+            await git(cwd, ["reset", "-q"]).catch(() => undefined);
+            throw new Error(`The check passed but git couldn't stage the work, so the task stays open: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+          }
+          const { staged, held } = stagedInfo;
           if (held.length) this.log(cwd, `${task.text}: left out of the commit: ${held.slice(0, 5).join(", ")}${held.length > 5 ? "…" : ""}`);
           if (!staged) {
             passed = true;

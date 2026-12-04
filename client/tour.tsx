@@ -13,7 +13,7 @@ import type { z } from "zod";
 import { dotsOf, tourMinutes } from "../shared/reviewdoc";
 import { reviewFindingAction, reviewRead, reviewStart, type reviewFinding } from "../shared/review-contracts";
 import { useT } from "./i18n";
-import { MONO, R, SANS, alpha, isLight, neutral, type Colors } from "./tokens";
+import { MONO, R, SANS, alpha, isLight, neutral, type Colors, accentInk } from "./tokens";
 import { Button, IconButton, Label, PixelLoader, Tag, ring, soft } from "./ui";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -300,7 +300,7 @@ export function FindingsSection({ c, review, cwd, workspaceId, leadId, onChanged
           {f.state === "fixing" ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
               <PixelLoader color={c.accent} size={2} />
-              <Text style={{ color: c.accent, fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("Fixing")}</Text>
+              <Text style={{ color: accentInk(c), fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("Fixing")}</Text>
             </View>
           ) : f.state === "fixed" ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
@@ -308,7 +308,7 @@ export function FindingsSection({ c, review, cwd, workspaceId, leadId, onChanged
               <Text style={{ color: c.statusSuccess, fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("Fixed")}</Text>
             </View>
           ) : (
-            <Text style={{ color: c.accent, fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("To address")}</Text>
+            <Text style={{ color: accentInk(c), fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("To address")}</Text>
           )}
         </View>
         <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", lineHeight: 18, textDecorationLine: f.state === "fixed" ? "line-through" : "none", fontFamily: SANS }}>{f.title}</Text>

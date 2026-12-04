@@ -28,7 +28,9 @@ export async function configFor(cwd: string) {
 /** The capture command with its placeholders filled. Exported for tests. */
 export function captureLine(preview: PreviewConfig, out: string, port: string | null): { url: string; command: string } {
   const url = preview.url.replace(/\{port\}/g, port ?? "3000");
-  const q = (s: string) => `"${s.replace(/"/g, "")}"`;
+  // Inside double quotes, cmd.exe treats $ and ` as plain text; a POSIX shell does not, and a
+  // preview URL from a repo's config would otherwise run `$(…)` before the capture command did.
+  const q = (s: string) => (process.platform === "win32" ? `"${s.replace(/"/g, "")}"` : `"${s.replace(/["\\$`]/g, "\\$&")}"`);
   return { url, command: preview.capture.replace(/\{url\}/g, q(url)).replace(/\{out\}/g, q(out)) };
 }
 
@@ -75,12 +77,37 @@ export async function pruneShots(dir: string, now = Date.now()): Promise<number>
   return gone.length;
 }
 
-type Pending = { id: string; before: string | null; error: string | null };
+type Pending = {
+  id: string;
+  /** The preview command the before shot used, so the after shot is its pair. */
+  preview: PreviewConfig | null;
+  before: string | null;
+  error: string | null;
+  /** The before shot, which may still be running when the turn ends. Never rejects. */
+  shot: Promise<void>;
+  /** The turn ended or the agent went while the shot was in flight: no card is left for it. */
+  dropped: boolean;
+  /** Stops the capture when the agent is forgotten mid-shot. */
+  abort?: AbortController;
+};
+
+/** One read-modify-write of an agent's visual metadata at a time, so concurrent cards never clobber each other. */
+const metaLocks = new Map<string, Promise<unknown>>();
+function withMetaLock<T>(agentId: string, job: () => Promise<T>): Promise<T> {
+  const prev = metaLocks.get(agentId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(job);
+  const settled = next.catch(() => undefined);
+  metaLocks.set(agentId, settled);
+  void settled.then(() => {
+    if (metaLocks.get(agentId) === settled) metaLocks.delete(agentId);
+  });
+  return next;
+}
 
 export class Visual {
   private pending = new Map<string, Pending>();
 
-  private async shoot(cwd: string, preview: PreviewConfig, file: string): Promise<{ file: string | null; error: string | null }> {
+  private async shoot(cwd: string, preview: PreviewConfig, file: string, signal?: AbortSignal): Promise<{ file: string | null; error: string | null }> {
     await mkdir(join(cwd, SHOTS), { recursive: true });
     void pruneShots(join(cwd, SHOTS)).catch((error) => console.error("Faro: visual prune:", error));
     const out = join(cwd, SHOTS, file);
@@ -88,7 +115,7 @@ export class Visual {
     const { url, command } = captureLine(preview, out, env.FARO_PORT ?? null);
     // A dev server that isn't up would hold the capture to its 90 s timeout; ask it first.
     if (!(await answers(url))) return { file: null, error: `Nothing answers at ${url}. Start the dev server for before/after screenshots.` };
-    const run = await runShell(cwd, command, { timeoutMs: CAPTURE_TIMEOUT_MS, env: { ...env, FARO_PREVIEW_URL: url, FARO_SHOT: out } });
+    const run = await runShell(cwd, command, { timeoutMs: CAPTURE_TIMEOUT_MS, env: { ...env, FARO_PREVIEW_URL: url, FARO_SHOT: out }, ...(signal ? { signal } : {}) });
     const made = await stat(out).then((s) => s.isFile() && s.size > 0, () => false);
     return made ? { file, error: null } : { file: null, error: run.ok ? "The capture command wrote no image." : run.output.slice(-400) || "The capture command failed." };
   }
@@ -100,11 +127,27 @@ export class Visual {
   /** `agent.turn.before`: the "before" shot. */
   async before(agent: { id: string; cwd?: string | null; background?: boolean; metadata?: Readonly<Record<string, unknown>> | null }, enabled: boolean): Promise<void> {
     if (!enabled || agent.background || !agent.cwd || !Visual.isUi(agent)) return;
-    const config = await configFor(agent.cwd);
-    if (!config?.preview) return;
+    const cwd = agent.cwd;
     const id = `${agent.id.slice(0, 8)}-${Date.now().toString(36)}`;
-    const shot = await this.shoot(agent.cwd, config.preview, `${id}-before.png`);
-    this.pending.set(agent.id, { id, before: shot.file, error: shot.error });
+    // Registered before the first await: the turn can end (and `after` run) while the shot is
+    // still being taken, and `after` must wait for it rather than miss the whole card.
+    const abort = new AbortController();
+    const entry: Pending = { id, preview: null, before: null, error: null, shot: Promise.resolve(), dropped: false, abort };
+    this.pending.set(agent.id, entry);
+    entry.shot = (async () => {
+      try {
+        const config = await configFor(cwd);
+        if (!config?.preview || entry.dropped) return;
+        entry.preview = config.preview;
+        const shot = await this.shoot(cwd, config.preview, `${id}-before.png`, abort.signal);
+        entry.before = shot.file;
+        entry.error = shot.error;
+      } catch (error) {
+        // A folder Faro can't write to has no shot; the card still shows why.
+        entry.error = error instanceof Error ? error.message : null;
+      }
+    })();
+    await entry.shot;
   }
 
   /** `agent.turn.after` (completed): the "after" shot and the card. */
@@ -112,10 +155,11 @@ export class Visual {
     const p = this.pending.get(agent.id);
     this.pending.delete(agent.id);
     if (!p || !agent.cwd) return;
-    const config = await configFor(agent.cwd);
-    if (!config?.preview) return;
-    const shot = await this.shoot(agent.cwd, config.preview, `${p.id}-after.png`);
-    const { url } = captureLine(config.preview, "", portEnv(agent.cwd).FARO_PORT ?? null);
+    // The before shot may still be running: the pair is worth waiting for.
+    await p.shot;
+    if (p.dropped || !p.preview) return;
+    const shot = await this.shoot(agent.cwd, p.preview, `${p.id}-after.png`);
+    const { url } = captureLine(p.preview, "", portEnv(agent.cwd).FARO_PORT ?? null);
     await paseo.agents.ref(agent.id).timeline.append({
       type: "plugin",
       id: `visual-${p.id}`,
@@ -126,6 +170,11 @@ export class Visual {
   }
 
   forget(agentId: string): void {
+    const p = this.pending.get(agentId);
+    if (p) {
+      p.dropped = true;
+      p.abort?.abort();
+    }
     this.pending.delete(agentId);
   }
 
@@ -143,8 +192,14 @@ export class Visual {
     if (!config?.preview) return { file: null, error: "No preview command in this repo's .faro/config.json." };
     const shot = await this.shoot(snap.cwd, config.preview, `${id}-live.png`);
     if (shot.file) {
-      const prev = recordOf(snap.metadata?.[VISUAL_LIVE_META]);
-      await handle.setMetadata({ [VISUAL_LIVE_META]: { ...keepNewest(prev, id), [id]: { file: shot.file, at: Date.now() } } as never });
+      // Another card may have written its live frame while this shot was taken: read and write
+      // under the agent's lock so both frames stay.
+      await withMetaLock(agentId, async () => {
+        await handle.refresh();
+        const latest = handle.current() ?? snap;
+        const prev = recordOf(latest.metadata?.[VISUAL_LIVE_META]);
+        await handle.setMetadata({ [VISUAL_LIVE_META]: { ...keepNewest(prev, id), [id]: { file: shot.file, at: Date.now() } } as never });
+      });
     }
     return shot;
   }
@@ -162,13 +217,16 @@ function keepNewest(rec: Record<string, unknown>, keep: string, max = 12): Recor
 /** Keeps the pins of one card on the agent, so every device sees them. An empty list forgets the card. */
 export async function setPins(paseo: PaseoApi, agentId: string, id: string, pins: readonly Pin[]): Promise<void> {
   const handle = paseo.agents.ref(agentId);
-  await handle.refresh();
-  const snap = handle.current();
-  if (!snap) throw new Error("Agent not found.");
-  const all = recordOf(snap.metadata?.[VISUAL_PINS_META]);
-  delete all[id];
-  const clean = readPins(pins).slice(0, MAX_PINS);
-  await handle.setMetadata({ [VISUAL_PINS_META]: (clean.length ? { ...keepNewest(all, id), [id]: clean } : all) as never });
+  // The whole read-modify-write is one turn of the agent's queue: two cards pinning at once both stay.
+  await withMetaLock(agentId, async () => {
+    await handle.refresh();
+    const snap = handle.current();
+    if (!snap) throw new Error("Agent not found.");
+    const all = recordOf(snap.metadata?.[VISUAL_PINS_META]);
+    delete all[id];
+    const clean = readPins(pins).slice(0, MAX_PINS);
+    await handle.setMetadata({ [VISUAL_PINS_META]: (clean.length ? { ...keepNewest(all, id), [id]: clean } : all) as never });
+  });
 }
 
 /** A screenshot too large to ship with a message is described by its path instead. */

@@ -9,8 +9,9 @@ import { useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client"
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
-import { HIVE_SIZES, hiveLine, hiveRead, hiveStop, type HiveStep, type HiveView } from "../shared/hive";
+import { Animated, Easing, Platform, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
+import { HIVE_SIZES, hiveLine, hiveRead, hiveRetry, hiveStepDiff, hiveStop, type HiveStep, type HiveView } from "../shared/hive";
+import { HiveDagView, RateSummary, StepDiffDrawer, type StepDiffPayload } from "./hive-dag-view";
 import { HOME_GLASS } from "./home/constants";
 import { homeGlass } from "./home/Hero";
 import { useT } from "./i18n";
@@ -116,11 +117,14 @@ const HexCell = memo(function HexCell({ c, look, w, x, y, pulse, wave, waveP }: 
     if (look.pop === "failed") {
       // transitions.dev's error shake: a short cubic-bezier wobble, then still.
       const ease = Easing.bezier(0.36, 0.07, 0.19, 0.97);
-      Animated.sequence([-6, 5, -4, 3, -1.5, 0].map((to) => Animated.timing(shake, { toValue: to, duration: 60, easing: ease, useNativeDriver: NATIVE }))).start();
-      return;
+      const shakeIt = Animated.sequence([-6, 5, -4, 3, -1.5, 0].map((to) => Animated.timing(shake, { toValue: to, duration: 60, easing: ease, useNativeDriver: NATIVE })));
+      shakeIt.start();
+      return () => shakeIt.stop();
     }
     pop.setValue(0.62);
-    Animated.spring(pop, { toValue: 1, stiffness: 360, damping: 13, mass: 1, useNativeDriver: NATIVE }).start();
+    const popIt = Animated.spring(pop, { toValue: 1, stiffness: 360, damping: 13, mass: 1, useNativeDriver: NATIVE });
+    popIt.start();
+    return () => popIt.stop();
   }, [look.pop, reduce, pop, shake]);
   const ease: ViewStyle | null = WEB && !reduce ? ({ transitionProperty: "transform", transitionDuration: "160ms" } as unknown as ViewStyle) : null;
   return (
@@ -150,6 +154,7 @@ const HexCell = memo(function HexCell({ c, look, w, x, y, pulse, wave, waveP }: 
       ) : null}
       <Pressable
         {...tip}
+        hitSlop={look.onPress ? Math.max(0, Math.ceil((44 - h) / 2)) : undefined}
         accessibilityRole={look.onPress ? "button" : undefined}
         accessibilityLabel={look.tip}
         disabled={!look.onPress}
@@ -355,7 +360,27 @@ function Lane({ c, span, tone, breathe }: { c: Colors; span: Span; tone: string;
 const laneTone = (c: Colors, state: HiveStep["state"] | "plan"): string =>
   state === "ok" || state === "plan" ? (state === "plan" ? c.accent : c.statusSuccess) : state === "failed" ? c.statusDanger : state === "check" ? c.statusWarning : c.accent;
 
-function StepRow({ c, step, index, look, onOpen, span, breathe }: { c: Colors; step: HiveStep; index: number; look: CellLook; onOpen: (() => void) | null; span: Span; breathe: Animated.Value }) {
+/** The plan's lane, ticking on its own while the planner works. */
+function PlanLane({ c, from, to, live, planner, breathe }: { c: Colors; from: string; to: string | null; live: boolean; planner: HiveView["planner"]; breathe: Animated.Value }) {
+  const now = useNow(1_000, live && planner.state === "run");
+  const startMs = Date.parse(from);
+  const endMs = to ? Date.parse(to) : now;
+  const span: Span =
+    Number.isFinite(startMs) && endMs > startMs
+      ? { from: 0, to: Math.min(1, planner.secs != null ? (planner.secs * 1000) / (endMs - startMs) : planner.state === "run" ? 1 : 0), live: planner.state === "run" }
+      : null;
+  return <Lane c={c} span={span} tone={planner.state === "failed" ? c.statusDanger : c.accent} breathe={breathe} />;
+}
+
+/** A step's lane: it ticks alone while the swarm runs, so the rest of the card stays still. */
+function StepLane({ c, from, to, live, at, secs, running, tone, breathe }: { c: Colors; from: string; to: string | null; live: boolean; at: string | null; secs: number | null; running: boolean; tone: string; breathe: Animated.Value }) {
+  const now = useNow(1_000, live);
+  const startMs = Date.parse(from);
+  const endMs = to ? Date.parse(to) : now;
+  return <Lane c={c} span={spanOf(startMs, endMs, at, secs, live && running)} tone={tone} breathe={breathe} />;
+}
+
+function StepRow({ c, step, index, look, onOpen, from, to, live, breathe }: { c: Colors; step: HiveStep; index: number; look: CellLook; onOpen: (() => void) | null; from: string; to: string | null; live: boolean; breathe: Animated.Value }) {
   const t = useT();
   const k = neutral(isLight(c.surface0));
   const time = step.secs != null ? clockOf(step.secs * 1000) : null;
@@ -390,7 +415,7 @@ function StepRow({ c, step, index, look, onOpen, span, breathe }: { c: Colors; s
             {step.note}
           </Text>
         ) : null}
-        <Lane c={c} span={span} tone={laneTone(c, step.state)} breathe={breathe} />
+        <StepLane c={c} from={from} to={to} live={live} at={step.at} secs={step.secs} running={step.state === "run" || step.state === "check"} tone={laneTone(c, step.state)} breathe={breathe} />
       </View>
       {onOpen ? <Icon name="ChevronRight" size={14} color={hovered ? c.foreground : c.foregroundMuted} /> : null}
     </View>
@@ -474,13 +499,27 @@ export function useHive(workspaceId: string, hostId: string): HiveView | null {
   return q.data?.hive ?? null;
 }
 
-/** A ticking clock from `from` while `live`; the time it took once it ended. */
-function useElapsed(from: string, to: string | null, live: boolean): { text: string; startMs: number; endMs: number } {
-  // The shared second (ui.tsx): one timer for every clock on screen.
-  const now = useNow(1_000, live);
+/** The elapsed words for a clock at `now`: the time so far, or how long it took. */
+function elapsedOf(from: string, to: string | null, now: number): string {
   const start = Date.parse(from);
   const end = to ? Date.parse(to) : now;
-  return { text: Number.isFinite(start) ? clockOf(Math.max(0, end - start)) : "", startMs: start, endMs: end };
+  return Number.isFinite(start) ? clockOf(Math.max(0, end - start)) : "";
+}
+
+/**
+ * A ticking elapsed line. The shared second lives here, in a leaf, so the swarm's card (the
+ * honeycomb, its rows and its buttons) doesn't re-render every second while it runs.
+ */
+function ClockRoll({ from, to, live, size, weight, color }: { from: string; to: string | null; live: boolean; size: number; weight?: "400"; color: string }) {
+  const now = useNow(1_000, live);
+  const text = elapsedOf(from, to, now);
+  return text ? <RollNumber value={text} size={size} weight={weight} color={color} /> : null;
+}
+
+function ClockLine({ from, to, live, prefix, style }: { from: string; to: string | null; live: boolean; prefix?: string; style: TextStyle }) {
+  const now = useNow(1_000, live);
+  const text = elapsedOf(from, to, now);
+  return <Text style={style}>{`${prefix ?? ""}${text}`}</Text>;
 }
 
 /** Kobra's run header: a few numbers side by side, each rolling to its new value. */
@@ -515,9 +554,15 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
   const [stopping, setStopping] = useState(false);
   const [all, setAll] = useState(false);
   const [output, setOutput] = useState(false);
+  const [graphMode, setGraphMode] = useState<"hex" | "dag">("hex");
+  const stepDiff = useRpc(hiveStepDiff);
+  const retry = useRpc(hiveRetry);
+  // 1.23: a DAG pill opens that step's diff (review before merge); the drawer still opens its agent.
+  const [diff, setDiff] = useState<(StepDiffPayload & { agentId: string | null }) | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const live = LIVE.has(hive.state);
+  const cooling = hive.steps.filter((s) => s.rate && Date.parse(s.rate.until) > Date.now()).length;
   const line = hiveLine(hive.steps);
-  const clock = useElapsed(hive.startedAt, hive.endedAt, live);
   const breathe = useLoop(live, 1600, true);
   const open = useMemo(() => (navigation ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : null), [navigation, hostId]);
 
@@ -535,9 +580,6 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
   const people = [{ vendor: hive.planner.vendor, model: hive.planner.model }, ...hive.steps.map((s) => ({ vendor: s.vendor, model: s.model }))];
   const models = new Set(people.map((p) => p.model).filter(Boolean)).size;
   const message = hiveMessage(hive, t);
-  const planSpan: Span = Number.isFinite(clock.startMs) && clock.endMs > clock.startMs
-    ? { from: 0, to: Math.min(1, hive.planner.secs != null ? (hive.planner.secs * 1000) / (clock.endMs - clock.startMs) : hive.planner.state === "run" ? 1 : 0), live: hive.planner.state === "run" }
-    : null;
   const plannerName = named(hive.planner.model);
   const plannerTime = hive.planner.secs != null ? clockOf(hive.planner.secs * 1000) : null;
   const baseRed = hive.gates.some((g) => g.k === "base-red");
@@ -549,8 +591,21 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
         <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: T.body, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS }}>
           {t("Swarm")}
         </Text>
-        {clock.text ? <RollNumber value={clock.text} size={12} weight="400" color={c.foregroundMuted} /> : null}
+        <ClockRoll from={hive.startedAt} to={hive.endedAt} live={live} size={12} weight="400" color={c.foregroundMuted} />
         <View style={{ flex: 1 }} />
+        {hive.steps.length ? (
+          <Segmented
+            c={c}
+            stretch={false}
+            label={t("Swarm view")}
+            options={[
+              { key: "hex", label: t("Honeycomb") },
+              { key: "dag", label: t("DAG") },
+            ]}
+            value={graphMode}
+            onChange={(v) => setGraphMode(v as "hex" | "dag")}
+          />
+        ) : null}
         <ModelStack c={c} models={people} size={20} max={4} />
         <SwapIn k={hive.state}>
           <Tag c={c} label={t(tag.label)} tone={tag.tone(c)} icon={tag.icon} />
@@ -571,7 +626,39 @@ function SwarmBody({ c, hive, hostId, navigation, onChanges }: { c: Colors; hive
             ]}
           />
         ) : null}
-        <Honeycomb c={c} cells={cells} live={live} />
+        {graphMode !== "dag" ? <RateSummary c={c} count={cooling} /> : null}
+        {graphMode === "dag" && hive.steps.length ? (
+          <HiveDagView
+            c={c}
+            steps={hive.steps}
+            onSelectStep={(idx: number) => {
+              if (diff?.stepIndex === idx) return setDiff(null);
+              const agentId = hive.steps[idx]?.agentId ?? null;
+              void stepDiff({ id: hive.id, stepIndex: idx })
+                .then((r) => (r.ok && r.diff ? setDiff({ ...r.diff, agentId }) : agentId && open ? open(agentId) : toast.show(t(r.message))))
+                .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
+            }}
+            onRetryFailed={
+              live || retrying
+                ? undefined
+                : () => {
+                    setRetrying(true);
+                    void retry({ id: hive.id })
+                      .then((r) => {
+                        toast.show(t(r.message));
+                        void queryClient.invalidateQueries({ queryKey: ["faro-hive", hostId, hive.workspaceId] });
+                      })
+                      .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
+                      .finally(() => setRetrying(false));
+                  }
+            }
+          />
+        ) : (
+          <Honeycomb c={c} cells={cells} live={live} />
+        )}
+        {graphMode === "dag" && diff ? (
+          <StepDiffDrawer c={c} diff={diff} onClose={() => setDiff(null)} onOpenAgent={diff.agentId && open ? () => open(diff.agentId!) : undefined} />
+        ) : null}
         {hive.steps.length ? <Progress c={c} done={line.done} running={line.running} total={line.total} /> : null}
         <SwapIn k={message} rise={4}>
           <Text accessibilityLiveRegion="polite" style={{ color: hive.state === "failed" ? c.statusDanger : c.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>
@@ -619,7 +706,13 @@ ${hive.final.output}` : hive.final.output}
           <View style={{ marginHorizontal: -8 }}>
             <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingBottom: 2 }}>
               <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11, fontWeight: "500", fontFamily: SANS }}>{t("Timeline")}</Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>{`0:00 – ${clock.text}`}</Text>
+              <ClockLine
+                from={hive.startedAt}
+                to={hive.endedAt}
+                live={live}
+                prefix="0:00 – "
+                style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: SANS, fontVariant: ["tabular-nums"] }}
+              />
             </View>
             <View style={{ flexDirection: "row", gap: 10, paddingVertical: 7, paddingHorizontal: 8 }}>
               <View style={{ paddingTop: 1 }}>
@@ -635,7 +728,7 @@ ${hive.final.output}` : hive.final.output}
                     </Text>
                   </View>
                 ) : null}
-                <Lane c={c} span={planSpan} tone={hive.planner.state === "failed" ? c.statusDanger : c.accent} breathe={breathe} />
+                <PlanLane c={c} from={hive.startedAt} to={hive.endedAt} live={live} planner={hive.planner} breathe={breathe} />
               </View>
             </View>
             {rows.map((s, i) => (
@@ -646,7 +739,9 @@ ${hive.final.output}` : hive.final.output}
                 index={i}
                 look={stepLook(c, s, i, t, null)}
                 onOpen={s.agentId && open ? () => open(s.agentId!) : null}
-                span={spanOf(clock.startMs, clock.endMs, s.at, s.secs, live && (s.state === "run" || s.state === "check"))}
+                from={hive.startedAt}
+                to={hive.endedAt}
+                live={live}
                 breathe={breathe}
               />
             ))}

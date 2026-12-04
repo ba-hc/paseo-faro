@@ -4,6 +4,27 @@ import { z } from "zod";
 /** The kinds of notice a level can be set for (mirrors AlertType in shared/interrupt.ts). */
 const ALERT_TYPE_KEYS = ["destructive", "permission", "plan", "question", "failure", "limit", "finished"] as const;
 
+/**
+ * A glob over a lane key. Bounded in length and wildcard count: `keyBlocked` turns it into a
+ * regular expression, and a hand-edited settings file must not be able to make that regex crawl.
+ */
+const routeGlob = z
+  .string()
+  .max(200)
+  .refine((glob) => (glob.match(/\*/g)?.length ?? 0) <= 3, "A route glob can use at most 3 wildcards.");
+
+/**
+ * The workers when you name none (1.23): DeepSeek Flash on Go and its free twin on Zen, Gemini
+ * Hydrogen on a Google subscription, and Sonnet. The spend rule keeps OpenCode to free and cheap
+ * models, so a Zen-billed Hydrogen never qualifies, only the subscription one.
+ */
+export const DEFAULT_WORKHORSES = [
+  "opencode/opencode-go/deepseek-*-flash@max",
+  "opencode/opencode/deepseek-*-flash-free@max",
+  "antigravity*/*hydrogen*",
+  "claude/claude-sonnet-*",
+];
+
 // ── Settings ──────────────────────────────────────────────────────────────────────────────────
 
 export const faroSettings = defineSettings({
@@ -126,9 +147,15 @@ export const faroSettings = defineSettings({
     /** Give agents faro_route and faro_delegate so they can route subagents themselves. */
     routeTools: z.boolean().default(true),
     /** Globs over lane keys for the models that carry building, exploring and quick jobs; "@max" pins an effort. */
-    routeWorkhorses: z.array(z.string()).default(["claude/claude-sonnet-*", "opencode/opencode-go/deepseek-*-flash@max"]),
+    routeWorkhorses: z.array(routeGlob).max(16).default(DEFAULT_WORKHORSES),
     /** OpenCode lanes the router may use: DeepSeek on Go only, all of Go, or Zen too (billed per use). */
     routeOpencode: z.enum(["deepseek-go", "go", "all"]).default("deepseek-go"),
+    /** What OpenCode may cost (1.23): only $0 models, those plus cheap ones (Flash models, Haiku), or anything. A hard rule. */
+    routeSpend: z.enum(["free", "cheap", "any"]).default("cheap"),
+    /** Globs over lane keys Faro never routes to, even when asked or pinned (1.23). */
+    routeBlocked: z.array(routeGlob).max(16).default([]),
+    /** Faro starts the checks track itself when a main agent's first build turn begins, on another vendor when one is free (1.23). */
+    autoChecks: z.boolean().default(false),
     /** Who settles the task kind when the keyword rules are unsure: Gemini Decision 1 through Go or Google, or nobody. Off by default: it sends the task text out. */
     routeDecider: z.enum(["go", "gemini", "off"]).default("off"),
     /** When an agent hits a quota limit, send "continue" once the window resets. Off by default. */
@@ -168,7 +195,7 @@ export const faroSettings = defineSettings({
         z.object({
           id: z.string(),
           name: z.string().max(60),
-          mode: z.enum(["chat", "project", "new", "swarm", "hive", "council"]),
+          mode: z.enum(["chat", "solo", "project", "new", "swarm", "hive", "council"]),
           choice: z
             .object({ kind: z.enum(["auto", "profile", "lane"]), id: z.string().optional(), key: z.string().optional(), effort: z.string().nullable().optional() })
             .nullable()
@@ -904,6 +931,20 @@ export const routeTask = defineRpc({
 
 /** Metadata keys Faro stores on agents it routed. */
 export const ROUTE_META = { lane: "faro.route.lane", kind: "faro.route.kind", why: "faro.route.why" } as const;
+
+/**
+ * How a lead started from Home works (1.23): "solo" alone, with no Faro delegation, checks track
+ * or review delegate; "orchestrator" leads a crew (cheap workers, a test gate that heals, a
+ * review from another lab, two strikes before escalating, lessons kept as rules). Absent: the
+ * settings decide, as before. Read from the agent's metadata (Home) or its labels, so the CLI
+ * can pick it too: `paseo run --label faro.crew=solo`.
+ */
+export const CREW_META = "faro.crew";
+export type Crew = "solo" | "orchestrator";
+export function crewOf(metadata: Record<string, unknown> | null | undefined): Crew | null {
+  const v = metadata?.[CREW_META];
+  return v === "solo" || v === "orchestrator" ? v : null;
+}
 
 // ── Timeline cards ────────────────────────────────────────────────────────────────────────────
 

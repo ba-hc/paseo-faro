@@ -209,7 +209,7 @@ export function HandoffScreen({ theme, layout, params, navigation }: PluginScree
                         <Pressable
                           key={f}
                           accessibilityRole="checkbox"
-                          accessibilityState={{ checked: on }}
+                          accessibilityState={{ checked: on }} aria-checked={on}
                           accessibilityLabel={f}
                           onPress={() => setPicked((p) => (on ? new Set([...p].filter((x) => x !== f)) : new Set([...p, f])))}
                         >
@@ -233,7 +233,7 @@ export function HandoffScreen({ theme, layout, params, navigation }: PluginScree
                   {sheet.lanes.map((l) => {
                     const on = lane === l.key;
                     return (
-                      <Pressable key={l.key} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={l.label} onPress={() => setLane(l.key)}>
+                      <Pressable key={l.key} accessibilityRole="radio" accessibilityState={{ selected: on }} aria-selected={on} accessibilityLabel={l.label} onPress={() => setLane(l.key)}>
                         {(s) => (
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, backgroundColor: (s as Hover).hovered && !on ? k.hover : "transparent", ...ring(on ? alpha(c.accent, 0.7) : k.line2, on ? 1.5 : 1) }}>
                             <View style={{ width: 14, height: 14, borderRadius: 7, alignItems: "center", justifyContent: "center", ...ring(on ? c.accent : k.line, 1.5) }}>

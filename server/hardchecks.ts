@@ -8,8 +8,8 @@
  * adds the data checks (a migration or schema change that drops, truncates or rewrites data) to it,
  * held and kept the same way.
  */
-import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { git } from "./git";
 import { faroState } from "./state";
 import { normPath } from "../shared/path";
@@ -37,13 +37,33 @@ import {
 } from "../shared/hardchecks";
 import type { FaroValues } from "../shared/contracts";
 
+/** `path` inside `root`, or null for one that climbs out with `..` or names another drive. */
+function under(root: string, path: string): string | null {
+  const base = resolve(root);
+  const full = resolve(base, path);
+  const rel = relative(base, full);
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`)) ? full : null;
+}
+
+/** The repository's top folder, where a diff's paths start; the folder itself when git can't say. */
+async function topOf(cwd: string, run: typeof git): Promise<string> {
+  try {
+    const top = (await run(cwd, ["rev-parse", "--show-toplevel"])).trim();
+    return top && isAbsolute(top) ? resolve(top) : cwd;
+  } catch {
+    return cwd;
+  }
+}
+
 /** The few files worth reading whole (a migration, a schema), as they are on disk: findData reads a down function or a comment that began above a hunk from them. */
-async function dataContents(cwd: string, files: readonly FileDiff[]): Promise<Map<string, string>> {
+async function dataContents(top: string, files: readonly FileDiff[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const f of files.filter(wantsContents).slice(0, 12)) {
     try {
-      const abs = join(cwd, f.path);
-      const info = await stat(abs);
+      const abs = under(top, f.path);
+      if (!abs) continue;
+      // lstat, not stat: a repository's symlink must not make Faro read a file outside it.
+      const info = await lstat(abs);
       if (!info.isFile() || info.size > MAX_UNTRACKED_BYTES * 2) continue;
       const text = await readFile(abs, "utf8");
       if (!text.includes("\u0000")) out.set(f.path, text);
@@ -59,7 +79,7 @@ export async function baseRef(cwd: string, run: typeof git = git): Promise<strin
   for (const ref of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
     try {
       const sha = (await run(cwd, ["merge-base", "HEAD", ref])).trim();
-      if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
+      if (/^[0-9a-f]{40,64}$/i.test(sha)) return sha;
     } catch {
       // This one isn't there; try the next.
     }
@@ -72,14 +92,19 @@ const MAX_UNTRACKED_BYTES = 120 * 1024;
 const LOCKS = [":(exclude)package-lock.json", ":(exclude)pnpm-lock.yaml", ":(exclude)yarn.lock", ":(exclude)bun.lock", ":(exclude)Cargo.lock"];
 
 /** New files git doesn't track yet, as additions: a branch isn't clean just because nothing is staged. */
-async function untrackedDiffs(cwd: string, run: typeof git): Promise<FileDiff[]> {
-  const raw = await run(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).catch(() => "");
+async function untrackedDiffs(cwd: string, run: typeof git, top: string): Promise<FileDiff[]> {
+  // --full-name: paths from the repository's top, the same convention `git diff` and the parser use,
+  // wherever in the repo `cwd` is.
+  const raw = await run(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"]).catch(() => "");
   const out: FileDiff[] = [];
   for (const path of raw.split("\0").filter(Boolean).slice(0, MAX_UNTRACKED)) {
     try {
-      const info = await stat(join(cwd, path));
+      const abs = under(top, path);
+      if (!abs) continue;
+      // lstat: an untracked symlink is a path, not permission to read what it points at.
+      const info = await lstat(abs);
       if (!info.isFile() || info.size > MAX_UNTRACKED_BYTES) continue;
-      const text = await readFile(join(cwd, path), "utf8");
+      const text = await readFile(abs, "utf8");
       if (text.includes("\u0000")) continue;
       const added = text.split(/\r?\n/).map((t, i) => ({ line: i + 1, text: t }));
       out.push({ path: path.replace(/\\/g, "/"), from: null, status: "A", added, removed: [], blocks: [{ removed: [], added }] });
@@ -92,6 +117,7 @@ async function untrackedDiffs(cwd: string, run: typeof git): Promise<FileDiff[]>
 
 /** The changes a PR from this branch would carry, as parsed diffs. `from`: compare with this commit instead of the fork from the default branch (a swarm step's own fork). */
 export async function branchDiffs(cwd: string, run: typeof git = git, from: string | null = null): Promise<{ files: FileDiff[]; base: string | null }> {
+  const top = await topOf(cwd, run);
   const base = from && /^[0-9a-f]{40,64}$/i.test(from) ? from : await baseRef(cwd, run);
   const target = base ?? (await run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((s) => s.trim() || null, () => null));
   // A repo with no commit yet has no diff to read; its new files still count.
@@ -99,17 +125,19 @@ export async function branchDiffs(cwd: string, run: typeof git = git, from: stri
   const text = target ? await run(cwd, ["diff", "--no-color", "--unified=0", "-M", target, "--src-prefix=a/", "--dst-prefix=b/", "--", ".", ...LOCKS], { timeout: 20_000 }).catch(() => "") : "";
   const files = parseDiff(text);
   const seen = new Set(files.map((f) => f.path));
-  const fresh = (await untrackedDiffs(cwd, run)).filter((f) => !seen.has(f.path));
+  const fresh = (await untrackedDiffs(cwd, run, top)).filter((f) => !seen.has(f.path));
   return { files: [...files, ...fresh], base };
 }
 
 /** Where `name` (or its snake_case twin) is already defined in the repo, outside the files the branch touches. */
 export async function findDuplicate(cwd: string, name: string, skip: readonly string[], run: typeof git = git): Promise<string | null> {
+  // A name comes from a diff, but only an identifier belongs in a regex handed to git grep.
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(name)) return null;
   const snake = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
   const pattern = `(function|const|let|var|def|fn|func)[[:space:]*]+(${name}|${snake})([^A-Za-z0-9_]|$)`;
   const excludes = skip.slice(0, 40).map((p) => `:(exclude)${p}`);
   try {
-    const out = await run(cwd, ["grep", "-n", "-i", "-E", "-m", "1", pattern, "--", ".", ":(exclude)*.test.*", ":(exclude)*.spec.*", ":(exclude)tests", ...excludes], { timeout: 6000 });
+    const out = await run(cwd, ["grep", "--full-name", "-n", "-i", "-E", "-m", "1", pattern, "--", ".", ":(exclude)*.test.*", ":(exclude)*.spec.*", ":(exclude)tests", ...excludes], { timeout: 6000 });
     const first = out.split(/\r?\n/).find(Boolean);
     const m = first ? /^(.+?):(\d+):/.exec(first) : null;
     return m ? `${m[1]}:${m[2]}` : null;
@@ -123,11 +151,19 @@ export async function findDuplicate(cwd: string, name: string, skip: readonly st
 
 const KEPT_KEY = "hardKept";
 const KEPT_MAX = 80;
+const KEPT_KEY_MAX = 600;
 type KeptStore = Record<string, Record<string, Kept>>;
-const stored = (): KeptStore => ({ ...((faroState.get(KEPT_KEY) as unknown as KeptStore | undefined) ?? {}) });
+const stored = (): KeptStore => {
+  const raw = faroState.get(KEPT_KEY) as unknown;
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as KeptStore) } : {};
+};
+const keptFor = (all: KeptStore, cwd: string): Record<string, Kept> => {
+  const raw = all[normPath(cwd)] as unknown;
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, Kept>) } : {};
+};
 
 export function keptSkips(cwd: string): Record<string, Kept> {
-  return { ...(stored()[normPath(cwd)] ?? {}) };
+  return keptFor(stored(), cwd);
 }
 
 /**
@@ -138,8 +174,10 @@ export function keepDecision(cwd: string, key: string, reason: string, now = new
   // The reason is stored and goes to the PR: a key pasted into it is masked first.
   const why = redactSecrets(reason.replace(/\s+/g, " ")).trim().slice(0, 300);
   if (!why) throw new Error(empty);
+  const id = key.slice(0, KEPT_KEY_MAX);
+  if (!id) throw new Error(empty);
   const all = stored();
-  const mine = { ...(all[normPath(cwd)] ?? {}), [key]: { reason: why, at: now } };
+  const mine = { ...keptFor(all, cwd), [id]: { reason: why, at: now } };
   const keys = Object.keys(mine);
   for (const old of keys.slice(0, Math.max(0, keys.length - KEPT_MAX))) delete mine[old];
   all[normPath(cwd)] = mine;
@@ -155,8 +193,8 @@ export function keepSkip(cwd: string, key: string, reason: string, now = new Dat
 /** Lets the hold back on: for a skip or any other kept finding, by its key. */
 export function unkeepSkip(cwd: string, key: string): void {
   const all = stored();
-  const mine = { ...(all[normPath(cwd)] ?? {}) };
-  delete mine[key];
+  const mine = keptFor(all, cwd);
+  delete mine[key.slice(0, KEPT_KEY_MAX)];
   all[normPath(cwd)] = mine;
   faroState.set(KEPT_KEY, JSON.parse(JSON.stringify(all)));
   cache.delete(normPath(cwd));
@@ -187,7 +225,7 @@ async function holdsOn(): Promise<{ safety: boolean; data: boolean }> {
 }
 
 /** What changed with the changed files in the history, as notes: the files that existed before the branch, and partners still there. */
-async function coNotes(cwd: string, files: readonly FileDiff[], nowMs: number, run: typeof git) {
+async function coNotes(cwd: string, files: readonly FileDiff[], nowMs: number, run: typeof git, top: string) {
   const changed = files.filter((f) => f.status === "M").map((f) => f.path);
   if (!changed.length) return [];
   const history = await readCoHistory(cwd, run);
@@ -202,7 +240,7 @@ async function coNotes(cwd: string, files: readonly FileDiff[], nowMs: number, r
     max: tracked ? 6 : 20,
   });
   if (tracked) return notes;
-  const there = await stillThere(cwd, notes.map((n) => n.partner));
+  const there = await stillThere(top, notes.map((n) => n.partner));
   return notes.filter((n) => there.has(n.partner)).slice(0, 6);
 }
 
@@ -217,9 +255,11 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
   const run = opts.run ?? git;
   const now = opts.now ?? Date.now();
   const key = normPath(cwd);
-  const blind = [...(opts.blind ?? [])].slice(0, 40);
+  // Paths come from agent metadata: cap them, and keep the cache key unambiguous (a path can hold a newline on Unix).
+  const blind = (opts.blind ?? []).filter((p): p is string => typeof p === "string").slice(0, 40).map((p) => p.slice(0, 500));
+  const blindKey = JSON.stringify(blind);
   const hit = cache.get(key);
-  if (!opts.fresh && !opts.base && hit && now - hit.at < CACHE_MS && hit.blind === blind.join("\n")) return hit.value;
+  if (!opts.fresh && !opts.base && hit && now - hit.at < CACHE_MS && hit.blind === blindKey) return hit.value;
   const empty: HardChecks = {
     base: null,
     files: 0,
@@ -232,8 +272,10 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
   };
   if (!isAbsolute(cwd)) return empty;
   let diffs: { files: FileDiff[]; base: string | null };
+  let top = cwd;
   try {
     diffs = await branchDiffs(cwd, run, opts.base ?? null);
+    top = await topOf(cwd, run);
   } catch {
     return empty;
   }
@@ -248,11 +290,11 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
   const safe = <T>(job: Promise<T>, none: T): Promise<T> => job.catch(() => none);
   // Data at risk is read from the same diff; the few files that gain from being read whole are read from disk.
   // A failure there must not take the other holds with it: a merge that can't be read holds nothing.
-  const dataRisks = async () => findData(diffs.files, { contents: await dataContents(cwd, diffs.files) });
+  const dataRisks = async () => findData(diffs.files, { contents: await dataContents(top, diffs.files) });
   const [deps, agentFiles, coNote, holdFlags, dataFound] = await Promise.all([
     safe(readDeps(cwd, diffs.files, diffs.base, run, { light: opts.holdsOnly }), []),
     opts.holdsOnly ? Promise.resolve([]) : safe(readAgentFiles(cwd, diffs.files, diffs.base, hiddenPaths, run), []),
-    opts.holdsOnly ? Promise.resolve([]) : safe(coNotes(cwd, diffs.files, now, run), []),
+    opts.holdsOnly ? Promise.resolve([]) : safe(coNotes(cwd, diffs.files, now, run, top), []),
     holdsOn(),
     safe(dataRisks(), []),
   ]);
@@ -283,7 +325,7 @@ export async function readHardChecks(cwd: string, opts: { blind?: readonly strin
     data,
   };
   if (opts.holdsOnly || opts.base) return value;
-  cache.set(key, { at: now, value, blind: blind.join("\n") });
+  cache.set(key, { at: now, value, blind: blindKey });
   if (cache.size > 50) cache.delete(cache.keys().next().value as string);
   return value;
 }

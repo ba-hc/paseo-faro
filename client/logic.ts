@@ -6,7 +6,7 @@
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { workspaceBucket, type Bucket } from "./tokens";
 
-export type HomeMode = "chat" | "project" | "new" | "swarm" | "hive" | "council";
+export type HomeMode = "chat" | "solo" | "project" | "new" | "swarm" | "hive" | "council";
 
 export type SubmitState = {
   mode: HomeMode;
@@ -38,7 +38,7 @@ export function submitBlocker(s: SubmitState): string | null {
   const council = s.mode === "council";
   const text = s.prompt.trim();
   if (s.mode === "new" && !s.slug) return "Name the project";
-  if ((s.mode === "project" || s.mode === "swarm" || s.mode === "hive") && !s.hasProject) return "Pick a project";
+  if ((s.mode === "project" || s.mode === "solo" || s.mode === "swarm" || s.mode === "hive") && !s.hasProject) return "Pick a project";
   if (!text) return council ? "Describe the decision" : "Write a task";
   if (council && text.length <= 2) return "Describe the decision";
   // A swarm routes on the daemon at launch: a planner one tier down, then the cheap models.
@@ -153,7 +153,7 @@ export type PresetShape = {
   hiveSize?: number;
 };
 
-const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", project: "Project", new: "New project", swarm: "Arena", hive: "Swarm", council: "Council" };
+const MODE_NAME: Record<HomeMode, string> = { chat: "Chat", solo: "Single agent", project: "Orchestrator", new: "New project", swarm: "Arena", hive: "Swarm", council: "Council" };
 
 /** English with its `{name}` placeholders filled: presetName's translation when none is passed. */
 const plain = (en: string, vars?: Readonly<Record<string, string | number>>): string =>
@@ -347,8 +347,12 @@ export function editorUrl(scheme: string, path: string, line?: number | null): s
   if (scheme === "none" || !path) return null;
   const abs = path.replace(/\\/g, "/");
   const lead = abs.startsWith("/") ? "" : "/";
-  if (scheme === "zed") return `zed://file${lead}${encodeURI(abs)}${line ? `:${line}` : ""}`;
-  return `${scheme}://file${lead}${encodeURI(abs)}${line ? `:${line}` : ""}`;
+  const encoded = abs
+    .split("/")
+    .map((seg, i) => (i === 0 && /^[a-z]:$/i.test(seg) ? seg : encodeURIComponent(seg)))
+    .join("/");
+  if (scheme === "zed") return `zed://file${lead}${encoded}${line ? `:${line}` : ""}`;
+  return `${scheme}://file${lead}${encoded}${line ? `:${line}` : ""}`;
 }
 
 /** How long the row press that rides along with an inner button's click can lag behind it. */
@@ -488,23 +492,46 @@ export function rowGlyph(s: { bucket: Bucket; failed: boolean; unread: boolean; 
  * project. Inside a project's own group the project goes without saying, so a plain row there has
  * no meta line at all. `label` is an English key for `t()`.
  */
-export type RowMeta = { label: string | null; tone: "wait" | "bad" | "quiet" | null; project: string | null };
+export type RowMeta = {
+  label: string | null;
+  tone: "wait" | "bad" | "quiet" | null;
+  project: string | null;
+  /** A worktree's branch (1.23, after Sidebar+). */
+  branch?: string;
+  /** Lines added and removed in the workspace, when there are any. */
+  diff?: { add: number; del: number };
+};
 
-export function rowMeta(s: { glyph: RowGlyph; reason: string | null; asks: boolean; project: string; inProject: boolean }): RowMeta | null {
+export function rowMeta(s: {
+  glyph: RowGlyph;
+  reason: string | null;
+  asks: boolean;
+  project: string;
+  inProject: boolean;
+  branch?: string | null;
+  diff?: { additions: number; deletions: number } | null;
+}): RowMeta | null {
   const project = s.inProject ? null : s.project.trim() || null;
+  // Fields that ride on the meta line only when they say something; a plain checkout stays one line.
+  const extra: Pick<RowMeta, "branch" | "diff"> = {
+    ...(s.branch?.trim() ? { branch: s.branch.trim() } : {}),
+    ...(s.diff && s.diff.additions + s.diff.deletions > 0 ? { diff: { add: s.diff.additions, del: s.diff.deletions } } : {}),
+  };
+  const more = !!(extra.branch || extra.diff);
   switch (s.glyph) {
     case "snoozed":
-      return { label: "Snoozed", tone: "quiet", project };
+      return { label: "Snoozed", tone: "quiet", project, ...extra };
     case "failed":
-      return { label: "Failed", tone: "bad", project };
+      return { label: "Failed", tone: "bad", project, ...extra };
     case "needs":
       return {
         label: s.reason === "plan" ? "Plan approval" : s.reason === "permission" ? "Permission" : s.reason === "question" || s.asks ? "Question" : "Needs you",
         tone: "wait",
         project,
+        ...extra,
       };
     default:
-      return project ? { label: null, tone: null, project } : null;
+      return project || more ? { label: null, tone: null, project, ...extra } : null;
   }
 }
 

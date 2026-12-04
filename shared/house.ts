@@ -541,16 +541,133 @@ export function compilePattern(pattern: string, flags = ""): RegExp | null {
 
 // ── Globs: `**`, `*`, `?` and `{a,b}` ──────────────────────────────────────────────────────────
 
-const escapeRe = (text: string): string => text.replace(/[.+^$()|[\]{}\\/*?-]/g, "\\$&");
+/** At most this many `*` runs (a `**` counts once), as in shared/router.ts: more makes a backtracking matcher quadratic. */
+const MAX_GLOB_STARS = 3;
+/** Braces nested this way are harmless; expanding more alternatives than this is not. */
+const MAX_GLOB_CHOICES = 64;
+
+/** A compiled glob: `test` is non-backtracking, so a hostile path can't make a check hang. */
+export type PathGlob = { test(path: string): boolean };
+
+type GlobPart = { k: "lit"; ch: string } | { k: "any" } | { k: "star" };
+type GlobSeg = { k: "globstar" } | { k: "part"; parts: GlobPart[] };
+
+/** The choices of a paired `{a,b}`, nested ones included; null when there are too many to try. */
+function expandBraces(text: string): string[] | null {
+  const out: string[] = [];
+  const add = (one: string): boolean => {
+    if (out.length >= MAX_GLOB_CHOICES) return false;
+    out.push(one);
+    return true;
+  };
+  const walk = (part: string): boolean => {
+    const open = part.indexOf("{");
+    if (open < 0) return add(part);
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < part.length; i++) {
+      if (part[i] === "{") depth++;
+      else if (part[i] === "}" && --depth === 0) {
+        close = i;
+        break;
+      }
+    }
+    if (close < 0) return add(part);
+    const before = part.slice(0, open);
+    const after = part.slice(close + 1);
+    const options: string[] = [];
+    let from = open + 1;
+    depth = 0;
+    for (let i = open + 1; i < close; i++) {
+      if (part[i] === "{") depth++;
+      else if (part[i] === "}") depth--;
+      else if (part[i] === "," && depth === 0) {
+        options.push(part.slice(from, i));
+        from = i + 1;
+      }
+    }
+    options.push(part.slice(from, close));
+    for (const option of options) if (!walk(`${before}${option}${after}`)) return false;
+    return true;
+  };
+  return walk(text) ? out : null;
+}
+
+/** The glob as folder segments; `*`/`?` inside one, `**` as any number of whole folders. */
+function globSegments(text: string, anywhere: boolean): GlobSeg[] {
+  const parts = (anywhere ? `**/${text}` : text).split("/");
+  const out: GlobSeg[] = [];
+  for (const part of parts) {
+    if (/^\*{2,}$/.test(part)) {
+      if (out[out.length - 1]?.k !== "globstar") out.push({ k: "globstar" });
+      continue;
+    }
+    const tokens: GlobPart[] = [];
+    for (const ch of part) {
+      if (ch === "*") {
+        if (tokens[tokens.length - 1]?.k !== "star") tokens.push({ k: "star" });
+      } else if (ch === "?") tokens.push({ k: "any" });
+      else tokens.push({ k: "lit", ch });
+    }
+    out.push({ k: "part", parts: tokens });
+  }
+  return out;
+}
+
+/** One folder name against one segment: greedy, iterative, and never exponential. */
+function matchSegment(tokens: readonly GlobPart[], text: string): boolean {
+  let t = 0;
+  let c = 0;
+  let star = -1;
+  let mark = 0;
+  while (c < text.length) {
+    const token = tokens[t];
+    if (token && (token.k === "any" || (token.k === "lit" && token.ch === text[c]))) {
+      t++;
+      c++;
+    } else if (token?.k === "star") {
+      star = t++;
+      mark = c;
+    } else if (star >= 0) {
+      t = star + 1;
+      c = ++mark;
+    } else return false;
+  }
+  while (tokens[t]?.k === "star") t++;
+  return t === tokens.length;
+}
+
+/** All folder names against all segments, as a small NFA over path positions. */
+function matchSegments(segments: readonly GlobSeg[], path: readonly string[]): boolean {
+  let states = new Uint8Array(path.length + 1);
+  states[0] = 1;
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]!;
+    const next = new Uint8Array(path.length + 1);
+    if (segment.k === "globstar") {
+      // A `**` at the top can match nothing; one after a folder needs the slash before it.
+      let seen = false;
+      for (let j = 0; j <= path.length; j++) {
+        if (states[j] && (i === 0 || j < path.length)) seen = true;
+        if (seen) next[j] = 1;
+      }
+    } else {
+      for (let j = 0; j < path.length; j++) if (states[j] && matchSegment(segment.parts, path[j]!)) next[j + 1] = 1;
+    }
+    states = next;
+  }
+  return states[path.length] === 1;
+}
 
 /**
- * A glob as a regular expression over paths written with `/`. `*` is any run of characters inside one folder
- * name, `?` one such character, `**` any number of folders (`src/**` is everything under src, `**` + `/x` is x
- * at any depth), and `{a,b}` is a choice. Like a .gitignore line, a glob with no `/` matches a name at any depth
- * (`*.ts`), and one with a `/` starts at the project's top. Null when it is empty, over 200 characters, has more
- * than 8 stars or nests choices more than 3 deep.
+ * A glob over paths written with `/`. `*` is any run of characters inside one folder name, `?` one such
+ * character, `**` any number of folders (`src/**` is everything under src, `**` + `/x` is x at any depth),
+ * and `{a,b}` is a choice. Like a .gitignore line, a glob with no `/` matches a name at any depth (`*.ts`),
+ * and one with a `/` starts at the project's top. Null when it is empty, over 200 characters, has more than
+ * 3 `*` runs or nests choices more than 3 deep. Matching is a linear NFA, not a backtracking regular
+ * expression: eight stars made the old matcher take minutes on a 1,000-character path.
  */
-export function compileGlob(glob: string): RegExp | null {
+export function compileGlob(glob: string): PathGlob | null {
   let g = glob.trim().replace(/\\/g, "/");
   if (!g || g.length > MAX_GLOB || CONTROL.test(g)) return null;
   g = g.replace(/^(?:\.\/)+/, "");
@@ -561,7 +678,7 @@ export function compileGlob(glob: string): RegExp | null {
   }
   if (!g) return null;
   if (g.endsWith("/")) g += "**";
-  if ((g.match(/\*+/g) ?? []).length > 8) return null;
+  if ((g.match(/\*+/g) ?? []).length > MAX_GLOB_STARS) return null;
   // Braces count only when they pair up; otherwise they are plain characters.
   let depth = 0;
   let deepest = 0;
@@ -572,55 +689,37 @@ export function compileGlob(glob: string): RegExp | null {
   }
   if (depth !== 0) paired = false;
   if (paired && deepest > 3) return null;
-  let out = "";
-  let open = 0;
-  for (let p = 0; p < g.length; ) {
-    const ch = g[p]!;
-    if (ch === "*") {
-      let q = p;
-      while (g[q] === "*") q++;
-      const before = p === 0 || g[p - 1] === "/" || (paired && (g[p - 1] === "{" || g[p - 1] === ","));
-      const after = q === g.length || g[q] === "/" || (paired && (g[q] === "}" || g[q] === ","));
-      if (q - p >= 2 && before && after) {
-        if (g[q] === "/") {
-          out += "(?:.*/)?";
-          q++;
-          while (g.startsWith("**/", q)) q += 3;
-        } else out += ".*";
-      } else out += "[^/]*";
-      p = q;
-    } else if (ch === "?") {
-      out += "[^/]";
-      p++;
-    } else if (paired && ch === "{") {
-      out += "(?:";
-      open++;
-      p++;
-    } else if (paired && ch === "}" && open > 0) {
-      out += ")";
-      open--;
-      p++;
-    } else if (paired && ch === "," && open > 0) {
-      out += "|";
-      p++;
-    } else {
-      out += escapeRe(ch);
-      p++;
-    }
-  }
+  const choices = paired ? expandBraces(g) : [g];
+  if (!choices) return null;
   const anywhere = !rooted && !g.includes("/");
-  try {
-    return new RegExp(`^${anywhere ? "(?:.*/)?" : ""}${out}$`);
-  } catch {
-    return null;
-  }
+  const programs = choices.map((choice) => globSegments(choice, anywhere));
+  return {
+    test(path: string): boolean {
+      const clean = cleanPath(path);
+      const folders = clean.split("/");
+      return programs.some((program) => matchSegments(program, folders));
+    },
+  };
 }
 
-const cleanPath = (path: string): string => path.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+/** A path with `/`, no `.` segments, and `..` folded where it can be: `src\..\lib\a.ts` is `lib/a.ts`. */
+const cleanPath = (path: string): string => {
+  const slashed = path.replace(/\\/g, "/");
+  const absolute = slashed.startsWith("/");
+  const parts: string[] = [];
+  for (const part of slashed.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length && parts[parts.length - 1] !== "..") parts.pop();
+      else if (!absolute) parts.push("..");
+    } else parts.push(part);
+  }
+  return `${absolute ? "/" : ""}${parts.join("/")}`;
+};
 
 /** The compiled globs, or null when any of them won't compile. */
-function compileGlobs(list: readonly string[]): RegExp[] | null {
-  const out: RegExp[] = [];
+function compileGlobs(list: readonly string[]): PathGlob[] | null {
+  const out: PathGlob[] = [];
   for (const g of list) {
     const re = compileGlob(g);
     if (!re) return null;
@@ -630,7 +729,7 @@ function compileGlobs(list: readonly string[]): RegExp[] | null {
 }
 
 /** Whether a path is in a check's scope: it matches one of `paths` (every path when there are none) and none of `exclude`. */
-export function inScope(path: string, paths: readonly RegExp[], exclude: readonly RegExp[]): boolean {
+export function inScope(path: string, paths: readonly PathGlob[], exclude: readonly PathGlob[]): boolean {
   const p = cleanPath(path);
   if (p.length > 1000) return false;
   return (paths.length === 0 || paths.some((re) => re.test(p))) && !exclude.some((re) => re.test(p));
@@ -706,10 +805,15 @@ export type HouseFinding = {
   message: string;
 };
 
-/** Whether the text opts out of the check: `faro-allow: <check name>` (a list may be comma separated), in a comment or not. */
-export function allows(text: string, name: string): boolean {
+/**
+ * Whether the text opts out of the check: `faro-allow: <check name>` (a list may be comma separated), in a
+ * comment or not. With `known`, a check named `No` doesn't claim a line that says `faro-allow: No console.log
+ * in src`: the longest matching name wins.
+ */
+export function allows(text: string, name: string, known?: readonly string[]): boolean {
   const lower = text.toLowerCase();
   const want = name.toLowerCase();
+  const names = known?.map((n) => n.toLowerCase());
   let from = 0;
   for (;;) {
     const at = lower.indexOf("faro-allow:", from);
@@ -721,7 +825,9 @@ export function allows(text: string, name: string): boolean {
     for (const part of [rest, ...rest.split(/\s*[,;]\s*/)]) {
       const p = part.trim();
       // The name, then the end, a space or a separator: a longer name that starts the same way is another check.
-      if (p.startsWith(want) && (p.length === want.length || /[\s,;:)\]}*]/.test(p[want.length]!))) return true;
+      if (!p.startsWith(want) || (p.length !== want.length && !/[\s,;:)\]}*]/.test(p[want.length]!))) continue;
+      const longer = names?.find((n) => n.length > want.length && p.startsWith(n) && (p.length === n.length || /[\s,;:)\]}*]/.test(p[n.length]!)));
+      if (!longer) return true;
     }
   }
 }
@@ -760,6 +866,7 @@ export function runChecks(files: readonly FileDiff[], checks: readonly HouseChec
   const max = opts.max ?? 400;
   const clock = opts.clock ?? Date.now;
   const stop = clock() + (opts.budgetMs ?? 5000);
+  const names = checks.map((c) => c.name);
   let tick = 0;
   for (const check of checks) {
     const re = compilePattern(check.pattern, check.flags);
@@ -775,9 +882,9 @@ export function runChecks(files: readonly FileDiff[], checks: readonly HouseChec
         const text = l.text.length > MAX_LINE ? l.text.slice(0, MAX_LINE) : l.text;
         const m = re.exec(text);
         if (!m) continue;
-        if (allows(text, check.name)) continue;
+        if (allows(text, check.name, names)) continue;
         const above = byLine.get(l.line - 1) ?? opts.above?.(file.path, l.line - 1);
-        if (above && allows(above, check.name)) continue;
+        if (above && allows(above, check.name, names)) continue;
         if (out.length >= max) return out;
         out.push({ check: check.name, path: file.path, line: l.line, text: showLine(text, m.index), message: check.message });
       }
@@ -893,7 +1000,7 @@ export function parseStore(content: string): { notes: StoredNote[]; done: Stored
     if (o.t === "note" && str(o.repo) && str(o.note) && /^\d{4}-\d{2}-\d{2}$/.test(str(o.day))) {
       notes.push({
         repo: str(o.repo),
-        path: str(o.path).slice(0, 300),
+        path: cleanPath(str(o.path)).slice(0, 300),
         line: typeof o.line === "number" && Number.isInteger(o.line) && o.line > 0 ? o.line : null,
         note: str(o.note).slice(0, MAX_NOTE),
         excerpt: str(o.excerpt).slice(0, MAX_EXCERPT),

@@ -89,22 +89,31 @@ type AgentRow = {
 
 async function listWorkspaces(paseo: PaseoApi): Promise<WsRow[]> {
   const out: WsRow[] = [];
+  const seen = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = await paseo.workspaces.list({ page: { limit: 200, ...(cursor ? { cursor } : {}) } });
     for (const ws of page.entries as unknown as WsRow[]) if (!ws.archivingAt && !ws.archivedAt) out.push(ws);
-    cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    const next = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    // A daemon that repeats a cursor must not make this loop grow for ever.
+    if (!next || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
   } while (cursor);
   return out;
 }
 
 async function listAgents(paseo: PaseoApi): Promise<AgentRow[]> {
   const out: AgentRow[] = [];
+  const seen = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
     for (const entry of page.entries) out.push((entry as { agent: unknown }).agent as AgentRow);
-    cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    const next = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    if (!next || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
   } while (cursor);
   return out;
 }
@@ -131,7 +140,8 @@ export async function readInput(paseo: PaseoApi): Promise<WorkspaceIn[]> {
   const [workspaces, agents] = await Promise.all([listWorkspaces(paseo), listAgents(paseo)]);
   const rows = workspaces.flatMap((ws) => {
     const dir = ws.workspaceDirectory ?? ws.directory ?? "";
-    return dir && /^(?:[A-Za-z]:[\\/]|\/)/.test(dir) ? [{ ws, dir }] : [];
+    // A drive path, a POSIX path, or a Windows network share (`\\server\share`).
+    return dir && /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(dir) ? [{ ws, dir }] : [];
   });
   const byDir = new Map(rows.map((r) => [normPath(r.dir), r.ws.id]));
   const known = new Set(rows.map((r) => r.ws.id));
@@ -139,14 +149,17 @@ export async function readInput(paseo: PaseoApi): Promise<WorkspaceIn[]> {
   for (const a of agents) {
     if (a.background) continue;
     const id = a.workspaceId && known.has(a.workspaceId) ? a.workspaceId : a.cwd ? byDir.get(normPath(a.cwd)) : undefined;
-    if (id) mine.set(id, [...(mine.get(id) ?? []), a]);
+    if (!id) continue;
+    const list = mine.get(id);
+    if (list) list.push(a);
+    else mine.set(id, [a]);
   }
   return rows.map(({ ws, dir }) => {
     const here = mine.get(ws.id) ?? [];
     const lead = here
       .filter(isLead)
       .sort((p, q) => stamp(q.lastActivityAt ?? q.updatedAt) - stamp(p.lastActivityAt ?? p.updatedAt))[0];
-    const latest = Math.max(stamp(ws.activityAt ?? ws.createdAt), ...here.map((a) => stamp(a.lastActivityAt ?? a.updatedAt)));
+    const latest = here.reduce((at, a) => Math.max(at, stamp(a.lastActivityAt ?? a.updatedAt)), stamp(ws.activityAt ?? ws.createdAt));
     return {
       id: ws.id,
       dir,
@@ -350,6 +363,12 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
       .catch((error) => console.error("Faro: radar:", error))
       .finally(() => {
         scanning = null;
+        // A look asked for while the loop was finishing (after its last `while (queued)` check) is not
+        // lost: start the next one now. Scanning is null again, so this is a fresh job, not a join.
+        const pending = queued;
+        if (!pending) return;
+        queued = null;
+        void scan(paseo, { ids: [...pending.ids], dirs: [...pending.dirs] });
       });
     return scanning;
   };
@@ -388,7 +407,17 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
     if (stale) {
       const started = scan(paseo, { dirs: cwd ? [cwd] : [] });
       // The first look of a run is worth a moment's wait; after that a screen never waits on git.
-      if (!state) await Promise.race([started, new Promise<void>((done) => setTimeout(done, FIRST_WAIT_MS))]);
+      if (!state) {
+        await Promise.race([
+          started,
+          new Promise<void>((done) => {
+            const timer = setTimeout(done, FIRST_WAIT_MS);
+            (timer as { unref?: () => void }).unref?.();
+            // A quick first look clears the timer instead of leaving a handle behind for 2.5 s.
+            void started.then(() => clearTimeout(timer), () => clearTimeout(timer));
+          }),
+        ]);
+      }
     }
     return viewOf(radar, true, scanning !== null, await togetherView());
   });
@@ -427,6 +456,8 @@ export function registerRadar(server: PluginServerContext, deps: RadarDeps): Rad
     if (!c) throw new Error("Those two don't conflict any more.");
     if (!radar.state || Date.now() - radar.state.at > STALE_MS) {
       await scan(paseo, { ids: [c.a.workspaceId, c.b.workspaceId].filter((x): x is string => !!x) });
+      // A failed look must not answer from the old files: the tap says so and the screen can retry.
+      if (!radar.state || Date.now() - radar.state.at > STALE_MS) throw new Error("Faro couldn't read those files again. Try again.");
       c = find();
       if (!c) throw new Error("Those two don't conflict any more.");
     }

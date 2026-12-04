@@ -59,21 +59,34 @@ export async function readIssue(url: string, cwd: string | undefined): Promise<I
     if (/auth|login/i.test(res.stderr)) throw new Error("GitHub CLI isn't signed in: run gh auth login on this host.");
     throw new Error(res.stderr.split("\n")[0]?.slice(0, 300) || "gh couldn't read the issue.");
   }
-  const d = JSON.parse(res.stdout) as {
+  let d: {
     number: number;
     url: string;
     title: string;
-    body?: string;
-    labels?: Array<{ name?: string }>;
-    comments?: Array<{ author?: { login?: string }; body?: string }>;
+    body?: unknown;
+    labels?: unknown;
+    comments?: unknown;
   };
+  try {
+    d = JSON.parse(res.stdout) as typeof d;
+  } catch {
+    throw new Error("gh answered with something that isn't JSON.");
+  }
+  if (!d || typeof d !== "object") throw new Error("gh answered with something that isn't an issue.");
+  const labels = Array.isArray(d.labels) ? d.labels : [];
+  const comments = Array.isArray(d.comments) ? d.comments : [];
   const issue: Issue = {
     number: d.number,
     url: d.url,
     title: d.title,
-    body: d.body ?? "",
-    labels: (d.labels ?? []).map((l) => l.name ?? "").filter(Boolean),
-    comments: (d.comments ?? []).map((c) => ({ author: c.author?.login ?? "someone", body: c.body ?? "" })),
+    body: typeof d.body === "string" ? d.body : "",
+    labels: labels.map((l) => (l && typeof l === "object" && typeof (l as { name?: unknown }).name === "string" ? (l as { name: string }).name : "")).filter(Boolean),
+    comments: comments
+      .slice(-50)
+      .map((c) => {
+        const row = c && typeof c === "object" ? (c as { author?: { login?: unknown }; body?: unknown }) : {};
+        return { author: typeof row.author?.login === "string" ? row.author.login : "someone", body: typeof row.body === "string" ? row.body : "" };
+      }),
   };
   return { ...issue, kind: issueKind(issue.labels, issue.title), prompt: issuePrompt(issue) };
 }

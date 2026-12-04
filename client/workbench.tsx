@@ -250,7 +250,7 @@ export function AutoRunSection({ c, cwd, hostId, workspaceId }: { c: Colors; cwd
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("Run log")}
-            accessibilityState={{ expanded: showLog }}
+            accessibilityState={{ expanded: showLog }} aria-expanded={showLog}
             onPress={() => setShowLog((v) => !v)}
             style={(s) => [{
               flexDirection: "row",
@@ -445,7 +445,12 @@ export function ReviewDiff({
     if (editing === null || !text.trim()) return;
     if (rewriting && onEdit) onEdit(rewriting, { ...rewriting, note: text.trim() });
     else {
-      const l = lines[editing]!;
+      const l = lines[editing];
+      // A diff can be replaced under an open editor: the old line index may no longer exist.
+      if (!l) {
+        close();
+        return;
+      }
       onAdd({ path, line: l.newNo ?? l.oldNo, side: sideOf(l), excerpt: excerptAround(lines, editing), note: text.trim() });
     }
     close();

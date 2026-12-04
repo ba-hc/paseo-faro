@@ -133,8 +133,9 @@ export class Rewinds {
         console.error("Faro: pin checkpoint:", error);
       }
       const next = pushRing(ring, entry);
-      for (const d of next.dropped) await unpinCheckpoint(d.cwd, pinName(agent.id, d.at));
+      // Save the ring first: if this write fails, the old ring still names the pins that a retry needs.
       await ref.setMetadata({ [RING_META]: plain(next.ring) });
+      for (const d of next.dropped) await unpinCheckpoint(d.cwd, pinName(agent.id, d.at)).catch((error) => console.error("Faro: unpin checkpoint:", error));
       return entry;
     });
   }
@@ -199,8 +200,9 @@ export class Rewinds {
         if (!u) return { ok: false, message: "Nothing to undo. The tree before the restore is in git stash list, as \"Faro: before rewind\".", prompt: null, undo: false };
         try {
           const message = await rewindTo(u.cp);
+          // The files are back already: a failed mark is a stale badge, not a failed undo.
+          await ref.setMetadata({ [RING_META]: plain(clearRestored(ring, u.at)) }).catch((error: unknown) => console.error("Faro: undo mark:", error));
           this.undos.delete(agentId);
-          await ref.setMetadata({ [RING_META]: plain(clearRestored(ring, u.at)) });
           await ref.timeline.append({ type: "plugin", id: `restored-${Date.now()}`, kind: RESTORED_KIND, version: 1, data: { at: new Date().toISOString(), turn: null, files: 0, undone: true } }).catch(() => undefined);
           invalidateCheck(u.cp.cwd);
           return { ok: true, message: message.replace("Rewound to before the turn.", "Back as it was before the restore."), prompt: null, undo: false };
@@ -218,7 +220,9 @@ export class Rewinds {
       try {
         const done = await rewindWithUndo(cp);
         if (done.undo) this.undos.set(agentId, { cp: done.undo, at });
-        await ref.setMetadata({ [RING_META]: plain(markRestored(ring, turnId, at)) });
+        // The files moved already: losing the mark only leaves them looking unrestored, so never
+        // report the restore itself as failed for it (the undo below stays available).
+        await ref.setMetadata({ [RING_META]: plain(markRestored(ring, turnId, at)) }).catch((e: unknown) => console.error("Faro: restored mark:", e));
         await ref.timeline.append({ type: "plugin", id: `restored-${at}`, kind: RESTORED_KIND, version: 1, data: { at, turn: entry.n, files: entry.files } }).catch((e: unknown) => console.error("Faro: restored mark:", e));
         invalidateCheck(cp.cwd);
         return { ok: true, message: done.message, prompt: await this.promptOf(paseo, agentId, entry), undo: !!done.undo };

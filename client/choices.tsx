@@ -9,7 +9,7 @@ import { askAction } from "../shared/contract-rpc";
 import { RECAP_META, answerFor, answerForMany, answerForRank, readRecap, type Choice, type Recap } from "../shared/recap";
 import { useT } from "./i18n";
 import { useTooltip } from "./motion";
-import { SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { SANS, T, alpha, isLight, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Badge, Button, Enter, IconButton, Kbd, PixelLoader, Tag, ring, soft, useEase, useNow } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -90,7 +90,7 @@ export function ChoiceChips({
             accessibilityRole="button"
             accessibilityLabel={choice.recommended ? t("Option {letter}: {text}. Recommended", { letter: choice.letter, text: choice.text }) : t("Option {letter}: {text}", { letter: choice.letter, text: choice.text })}
             accessibilityHint={onNote ? t("Long press to add a note") : undefined}
-            accessibilityState={{ disabled: !!disabled, busy: sending === choice.letter }}
+            accessibilityState={{ disabled: !!disabled, busy: sending === choice.letter }} aria-disabled={!!disabled} aria-busy={sending === choice.letter}
             disabled={disabled}
             onPress={() => {
               setTapped(choice.letter);
@@ -198,6 +198,8 @@ export function ChoiceChips({
  * flashing its buttons back on, which could send a second answer.
  */
 const answered = new Set<string>();
+/** A long-lived app answers many questions; keep the memory bounded without forgetting recent ones. */
+const MAX_ANSWERED = 1000;
 
 /**
  * Sends a choice to an agent and puts a note draft in its composer. "Done" belongs to one question
@@ -215,7 +217,10 @@ export function useAnswer(agentId: string, at?: string | null) {
   const send = async (text: string, before?: boolean) => {
     // Claimed before the send: the same question shown in the chat and in Mission Control can't be answered twice.
     if (sending || done || (key && answered.has(key))) return;
-    if (key) answered.add(key);
+    if (key) {
+      answered.add(key);
+      if (answered.size > MAX_ANSWERED) answered.delete(answered.values().next().value!);
+    }
     setSending(true);
     try {
       if (before !== undefined && at) void paseo.agents.ref(agentId).setMetadata({ [ASK_DECIDED_META]: { at, before } }).catch(() => undefined);
@@ -364,7 +369,7 @@ export function YourCall({ c, recap, revealed, onReveal }: { c: Colors; recap: R
         </Text>
         {!revealed && lean ? (
           <Pressable accessibilityRole="button" accessibilityLabel={t("What would you pick?")} hitSlop={6} onPress={onReveal}>
-            <Text style={{ color: c.accent, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("What would you pick?")}</Text>
+            <Text style={{ color: accentInk(c), fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>{t("What would you pick?")}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -437,7 +442,7 @@ function PickMany({ c, kind, choices, busy, onSend, onNote }: { c: Colors; kind:
         ? choices.map((x) => {
             const on = ticked.includes(x.letter);
             return (
-              <Pressable key={x.letter} accessibilityRole="checkbox" accessibilityState={{ checked: on, disabled: busy }} disabled={busy} onPress={() => setTicked(on ? ticked.filter((l) => l !== x.letter) : [...ticked, x.letter])}>
+              <Pressable key={x.letter} accessibilityRole="checkbox" accessibilityState={{ checked: on, disabled: busy }} aria-checked={on} aria-disabled={busy} disabled={busy} onPress={() => setTicked(on ? ticked.filter((l) => l !== x.letter) : [...ticked, x.letter])}>
                 {(s) => (
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 38, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, backgroundColor: on ? alpha(c.accent, 0.1) : (s as Hover).hovered ? k.hover : "transparent", ...ring(on ? c.accent : (s as Hover).hovered ? alpha(c.foreground, 0.24) : k.line, on ? 1.5 : 1) }}>
                     <View style={{ width: 16, height: 16, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: on ? c.accent : "transparent", ...(on ? null : ring(alpha(c.foreground, 0.3), 1.5)) }}>
@@ -473,28 +478,40 @@ function PickMany({ c, kind, choices, busy, onSend, onNote }: { c: Colors; kind:
 }
 
 /** Questions with live option buttons on screen right now, so shortcuts know if they're alone. */
-const liveCards = new Set<string>();
+const liveCards = new Map<string, number>();
 const liveListeners = new Set<() => void>();
+const liveTotal = () => {
+  let n = 0;
+  for (const count of liveCards.values()) n += count;
+  return n;
+};
 const announce = () => {
   for (const fn of liveListeners) fn();
 };
 
-/** Registers `key` while it is non-null; true while it is the only live question. */
+/** Registers one live question while `key` is non-null; true while it is the only one on screen. */
 function useSoleLive(key: string | null): boolean {
-  const [count, setCount] = useState(liveCards.size);
+  const [count, setCount] = useState(liveTotal);
   useEffect(() => {
-    const sync = () => setCount(liveCards.size);
+    const sync = () => setCount(liveTotal());
     liveListeners.add(sync);
     if (key) {
-      liveCards.add(key);
+      liveCards.set(key, (liveCards.get(key) ?? 0) + 1);
       announce();
     } else sync();
     return () => {
       liveListeners.delete(sync);
-      if (key && liveCards.delete(key)) announce();
+      if (key) {
+        // The same question can be shown twice (the chat and Mission Control): count instances,
+        // so closing one leaves the other live.
+        const left = (liveCards.get(key) ?? 1) - 1;
+        if (left > 0) liveCards.set(key, left);
+        else liveCards.delete(key);
+        announce();
+      }
     };
   }, [key]);
-  return !!key && count === 1 && liveCards.has(key);
+  return !!key && count === 1;
 }
 
 /** The agent's last word: its "Next:" line, else the gist of its answer. */

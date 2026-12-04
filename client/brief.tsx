@@ -30,7 +30,7 @@ import { needTypeOf, needsOrder } from "./mission-state";
 import type { CardPr } from "./mission-data";
 import { Chevron, Collapse } from "./motion";
 import { popSurface } from "./popover";
-import { MONO, R, SANS, agentBucket, alpha, isCaptain, isLight, isListed, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, agentBucket, alpha, isCaptain, isLight, isListed, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Enter, edge, useEase } from "./ui";
 
 const WEB = Platform.OS === "web";
@@ -179,7 +179,7 @@ export function BriefSection({
   return (
     <View style={{ borderTopWidth: 1, borderTopColor: k.line2, paddingTop: 6, paddingBottom: 8, paddingHorizontal: 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, minHeight: 32 }}>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={t("Brief")} onPress={onToggle} style={(s) => ({ flexDirection: "row", alignItems: "center", gap: 4, height: 28, paddingRight: 6, borderRadius: 8, opacity: (s as Hover).hovered ? 0.75 : 1 })}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} accessibilityLabel={t("Brief")} onPress={onToggle} style={(s) => ({ flexDirection: "row", alignItems: "center", gap: 4, height: 28, paddingRight: 6, borderRadius: 8, opacity: (s as Hover).hovered ? 0.75 : 1 })}>
           <Chevron open={open} size={14} color={c.foregroundMuted} from={-90} to={0} />
           <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", fontFamily: SANS }}>{t("Brief")}</Text>
         </Pressable>
@@ -206,7 +206,7 @@ export function BriefSection({
           )}
           {refs.length > BRIEF_SHOWN ? (
             <Pressable accessibilityRole="button" onPress={() => setAll((v) => !v)} style={(s) => ({ alignSelf: "flex-start", paddingVertical: 6, opacity: (s as Hover).hovered ? 0.7 : 1 })}>
-              <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>{all ? t("Show fewer") : t("Show {n} more", { n: refs.length - BRIEF_SHOWN })}</Text>
+              <Text style={{ color: accentInk(c), fontSize: 12.5, fontWeight: "500", fontFamily: SANS }}>{all ? t("Show fewer") : t("Show {n} more", { n: refs.length - BRIEF_SHOWN })}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -448,7 +448,7 @@ function SuggestionRow({ c, s, on, onPress }: { c: Colors; s: Suggestion; on: bo
   return (
     <Pressable
       accessibilityRole="menuitem"
-      accessibilityState={{ selected: on }}
+      accessibilityState={{ selected: on }} aria-selected={on}
       // Focus stays in the box while you pick: a press fills the order, Enter runs it.
       onPress={onPress}
       style={(st) => [{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 32, paddingHorizontal: 8, borderRadius: R.control, backgroundColor: on ? k.sel : (st as Hover).hovered ? k.hover : "transparent" } as ViewStyle, ease]}

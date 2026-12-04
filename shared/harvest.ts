@@ -11,7 +11,9 @@
  * ever picked (never one billed per use or on extra credits).
  */
 import { billingOf, type Billing } from "./billing";
+import { normPath } from "./path";
 import { classify, subscriptionOf, type Pick as RoutePick, type QuotaInfo } from "./router";
+import { redactSecrets } from "./redact";
 
 // ── Tasks ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -89,7 +91,9 @@ export function readTask(raw: unknown): SomedayTask | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const addedAt = isoOr(r.addedAt);
-  const text = typeof r.text === "string" ? r.text.trim().slice(0, TEXT_MAX) : "";
+  // The file is Faro's own, but it is on disk: a secret written by an older version or by hand must
+  // not reach a model through the task's prompt.
+  const text = typeof r.text === "string" ? redactSecrets(r.text.trim()).slice(0, TEXT_MAX) : "";
   if (typeof r.id !== "string" || !r.id || !text || typeof r.cwd !== "string" || !addedAt) return null;
   const kind = (SOMEDAY_KINDS as readonly string[]).includes(r.kind as string) ? (r.kind as SomedayKind) : kindFor(text);
   const triedAt = isoOr(r.triedAt);
@@ -100,7 +104,7 @@ export function readTask(raw: unknown): SomedayTask | null {
     kind,
     addedAt,
     ...(triedAt ? { triedAt } : {}),
-    ...(typeof r.error === "string" && r.error ? { error: r.error.slice(0, 300) } : {}),
+    ...(typeof r.error === "string" && r.error ? { error: redactSecrets(r.error).slice(0, 300) } : {}),
     runs: (Array.isArray(r.runs) ? r.runs : []).map(readRun).filter((x): x is SomedayRun => !!x).slice(-5),
   };
 }

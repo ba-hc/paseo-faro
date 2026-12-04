@@ -10,9 +10,9 @@
  * writes `.faro/config.json` and trusts it again; nothing is written without your tap.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { READ_ONLY_ROLES, type FaroValues } from "../shared/contracts";
 import {
@@ -60,6 +60,12 @@ type Run = typeof git;
 const NUL = "\u0000";
 const TOLD_META = "faro.house.told";
 
+/** A resolved file inside the resolved project folder: a symlinked parent can't point outside. */
+const within = (root: string, path: string): boolean => {
+  const rel = relative(root, path);
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+};
+
 // ── The notes you wrote, kept ──────────────────────────────────────────────────────────────────
 
 /**
@@ -73,9 +79,12 @@ export class HouseStore {
   private done: StoredDone[] = [];
   private loading: Promise<void> | null = null;
   private writing: Promise<void> = Promise.resolve();
+  /** A load already in flight must not restore the old file's notes after `enable`. */
+  private generation = 0;
 
   /** Keep the notes in `file`. */
   enable(file: string | null): void {
+    this.generation++;
     this.file = file;
     this.notes = [];
     this.done = [];
@@ -93,12 +102,14 @@ export class HouseStore {
 
   private async load(): Promise<void> {
     if (!this.file) return;
+    const generation = this.generation;
     let content = "";
     try {
       content = await readFile(this.file, "utf8");
     } catch {
       return;
     }
+    if (generation !== this.generation) return;
     // Over the limits or hand edited: what is kept is what the limits allow.
     const parsed = parseStore(content);
     this.notes = capNewest(parsed.notes, NOTES_PER_REPO, NOTES_TOTAL);
@@ -134,7 +145,10 @@ export class HouseStore {
 
   /** Keeps notes written in `thread` on `day`; a note already kept for that line, thread and day isn't kept twice. Returns how many were new. */
   async add(repo: string, incoming: readonly NoteIn[], ctx: { thread: string; day: string; at: string }): Promise<number> {
+    const generation = this.generation;
     await this.ready();
+    // `enable` changed the file while the old one was loading: this batch belongs nowhere.
+    if (generation !== this.generation) return 0;
     const fresh: StoredNote[] = [];
     for (const n of incoming) {
       const same = (o: StoredNote) => o.repo === repo && o.path === n.path && o.line === n.line && o.note === n.note && o.thread === ctx.thread && o.day === ctx.day;
@@ -149,7 +163,9 @@ export class HouseStore {
 
   /** Remembers that a suggestion was dismissed or accepted, so it never comes back. */
   async markDone(repo: string, key: string, how: StoredDone["how"], at = new Date().toISOString()): Promise<void> {
+    const generation = this.generation;
     await this.ready();
+    if (generation !== this.generation) return;
     const k = redactSecrets(key).slice(0, 300);
     this.done = capNewest([...this.done.filter((d) => !(d.repo === repo && d.key === k)), { repo, key: k, how, at }], DONE_PER_REPO, DONE_TOTAL);
     this.save();
@@ -177,12 +193,17 @@ const LOCKS = [...LOCK_NAMES].map((n) => `:(exclude)${n}`);
 async function untrackedDiffs(cwd: string, run: Run): Promise<FileDiff[]> {
   const raw = await run(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).catch(() => "");
   const out: FileDiff[] = [];
+  const base = await realpath(cwd).catch(() => null);
   for (const path of raw.split(NUL).filter(Boolean).slice(0, MAX_UNTRACKED)) {
     if (LOCK_NAMES.has(path.split("/").pop() ?? "")) continue;
     try {
-      const info = await stat(join(cwd, path));
+      const full = join(cwd, path);
+      // lstat, not stat: an untracked symlink must not make Faro read what it points at.
+      const info = await lstat(full);
       if (!info.isFile() || info.size > MAX_UNTRACKED_BYTES) continue;
-      const text = await readFile(join(cwd, path), "utf8");
+      const real = base ? await realpath(full).catch(() => null) : null;
+      if (!base || !real || !within(base, real)) continue;
+      const text = await readFile(real, "utf8");
       if (text.includes(NUL)) continue;
       const lines = text.split(/\r?\n/);
       if (lines[lines.length - 1] === "") lines.pop();
@@ -213,12 +234,22 @@ export async function addedLines(cwd: string, run: Run = git): Promise<FileDiff[
 /** The line above an added line, read from the folder, for a `faro-allow:` that was there before the branch. Read only for lines that matched. */
 function lineAbove(cwd: string): (path: string, line: number) => string | null {
   const files = new Map<string, string[] | null>();
+  let base: string | null = null;
+  try {
+    base = realpathSync(cwd);
+  } catch {
+    // A folder that is gone reads nothing, as before.
+  }
   return (path, line) => {
     let lines = files.get(path);
     if (lines === undefined) {
       try {
         const full = join(cwd, path);
-        lines = statSync(full).size > 400 * 1024 ? null : readFileSync(full, "utf8").split(/\r?\n/);
+        // A tracked symlink is a path, not permission to read outside the repository; nor may a
+        // symlinked parent folder point elsewhere.
+        const info = lstatSync(full);
+        const real = info.isFile() && base ? realpathSync(full) : null;
+        lines = !real || !base || !within(base, real) || info.size > 400 * 1024 ? null : readFileSync(real, "utf8").split(/\r?\n/);
       } catch {
         lines = null;
       }
@@ -238,12 +269,16 @@ async function fingerprint(cwd: string, run: Run): Promise<string | null> {
     repoTop(cwd).catch(() => null),
     run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((s) => s.trim(), () => ""),
     run(cwd, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => ""),
-    run(cwd, ["status", "--porcelain=v1", "-z", "-unormal"], { timeout: 10_000 }).catch(() => null),
+    // -uall lists the files inside a new untracked folder; -unormal lists only the folder, whose
+    // mtime does not change when one of its files is edited.
+    run(cwd, ["status", "--porcelain=v1", "-z", "-uall"], { timeout: 10_000 }).catch(() => null),
   ]);
   if (!at || status === null) return null;
   const hash = createHash("sha1").update(`${head}${NUL}${refs}${NUL}`);
   for (const e of parseStatus(status).entries.slice(0, 400)) {
-    const info = await stat(join(at.top, e.path)).catch(() => null);
+    // `git status` in a subfolder lists paths relative to that folder; a repository with
+    // status.relativePaths=false lists them from the top. Try both, never follow a symlink.
+    const info = (await lstat(join(cwd, e.path)).catch(() => null)) ?? (await lstat(join(at.top, e.path)).catch(() => null));
     hash.update(`${e.code}${NUL}${e.path}${NUL}${info ? `${info.size}:${info.mtimeMs}` : "gone"}\n`);
   }
   return hash.digest("hex");

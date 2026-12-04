@@ -34,8 +34,12 @@ export function cleanAccounts(value: unknown): AccountDef[] {
   return out;
 }
 
-/** Whether a usage source belongs to this provider: its own id, or one with an account suffix ("claude-work:max"). */
-export const sourceMatches = (sourceId: string, provider: string): boolean => sourceId === provider || (sourceId.split(":")[0] ?? sourceId) === provider;
+/**
+ * Whether a usage source belongs to this provider: its own id, or one with an account suffix
+ * ("claude-work:max"). The suffix can have more segments, and a provider id may itself contain a
+ * colon, so match the whole prefix rather than the text before the first colon.
+ */
+export const sourceMatches = (sourceId: string, provider: string): boolean => sourceId === provider || sourceId.startsWith(`${provider}:`);
 
 /** The provider's own label, else its id with the first letter raised. */
 const prettify = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
@@ -219,7 +223,9 @@ export function limitLanes(input: {
  */
 export function unattendedLane(lanes: LimitLanes, vendorAvailable: boolean, autoOk: { accounts: boolean; paid: boolean }): "account" | "paid" | null {
   if (lanes.policy.accounts === "own" && lanes.account && autoOk.accounts) return "account";
-  if (lanes.policy.paid === "allowed" && lanes.paid && !vendorAvailable && autoOk.paid) return "paid";
+  // Paid credits are the last resort: another account with quota, even one that needs a tap, is
+  // still a free way out, and Faro must not spend money while it exists.
+  if (lanes.policy.paid === "allowed" && lanes.paid && !lanes.account && !vendorAvailable && autoOk.paid) return "paid";
   return null;
 }
 

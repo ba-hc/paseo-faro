@@ -79,8 +79,12 @@ export type HandoffDeps = {
   afterHandoff?: (info: { paseo: PaseoApi; from: Snap; childId: string; lane: string; promptChars: number }) => void | Promise<void>;
 };
 
+type StartInput = { agentId: string; goal: string; done: string[]; next: string; files: string[]; lane?: string };
+
 export class Handoffs {
   private readonly deps: HandoffDeps;
+  /** Agents with a start in flight, reserved before the first await so a double tap can't start two threads. */
+  private starting = new Set<string>();
 
   constructor(deps: HandoffDeps) {
     this.deps = deps;
@@ -123,10 +127,18 @@ export class Handoffs {
   }
 
   /** Starts the new thread from the sheet as you edited it. */
-  async start(
-    paseo: PaseoApi,
-    input: { agentId: string; goal: string; done: string[]; next: string; files: string[]; lane?: string },
-  ): Promise<{ ok: boolean; message: string; agentId: string | null }> {
+  async start(paseo: PaseoApi, input: StartInput): Promise<{ ok: boolean; message: string; agentId: string | null }> {
+    // The check and the reservation are synchronous: a second tap cannot get past the first await.
+    if (this.starting.has(input.agentId)) return { ok: false, message: "Handoff is already starting.", agentId: null };
+    this.starting.add(input.agentId);
+    try {
+      return await this.startNow(paseo, input);
+    } finally {
+      this.starting.delete(input.agentId);
+    }
+  }
+
+  private async startNow(paseo: PaseoApi, input: StartInput): Promise<{ ok: boolean; message: string; agentId: string | null }> {
     const snap = await this.snap(paseo, input.agentId);
     if (snap.status === "running" || snap.status === "initializing") return { ok: false, message: "It's working. Wait for the turn to end, or stop it first.", agentId: null };
     const values = await this.deps.values();

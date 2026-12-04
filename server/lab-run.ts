@@ -59,7 +59,7 @@ const secs = (ms: number): number => Math.max(1, Math.round(ms / 1000));
 
 /** Files that differ between `base` and your folder as it is now: tracked changes and untracked files. */
 export async function changesSince(cwd: string, base: string): Promise<Change[]> {
-  if (!/^[0-9a-f]{7,40}$/i.test(base)) throw new Error("That isn't a commit.");
+  if (!/^[0-9a-f]{40,64}$/i.test(base)) throw new Error("That isn't a commit.");
   const [raw, others] = await Promise.all([
     git(cwd, ["diff", "--name-status", "-z", "--no-renames", base, "--"], { timeout: 30_000 }),
     git(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"], { timeout: 30_000 }).catch(() => ""),
@@ -76,9 +76,9 @@ export async function untrackedCount(cwd: string): Promise<number> {
 /** The commit for the tree as it is now: a stash commit made without touching anything, or HEAD when clean. */
 export async function snapshotNow(cwd: string): Promise<string> {
   const stash = (await git(cwd, ["stash", "create", "Faro lab"], { timeout: 30_000 }).catch(() => "")).trim();
-  if (/^[0-9a-f]{40}$/i.test(stash)) return stash;
+  if (/^[0-9a-f]{40,64}$/i.test(stash)) return stash;
   const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
-  if (!/^[0-9a-f]{40}$/i.test(head)) throw new Error("This repository has no commit yet.");
+  if (!/^[0-9a-f]{40,64}$/i.test(head)) throw new Error("This repository has no commit yet.");
   return head;
 }
 
@@ -103,11 +103,21 @@ export type ProveCore = {
 
 const tag = (g: Gated): ProofTag => ({ ok: g.first.ok, secs: secs(g.first.ms), flaky: g.flaky });
 
+/** A copy at `base`, translating a canceled `git worktree add` into the job's own Stopped. */
+async function sandboxFor(ctx: RunCtx, base: string) {
+  try {
+    return await createSandbox(ctx.cwd, base, ctx.signal);
+  } catch (error) {
+    if (ctx.signal?.aborted || ctx.stopped?.()) throw new Stopped();
+    throw error;
+  }
+}
+
 /** One side: a copy at `base` with `plan` applied, the check run in it (twice when the first answer was the unexpected one). */
 async function side(ctx: RunCtx, base: string, plan: { write: readonly string[]; remove: readonly string[] }, code: "red" | "green", suspect: (first: Probe) => boolean): Promise<{ gated: Gated; tree: string | null }> {
   halt(ctx);
   ctx.step?.(code);
-  const sandbox = await createSandbox(ctx.cwd, base);
+  const sandbox = await sandboxFor(ctx, base);
   try {
     await sandbox.overlay(plan);
     const tree = await sandbox.tree();
@@ -197,7 +207,7 @@ export async function bisectWith(ctx: RunCtx & { commits: readonly string[] }): 
     if (fresh) ctx.step?.("confirm");
     else if (i === turns) ctx.step?.("now");
     else ctx.step?.("state", i + 1, turns);
-    const sandbox = await createSandbox(ctx.cwd, commit);
+    const sandbox = await sandboxFor(ctx, commit);
     try {
       const tree = await treeOfCommit(ctx.cwd, commit);
       const r = await sandbox.run(ctx.command, ctx.timeoutMs ?? RUN_TIMEOUT_MS, ctx.signal);

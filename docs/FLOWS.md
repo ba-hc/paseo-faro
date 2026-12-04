@@ -1,6 +1,6 @@
 # Faro flows
 
-Every path Faro takes, as the code runs it, in one place: the big picture, then 84 flows in 14 groups. Numbers are the defaults; the setting that changes one is named next to it. Nothing in these flows calls a model unless it says so.
+Every path Faro takes, as the code runs it, in one place: the big picture, then 85 flows in 14 groups. Numbers are the defaults; the setting that changes one is named next to it. Nothing in these flows calls a model unless it says so.
 
 What each feature is for: [Features](FEATURES.md). Settings, hooks and RPCs: [Reference](REFERENCE.md).
 
@@ -23,7 +23,7 @@ flowchart LR
 | **[The big picture](#the-big-picture)** | One task, from the moment you type it to the merged pull request |
 | **[Starting work](#starting-work)** | [From Home to a running agent](#from-home-to-a-running-agent) · [What every agent gets](#what-every-agent-gets) · [Picking a model](#picking-a-model) · [What worked for you](#what-worked-for-you) |
 | **[In the composer](#in-the-composer)** | [Steer and the hold](#steer-and-the-hold) · [Side chat and Is this right?](#side-chat-and-is-this-right) · [Run](#run) |
-| **[Many agents](#many-agents)** | [Delegation](#delegation) · [Checked subagent results](#checked-subagent-results) · [File claims](#file-claims) · [Collision radar](#collision-radar) · [Breaks together](#breaks-together) · [Council rounds](#council-rounds) · [Arena, start to keep](#arena-start-to-keep) · [Swarm, plan to land](#swarm-plan-to-land) · [The Captain](#the-captain) · [Auto-Run](#auto-run) · [Linked tasks](#linked-tasks) · [CREW.md and trust](#crewmd-and-trust) · [Memory, kept and recalled](#memory-kept-and-recalled) · [Which thread made it](#which-thread-made-it) |
+| **[Many agents](#many-agents)** | [Delegation](#delegation) · [Checks from the start](#checks-from-the-start) · [Checked subagent results](#checked-subagent-results) · [File claims](#file-claims) · [Collision radar](#collision-radar) · [Breaks together](#breaks-together) · [Council rounds](#council-rounds) · [Arena, start to keep](#arena-start-to-keep) · [Swarm, plan to land](#swarm-plan-to-land) · [The Captain](#the-captain) · [Auto-Run](#auto-run) · [Linked tasks](#linked-tasks) · [CREW.md and trust](#crewmd-and-trust) · [Memory, kept and recalled](#memory-kept-and-recalled) · [Which thread made it](#which-thread-made-it) |
 | **[Long work](#long-work)** | [Contract and drift](#contract-and-drift) · [Critic before Auto-Run](#critic-before-auto-run) · [Question defaults](#question-defaults) |
 | **[When a turn ends](#when-a-turn-ends)** | [Turn start](#turn-start) · [After every turn](#after-every-turn) · [The finish push](#the-finish-push) · [Calm pushes](#calm-pushes) · [Reading an answer](#reading-an-answer) · [Quota limit](#quota-limit) · [A vendor that is down](#a-vendor-that-is-down) · [Follow-up queue](#follow-up-queue) |
 | **[Turns and cost](#turns-and-cost)** | [Mission budget](#mission-budget) · [Restore and Branch](#restore-and-branch) · [Handoff sheet](#handoff-sheet) · [Time per turn](#time-per-turn) |
@@ -173,7 +173,9 @@ flowchart TD
     C -->|yes| KIND
     C -->|"no, or an error"| G2["Keeps the rules' guess"] --> KIND
     KIND --> L["Lanes: every model on every enabled, ready provider<br/>OpenCode: DeepSeek on Go only, unless you allow more"]
-    L --> Q["Quota from the daemon's usage read: kept a minute;<br/>up to 15 min old it answers at once and a new read runs behind it"]:::quiet
+    L --> SP{"routeSpend allows it?<br/>cheap (default): $0 or at most $0.20 in / $0.70 out per MTok<br/>a model with no known price counts as expensive"}
+    SP -->|no| DROP["Never a candidate, not even pinned or asked by name"]:::quiet
+    SP -->|"yes, or a subscription"| Q["Quota from the daemon's usage read: kept a minute;<br/>up to 15 min old it answers at once and a new read runs behind it"]:::quiet
     Q --> SC["Score each lane, table below"]:::faro
     SC --> SO["Sort by score; for 2 or more picks, different vendors first"]
     SO --> EF["Effort for the kind, or a workhorse's fixed effort"]
@@ -194,7 +196,12 @@ What moves a lane up or down:
 | The provider's default model | +0.3 |
 | Each agent already running on that subscription | −1.2, down to −6 |
 | Each version behind the newest | −0.5, down to −1.5 |
-| Free, alpha, preview or beta, not pinned | −3 |
+| Free, alpha, preview or beta, not pinned (a free OpenCode lane is scored by the price rows instead) | −3 |
+| Free OpenCode model with a track record (DeepSeek, GLM, Qwen…), for build, explore, quick and review · a stealth or alpha one | +1.5 · 0 |
+| Free OpenCode model, for plan, debug and UI · a stealth or alpha one | −1 · −3 |
+| Cheap OpenCode model (at most $0.20 in / $0.70 out per MTok) | +0.5 |
+| A paid lane on a gateway that ran out of quota (until its reset, 6 h when unknown) | −12 |
+| The free twin of the model that just hit its limit | +8 |
 | OpenCode Zen (per use), not pinned | −1.5 |
 | A vendor to avoid (a delegated review, Escalate, the arena judge) | −8, and +1 for every other vendor |
 | Quota: no usage report | +0.75 |
@@ -335,13 +342,13 @@ sequenceDiagram
     U->>A: a task
     A->>F: faro_delegate(task, kind?, wait?)
     F->>F: kind as given, else rules and the decision model
-    Note over F: a review with no avoid list avoids the caller's vendor
+    Note over F: a review with no avoid list avoids the caller's vendor and ignores lane load
     F->>R: rank lanes for this kind, from the caller's folder
     R-->>F: top pick and reasons
     F->>S: new agent in the same workspace, parent is the main agent
     F-->>A: thread card in the main chat
     alt wait
-        F->>F: waits up to 600 s (max 1500)
+        F->>F: waits up to 45 s per call (Claude Code cuts a tool call at about 60 s)
     else no wait
         F-->>A: the thread's id, at once
         A->>F: faro_result(id), later, waits up to 45 s per call
@@ -352,6 +359,39 @@ sequenceDiagram
     F-->>A: state, "Faro verified: VERDICT", notes, last answer (8000 chars)
     A-->>U: a checked summary
 ```
+
+### Checks from the start
+
+With `autoChecks` on, and for every lead started from Home's **Orchestrator** tab, Faro starts the checks track itself instead of waiting for the main agent to ask for it. A lead started as a **Single agent** never gets one.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as You
+    participant A as Main agent
+    participant F as Faro (daemon)
+    participant C as Checks writer
+    participant V as Reviewer
+    U->>A: a build task (its first turn)
+    F->>F: turn starts: a main agent (not a Single agent), made under 3 min ago, kind build, debug or UI,<br/>a spec over 1.7 KB (TASK.md and the files it names count)
+    F->>C: new subagent on the best lane, another vendor when free (routeBlocked lanes never),<br/>brief = your words + "checks from the spec alone"
+    Note over A: plans and writes the code, no test files while C writes them
+    C-->>F: one table-driven test file, how to run it
+    alt A still working and hasn't asked
+        F-->>A: steer: the checks and the next step
+    else A asks first
+        A->>F: faro_result("checks"), waits up to 45 s per call
+        F-->>A: the checks and the next step
+    end
+    A->>A: run them and the project check, fix what the spec says is wrong
+    A->>F: faro_delegate(kind: review, no wait)
+    F->>V: another vendor reads the diff against the spec
+    V-->>A: at most ten findings
+    A-->>U: done: checks pass, findings handled
+    Note over F: A's turn completes with the checks never collected: Faro stops C
+```
+
+At most one track per lead, started on a build, debug or UI turn that begins within three minutes of the lead's creation. A spec of 1.7 KB or less gets none: on the DeepSeek bench every small spec lost time with a track (+17 % time, ×2.2 cost) and every spec of 1.9 KB or more won (−15 % time). The writer is briefed to finish in five minutes. If the lead asks for the checks after six minutes and it is still running, Faro archives it and tells the lead to write one suite itself. A track the lead never collected is stopped when the lead's turn completes, so no test file lands after the answer.
 
 ### Checked subagent results
 
@@ -981,7 +1021,8 @@ flowchart TD
 
     F["A turn fails"] --> D{"A quota limit?<br/>usage limit, rate limit, too many requests,<br/>or two of: 429, quota, resets in"}
     D -->|no| FL["Failure"]
-    D -->|yes| G["Look up the reset time, your other accounts,<br/>another vendor's lane, and a Usage Auto Resume plugin"]:::faro
+    D -->|yes| EX["An OpenCode gateway (Go, Zen) is marked out until its reset,<br/>6 h when unknown: its paid lanes drop 12 points on every route"]:::faro
+    EX --> G["Look up the reset time, your other accounts, the alternative:<br/>the same model's free twin when there is one, else another vendor's lane,<br/>and a Usage Auto Resume plugin"]:::faro
     G --> CARD["Limit card in the chat: your other account · Continue on model<br/>Resume now · Don't auto-resume · paid credits last, after This spends money"]:::you
     G --> OA{"Other accounts on their own, an account of this vendor<br/>has quota, and the thread may move?"}
     OA -->|yes| AC["Continue on that account, the same model<br/>paid credits only as a last resort, when Allowed"]:::agent

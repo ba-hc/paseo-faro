@@ -15,7 +15,7 @@ import { linkAdd } from "../shared/mission-rpc";
 import { useT } from "./i18n";
 import type { LinkRow } from "./mission-data";
 import { PopHeader, Popover } from "./popover";
-import { R, SANS, alpha, folderName, isLight, neutral, type Colors } from "./tokens";
+import { R, SANS, alpha, folderName, isLight, neutral, type Colors, accentInk } from "./tokens";
 import { Button, IconButton } from "./ui";
 
 const WEB = Platform.OS === "web";
@@ -93,7 +93,7 @@ export function QueuedCard({ c, link, afterTitle, onStart, onUnlink, busy }: { c
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
         <Icon name="Link" size={13} color={c.accent} />
-        <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{t("Queued")}</Text>
+        <Text style={{ color: accentInk(c), fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{t("Queued")}</Text>
         <View style={{ flex: 1 }} />
       </View>
       <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 13, lineHeight: 18, fontWeight: "500", letterSpacing: -0.1, fontFamily: SANS, marginBottom: 6 }}>

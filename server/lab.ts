@@ -14,9 +14,9 @@
  */
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, readdir, readlink, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, readlink, realpath, rm, rmdir, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { addRun, readRuns, safeRel, type RunRecord, type RunStore } from "../shared/lab";
 import { normPath } from "../shared/path";
 import { isSecretPath } from "../shared/redact";
@@ -25,8 +25,10 @@ import { git } from "./git";
 import { runShell, type ShellRun } from "./shell";
 import { faroState } from "./state";
 
-const HEX = /^[0-9a-f]{7,40}$/i;
+const HEX = /^[0-9a-f]{40,64}$/i;
 const NAME = /^faro-lab-[0-9a-f]{12}$/;
+/** Temp files a crashed lab or stack read left behind: a private index or a stack's scratch file. */
+const TEMP_FILE = /^faro-(?:idx|stack)-[0-9a-f]{12}(?:\.lock)?$/;
 /** Dependency folders a check needs and git ignores. Linked from your folder, never copied. */
 const DEP_DIRS = ["node_modules", ".venv", "venv", "vendor"];
 const OVERLAY_MAX_BYTES = 20 * 1024 * 1024;
@@ -36,6 +38,48 @@ export const RUN_TIMEOUT_MS = 5 * 60_000;
 const NO_HOOKS = ["-c", `core.hooksPath=${join(tmpdir(), "faro-lab-nohooks").replace(/\\/g, "/")}`];
 
 const exists = (path: string): Promise<boolean> => lstat(path).then(() => true, () => false);
+
+/** The Stop error a cancelled copy throws; lab-run turns it into its own `Stopped`. */
+function stopped(): Error {
+  const error = new Error("Stopped.");
+  error.name = "AbortError";
+  return error;
+}
+
+function throwIfStopped(signal?: AbortSignal): void {
+  if (signal?.aborted) throw stopped();
+}
+
+/**
+ * `path` under `root` with the deepest folder that exists resolved, or null when the real path
+ * leaves root. A repo can carry a symlink where an ordinary folder sits in your checkout, and
+ * writing or reading below it must not reach outside the copy or the repository.
+ */
+async function realUnder(root: string, path: string): Promise<string | null> {
+  const base = resolve(root);
+  const full = resolve(base, path);
+  const rel = relative(base, full);
+  if (!(rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`)))) return null;
+  try {
+    const realBase = await realpath(base);
+    let at = full;
+    const rest: string[] = [];
+    for (;;) {
+      try {
+        const real = rest.length ? join(await realpath(at), ...rest) : await realpath(at);
+        const inside = relative(realBase, real);
+        return inside === "" || (!isAbsolute(inside) && inside !== ".." && !inside.startsWith(`..${sep}`)) ? real : null;
+      } catch {
+        const up = dirname(at);
+        if (up === at) return null;
+        rest.unshift(basename(at));
+        at = up;
+      }
+    }
+  } catch {
+    return null;
+  }
+}
 
 /** The repository a folder is in, and the folder's path inside it. Null outside a repository. */
 export async function repoTop(cwd: string): Promise<{ top: string; prefix: string } | null> {
@@ -103,12 +147,43 @@ export class Sandbox {
     return this.links.some((l) => p === normPath(l) || p.startsWith(`${normPath(l)}/`));
   }
 
+  /**
+   * Whether a link is one of `path`'s parent folders in the copy. The copy is a checkout of a commit,
+   * and a commit can carry a symlink where your folder has a real folder (a `src` that became a link,
+   * say): writing or deleting below it would reach wherever it points, outside the copy. The path
+   * itself may be a link, since removing or replacing it touches only the link.
+   */
+  private async viaParentLink(path: string): Promise<boolean> {
+    const rel = relative(this.dir, path);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return true;
+    const parts = rel.split(sep).filter((p) => p && p !== ".");
+    let at = this.dir;
+    for (let i = 0; i < parts.length - 1; i++) {
+      at = join(at, parts[i]!);
+      const info = await lstat(at).catch(() => null);
+      if (!info) return false;
+      if (info.isSymbolicLink()) return true;
+    }
+    return false;
+  }
+
+  /** Whether `path`'s parent folder, resolved through its real path, is still inside the copy. */
+  private async realParent(path: string): Promise<boolean> {
+    const parent = dirname(path);
+    const rel = relative(this.dir, parent);
+    if (!rel) return true;
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+    return (await realUnder(this.dir, rel)) !== null;
+  }
+
   /** Links the git-ignored dependency folders of `cwd` (and of the repository's top) into the copy. */
-  async linkDeps(cwd: string): Promise<void> {
+  async linkDeps(cwd: string, signal?: AbortSignal): Promise<void> {
+    throwIfStopped(signal);
     const bases = [resolve(cwd)];
     if (normPath(this.repo) !== normPath(cwd)) bases.push(this.repo);
     for (const base of bases) {
       for (const name of DEP_DIRS) {
+        throwIfStopped(signal);
         const from = join(base, name);
         if (!(await stat(from).then((s) => s.isDirectory(), () => false))) continue;
         const rel = relative(this.repo, from).split(sep).join("/");
@@ -117,7 +192,7 @@ export class Sandbox {
         // A folder the commit carries (a vendor directory that is tracked) is already there.
         if (await exists(to)) continue;
         // Only what git ignores: a folder it doesn't would show in the copy's own status.
-        if (!(await git(this.repo, ["check-ignore", "-q", "--", rel]).then(() => true, () => false))) continue;
+        if (!(await git(this.repo, ["check-ignore", "-q", "--", rel], { ...(signal ? { signal } : {}) }).then(() => true, () => false))) continue;
         await mkdir(dirname(to), { recursive: true });
         this.links.push(to);
         await this.save();
@@ -136,7 +211,7 @@ export class Sandbox {
     let written = 0;
     for (const path of plan.remove) {
       const to = join(this.dir, path);
-      if (!safeRel(path) || this.throughLink(to)) {
+      if (!safeRel(path) || this.throughLink(to) || (await this.viaParentLink(to)) || !(await this.realParent(to))) {
         skipped.push(path);
         continue;
       }
@@ -145,7 +220,13 @@ export class Sandbox {
     for (const path of plan.write) {
       const from = join(this.repo, path);
       const to = join(this.dir, path);
-      if (!safeRel(path) || isSecretPath(path) || this.throughLink(to)) {
+      if (!safeRel(path) || isSecretPath(path) || this.throughLink(to) || (await this.viaParentLink(to)) || !(await this.realParent(to))) {
+        skipped.push(path);
+        continue;
+      }
+      // A symlink from your checkout is only copied when what it really points at is in the repo:
+      // a link out of it (a secret, a config in your home) must not be recreated in the copy.
+      if (!(await realUnder(this.repo, path))) {
         skipped.push(path);
         continue;
       }
@@ -155,6 +236,13 @@ export class Sandbox {
         continue;
       }
       try {
+        // A link at the destination is replaced, never written through: the commit's own symlink
+        // may point anywhere, and copyFile would follow it out of the copy.
+        const at = await lstat(to).catch(() => null);
+        if (at?.isSymbolicLink() && !(await dropLink(to))) {
+          skipped.push(path);
+          continue;
+        }
         await mkdir(dirname(to), { recursive: true });
         if (info.isSymbolicLink()) {
           await rm(to, { force: true });
@@ -206,8 +294,9 @@ export class Sandbox {
 }
 
 /** Makes a copy of the repository `cwd` is in, at `commit`, with the dependency folders linked. */
-export async function createSandbox(cwd: string, commit: string): Promise<Sandbox> {
+export async function createSandbox(cwd: string, commit: string, signal?: AbortSignal): Promise<Sandbox> {
   if (!HEX.test(commit)) throw new Error("That isn't a commit.");
+  throwIfStopped(signal);
   const at = await repoTop(cwd);
   if (!at) throw new Error("This folder isn't in a git repository.");
   const dir = join(tmpdir(), `faro-lab-${randomBytes(6).toString("hex")}`);
@@ -215,9 +304,11 @@ export async function createSandbox(cwd: string, commit: string): Promise<Sandbo
   live.add(dir);
   await writeFile(`${dir}.json`, JSON.stringify({ repo: at.top, dir, links: [], at: new Date().toISOString() } satisfies Manifest)).catch(() => undefined);
   try {
-    await git(at.top, [...NO_HOOKS, "worktree", "add", "--detach", "--quiet", dir, commit], { timeout: 180_000 });
+    await git(at.top, [...NO_HOOKS, "worktree", "add", "--detach", "--quiet", dir, commit], { timeout: 180_000, ...(signal ? { signal } : {}) });
+    throwIfStopped(signal);
     await mkdir(sandbox.runDir, { recursive: true });
-    await sandbox.linkDeps(cwd);
+    await sandbox.linkDeps(cwd, signal);
+    throwIfStopped(signal);
     return sandbox;
   } catch (error) {
     await sandbox.dispose();
@@ -258,8 +349,16 @@ export async function cleanStale(opts: { now?: number; tmp?: string; maxAgeMs?: 
     if (!NAME.test(name)) continue;
     const dir = join(tmp, name);
     if (live.has(dir)) continue;
-    const info = await stat(dir).catch(() => null);
+    // lstat: a link named like a copy is not one. stat would follow it, and the sweep would then
+    // read (and remove links in) whatever it points at.
+    const info = await lstat(dir).catch(() => null);
     if (!info?.isDirectory() || now - info.mtimeMs < maxAge) continue;
+    const root = resolve(dir);
+    /** A link the copy's manifest names is only dropped when it is really inside the copy. */
+    const inside = (path: string): boolean => {
+      const p = resolve(path);
+      return p === root || p.startsWith(`${root}${sep}`);
+    };
     const manifest = `${dir}.json`;
     let meta: Partial<Manifest> | null = null;
     try {
@@ -267,7 +366,7 @@ export async function cleanStale(opts: { now?: number; tmp?: string; maxAgeMs?: 
     } catch {
       meta = null;
     }
-    const links = Array.isArray(meta?.links) ? meta.links.filter((l): l is string => typeof l === "string" && resolve(l).startsWith(dir)) : await findLinks(dir);
+    const links = Array.isArray(meta?.links) ? meta.links.filter((l): l is string => typeof l === "string" && inside(l)) : await findLinks(dir);
     let clear = true;
     for (const link of links) if (!(await dropLink(link))) clear = false;
     if (!clear) continue;
@@ -276,6 +375,27 @@ export async function cleanStale(opts: { now?: number; tmp?: string; maxAgeMs?: 
     if (meta?.repo && isAbsolute(meta.repo)) await git(meta.repo, ["worktree", "prune"]).catch(() => undefined);
     await rm(manifest, { force: true }).catch(() => undefined);
     if (!(await exists(dir))) removed++;
+  }
+  // A crash between writing a manifest and making its copy leaves the manifest behind: the copy
+  // never existed, so the loop above never sees it. Old orphan manifests go too.
+  for (const name of names) {
+    if (!name.endsWith(".json") || !NAME.test(name.slice(0, -5))) continue;
+    const manifest = join(tmp, name);
+    const dir = join(tmp, name.slice(0, -5));
+    if (live.has(dir) || (await exists(dir))) continue;
+    const info = await stat(manifest).catch(() => null);
+    if (info?.isFile() && now - info.mtimeMs >= maxAge) await rm(manifest, { force: true }).catch(() => undefined);
+  }
+  // The private indexes (`faro-idx-*`) and scratch files (`faro-stack-*`) a killed read left behind:
+  // they are never a folder, and only an old one is touched. lstat keeps a link here from being
+  // followed into something else.
+  for (const name of names) {
+    if (!TEMP_FILE.test(name)) continue;
+    const leftover = join(tmp, name);
+    if (live.has(leftover)) continue;
+    const info = await lstat(leftover).catch(() => null);
+    if (!info || info.isDirectory() || now - info.mtimeMs < maxAge) continue;
+    await rm(leftover, { force: true }).catch(() => undefined);
   }
   return removed;
 }

@@ -25,7 +25,7 @@ import { awayText, type Since } from "./load-state";
 import { openAgentRef, openFaro, useCoarsePointer } from "./nav";
 import { useSoleOwner } from "./owner";
 import { usePulse } from "./pulse";
-import { SANS, T, agentBucket, alpha, byActivity, hairline, isListed, type Colors, type Hover } from "./tokens";
+import { SANS, T, agentBucket, alpha, byActivity, hairline, isListed, type Colors, type Hover, accentInk } from "./tokens";
 
 // ── What the plugin handed over ───────────────────────────────────────────────────────────────
 
@@ -253,7 +253,7 @@ function Section({ c, title, count, right }: { c: Colors; title: string; count?:
 function LinkButton({ c, label, onPress }: { c: Colors; label: string; onPress: () => void }) {
   return (
     <Pressable accessibilityRole="link" onPress={onPress} hitSlop={6} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-      <Text style={{ color: c.accent, fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{label}</Text>
+      <Text style={{ color: accentInk(c), fontSize: 12, fontWeight: "500", fontFamily: SANS }}>{label}</Text>
       <Icon name="ArrowRight" size={12} color={c.accent} />
     </Pressable>
   );

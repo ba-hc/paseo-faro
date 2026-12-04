@@ -416,8 +416,62 @@ function lex(text: string, id: LangId): { kind: string[]; bad: number[]; cross: 
   return { kind, bad, cross, unsafe };
 }
 
+/**
+ * An optional native accelerator (server/wasm.ts), injected rather than imported so this module
+ * stays pure. It returns the code view of every line and one bad flag per line; any failure or
+ * missing hook leaves the JavaScript lexer to do the work.
+ */
+export type MutateAcceleration = {
+  lexLines?: (src: string, lang: number) => { views: Uint16Array; bad: Uint8Array } | null;
+};
+
+let acceleration: MutateAcceleration | null = null;
+
+/** Registers or clears the native accelerator. Passing `null` restores the pure JavaScript path. */
+export function setMutateWasm(accel: MutateAcceleration | null): void {
+  acceleration = accel;
+}
+
+/** The numeric ids `native/faro-core` uses for the five lexers. */
+const LANG_IDS: Record<LangId, number> = { js: 0, py: 1, go: 2, rs: 3, c: 4 };
+
+function charsOf(view: Uint16Array, start: number, len: number): string {
+  let out = "";
+  const chunk = 4_096;
+  for (let i = 0; i < len; i += chunk) {
+    out += String.fromCharCode.apply(null, Array.from(view.subarray(start + i, start + Math.min(len, i + chunk))));
+  }
+  return out;
+}
+
 /** The lines of a file, each with its text, its code view (strings as STR, comments as blanks) and whether to leave it alone. Null when the file can't be read safely. */
 function lexLines(content: string, id: LangId): LexLine[] | null {
+  const fast = acceleration?.lexLines;
+  if (fast) {
+    try {
+      const out = fast(content, LANG_IDS[id]);
+      const texts = content.split("\n");
+      if (out && out.views instanceof Uint16Array && out.bad instanceof Uint8Array && out.bad.length === texts.length) {
+        const viewLen = content.length - (texts.length - 1);
+        if (viewLen >= 0 && out.views.length === viewLen) {
+          const views: string[] = new Array(texts.length);
+          let at = 0;
+          for (let k = 0; k < texts.length; k++) {
+            const len = texts[k]!.length;
+            views[k] = charsOf(out.views, at, len);
+            at += len;
+          }
+          return texts.map((text, k) => ({ text, view: views[k]!, bad: out.bad[k] !== 0 }));
+        }
+      }
+    } catch {
+      // A native accelerator that cannot answer must never break the pure path.
+    }
+  }
+  return lexLinesJs(content, id);
+}
+
+function lexLinesJs(content: string, id: LangId): LexLine[] | null {
   const { kind, bad, cross, unsafe } = lex(content, id);
   if (unsafe) return null;
   const texts = content.split("\n");

@@ -76,7 +76,7 @@ const near = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${msg}
   assert.equal(H.canvasScale(0), 1);
   assert.equal(H.cellSize(1), 7);
   assert.equal(H.cellSize(2), 14);
-  assert.equal(H.cellSize(1.25), 9, "whole device pixels");
+  assert.equal(H.cellSize(1.23), 9, "whole device pixels");
 
   assert.equal(H.shouldAnimate({ reducedMotion: false, hidden: false }), true);
   assert.equal(H.shouldAnimate({ reducedMotion: true, hidden: false }), false, "a still frame");

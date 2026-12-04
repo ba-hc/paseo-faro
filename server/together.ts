@@ -165,6 +165,10 @@ export type TogetherDeps = {
 type Job = { pair: CleanPair; mode: "asked" | "auto" };
 
 const RESULT_CACHE = 200;
+/** The pairs the setting already looked at: old ones are forgotten, or the set grows with every commit. */
+const SEEN_CACHE = 500;
+/** The pairs whose note was told: old ones go for the same reason. */
+const TOLD_CACHE = 500;
 
 /** A result as the wire carries it: masked again and held to the contract's limits. */
 const wireResult = (r: TogetherResult) => ({ ...r, tail: redactSecrets(r.tail).slice(-4000), detail: redactSecrets(r.detail).slice(0, 300), command: redactSecrets(r.command).slice(0, 300) });
@@ -240,11 +244,22 @@ export class Together {
   }
 
   markTold(pair: CleanPair): void {
-    this.told.add(shaKey(pair.aSha, pair.bSha));
+    const key = shaKey(pair.aSha, pair.bSha);
+    // Re-adding moves it to the newest end: a pair told again is not the next one forgotten.
+    this.told.delete(key);
+    this.told.add(key);
+    while (this.told.size > TOLD_CACHE) this.told.delete(this.told.values().next().value as string);
   }
 
   isTold(pair: CleanPair): boolean {
     return this.told.has(shaKey(pair.aSha, pair.bSha));
+  }
+
+  /** Remembers that the setting tried these commits, dropping the oldest keys past the cap. */
+  private rememberSeen(key: string): void {
+    this.seen.delete(key);
+    this.seen.add(key);
+    while (this.seen.size > SEEN_CACHE) this.seen.delete(this.seen.values().next().value as string);
   }
 
   /**
@@ -316,7 +331,7 @@ export class Together {
     const check = await this.deps.command(pair.dir, mode).catch(() => null);
     if (!check) {
       // The setting says nothing about a repository with no check it may run: that is not news.
-      if (mode === "auto") return void this.seen.add(key);
+      if (mode === "auto") return this.rememberSeen(key);
       result = notChecked("", "no-check", "", at());
     } else {
       const top = await repoTop(pair.dir);
@@ -344,8 +359,7 @@ export class Together {
     // A shutdown stopped it: what it says is about a run that didn't finish.
     if (this.disposed) return;
     if (mode === "auto") {
-      this.seen.add(key);
-      if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value as string);
+      this.rememberSeen(key);
       // Only an answer is worth keeping that nobody asked for.
       if (result.verdict === "not-checked") return;
     }

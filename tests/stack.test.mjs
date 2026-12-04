@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -402,6 +402,9 @@ try {
 }
 
 const Srv = await load("/server/stack.ts");
+const Tw = await load("/server/twice.ts");
+const Prov = await load("/server/provenance.ts");
+const Frag = await load("/shared/fragile.ts");
 const Lab = await load("/server/lab.ts");
 const { trustRepo } = await load("/server/trust.ts");
 const { invalidateCheck } = await load("/server/check.ts");
@@ -923,6 +926,70 @@ try {
   const nb = commitAll(none, "base");
   const idle = await Srv.checkPieces({ cwd: none, top: none, base: nb, head: nb, command: null, pieces: [{ n: 1, title: "x", paths: ["a.txt"] }, { n: 2, title: "y", paths: ["b.txt"] }] });
   assert.deepEqual(idle, { results: [{ n: 1, verdict: "none", secs: 0, tail: "" }, { n: 2, verdict: "none", secs: 0, tail: "" }], baseBuilds: null, advice: [] });
+
+  // ── A path is read inside this repository, even through a folder that is a link ──
+  {
+    const base = await tmp("faro-twice-escape-");
+    const repoDir = join(base, "repo");
+    const outside = join(base, "outside");
+    await mkdir(repoDir, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await put(outside, "shared.ts", body("export const OUTSIDE_SECRET = 1;", 20, "outside"));
+    git(repoDir, "init", "-q", "-b", "main");
+    git(repoDir, "config", "user.email", "t@t");
+    git(repoDir, "config", "user.name", "t");
+    await put(repoDir, "a.txt", "a\n");
+    commitAll(repoDir, "base");
+    let linked = false;
+    try {
+      await symlink(outside, join(repoDir, "link"), process.platform === "win32" ? "junction" : "dir");
+      linked = true;
+    } catch {
+      console.log("twice: folder links are not available here, the link escape test is skipped");
+    }
+    if (linked) {
+      Tw.resetTwice();
+      const escaped = await Tw.similarTo(repoDir, { path: "link/shared.ts", startLine: 1, endLine: 12 });
+      assert.equal(escaped.problem, "Couldn't read link/shared.ts here.", "a file reached through a linked folder is outside the repository");
+      assert.deepEqual(escaped.found, []);
+      await rm(join(repoDir, "link"), { force: true }).catch(() => undefined);
+    }
+    // On Windows a drive letter and a folder name are the same in either case: the guard must be too.
+    if (process.platform === "win32") {
+      await put(repoDir, "src/local.ts", `${Array.from({ length: 8 }, (_, i) => `export const LOCAL_${i} = ${i};`).join("\n")}\n`);
+      Tw.resetTwice();
+      const cased = await Tw.similarTo(repoDir, { path: join(repoDir, "src", "local.ts").toUpperCase(), startLine: 1, endLine: 20 });
+      assert.equal(cased.problem, null, "an absolute path is read however its drive and folders are cased");
+    }
+    Tw.resetTwice();
+  }
+
+  // ── A rewrite of the provenance file and an append that lands meanwhile keep one line each ──
+  {
+    const dir = await tmp("faro-prov-store-");
+    const file = join(dir, "faro-provenance.jsonl");
+    const rec = (n) => ({ v: 1, sha: String(n).padStart(40, "0"), patch: "", agentId: "a", title: `T${n}`, provider: "", model: "", kind: "", turnId: null, ask: "", at: "2026-11-30T10:00:00Z", repo: "", project: "" });
+    // A damaged line makes loading rewrite the file; the add that comes right after must not append
+    // a record the rewrite already wrote.
+    await writeFile(file, `${JSON.stringify(rec(1))}\n{not json\n`);
+    const store = new Prov.ProvStore(5);
+    store.enable(file);
+    assert.equal(await store.add([rec(6)]), 1);
+    await store.flush();
+    const lines = (await readFile(file, "utf8")).trim().split("\n");
+    assert.equal(lines.length, 2, "the kept record and the new one, once");
+    assert.equal(new Set(lines).size, lines.length, "no record is written twice");
+    assert.deepEqual(lines.map((line) => JSON.parse(line).title), ["T1", "T6"]);
+  }
+
+  // ── A subject is read once, not once per word: a long one can't hold the daemon ──
+  {
+    const longNo = "no fix ".repeat(20_000);
+    const started = Date.now();
+    assert.equal(Frag.isFixSubject(longNo), false);
+    assert.ok(Date.now() - started < 2000, "a 140 KB subject is read in linear time");
+    assert.equal(Frag.isFixSubject(`fix: ${"x".repeat(140_000)}`), true, "a fix at the start still counts");
+  }
 
   // ── Never a command a client sent ──
   const src = await readFile(join(root, "server", "stack.ts"), "utf8");

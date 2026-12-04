@@ -26,7 +26,8 @@ const SWEEP = Easing.bezier(0.2, 0.8, 0.2, 1);
 const SERIF = Platform.select({ ios: "Georgia", android: "serif", default: "'Instrument Serif', 'Iowan Old Style', Georgia, serif" });
 /** The intro is night in every theme: a dark veil, a pale word. */
 const INK = "#F4F1F8";
-const TAGLINE_INK = "rgba(236, 233, 244, 0.58)";
+/** 14px text: 0.66 keeps 4.5:1 even over the veil's lightest point above a white app (AA). */
+const TAGLINE_INK = "rgba(236, 233, 244, 0.66)";
 const ORIENTATIONS = ["portrait", "portrait-upside-down", "landscape", "landscape-left", "landscape-right"] as const;
 
 /** A dark veil, lighter where the word is, over the app blurred (web); a plain dark one on phones. */

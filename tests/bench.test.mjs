@@ -770,8 +770,10 @@ const rowOf = (core, name) => core.benchmarks.find((r) => r.name === name);
 
 // The whole command, many times slower: slower, or too noisy to say, and never the same or faster.
 {
-  const repo = await makeRepo({ "src/wait.txt": "30" });
-  await put(repo, "src/wait.txt", "300");
+  // Starting node is part of every whole-command timing, and on Windows under load it can cost a few
+  // hundred milliseconds. The waits are large enough that the process start can't mask the difference.
+  const repo = await makeRepo({ "src/wait.txt": "100" });
+  await put(repo, "src/wait.txt", "1500");
   const { core } = await go(repo, { command: "node plain.js", label: "plain run" });
   assert.equal(core.threw, undefined, String(core.threw?.stack));
   // Starting a process on a busy computer is noisy: a claim of slower and a refusal to make one are both honest, and the size of the change is what it is.

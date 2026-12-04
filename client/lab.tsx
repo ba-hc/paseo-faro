@@ -334,7 +334,7 @@ function Slip({ c, t, slip }: { c: Colors; t: Translate; slip: Mutate["slips"][n
   return (
     <View style={{ gap: 4 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-        <Text selectable style={{ flexShrink: 1, color: c.foreground, fontSize: 11.5, fontWeight: "600", fontFamily: MONO }}>
+        <Text selectable style={{ flexShrink: 1, minWidth: 0, color: c.foreground, fontSize: 11.5, fontWeight: "600", fontFamily: MONO }}>
           {`${slip.path}:${slip.line}`}
         </Text>
         {word ? <Tag c={c} label={t(word)} /> : null}
@@ -494,7 +494,12 @@ export function LabSection({ c, cwd, workspaceId, hostId, agentId }: { c: Colors
   const [picked, setPicked] = useState<"turn" | "branch" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const alive = useRef(true);
-  useEffect(() => () => void (alive.current = false), []);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const q = useQuery({
     queryKey: ["faro-lab", hostId, workspaceId, cwd, agentId ?? ""],
     queryFn: () => state({ cwd, agentId }),

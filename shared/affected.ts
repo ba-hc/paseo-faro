@@ -513,10 +513,10 @@ const dirOf = (path: string): string => {
 const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 const cat = (dir: string, name: string): string => (dir ? `${dir}/${name}` : name);
 
-/** `dir` and `rel` joined with `.` and `..` folded, or null when it climbs out of the folder. */
+/** `dir` and `rel` joined with `.` and `..` folded, or null when it climbs out of the folder. A Windows separator is taken as `/`. */
 function joinNorm(dir: string, rel: string): string | null {
-  const stack = dir ? dir.split("/") : [];
-  for (const part of rel.split("/")) {
+  const stack = dir ? dir.replace(/\\/g, "/").split("/") : [];
+  for (const part of rel.replace(/\\/g, "/").split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") {
       if (!stack.length) return null;
@@ -690,12 +690,13 @@ export function buildGraph(input: GraphInput): Graph {
     edges++;
   };
 
-  // The configs: tsconfig and jsconfig files by folder, packages by folder and by name, Go modules.
+  // The configs: tsconfig and jsconfig files by folder, packages by folder and by name, Go modules. Read in path order,
+  // so two configs of one folder (a root tsconfig.json and its tsconfig.app.json) resolve the same way every time.
   const tsByDir = new Map<string, TsConf[]>();
   const pkgByDir = new Map<string, PkgInfo>();
   const pkgByName = new Map<string, PkgInfo>();
   const goMods: Array<{ dir: string; module: string }> = [];
-  for (const [path, text] of input.configs) {
+  for (const [path, text] of [...input.configs].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
     const base = baseOf(path);
     if (/^(?:ts|js)config[^/]*\.json$/.test(base)) {
       const list = tsByDir.get(dirOf(path)) ?? [];
@@ -1128,7 +1129,7 @@ export type RunnerFacts = {
 /** The runners a project uses, one per language, from its own files. Nothing is installed or run to find them. */
 export function detectRunners(f: RunnerFacts): Runner[] {
   const out: Runner[] = [];
-  const bases = f.paths.map(baseOf);
+  const bases = f.paths.map((p) => baseOf(p.replace(/\\/g, "/")));
   const hasConfig = (re: RegExp): boolean => bases.some((b) => re.test(b));
 
   let pkg: Record<string, unknown> | null = null;
@@ -1178,7 +1179,7 @@ export function detectRunners(f: RunnerFacts): Runner[] {
   const pytest = (f.python ?? []).find((p) => /\[tool\.pytest|\[tool:pytest\]|^\s*\[pytest\]|\bpytest\b/m.test(p.text) || p.name === "pytest.ini");
   if (pytest || bases.includes("conftest.py") || bases.includes("pytest.ini")) out.push({ kind: "pytest", source: pytest ? pytest.name : "conftest.py" });
 
-  const mods = f.paths.filter((p) => baseOf(p) === "go.mod").map(dirOf);
+  const mods = f.paths.map((p) => p.replace(/\\/g, "/")).filter((p) => baseOf(p) === "go.mod").map(dirOf);
   if (mods.length) out.push({ kind: "go", source: "go.mod", dirs: mods });
   return out;
 }

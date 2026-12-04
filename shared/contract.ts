@@ -354,7 +354,24 @@ export function coveredBy(rel: string, paths: readonly string[]): boolean {
   });
 }
 
-const ENV_FILE = /(?:^|[\s"'=/\\<>])(\.env(?:\.[A-Za-z0-9_-]+)*)(?=$|[\s"';|&<>)])/g;
+const ENV_BEFORE = /[\s"'=/\\<>]/;
+const ENV_AFTER = /[\s"';|&<>)]/;
+/**
+ * The `.env*` names in a command or path. The pattern has no nested quantifier followed by a
+ * lookahead (the old one could backtrack quadratically on `.env.a.a.a…`), and the boundaries are
+ * checked by hand instead.
+ */
+const ENV_FILE = /\.env(?:\.[A-Za-z0-9_-]+)*/g;
+function envNames(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(ENV_FILE)) {
+    const at = m.index ?? 0;
+    const before = at > 0 ? text[at - 1]! : "";
+    const after = text[at + m[0].length] ?? "";
+    if ((!before || ENV_BEFORE.test(before)) && (!after || ENV_AFTER.test(after))) out.push(m[0]);
+  }
+  return out;
+}
 const ENV_SAFE = /\.(?:example|sample|template|dist|defaults)$/i;
 const READERS = /^(?:cat|type|head|tail|less|more|bat|nl|grep|egrep|rg|ag|sed|awk|cut|sort|source|\.|Get-Content|gc|cp|copy|mv|scp|base64|xxd|od|strings|jq|yq|dotenv|env)\b/i;
 
@@ -446,10 +463,10 @@ export function limitVerdict(limits: readonly Limit[], req: LimitRequest, root: 
       }
     } else if (limit.kind === "env") {
       const files = new Set<string>();
-      if (req.file) for (const m of slash(req.file).matchAll(ENV_FILE)) files.add(m[1]!);
+      if (req.file) for (const f of envNames(slash(req.file))) files.add(f);
       const base = req.file ? slash(req.file).split("/").pop() ?? "" : "";
       if (/^\.env(?:\.[A-Za-z0-9_-]+)*$/.test(base)) files.add(base);
-      for (const part of parts) if (READERS.test(part)) for (const m of part.matchAll(ENV_FILE)) files.add(m[1]!);
+      for (const part of parts) if (READERS.test(part)) for (const f of envNames(part)) files.add(f);
       const bad = [...files].find((f) => !ENV_SAFE.test(f) && !excused(f));
       if (bad) return { index, limit, did: `read ${bad}`, reason: `${bad} holds secrets; only .env.example may be read.`, allow: bad };
     } else if (limit.kind === "merge") {

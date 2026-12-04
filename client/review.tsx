@@ -194,6 +194,8 @@ export function HardChecksSection({
       setBusy("ask");
       try {
         await onAsk(text, done);
+      } catch (e) {
+        toast.error(errText(e));
       } finally {
         setBusy(null);
       }

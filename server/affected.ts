@@ -126,12 +126,14 @@ async function stateOf(cwd: string, top: { top: string; prefix: string }, run: t
     run(cwd, ["status", "--porcelain=v1", "-z", "-uall", "--no-renames"], { timeout: 60_000 }),
   ]);
   const dirty = new Map<string, string>();
-  for (const e of parseStatus(raw).entries) {
+  const listed = parseStatus(raw).entries;
+  // One stat per dirty file, a few at a time: on a big uncommitted change this is the slow part of a look.
+  await pool(listed, 24, async (e) => {
     const rel = inside(e.path, top.prefix);
-    if (rel === null) continue;
+    if (rel === null) return;
     const info = await lstat(join(top.top, e.path)).catch(() => null);
     dirty.set(rel, info ? `${info.size}:${info.mtimeMs}` : "gone");
-  }
+  });
   const hash = createHash("sha1").update(`${head}\u0000`);
   for (const [path, sig] of [...dirty].sort((a, b) => (a[0] < b[0] ? -1 : 1))) hash.update(`${path}\u0000${sig}\n`);
   return { head, dirty, key: hash.digest("hex") };
@@ -141,14 +143,17 @@ async function stateOf(cwd: string, top: { top: string; prefix: string }, run: t
 async function readFacts(cwd: string, files: ReadonlySet<string>, texts: ReadonlyMap<string, string>): Promise<{ packageJson: string | null; python: Array<{ name: string; text: string }> }> {
   const names = ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "Pipfile"];
   for (const f of files) if (/^(?:requirements[\w.-]*\.txt|requirements\/[\w.-]+\.(?:txt|in))$/.test(f) && names.length < 20) names.push(f);
-  const python: Array<{ name: string; text: string }> = [];
-  for (const name of names) {
-    if (!files.has(name)) continue;
-    const info = await stat(join(cwd, name)).catch(() => null);
-    if (!info?.isFile() || info.size > FACT_MAX_BYTES) continue;
-    const text = await readFile(join(cwd, name), "utf8").catch(() => null);
-    if (text !== null) python.push({ name, text });
-  }
+  const python = (
+    await Promise.all(
+      names.map(async (name) => {
+        if (!files.has(name)) return null;
+        const info = await stat(join(cwd, name)).catch(() => null);
+        if (!info?.isFile() || info.size > FACT_MAX_BYTES) return null;
+        const text = await readFile(join(cwd, name), "utf8").catch(() => null);
+        return text === null ? null : { name, text };
+      }),
+    )
+  ).filter((p): p is { name: string; text: string } => p !== null);
   return { packageJson: texts.get("package.json") ?? null, python };
 }
 
@@ -328,7 +333,10 @@ export async function branchChanges(cwd: string): Promise<Changed> {
 /** A list of paths an agent named (relative to the project) as changes: those the folder has are modified, the others deleted. */
 export async function pathChanges(cwd: string, paths: readonly string[]): Promise<Change[]> {
   const folder = await folderGraph(cwd);
-  return paths.map((path) => ({ status: folder?.files.has(path) ? ("M" as const) : ("D" as const), path }));
+  return paths.map((raw) => {
+    const path = raw.replace(/\\/g, "/");
+    return { status: folder?.files.has(path) ? ("M" as const) : ("D" as const), path };
+  });
 }
 
 // ── The answer ─────────────────────────────────────────────────────────────────────────────────

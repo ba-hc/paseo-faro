@@ -22,8 +22,12 @@ export async function turnEntries(paseo: PaseoApi, agentId: string, turnId: stri
 
 /** The final answer of this turn, or null when a newer turn already started. */
 function finalAnswer(entries: readonly TurnEntry[]): string | null {
-  const last = [...entries].reverse().find((e) => e.item.type === "assistant_message");
-  return last?.item.text?.trim() || null;
+  // Backwards, without copying the turn's entries.
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (entry.item.type === "assistant_message") return entry.item.text?.trim() || null;
+  }
+  return null;
 }
 
 async function contextShare(paseo: PaseoApi, agentId: string): Promise<number | null> {
@@ -46,19 +50,26 @@ export async function recordTurn(
   values: FaroValues | null,
   entries?: readonly TurnEntry[],
 ): Promise<Recap | null> {
-  const text = finalAnswer(entries ?? (await turnEntries(paseo, agent.id, turnId)));
+  // The turn's entries and the context share are independent reads: ask for them together, not one after the other.
+  const [text, context] = await Promise.all([
+    entries ? Promise.resolve(finalAnswer(entries)) : turnEntries(paseo, agent.id, turnId).then(finalAnswer),
+    contextShare(paseo, agent.id),
+  ]);
   if (!text) return null;
-  const recap = recapOf(text, agent.id, await contextShare(paseo, agent.id));
+  const recap = recapOf(text, agent.id, context);
   const ref = paseo.agents.ref(agent.id);
-  await ref.setMetadata({ [RECAP_META]: recap });
-  if (!recap.choices || agent.background || values?.chatCards === false) return recap;
-  await ref.timeline.append({
-    type: "plugin",
-    id: `choices-${turnId ?? recap.at}`,
-    kind: CHOICES_KIND,
-    version: 1,
-    data: { at: recap.at, question: recap.question, choices: recap.choices },
-  });
+  const card =
+    recap.choices && !agent.background && values?.chatCards !== false
+      ? ref.timeline.append({
+          type: "plugin",
+          id: `choices-${turnId ?? recap.at}`,
+          kind: CHOICES_KIND,
+          version: 1,
+          data: { at: recap.at, question: recap.question, choices: recap.choices },
+        })
+      : null;
+  // The recap and its option card are two writes with nothing between them: send them together.
+  await Promise.all(card ? [ref.setMetadata({ [RECAP_META]: recap }), card] : [ref.setMetadata({ [RECAP_META]: recap })]);
   return recap;
 }
 
@@ -73,6 +84,8 @@ export async function closeQuestion(paseo: PaseoApi, agent: { id: string; metada
 }
 
 const HOUR_MS = 60 * 60 * 1000;
+/** Archiving is a daemon round trip each; a few in flight at once, never the whole list. */
+const ARCHIVE_BATCH = 4;
 const QUIET = new Set(["idle", "error", "closed"]);
 
 type ListedAgent = {
@@ -103,7 +116,12 @@ export async function sweepThreads(paseo: PaseoApi, hours: number, dryRun = fals
     cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
   } while (cursor);
   const byId = new Map(agents.map((a) => [a.id, a]));
-  const archived: string[] = [];
+  // A thread that started threads of its own waits for them: count live children once, not once per thread.
+  const children = new Map<string, number>();
+  for (const a of agents) {
+    if (a.parentAgentId && !a.archivedAt) children.set(a.parentAgentId, (children.get(a.parentAgentId) ?? 0) + 1);
+  }
+  const ready: ListedAgent[] = [];
   for (const a of agents) {
     // Delegated threads and council members: their answer lives on in whoever asked.
     const thread = typeof a.metadata?.[DELEGATED_BY] === "string" || typeof a.metadata?.["faro.council.id"] === "string";
@@ -112,18 +130,27 @@ export async function sweepThreads(paseo: PaseoApi, hours: number, dryRun = fals
     const last = Date.parse(a.lastActivityAt ?? a.updatedAt ?? "");
     if (!Number.isFinite(last) || last > cutoff) continue;
     const parent = a.parentAgentId ? byId.get(a.parentAgentId) : undefined;
-    if (parent && parent.status === "running") continue;
-    // A thread that started threads of its own waits for them.
-    if (agents.some((b) => b.parentAgentId === a.id && !b.archivedAt)) continue;
-    if (!dryRun) {
-      try {
-        await paseo.agents.ref(a.id).archive();
-      } catch (error) {
-        console.error(`Faro: archive thread ${a.id.slice(0, 8)}:`, error);
-        continue;
-      }
-    }
-    archived.push(a.id);
+    // A parent still initializing is about to read its threads: archiving one now loses the answer.
+    if (parent && (parent.status === "running" || parent.status === "initializing")) continue;
+    if ((children.get(a.id) ?? 0) > 0) continue;
+    ready.push(a);
+  }
+  if (dryRun) return ready.map((a) => a.id);
+  const archived: string[] = [];
+  for (let i = 0; i < ready.length; i += ARCHIVE_BATCH) {
+    const batch = ready.slice(i, i + ARCHIVE_BATCH);
+    const done = await Promise.all(
+      batch.map(async (a) => {
+        try {
+          await paseo.agents.ref(a.id).archive();
+          return a.id;
+        } catch (error) {
+          console.error(`Faro: archive thread ${a.id.slice(0, 8)}:`, error);
+          return null;
+        }
+      }),
+    );
+    for (const id of done) if (id) archived.push(id);
   }
   return archived;
 }
@@ -150,10 +177,26 @@ export const HAIKU_WINDOW_K = 90;
  * thread in the 1.22 benchmark. The lead keeps the hour. A TTL set in the daemon's own environment wins.
  */
 export const SHORT_CACHE_TTL = "5m";
+
+/**
+ * Which prompt-cache lifetime fits a thread (1.23.1): unattended work gets the 5-minute entry;
+ * a human thread gets the hour only when it has been idle five minutes or more, so a burst of
+ * turns keeps the cheaper short cache. Null leaves the daemon's default alone.
+ */
+export function cacheTtlFor(
+  values: FaroValues | null,
+  opts: { unattended?: boolean; idleMinutes?: number } = {},
+): "5m" | "1h" | null {
+  if (!values || values.claudeShortCache === false) return null;
+  if (opts.unattended) return SHORT_CACHE_TTL;
+  if (opts.idleMinutes !== undefined) return opts.idleMinutes < 5 ? SHORT_CACHE_TTL : "1h";
+  return null;
+}
+
 export function claudeEnv(
   values: FaroValues | null,
   model?: string | null,
-  opts: { unattended?: boolean; inherited?: Record<string, string | undefined> } = {},
+  opts: { unattended?: boolean; inherited?: Record<string, string | undefined>; idleMinutes?: number } = {},
 ): Record<string, string> {
   if (!values) return {};
   const env: Record<string, string> = {};
@@ -161,11 +204,11 @@ export function claudeEnv(
   const window = haiku ? Math.min(values.claudeCompactAt > 0 ? values.claudeCompactAt : HAIKU_WINDOW_K, HAIKU_WINDOW_K) : values.claudeCompactAt;
   if (window > 0) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(window * 1000);
   if (values.claudeReadCap > 0) env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String(values.claudeReadCap * 1000);
-  if (values.claudeShortCache !== false) {
-    const own = opts.inherited ?? process.env;
-    if (own.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL = SHORT_CACHE_TTL;
-    if (opts.unattended && own.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_PROMPT_CACHE_TTL = SHORT_CACHE_TTL;
-  }
+  const own = opts.inherited ?? process.env;
+  const subagentTtl = cacheTtlFor(values, { unattended: true });
+  if (subagentTtl && own.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL = subagentTtl;
+  const promptTtl = cacheTtlFor(values, { unattended: opts.unattended, idleMinutes: opts.idleMinutes });
+  if (promptTtl && own.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_PROMPT_CACHE_TTL = promptTtl;
   return env;
 }
 
@@ -179,7 +222,9 @@ let claudeReading: Promise<Set<string>> | null = null;
 export async function claudeProviders(paseo: PaseoApi): Promise<Set<string>> {
   if (claudeLike && Date.now() - claudeLike.at < 5 * 60_000) return claudeLike.ids;
   claudeReading ??= (async () => {
-    const ids = new Set(["claude"]);
+    // A successful read replaces the set, so a provider that no longer extends Claude stops getting
+    // its env. Only a failed read keeps what was already known: a config blip forgets nothing.
+    let ids = new Set(["claude"]);
     try {
       const { config } = (await paseo.config.get()) as { config?: Record<string, any> };
       const providers = config?.agents?.providers ?? config?.providers ?? {};
@@ -187,7 +232,8 @@ export async function claudeProviders(paseo: PaseoApi): Promise<Set<string>> {
         if (def && def.extends === "claude") ids.add(id);
       }
     } catch {
-      // The built-in provider is enough.
+      ids = new Set(claudeLike?.ids ?? []);
+      ids.add("claude");
     }
     claudeLike = { at: Date.now(), ids };
     return ids;

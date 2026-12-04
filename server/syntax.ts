@@ -6,38 +6,44 @@
  * it shows the plain diff with its changed words until they come. Anything Shiki can't read stays plain.
  */
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { createHighlighterCoreSync, type HighlighterCore, type LanguageRegistration, type ThemeRegistration } from "@shikijs/core";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { SYNTAX_MAX_CHARS, syntaxTokens, type SyntaxLang, type SyntaxOut } from "../shared/syntax-contracts";
+import { loadRawGrammars } from "./syntax-raw";
 
-type Loaded<T> = { default: T };
+type Grammars = { themes: ThemeRegistration[]; langs: LanguageRegistration[][] };
+
+/** scripts/build.mjs replaces this with the base64 of server/shiki-pack.gz; absent when unbundled. */
+declare const __FARO_SHIKI_GZ_B64__: string | undefined;
+
+/** Reads the gzipped pack `scripts/compress-shiki.mjs` writes: `{ themes, langs }` as Shiki registrations. */
+export function loadGrammarsFromGz(buf: Buffer): Grammars {
+  const parsed = JSON.parse(gunzipSync(buf).toString("utf8")) as Partial<Grammars>;
+  if (!Array.isArray(parsed.themes) || !Array.isArray(parsed.langs)) throw new Error("Faro: shiki pack is not { themes, langs }");
+  return { themes: parsed.themes, langs: parsed.langs };
+}
 
 /**
- * The grammars and themes, ~600 KB of JSON parsed when each module runs. As `require`, the bundle
- * (scripts/build.mjs) runs them on the first diff instead of while the daemon loads Faro.
+ * The grammars and themes, ~600 KB of JSON parsed when their modules first run. A bundle carries the
+ * gzipped pack instead (scripts/compress-shiki.mjs); in tests or a source checkout there is no define,
+ * so the pack beside this file is read, and the raw Shiki modules are the last fallback.
  */
-function grammars(): { themes: ThemeRegistration[]; langs: LanguageRegistration[][] } {
-  /* eslint-disable @typescript-eslint/no-require-imports */
-  const themes = [require("@shikijs/themes/github-dark-default") as Loaded<ThemeRegistration>, require("@shikijs/themes/github-light-default") as Loaded<ThemeRegistration>];
-  const langs = [
-    require("@shikijs/langs/tsx"),
-    require("@shikijs/langs/json"),
-    require("@shikijs/langs/jsonc"),
-    require("@shikijs/langs/css"),
-    require("@shikijs/langs/scss"),
-    require("@shikijs/langs/python"),
-    require("@shikijs/langs/go"),
-    require("@shikijs/langs/rust"),
-    require("@shikijs/langs/shellscript"),
-    require("@shikijs/langs/yaml"),
-    require("@shikijs/langs/toml"),
-    require("@shikijs/langs/sql"),
-    require("@shikijs/langs/markdown"),
-    require("@shikijs/langs/docker"),
-  ] as Array<Loaded<LanguageRegistration[]>>;
-  /* eslint-enable @typescript-eslint/no-require-imports */
-  return { themes: themes.map((m) => m.default), langs: langs.map((m) => m.default) };
+function grammars(): Grammars {
+  if (typeof __FARO_SHIKI_GZ_B64__ === "string" && __FARO_SHIKI_GZ_B64__.length > 0) {
+    return loadGrammarsFromGz(Buffer.from(__FARO_SHIKI_GZ_B64__, "base64"));
+  }
+  try {
+    const beside = join(dirname(fileURLToPath(import.meta.url)), "shiki-pack.gz");
+    if (existsSync(beside)) return loadGrammarsFromGz(readFileSync(beside));
+  } catch (error) {
+    console.warn("Faro: syntax pack:", error);
+  }
+  return loadRawGrammars();
 }
 
 let highlighter: HighlighterCore | null | undefined;

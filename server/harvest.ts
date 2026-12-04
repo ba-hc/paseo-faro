@@ -9,9 +9,11 @@
  */
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import type { PaseoApi } from "./paseo";
 import type { FaroValues } from "../shared/contracts";
 import { laneLabel, pickConfig, subscriptionOf } from "../shared/router";
+import { normPath } from "../shared/path";
 import { failureExcerpt } from "../shared/clean";
 import { redactSecrets } from "../shared/redact";
 import {
@@ -40,7 +42,7 @@ import {
 } from "../shared/harvest";
 import { writeFileAtomic } from "./atomic";
 import { routeMeta, routeNow, readFleet } from "./fleet";
-import { dirtyPaths, git } from "./git";
+import { git, parseStatus } from "./git";
 import { runCheck } from "./check";
 import { isSha } from "./handback";
 import { projectFor } from "./schedules";
@@ -78,7 +80,8 @@ export class Someday {
     this.file = file;
     this.loaded = (async () => {
       try {
-        const raw = JSON.parse(await readFile(file, "utf8")) as { waiting?: unknown; done?: unknown; starts?: unknown };
+        const text = (await readFile(file, "utf8")).replace(/^\uFEFF/, "");
+        const raw = JSON.parse(text) as { waiting?: unknown; done?: unknown; starts?: unknown };
         const read = (list: unknown) => (Array.isArray(list) ? list : []).map(readTask).filter((t): t is SomedayTask => !!t);
         // What was added before the file was read stays.
         this.waitingList = [...read(raw.waiting), ...this.waitingList].sort((a, b) => a.addedAt.localeCompare(b.addedAt)).slice(0, MAX_WAITING);
@@ -125,7 +128,9 @@ export class Someday {
   add(input: { text: string; cwd: string; kind?: SomedayKind }, now = Date.now()): SomedayTask {
     const text = redactSecrets(input.text.trim()).slice(0, TEXT_MAX);
     if (!text) throw new Error("Say what you'd like done.");
-    const same = this.waitingList.find((t) => t.cwd === input.cwd && t.text === text);
+    // Windows treats C:\Repo and c:/repo as one folder; the same words there are one task.
+    const cwd = normPath(input.cwd);
+    const same = this.waitingList.find((t) => normPath(t.cwd) === cwd && t.text === text);
     if (same) return same;
     if (this.waitingList.length >= MAX_WAITING) throw new Error(`Someday holds up to ${MAX_WAITING} tasks. Remove one first.`);
     const task: SomedayTask = { id: randomUUID().replace(/-/g, "").slice(0, 12), text, cwd: input.cwd, kind: input.kind ?? kindFor(text), addedAt: new Date(now).toISOString(), runs: [] };
@@ -248,6 +253,8 @@ export class Harvest {
   readonly store = new Someday();
   private ticking = false;
   private settling = new Set<string>();
+  /** Tasks with a start in flight: a tap and the minute tick must not make two worktrees for one task. */
+  private readonly starting = new Set<string>();
 
   /**
    * Every minute from the timer, only with the setting on. Reads the usage Paseo already holds
@@ -310,12 +317,25 @@ export class Harvest {
 
   /** The same start a scheduled job makes: its own worktree off the folder's branch, then the agent in it. */
   private async start(paseo: PaseoApi, task: SomedayTask, pick: NonNullable<ReturnType<typeof pickLane>>, how: { window: string | null; auto: boolean }): Promise<{ agentId: string; lane: string }> {
+    if (this.starting.has(task.id)) throw new Error("That task is already starting.");
+    this.starting.add(task.id);
+    try {
+      return await this.begin(paseo, task, pick, how);
+    } finally {
+      this.starting.delete(task.id);
+    }
+  }
+
+  private async begin(paseo: PaseoApi, task: SomedayTask, pick: NonNullable<ReturnType<typeof pickLane>>, how: { window: string | null; auto: boolean }): Promise<{ agentId: string; lane: string }> {
     const projectId = await projectFor(paseo, task.cwd);
     if (!projectId) throw new Error(`${task.cwd} isn't a Paseo project yet: open it once in Paseo.`);
+    // Without a base commit the run's own commits can't be counted later, and a clean worktree would
+    // look like a no-op and be archived. Read it before making anything to clean up.
+    const head = (await git(task.cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+    if (!isSha(head)) throw new Error("Couldn't read the commit this task would start from.");
     const title = `Someday · ${firstLine(task.text)}`.slice(0, 70);
     const ws = await paseo.workspaces.create({ source: { kind: "worktree", cwd: task.cwd, projectId, action: "branch-off" }, title } as never);
     const wsId = (ws as { id: string }).id;
-    const head = (await git(task.cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
     let agent: { id: string };
     try {
       agent = await (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
@@ -341,9 +361,36 @@ export class Harvest {
     this.settling.add(agent.id);
     try {
       await this.store.ready();
-      const dirty = await dirtyPaths(agent.cwd).catch(() => []);
-      const commits = isSha(meta.base) ? Number((await git(agent.cwd, ["rev-list", "--count", `${meta.base}..HEAD`]).catch(() => "0")).trim()) || 0 : 0;
+      if (!isAbsolute(agent.cwd)) {
+        console.error("Faro: harvest: the run has no folder to read; leaving it as it is:", agent.id);
+        return;
+      }
+      // A git that times out or fails is not the same as a clean worktree. `dirtyPaths` answers [] for
+      // both, which would archive work that is still there; keep the run open for the next look instead.
+      const status = await git(agent.cwd, ["status", "--porcelain=v1", "-z", "-unormal"], { timeout: 30_000 }).then(parseStatus, () => null);
+      const counted = isSha(meta.base)
+        ? await git(agent.cwd, ["rev-list", "--count", `${meta.base}..HEAD`], { timeout: 15_000 }).then(
+            (raw) => {
+              const n = Number(raw.trim());
+              return Number.isSafeInteger(n) && n >= 0 ? n : null;
+            },
+            () => null,
+          )
+        : null;
+      if (!status) {
+        console.error("Faro: harvest: couldn't read the worktree; leaving it for the next look:", agent.id);
+        return;
+      }
+      const dirty = status.entries;
+      const commits = counted ?? 0;
       if (!dirty.length && !commits) {
+        if (counted === null) {
+          // Its base was never recorded (an older run, a read that failed): the commits can't be
+          // counted, so it is not a no-op. Close it without touching the worktree.
+          console.error("Faro: harvest: the run has no usable base commit; leaving its worktree as it is:", agent.id);
+          this.store.verdict(agent.id, { verdict: "stopped" });
+          return;
+        }
         // The verdict first: the list shows it even if the archive fails.
         this.store.verdict(agent.id, { verdict: "no change", commits: 0, dirty: 0 });
         if (meta.workspaceId) await paseo.workspaces.archive(meta.workspaceId).catch((error: unknown) => console.error("Faro: harvest archive:", error));

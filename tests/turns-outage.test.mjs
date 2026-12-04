@@ -4,7 +4,7 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 const T = await load("/shared/turns.ts");
 const { isOutageError, outageWho, ownFlow, Outages, CONTINUE_TEXT } = await load("/server/outage.ts");
-const { isLimitError } = await load("/server/limits.ts");
+const { isLimitError, Limits } = await load("/server/limits.ts");
 const { recordSwitch, switchWhy } = await load("/server/modellog.ts");
 const { goalLine, doneLines, nextLine } = await load("/server/handoff.ts");
 
@@ -234,6 +234,63 @@ assert.equal(await o.recover(w.paseo), 0, "once");
 assert.equal(o.scheduled("A"), true);
 assert.equal(w.agents.get("B").metadata["faro.outage"], undefined);
 assert.ok(timers.at(-1).ms <= 20_000 && timers.at(-1).ms > 15_000);
+
+// A retry pressed on a card whose state is gone must not message an agent that is still initializing.
+w = world({ A: { title: "Build", provider: "claude", status: "initializing", metadata: {} } });
+o = mk(w);
+let early = await o.act(w.paseo, "A", "retry");
+assert.equal(early.ok, false);
+assert.equal(w.log.sends.length, 0, "an initializing thread is working");
+
+// Cancel or archive drops the queued try and the mark a restart would re-arm.
+w = world({ A: { title: "Build", provider: "claude", status: "error", metadata: {} } });
+o = mk(w);
+await o.onFailed(w.paseo, agentOf(w), err, retry);
+assert.equal(o.scheduled("A"), true);
+await o.abandon(w.paseo, agentOf(w));
+assert.equal(o.scheduled("A"), false);
+assert.equal(T.readOutage(w.agents.get("A").metadata), null, "no retry is left to wake");
+
+// A quota limit and a vendor outage are two resumes over one thread: the later one clears the other.
+w = world({ A: { title: "Build", provider: "claude", status: "error", metadata: {} } });
+o = mk(w);
+const lim = new Limits(async () => undefined);
+await o.onFailed(w.paseo, agentOf(w), err, retry);
+assert.equal(o.scheduled("A"), true);
+const wasError = console.error;
+console.error = () => undefined;
+try {
+  await lim.onLimit(w.paseo, agentOf(w), "You've hit your usage limit. Try again at 4:20 PM.", null);
+} finally {
+  console.error = wasError;
+}
+assert.equal(o.scheduled("A"), false, "the limit owns the thread now");
+assert.equal(T.readOutage(w.agents.get("A").metadata), null, "the outage timer and mark are gone");
+// The other order: a quota resume is armed, then an outage failure supersedes it.
+await lim.schedule(w.paseo, "A", new Date(clock + 3_600_000).toISOString());
+assert.equal(lim.scheduled("A"), true);
+await o.onFailed(w.paseo, agentOf(w), err, retry);
+assert.equal(lim.scheduled("A"), false, "the outage owns the thread now");
+assert.equal(w.agents.get("A").metadata["faro.limit"], undefined, "no quota mark is left to re-arm");
+assert.equal(T.readOutage(w.agents.get("A").metadata).state, "waiting");
+lim.dispose();
+o.dispose();
+
+// After a restart both marks can be on one agent: recovery must leave one timer and one mark.
+const bothMarks = {
+  "faro.limit": { resumeAt: new Date(clock + 3_600_000).toISOString() },
+  "faro.outage": { who: "Anthropic", att: 1, max: 6, nextAt: new Date(clock + 20_000).toISOString(), since: new Date(clock - 1000).toISOString(), state: "waiting", alt: null, message: "" },
+};
+w = world({ A: { title: "Build", provider: "claude", status: "error", metadata: bothMarks } });
+o = mk(w);
+const recovering = new Limits(async () => undefined);
+await Promise.all([recovering.recover(w.paseo), o.recover(w.paseo)]);
+const armed = [recovering.scheduled("A"), o.scheduled("A")].filter(Boolean).length;
+assert.equal(armed, 1, "one resume, not two");
+const left = T.readOutage(w.agents.get("A").metadata) ? w.agents.get("A").metadata["faro.limit"] : recovering.scheduled("A") ? w.agents.get("A").metadata["faro.outage"] : null;
+assert.equal(left, undefined, "the losing module's mark is gone");
+recovering.dispose();
+o.dispose();
 
 // ── The line on a model change ──
 assert.deepEqual(T.rereadOf({ contextWindowUsedTokens: 38_000, contextWindowMaxTokens: 1_000_000 }), { tokens: 38_000, share: 0.038 });

@@ -73,9 +73,10 @@ function cleanFiles(files: unknown): string[] {
   const out: string[] = [];
   for (const f of files) {
     if (typeof f !== "string") continue;
-    const path = f.trim().replace(/\\/g, "/").slice(0, CAPS.file);
+    // One line each: a path with a newline would otherwise add a line to what an agent reads back.
+    const path = f.trim().replace(/\\/g, "/").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, CAPS.file);
     // A key or an env file's name says little, but there is no reason to keep it here.
-    if (!path || isSecretPath(path) || out.includes(path)) continue;
+    if (!path || isSecretPath(path) || isSecretPath(path.trim()) || out.includes(path)) continue;
     out.push(path);
     if (out.length >= CAPS.files) break;
   }
@@ -123,7 +124,10 @@ export function parseRecord(line: string): MemoryRecord | null {
 /** A JSONL file into records, oldest first, the last copy of an id winning. */
 export function parseRecords(text: string): MemoryRecord[] {
   const byId = new Map<string, MemoryRecord>();
-  for (const line of text.split(/\r?\n/)) {
+  // A file saved once by a Windows editor may start with a byte-order mark; the first record is still
+  // a record, and dropping it would also make the store rewrite the whole file without it.
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  for (const line of body.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const r = parseRecord(line);
     if (!r) continue;
@@ -161,8 +165,9 @@ export function projectFromCommonDir(commonDir: string): string | null {
   const dir = commonDir.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   if (!dir || !/(?:^|\/)\.git$/.test(dir)) return null;
   const parent = dir.slice(0, -".git".length).replace(/\/+$/, "");
-  // "/.git" is the root's own; "C:/.git" keeps its slash.
-  return parent || (dir.startsWith("/") ? "/" : null);
+  // "/.git" is the root's own; "C:/.git" keeps its slash (a bare "C:" is drive-relative on Windows).
+  if (parent) return /^[A-Za-z]:$/.test(parent) ? `${parent}/` : parent;
+  return dir.startsWith("/") ? "/" : null;
 }
 
 /** The key a project goes by: its folder, normalised the way Faro keys folders everywhere. */
@@ -709,7 +714,12 @@ export type Dismissed = { project: string; text: string };
 export function suggestRules(rules: readonly MemoryRecord[], opts: { dismissed?: readonly Dismissed[]; covered?: ReadonlyArray<{ project: string; text: string }>; minThreads?: number } = {}): Suggestion[] {
   const min = opts.minThreads ?? 2;
   const byProject = new Map<string, MemoryRecord[]>();
-  for (const r of rules) if (r.kind === "rule" && r.ask) byProject.set(r.project, [...(byProject.get(r.project) ?? []), r]);
+  for (const r of rules) {
+    if (r.kind !== "rule" || !r.ask) continue;
+    const list = byProject.get(r.project);
+    if (list) list.push(r);
+    else byProject.set(r.project, [r]);
+  }
   const out: Suggestion[] = [];
   for (const [project, list] of byProject) {
     const groups: MemoryRecord[][] = [];

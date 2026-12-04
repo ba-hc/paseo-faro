@@ -1,7 +1,9 @@
-import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { GitFile } from "../shared/contracts";
+import { normPath } from "../shared/path";
 import { run } from "./faro";
+import { nativeCall } from "./native";
 
 const EMPTY = {
   isRepo: false,
@@ -32,10 +34,15 @@ const tops = new Map<string, { at: number; top: string | null }>();
  */
 export async function gitTopOf(cwd: string, now = Date.now()): Promise<string | null> {
   if (!cwd || !isAbsolute(cwd)) return null;
-  const hit = tops.get(cwd);
+  const key = normPath(cwd);
+  const hit = tops.get(key);
   if (hit && now - hit.at < TOP_MS) return hit.top;
   let top: string | null = null;
-  if (await stat(cwd).then((s) => s.isDirectory(), () => false)) {
+  // The sidecar answers from the repository it already has open; the file walk below stays as
+  // the answer when it is off, missing, or only asked for a bare repository.
+  const native = await nativeCall<{ top: string | null }>("top", cwd).catch(() => null);
+  if (typeof native?.top === "string" && native.top) top = native.top;
+  else if (await stat(cwd).then((s) => s.isDirectory(), () => false)) {
     for (let dir = resolve(cwd); ; ) {
       if (await stat(join(dir, ".git")).then(() => true, () => false)) {
         top = dir;
@@ -47,7 +54,7 @@ export async function gitTopOf(cwd: string, now = Date.now()): Promise<string | 
     }
   }
   if (tops.size >= 500) tops.clear();
-  tops.set(cwd, { at: now, top });
+  tops.set(key, { at: now, top });
   return top;
 }
 
@@ -59,9 +66,10 @@ export async function gitTopOf(cwd: string, now = Date.now()): Promise<string | 
 const READS = new Set(["rev-parse", "status", "for-each-ref", "diff", "log", "ls-files", "show", "merge-base", "cat-file", "ls-tree", "symbolic-ref", "rev-list", "describe", "name-rev", "blame", "shortlog", "grep"]);
 const reading = new Map<string, Promise<string>>();
 
-export function git(cwd: string, args: string[], opts: { timeout?: number } = {}): Promise<string> {
+export function git(cwd: string, args: string[], opts: { timeout?: number; signal?: AbortSignal } = {}): Promise<string> {
   const timeout = opts.timeout ?? 8000;
-  if (!READS.has(args[0] ?? "")) return runGit(cwd, args, timeout);
+  // An aborted read must not be shared: its rejection would answer the next caller too.
+  if (!READS.has(args[0] ?? "") || opts.signal) return runGit(cwd, args, timeout, opts.signal);
   const key = `${timeout}\0${cwd}\0${args.join("\0")}`;
   const running = reading.get(key);
   if (running) return running;
@@ -72,7 +80,7 @@ export function git(cwd: string, args: string[], opts: { timeout?: number } = {}
   return started;
 }
 
-async function runGit(cwd: string, args: string[], timeout: number): Promise<string> {
+async function runGit(cwd: string, args: string[], timeout: number, signal?: AbortSignal): Promise<string> {
   // Paths as they are (no octal escapes for "diseño.ts"), and no pager or colour. A read such as
   // `status` doesn't rewrite your index (or take its lock while you run git yourself).
   const { stdout } = await run("git", ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args], {
@@ -81,6 +89,7 @@ async function runGit(cwd: string, args: string[], timeout: number): Promise<str
     maxBuffer: 4 * 1024 * 1024,
     timeout,
     windowsHide: true,
+    ...(signal ? { signal } : {}),
   });
   return stdout;
 }
@@ -109,6 +118,7 @@ export function parseStatus(raw: string): { head: StatusHead; entries: StatusEnt
       head.behind = Number(/behind (\d+)/.exec(info)?.[1] ?? 0);
       continue;
     }
+    if (field.length < 4) continue;
     const code = field.slice(0, 2);
     const path = field.slice(3);
     entries.push({ path, code: code.trim() || "M" });
@@ -149,7 +159,8 @@ export function parseNumstat(raw: string): Map<string, { additions: number; dele
 async function lineCount(cwd: string, path: string): Promise<number> {
   try {
     const full = join(cwd, path);
-    const info = await stat(full);
+    // lstat: an untracked symlink shouldn't make the line count (or the read) follow it.
+    const info = await lstat(full);
     if (!info.isFile() || info.size > 512 * 1024) return 0;
     const data = await readFile(full);
     if (data.includes(0)) return 0;
@@ -173,6 +184,8 @@ async function hasHead(cwd: string): Promise<boolean> {
 /** The current commit, or null in a repo with none yet or outside a repo. */
 export async function gitHead(cwd: string): Promise<string | null> {
   if (!isAbsolute(cwd)) return null;
+  const native = await nativeCall<{ head: string | null }>("head", cwd).catch(() => null);
+  if (native && (native.head === null || typeof native.head === "string")) return native.head?.trim().slice(0, 12) || null;
   try {
     return (await git(cwd, ["rev-parse", "--short=12", "HEAD"])).trim() || null;
   } catch {
@@ -180,14 +193,26 @@ export async function gitHead(cwd: string): Promise<string | null> {
   }
 }
 
-/** Paths with uncommitted changes, untracked included. Empty outside a repo. */
-export async function dirtyPaths(cwd: string): Promise<string[]> {
-  if (!isAbsolute(cwd)) return [];
+/**
+ * Paths with uncommitted changes, untracked included. Null when git failed or timed out: a caller
+ * that reads "nothing changed" must not act on a read it doesn't have. Empty for a clean tree.
+ */
+export async function dirtyPathsOrNull(cwd: string): Promise<string[] | null> {
+  if (!isAbsolute(cwd)) return null;
+  const native = await nativeCall<{ entries: StatusEntry[] }>("status", cwd).catch(() => null);
+  if (Array.isArray(native?.entries) && native.entries.every((entry) => typeof entry?.path === "string")) {
+    return native.entries.map((entry) => entry.path);
+  }
   try {
     return parseStatus(await git(cwd, ["status", "--porcelain=v1", "-z", "-unormal"])).entries.map((e) => e.path);
   } catch {
-    return [];
+    return null;
   }
+}
+
+/** Paths with uncommitted changes, untracked included. Empty outside a repo or when the read fails. */
+export async function dirtyPaths(cwd: string): Promise<string[]> {
+  return (await dirtyPathsOrNull(cwd)) ?? [];
 }
 
 const EXPAND_DIRS = 10;
@@ -226,22 +251,52 @@ export async function gitSummary(cwd: string) {
   if (!isAbsolute(cwd)) return EMPTY;
   try {
     if (!(await stat(cwd)).isDirectory()) return EMPTY;
-    await git(cwd, ["rev-parse", "--is-inside-work-tree"]);
   } catch {
     return EMPTY;
   }
 
+  // One native read gives the repository check, the branch line and the entries; when it is off
+  // or failed, the same git calls answer exactly as before.
+  let head: StatusHead | null = null;
+  let listed: StatusEntry[] | null = null;
+  let has: boolean | null = null;
+  const native = await nativeCall<{ head: StatusHead; entries: StatusEntry[]; hasHead?: boolean }>("status", cwd, ["--branch"]).catch(() => null);
+  const nativeHead = native?.head;
+  if (
+    nativeHead &&
+    typeof nativeHead === "object" &&
+    (nativeHead.branch === null || typeof nativeHead.branch === "string") &&
+    (nativeHead.upstream === null || typeof nativeHead.upstream === "string") &&
+    typeof nativeHead.ahead === "number" &&
+    typeof nativeHead.behind === "number" &&
+    Array.isArray(native.entries) &&
+    native.entries.every((entry) => typeof entry?.path === "string" && typeof entry.code === "string")
+  ) {
+    head = nativeHead;
+    listed = native.entries.map(({ path, code }) => ({ path, code }));
+    has = typeof native.hasHead === "boolean" ? native.hasHead : null;
+  }
+  if (!head || !listed) {
+    try {
+      await git(cwd, ["rev-parse", "--is-inside-work-tree"]);
+    } catch {
+      return EMPTY;
+    }
+    const raw = await git(cwd, ["status", "--porcelain=v1", "--branch", "-z", "-unormal"]).catch(() => "");
+    const parsed = parseStatus(raw);
+    head = parsed.head;
+    listed = parsed.entries;
+  }
+
   // A repo made by "New" has no commit yet: compare against the empty tree instead of HEAD.
-  const base = (await hasHead(cwd)) ? "HEAD" : EMPTY_TREE;
+  const base = (has ?? (await hasHead(cwd))) ? "HEAD" : EMPTY_TREE;
   // -unormal: an untracked folder is one line ("dist/"), not every file in it. With -uall a
   // missing .gitignore for a build or dataset folder made status walk it until the timeout.
-  const [status, numstat, log] = await Promise.all([
-    git(cwd, ["status", "--porcelain=v1", "--branch", "-z", "-unormal"]).catch(() => ""),
+  const [numstat, log] = await Promise.all([
     git(cwd, ["diff", base, "--numstat", "-z", "-M"]).catch(() => ""),
     base === "HEAD" ? git(cwd, ["log", "-6", "--pretty=format:%h%x1f%s%x1f%cr"]).catch(() => "") : Promise.resolve(""),
   ]);
 
-  const { head, entries: listed } = parseStatus(status);
   const entries = await expandUntracked(cwd, listed);
   const counts = parseNumstat(numstat);
   const untracked = entries.filter((e) => e.code === "??" && !counts.has(e.path)).slice(0, 40);
@@ -262,6 +317,8 @@ export async function gitSummary(cwd: string) {
       const [hash = "", subject = "", relative = ""] = line.split("\x1f");
       return { hash, subject, relative };
     });
+  // The totals describe the files that are actually returned, not rows the panel never sees.
+  const shown = files.slice(0, 500);
 
   return {
     isRepo: true,
@@ -269,9 +326,9 @@ export async function gitSummary(cwd: string) {
     upstream: head.upstream,
     ahead: head.ahead,
     behind: head.behind,
-    files: files.slice(0, 500),
-    additions: files.reduce((sum, f) => sum + f.additions, 0),
-    deletions: files.reduce((sum, f) => sum + f.deletions, 0),
+    files: shown,
+    additions: shown.reduce((sum, f) => sum + f.additions, 0),
+    deletions: shown.reduce((sum, f) => sum + f.deletions, 0),
     commits,
   };
 }
@@ -286,17 +343,18 @@ const shared = new Map<string, { value: Promise<Summary>; doneAt: number | null 
  * committing) calls gitSummary itself, fresh.
  */
 export function sharedGitSummary(cwd: string): Promise<Summary> {
-  const hit = shared.get(cwd);
+  const key = normPath(cwd);
+  const hit = shared.get(key);
   if (hit && (hit.doneAt === null || Date.now() - hit.doneAt < SHARED_MS)) return hit.value;
   const entry: { value: Promise<Summary>; doneAt: number | null } = { value: gitSummary(cwd), doneAt: null };
-  shared.set(cwd, entry);
+  shared.set(key, entry);
   if (shared.size > 100) shared.delete(shared.keys().next().value as string);
   entry.value.then(
     () => {
       entry.doneAt = Date.now();
     },
     () => {
-      if (shared.get(cwd) === entry) shared.delete(cwd);
+      if (shared.get(key) === entry) shared.delete(key);
     },
   );
   return entry.value;
@@ -305,20 +363,32 @@ export function sharedGitSummary(cwd: string): Promise<Summary> {
 /** Faro's own scratch, at any depth: screenshots, Restart fresh notes, a captain's ledger. */
 export const SCRATCH_PATTERNS = [".faro/shots/", ".faro/progress.md", ".faro/progress-*.md", ".faro/ledger.md"];
 const excluded = new Set<string>();
+const EXCLUDED_MAX = 500;
+const EXCLUDE_MAX_BYTES = 1024 * 1024;
 
 /**
  * Keeps Faro's scratch out of `git status` and `git add -A` for this clone only, through
  * `.git/info/exclude` (never a .gitignore you'd have to commit). Adds only the lines it lacks,
- * once per folder per daemon run.
+ * once per folder per daemon run. A failed read is retried later; a filter that isn't a regular
+ * file is left alone, so a symlink in the repository can't redirect the append outside it.
  */
 export async function excludeScratch(cwd: string): Promise<void> {
-  if (!isAbsolute(cwd) || excluded.has(cwd)) return;
-  excluded.add(cwd);
+  if (!isAbsolute(cwd)) return;
+  const key = normPath(cwd);
+  if (excluded.has(key)) return;
+  if (excluded.size >= EXCLUDED_MAX) excluded.delete(excluded.values().next().value as string);
+  excluded.add(key);
   try {
     // --git-path follows worktrees to the shared info/exclude.
     const rel = (await git(cwd, ["rev-parse", "--git-path", "info/exclude"])).trim();
-    if (!rel) return;
+    if (!rel) {
+      excluded.delete(key);
+      return;
+    }
     const file = isAbsolute(rel) ? rel : join(cwd, rel);
+    const info = await lstat(file).catch(() => null);
+    // Never append through a symlink, and leave a surprising file alone. Missing is fine: it will be created.
+    if (info && (!info.isFile() || info.size > EXCLUDE_MAX_BYTES)) return;
     const current = await readFile(file, "utf8").catch(() => "");
     const have = new Set(current.split(/\r?\n/).map((l) => l.trim()));
     const missing = SCRATCH_PATTERNS.filter((p) => !have.has(p));
@@ -327,6 +397,7 @@ export async function excludeScratch(cwd: string): Promise<void> {
     const lead = current && !current.endsWith("\n") ? "\n" : "";
     await appendFile(file, `${lead}# Faro scratch (local only)\n${missing.join("\n")}\n`);
   } catch {
-    // Not a repo, or read-only: nothing to keep out.
+    // Not a repo, or read-only: retry on the next call instead of forgetting it for this run.
+    excluded.delete(key);
   }
 }

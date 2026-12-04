@@ -83,14 +83,26 @@ export async function openBootApi(load: HostRequire | null, env: NodeJS.ProcessE
     await client.close().catch(() => undefined);
     throw error;
   }
-  const paseo = root.createPaseoApi(client);
+  let paseo: PaseoApi;
+  try {
+    paseo = root.createPaseoApi(client);
+  } catch (error) {
+    // The socket is already connected: a client that can't be wrapped must not stay open.
+    await client.close().catch(() => undefined);
+    throw error;
+  }
   let closed = false;
   return {
     paseo,
     close: async () => {
       if (closed) return;
       closed = true;
-      await (paseo as { dispose?: () => Promise<void> }).dispose?.().catch(() => undefined);
+      // Disposal must never keep the socket open: close the client whatever it does.
+      try {
+        await (paseo as { dispose?: () => Promise<void> }).dispose?.();
+      } catch {
+        // The client below still closes.
+      }
       await client.close().catch(() => undefined);
     },
   };
@@ -113,6 +125,8 @@ export class BootLink {
   private api: BootApi | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  private released = false;
+  private opening = false;
   private tries = 0;
   private readonly open: () => Promise<BootApi>;
   private readonly opts: BootLinkOptions;
@@ -123,6 +137,8 @@ export class BootLink {
   }
 
   start(): void {
+    // Once only: a second timer would race the first attempt.
+    if (this.stopped || this.released || this.timer || this.api || this.opening) return;
     this.schedule(this.opts.delayMs);
   }
 
@@ -133,12 +149,13 @@ export class BootLink {
 
   /** The plugin's own API arrived: stop trying, and close after `graceMs` so a timer run in flight can finish. */
   release(graceMs: number): void {
+    this.released = true;
     this.clear();
     const api = this.api;
     this.api = null;
     if (!api) return;
     this.opts.log?.("Faro: timers moved to the plugin's own API.");
-    const timer = setTimeout(() => void api.close(), graceMs);
+    const timer = setTimeout(() => void api.close().catch(() => undefined), graceMs);
     (timer as { unref?: () => void }).unref?.();
   }
 
@@ -156,17 +173,19 @@ export class BootLink {
   }
 
   private schedule(ms: number): void {
+    this.clear();
     this.timer = setTimeout(() => void this.attempt(), ms);
     (this.timer as { unref?: () => void }).unref?.();
   }
 
   private async attempt(): Promise<void> {
     this.timer = null;
-    if (this.stopped || this.opts.hasPlugin() || this.api) return;
+    if (this.stopped || this.released || this.opts.hasPlugin() || this.api) return;
     this.tries++;
+    this.opening = true;
     try {
       const api = await this.open();
-      if (this.stopped || this.opts.hasPlugin()) {
+      if (this.stopped || this.released || this.opts.hasPlugin()) {
         await api.close();
         return;
       }
@@ -174,12 +193,14 @@ export class BootLink {
       this.opts.log?.("Faro: timers started on a connection of their own, until the first hook.");
       this.opts.onOpen?.(api.paseo);
     } catch (error) {
-      if (this.stopped || this.opts.hasPlugin()) return;
+      if (this.stopped || this.released || this.opts.hasPlugin()) return;
       if (error instanceof BootUnavailable || this.tries >= this.opts.maxTries) {
         this.opts.log?.(`Faro: timers wait for the first activity (${message(error)}).`);
         return;
       }
       this.schedule(this.opts.retryMs);
+    } finally {
+      this.opening = false;
     }
   }
 }

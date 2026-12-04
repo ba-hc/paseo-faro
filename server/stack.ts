@@ -94,6 +94,7 @@ function plumb(args: string[], o: Plumb): Promise<Buffer> {
       child.kill();
       finish(() => reject(new Error("git took too long")));
     }, o.timeout ?? 60_000);
+    (timer as { unref?: () => void }).unref?.();
     child.stdout.on("data", (b: Buffer) => {
       size += b.length;
       if (size > max) {
@@ -199,17 +200,20 @@ export async function importDeps(top: string, head: string, base: string, change
     seen.add(k);
     deps.push(d);
   };
-  const now = await graphAt(top, head, changes.filter((c) => c.status !== "D").map((c) => c.path));
+  const deleted = changes.filter((c) => c.status === "D");
+  // The base's own names for what the branch changed: a renamed file is its old path there.
+  const key = new Map<string, string>();
+  if (deleted.length) for (const c of changes) if (c.status !== "A") key.set(c.was ?? c.path, c.path);
+  // HEAD's graph and the base's are independent: read them together instead of one git burst after another.
+  const [now, before] = await Promise.all([
+    graphAt(top, head, changes.filter((c) => c.status !== "D").map((c) => c.path)),
+    deleted.length ? graphAt(top, base, [...key.keys()]) : Promise.resolve(null),
+  ]);
   for (const c of changes) {
     if (c.status === "D") continue;
     for (const importer of importersOf(now.rev, c.path)) if (changed.has(importer)) add({ path: importer, needs: c.path, kind: "import" });
   }
-  const deleted = changes.filter((c) => c.status === "D");
-  if (deleted.length) {
-    // The base's own names for what the branch changed: a renamed file is its old path there.
-    const key = new Map<string, string>();
-    for (const c of changes) if (c.status !== "A") key.set(c.was ?? c.path, c.path);
-    const before = await graphAt(top, base, [...key.keys()]);
+  if (before) {
     for (const d of deleted) {
       for (const importer of importersOf(before.rev, d.path)) {
         const user = key.get(importer);
@@ -260,13 +264,15 @@ async function compute(top: string, branch: string, head: string, base: string):
   if (quick.status === "small") return { kind: "plan", top, branch, head, base, plan: quick, note: null };
   let note: string | null = null;
   let deps: Dep[] = [];
+  // The commits and the import graph are independent git reads; one may take seconds on a large branch.
+  const commitsP = commitGroups(top, base, head).catch(() => null);
   try {
     deps = await importDeps(top, head, base, changes);
   } catch {
     // Without the imports the order is only by folder, and the card says so.
     note = stackWhy.noImports;
   }
-  const commits = await commitGroups(top, base, head).catch(() => null);
+  const commits = await commitsP;
   const plan = cleanPlan(planStack({ changes, deps, tests: pairTests(changes, deps, isNamedTest), commits }));
   return { kind: "plan", top, branch, head, base, plan, note };
 }
@@ -529,6 +535,8 @@ export async function checkPieces(ctx: CheckCtx): Promise<CheckCore> {
 
 const RESULTS_KEY = "stackResults";
 const FOLDERS_KEPT = 20;
+/** Failed checks kept for the card, like the results: a long-running daemon doesn't keep every folder's error. */
+const ERRORS_KEPT = 50;
 
 const stored = (): Record<string, unknown> => {
   const value: unknown = faroState.get(RESULTS_KEY);
@@ -687,7 +695,9 @@ export function registerStack(server: PluginServerContext, deps: StackDeps = {})
     })()
       .catch((error) => {
         if (error instanceof Stopped) return;
+        lastError.delete(key);
         lastError.set(key, `Faro couldn't finish checking the pieces: ${firstLine(error)}`);
+        while (lastError.size > ERRORS_KEPT) lastError.delete(lastError.keys().next().value as string);
         console.error("Faro: stack:", error);
       })
       .finally(() => {

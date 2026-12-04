@@ -9,7 +9,7 @@ import { Fragment, createElement, useEffect, useId, useMemo, useRef, useSyncExte
 import { Animated, Easing, Platform, Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import { ASCII_CYCLE, ASCII_FRAME_MS, lighthouseFrame } from "./lighthouse";
 import { faroLogoSvg, markOf, markSvg } from "./logos";
-import { R, SANS, T, alpha, isLight, type Colors, type Hover } from "./tokens";
+import { R, SANS, T, alpha, isLight, type Colors, type Hover, accentInk } from "./tokens";
 import { edge, useEase, useReducedMotion } from "./ui";
 import { ensureMotionCss, pageAsleep } from "./web";
 
@@ -228,7 +228,7 @@ export function AsciiLighthouse({ c, caption, small = false, still = false }: { 
             {i > 0 ? "\n" : null}
             {line.map((run, j) =>
               run.beam ? (
-                <Text key={j} style={{ color: c.accent }}>
+                <Text key={j} style={{ color: accentInk(c) }}>
                   {run.text}
                 </Text>
               ) : (
@@ -340,7 +340,7 @@ export function EmptyState({
           ]}
         >
           {action.icon ? <Icon name={action.icon} size={13} color={c.accent} /> : null}
-          <Text style={{ color: c.accent, fontSize: 13, fontWeight: "600", fontFamily: SANS }}>{action.label}</Text>
+          <Text style={{ color: accentInk(c), fontSize: 13, fontWeight: "600", fontFamily: SANS }}>{action.label}</Text>
         </Pressable>
       ) : null}
     </View>

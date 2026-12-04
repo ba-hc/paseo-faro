@@ -4,7 +4,7 @@
  * composer's Tools attach a diff or a failure without the agent reading files to find them.
  */
 import type { PaseoApi } from "./paseo";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { CHECK_META, type FaroValues } from "../shared/contracts";
 import { failureExcerpt, stripAnsi } from "../shared/clean";
@@ -16,6 +16,7 @@ import { git, gitSummary } from "./git";
 import { insights } from "./insights";
 import { projectConfig } from "./project";
 import { steering } from "./steer";
+import { realUnder } from "./trust";
 
 const NL = "\n";
 const DIFF_MAX = 12_000;
@@ -160,9 +161,20 @@ export async function fileDiff(cwd: string, path: string): Promise<{ diff: strin
   if (!file) throw new Error("That file has no changes.");
   let diff = (await git(cwd, ["diff", "--no-color", "HEAD", "-M", "--", path]).catch(() => "")).trim();
   if (!diff) {
-    // Untracked: no diff against HEAD yet, so its content as additions.
-    const text = await readFile(join(cwd, path), "utf8").catch(() => "");
-    diff = text ? text.split(/\r?\n/).slice(0, 400).map((l) => `+${l}`).join("\n") : "(binary or empty)";
+    // Untracked: no diff against HEAD yet, so its content as additions. lstat first: reading a
+    // symlink would show whatever it points at, which may be outside the repo or a secret.
+    const full = join(cwd, path);
+    const info = await lstat(full).catch(() => null);
+    if (info?.isSymbolicLink()) diff = "(symlink: not followed)";
+    else if (!info?.isFile()) diff = "(not a file)";
+    else {
+      const real = await realUnder(cwd, full);
+      if (!real) diff = "(symlink: not followed)";
+      else {
+        const text = await readFile(real, "utf8").catch(() => "");
+        diff = text ? text.split(/\r?\n/).slice(0, 400).map((l) => `+${l}`).join("\n") : "(binary or empty)";
+      }
+    }
   }
   // A diff is shown as it is: cleanOutput would fold repeated or passing-looking lines into one.
   const clean = stripAnsi(diff);

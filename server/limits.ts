@@ -1,8 +1,10 @@
 import type { PaseoApi } from "./paseo";
 import { billingOf, costsExtra, type Billing } from "../shared/billing";
 import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND, LIMIT_META, LIMIT_OPEN_META, ROUTE_META, type FaroValues } from "../shared/contracts";
-import { KIND_LABEL, classify, healthByProvider, laneLabel, pickConfig, subscriptionOf, vendorOf, type TaskKind } from "../shared/router";
-import { DELEGATED_BY, readFleet, routeMeta, routeNow } from "./fleet";
+import { KIND_LABEL, classify, gatewayOf, healthByProvider, laneLabel, pickConfig, subscriptionOf, vendorOf, type RouteRequest, type TaskKind } from "../shared/router";
+import { costClass, freeTwins } from "../shared/prices";
+import { sourceMatches } from "../shared/accounts";
+import { DELEGATED_BY, markExhausted, readFleet, routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
 import { firstRequest, latestExchange } from "./timeline";
 import { insights } from "./insights";
@@ -24,6 +26,15 @@ export function isLimitError(message: string | null | undefined): boolean {
   return WEAK.filter((re) => re.test(message)).length >= 2;
 }
 
+/**
+ * Where a thread that hit a quota limit goes next (1.23): an OpenCode model with a free twin goes
+ * to the twin (same model, $0, no other gateway's quota); anything else to another vendor.
+ */
+export function fallbackAsk(provider: string, model: string | null, vendor: string): Pick<RouteRequest, "twinOf" | "avoidVendors"> {
+  if (model && costClass(provider, model) !== "free" && costClass(provider, model) !== "plan" && freeTwins(model).length) return { twinOf: model };
+  return { avoidVendors: [vendor] };
+}
+
 /** A timestamp from a reset string, or null when it doesn't parse. */
 export function resetTime(resetsAt: string | null | undefined): number | null {
   if (!resetsAt) return null;
@@ -42,7 +53,96 @@ type AgentLike = {
   parentAgentId?: string | null;
   labels?: Record<string, string> | null;
   modeId?: string | null;
+  thinking?: string | null;
+  status?: string;
 };
+
+/**
+ * A quota window and a vendor outage are two episodes over one agent: each owns a timer and a mark,
+ * and each sends the same "continue" when it ends. Only one may own an agent at a time, or a limit
+ * card and an outage retry would both send a turn. The later episode claims the agent and clears the
+ * other's timer and metadata.
+ */
+type EpisodeSibling = {
+  /** Whether this module has a pending timer or a mark on the agent. */
+  present: (agentId: string, metadata: Readonly<Record<string, unknown>> | null | undefined) => boolean;
+  /** Drops its timer and its mark. */
+  clear: (paseo: PaseoApi, agentId: string) => Promise<void> | void;
+};
+
+const episodeOwners = new Map<string, string>();
+const episodeSiblings = new Map<string, EpisodeSibling>();
+
+export function registerEpisodeSibling(name: string, sibling: EpisodeSibling): void {
+  episodeSiblings.set(name, sibling);
+}
+
+/** Whether this module is still the one deciding what happens to the agent. */
+export function holdsEpisode(name: string, agentId: string): boolean {
+  return episodeOwners.get(agentId) === name;
+}
+
+export function releaseEpisode(name: string, agentId: string): void {
+  if (episodeOwners.get(agentId) === name) episodeOwners.delete(agentId);
+}
+
+export function releaseEpisodes(name: string): void {
+  for (const [agentId, owner] of episodeOwners) if (owner === name) episodeOwners.delete(agentId);
+}
+
+/** Another module claimed the agent after this one started. */
+export function claimedByOther(name: string, agentId: string): boolean {
+  const owner = episodeOwners.get(agentId);
+  return !!owner && owner !== name;
+}
+
+/**
+ * Claims the agent for one module, clearing a sibling's pending timer and mark first. The claim is
+ * transient: callers release it when their decision is made, and the timer/mark that remains is the
+ * episode's lasting state. A concurrent claim by either module makes `holdsEpisode` false, so the
+ * loser stops before it schedules a second resume.
+ */
+export async function claimEpisode(
+  name: string,
+  paseo: PaseoApi,
+  agentId: string,
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+): Promise<void> {
+  episodeOwners.set(agentId, name);
+  for (const [other, sibling] of episodeSiblings) {
+    if (other === name || !sibling.present(agentId, metadata)) continue;
+    try {
+      await sibling.clear(paseo, agentId);
+    } catch (error) {
+      console.error(`Faro: ${other} episode:`, error);
+    }
+  }
+}
+
+/**
+ * Threads whose hand-off is being created. The vendor hand-off and the same-vendor account
+ * continuation share it: a card tap and an automatic move must not start the task twice.
+ */
+const moving = new Set<string>();
+
+export function beginMove(agentId: string): () => void {
+  if (moving.has(agentId)) throw new Error("That thread is already being handed off.");
+  moving.add(agentId);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    moving.delete(agentId);
+  };
+}
+
+export function moveInProgress(agentId: string): boolean {
+  return moving.has(agentId);
+}
+
+export function releaseMoves(): void {
+  moving.clear();
+}
 
 /**
  * Whether the autoHandoff setting lets Faro move this agent to another vendor without asking.
@@ -57,13 +157,25 @@ export function autoHandoffFor(mode: FaroValues["autoHandoff"] | undefined, agen
   return typeof agent.metadata[DELEGATED_BY] === "string" || !!agent.parentAgentId;
 }
 
+/**
+ * The quota sources that belong to one provider: exact ids, or their pooled "provider:account" form.
+ * `healthByProvider` folds accounts of one subscription together and keeps the healthiest, which is
+ * right for routing but would give the wrong reset time for the account that actually ran out.
+ */
+function sourcesOf(quotas: Awaited<ReturnType<typeof readFleet>>["quotas"], provider: string) {
+  return quotas.filter((q) => sourceMatches(q.sourceId, provider));
+}
+
 /** When the provider's tightest window resets, from Paseo's usage reports. */
 async function resetFor(paseo: PaseoApi, provider: string): Promise<string | null> {
   try {
     const fleet = await readFleet(paseo, true);
-    const health = healthByProvider(fleet.quotas, Date.now()).get(subscriptionOf(provider));
+    const now = Date.now();
+    const exact = sourcesOf(fleet.quotas, provider);
+    // No source of its own (a wrapper provider): fall back to its subscription pool.
+    const health = healthByProvider(exact.length ? exact : fleet.quotas, now).get(subscriptionOf(provider));
     const at = resetTime(health?.resetsAt);
-    if (health?.resetsAt && at != null && at > Date.now()) return health.resetsAt;
+    if (health?.resetsAt && at != null && at > now) return health.resetsAt;
   } catch {
     // No usage report: the card still offers a hand-off.
   }
@@ -177,110 +289,187 @@ export type HandoffInfo = { paseo: PaseoApi; from: AgentLike; childId: string; l
 
 export class Limits {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Bumped whenever a timer is cleared: a callback that already started must not resume. */
+  private epochs = new Map<string, number>();
+  /** Metadata writes per agent, in call order: a slow write must not land after the one that supersedes it. */
+  private patches = new Map<string, Promise<void>>();
+  /** Limit failures being handled for one agent, so two hooks cannot open two cards or two resumes. */
+  private handling = new Set<string>();
   private recovered = false;
+  /** Card ids only need to be unique in one daemon run: a counter keeps two in one millisecond apart. */
+  private cards = 0;
   private notify: (n: LimitNotice) => Promise<void>;
   /** Called after each hand-off lands; a failure in it never undoes the hand-off. */
   afterHandoff: ((info: HandoffInfo) => void | Promise<void>) | null = null;
 
   constructor(notify: (n: LimitNotice) => Promise<void>) {
     this.notify = notify;
+    registerEpisodeSibling("limits", {
+      present: (agentId, metadata) => this.timers.has(agentId) || markOf(metadata) !== null,
+      clear: async (paseo, agentId) => {
+        this.clearTimer(agentId);
+        releaseEpisode("limits", agentId);
+        await this.unmark(paseo, agentId);
+      },
+    });
   }
 
   /** Called when a turn failed on a quota error. Adds a card, notifies and schedules a resume. */
   async onLimit(paseo: PaseoApi, agent: AgentLike, message: string, values: FaroValues | null, pinned = false): Promise<void> {
-    const vendor = vendorOf(agent.provider, agent.model ?? null);
-    const kind = kindOf(agent);
-    const [resetsAt, alternative, resumedBy] = await Promise.all([
-      resetFor(paseo, agent.provider),
-      routeNow(paseo, values, { kind, avoidVendors: [vendor] })
-        .then((r) => r.picks[0] ?? null)
-        .catch(() => null),
-      externalResumer(paseo),
-    ]);
-    // With Usage Auto Resume on the host, it sends the "continue"; Faro only offers the hand-off.
-    const auto = !!values?.autoResume && !!resetsAt && !resumedBy;
-    const at = new Date().toISOString();
-    // Marked open before the card lands, so the card never reads as settled in between.
-    await paseo.agents
-      .ref(agent.id)
-      .setMetadata({ [LIMIT_OPEN_META]: at })
-      .catch((error: unknown) => console.error("Faro: limit mark:", error));
+    // Two failure hooks for one thread would open two cards and possibly two children.
+    if (this.handling.has(agent.id)) return;
+    this.handling.add(agent.id);
     try {
-      await paseo.agents.ref(agent.id).timeline.append({
-        type: "plugin",
-        id: `limit-${agent.id}-${Date.now()}`,
-        kind: LIMIT_KIND,
-        version: 1,
-        data: {
-          agentId: agent.id,
-          provider: agent.provider,
-          message: message.slice(0, 280),
-          resetsAt,
-          alternative: alternative && alternative.score > -5 ? laneLabel(alternative) : null,
-          autoResume: auto,
-          resumedBy,
-          at,
-        },
-      });
-    } catch (error) {
-      console.error("Faro: limit card:", error);
+      await this.onLimitNow(paseo, agent, message, values, pinned);
+    } finally {
+      this.handling.delete(agent.id);
     }
-    // Another vendor with quota: avoiding the author's vendor is only a penalty in the router, so its own lane can still top the list.
-    const vendorAvailable = !!alternative && alternative.score > -5 && alternative.lane.vendor !== vendor;
-    // Inside its own vendor first (1.12 G): your other account on its own, or paid credits as the
-    // last resort when Settings say Allowed. Nothing named, or the setting asks, and it is null.
+  }
+
+  private async onLimitNow(paseo: PaseoApi, agent: AgentLike, message: string, values: FaroValues | null, pinned: boolean): Promise<void> {
+    // A new limit makes the previous window's resume moot: a stale timer or mark must not continue this thread.
+    this.clearTimer(agent.id);
+    await this.unmark(paseo, agent.id);
+    // The hook's snapshot has only the turn's fields. The live one says the model and effort to keep,
+    // and whether a new turn started while this failure was being handled.
+    const current = await this.liveAgent(paseo, agent);
+    // A turn that started while the failure was handled is working: show the card, move nothing.
+    const busy = current.status === "running" || current.status === "initializing";
+    // A vendor outage retry queued for this thread is moot now: this quota window owns it.
+    await claimEpisode("limits", paseo, current.id, current.metadata);
     try {
-      const { unattendedContinue } = await import("./accounts");
-      const same = await unattendedContinue(paseo, agent, values, { vendorAvailable, pinned });
-      if (same) {
-        try {
-          await this.afterHandoff?.({ paseo, from: agent, childId: same.agentId, lane: same.lane, reason: "quota", automatic: true, promptChars: 0 });
-        } catch (error) {
-          console.error("Faro: handoff log:", error);
-        }
-        await this.notify({
-          paseo,
-          workspaceId: agent.workspaceId,
-          title: `${agent.title ?? "An agent"} ran out of quota`,
-          body: `Continued on ${same.lane} on its own${same.paid ? " (paid credits, as you allowed)" : ""}.`,
-          key: `limit:${agent.id}`,
-          agentId: same.agentId,
-        }).catch(() => undefined);
-        return;
-      }
-    } catch (error) {
-      console.error("Faro: same-vendor continue:", error);
-    }
-    // Unattended mode: continue on the other vendor now instead of waiting for the reset.
-    if (vendorAvailable && autoHandoffFor(values?.autoHandoff, agent, pinned)) {
+      const vendor = vendorOf(current.provider, current.model ?? null);
+      const kind = kindOf(current);
+      // 1.23: the whole gateway is out, not only this thread: every next route skips its paid lanes.
+      const gateway = gatewayOf(current.provider, current.model ?? null);
+      markExhausted(gateway, null);
+      const [resetsAt, alternative, resumedBy] = await Promise.all([
+        resetFor(paseo, current.provider),
+        routeNow(paseo, values, { kind, ...fallbackAsk(current.provider, current.model ?? null, vendor) })
+          .then((r) => r.picks[0] ?? null)
+          .catch(() => null),
+        externalResumer(paseo),
+      ]);
+      if (resetsAt) markExhausted(gateway, resetTime(resetsAt));
+      // A newer episode or a turn of yours took over while the reads ran: it decides now.
+      if (!holdsEpisode("limits", current.id)) return;
+      // With Usage Auto Resume on the host, it sends the "continue"; Faro only offers the hand-off.
+      const auto = !busy && !!values?.autoResume && !!resetsAt && !resumedBy;
+      const at = new Date().toISOString();
+      // Marked open before the card lands, so the card never reads as settled in between. The local
+      // snapshot carries it too: the same-vendor hand-off links its child to this card.
+      current.metadata = { ...current.metadata, [LIMIT_OPEN_META]: at };
+      await this.patch(paseo, current.id, { [LIMIT_OPEN_META]: at }, "Faro: limit mark:");
       try {
-        const moved = await this.handoff(paseo, agent, values, true);
-        await this.notify({
-          paseo,
-          workspaceId: agent.workspaceId,
-          title: `${agent.title ?? "An agent"} ran out of quota`,
-          body: `Continued on ${moved.lane} on its own.`,
-          key: `limit:${agent.id}`,
-          agentId: moved.agentId,
-        }).catch(() => undefined);
-        return;
+        await paseo.agents.ref(current.id).timeline.append({
+          type: "plugin",
+          id: `limit-${current.id}-${Date.now()}-${++this.cards}`,
+          kind: LIMIT_KIND,
+          version: 1,
+          data: {
+            agentId: current.id,
+            provider: current.provider,
+            message: message.slice(0, 280),
+            resetsAt,
+            alternative: alternative && alternative.score > -5 ? laneLabel(alternative) : null,
+            autoResume: auto,
+            resumedBy,
+            at,
+          },
+        });
       } catch (error) {
-        console.error("Faro: auto handoff:", error);
+        console.error("Faro: limit card:", error);
       }
+      // Another vendor with quota: avoiding the author's vendor is only a penalty in the router, so its own lane can still top the list.
+      const vendorAvailable = !!alternative && alternative.score > -5 && alternative.lane.vendor !== vendor;
+      // Inside its own vendor first (1.12 G): your other account on its own, or paid credits as the
+      // last resort when Settings say Allowed. Nothing named, or the setting asks, and it is null.
+      if (!busy) {
+        try {
+          const { unattendedContinue } = await import("./accounts");
+          const same = await unattendedContinue(paseo, current, values, { vendorAvailable, pinned });
+          if (same) {
+            try {
+              await this.afterHandoff?.({ paseo, from: current, childId: same.agentId, lane: same.lane, reason: "quota", automatic: true, promptChars: 0 });
+            } catch (error) {
+              console.error("Faro: handoff log:", error);
+            }
+            await this.notify({
+              paseo,
+              workspaceId: current.workspaceId,
+              title: `${current.title ?? "An agent"} ran out of quota`,
+              body: `Continued on ${same.lane} on its own${same.paid ? " (paid credits, as you allowed)" : ""}.`,
+              key: `limit:${current.id}`,
+              agentId: same.agentId,
+            }).catch(() => undefined);
+            return;
+          }
+        } catch (error) {
+          console.error("Faro: same-vendor continue:", error);
+          // A card tap or another episode started the move first: it owns the thread now.
+          if (moveInProgress(current.id) || !holdsEpisode("limits", current.id)) return;
+        }
+      }
+      // Unattended mode: continue on the other vendor now instead of waiting for the reset.
+      if (!busy && vendorAvailable && autoHandoffFor(values?.autoHandoff, current, pinned)) {
+        try {
+          const moved = await this.handoff(paseo, current, values, true);
+          await this.notify({
+            paseo,
+            workspaceId: current.workspaceId,
+            title: `${current.title ?? "An agent"} ran out of quota`,
+            body: `Continued on ${moved.lane} on its own.`,
+            key: `limit:${current.id}`,
+            agentId: moved.agentId,
+          }).catch(() => undefined);
+          return;
+        } catch (error) {
+          console.error("Faro: auto handoff:", error);
+          if (moveInProgress(current.id) || !holdsEpisode("limits", current.id)) return;
+        }
+      }
+      // A turn of yours started while the hand-offs were tried: its prompt is the newer answer.
+      if (!holdsEpisode("limits", current.id)) return;
+      if (auto && resetsAt) await this.schedule(paseo, current.id, resetsAt);
+      await this.notify({
+        paseo,
+        workspaceId: current.workspaceId,
+        title: `${current.title ?? "An agent"} ran out of quota`,
+        body: auto || resumedBy
+          ? `${resumedBy ? `${resumedBy} resumes it` : "Resumes on its own"} when the quota resets.${alternative ? ` Or continue now on ${laneLabel(alternative)}.` : ""}`
+          : alternative
+            ? `Continue on ${laneLabel(alternative)}.`
+            : "Open it to decide.",
+        key: `limit:${current.id}`,
+        agentId: current.id,
+      }).catch(() => undefined);
+    } finally {
+      releaseEpisode("limits", current.id);
     }
-    if (auto && resetsAt) await this.schedule(paseo, agent.id, resetsAt);
-    await this.notify({
-      paseo,
-      workspaceId: agent.workspaceId,
-      title: `${agent.title ?? "An agent"} ran out of quota`,
-      body: auto || resumedBy
-        ? `${resumedBy ? `${resumedBy} resumes it` : "Resumes on its own"} when the quota resets.${alternative ? ` Or continue now on ${laneLabel(alternative)}.` : ""}`
-        : alternative
-          ? `Continue on ${laneLabel(alternative)}.`
-          : "Open it to decide.",
-      key: `limit:${agent.id}`,
-      agentId: agent.id,
-    }).catch(() => undefined);
+  }
+
+  /** The failure hook's snapshot with the live model, effort, mode and status filled in. */
+  private async liveAgent(paseo: PaseoApi, agent: AgentLike): Promise<AgentLike> {
+    try {
+      const snap = (await paseo.agents.ref(agent.id).refresh())?.agent as Record<string, any> | null | undefined;
+      if (!snap) return agent;
+      return {
+        id: agent.id,
+        workspaceId: (snap.workspaceId ?? agent.workspaceId) as string | null,
+        cwd: (snap.cwd ?? agent.cwd) as string,
+        provider: (snap.provider ?? agent.provider) as string,
+        title: (snap.title ?? agent.title ?? null) as string | null,
+        metadata: (snap.metadata ?? agent.metadata) as Record<string, unknown>,
+        model: (snap.model ?? agent.model ?? null) as string | null,
+        parentAgentId: (snap.parentAgentId ?? agent.parentAgentId ?? null) as string | null,
+        labels: (snap.labels ?? agent.labels ?? null) as Record<string, string> | null,
+        modeId: (snap.currentModeId ?? agent.modeId ?? null) as string | null,
+        thinking: (snap.thinkingOptionId ?? agent.thinking ?? null) as string | null,
+        status: (snap.status ?? agent.status) as string | undefined,
+      };
+    } catch {
+      return agent;
+    }
   }
 
   /**
@@ -292,24 +481,41 @@ export class Limits {
     const at = resetTime(resetsAt);
     if (at == null) return false;
     const wait = Math.min(Math.max(0, at - Date.now() + 60_000), MAX_WAIT);
-    this.timers.set(
-      agentId,
-      setTimeout(() => {
-        this.timers.delete(agentId);
-        void this.unmark(paseo, agentId);
-        void paseo.agents
-          .ref(agentId)
-          .send("Your quota reset. Continue exactly where you left off.")
-          .catch((error: unknown) => console.error("Faro: auto-resume failed:", error));
-      }, wait),
-    );
-    if (persist) {
-      await paseo.agents
-        .ref(agentId)
-        .setMetadata({ [LIMIT_META]: { resumeAt: new Date(at).toISOString() } })
-        .catch((error: unknown) => console.error("Faro: auto-resume mark:", error));
-    }
+    const epoch = (this.epochs.get(agentId) ?? 0) + 1;
+    this.epochs.set(agentId, epoch);
+    const timer = setTimeout(() => {
+      // A timer replaced as it fired can still run: never delete or resume from a stale one.
+      if (this.timers.get(agentId) !== timer) return;
+      if ((this.epochs.get(agentId) ?? 0) !== epoch || claimedByOther("limits", agentId)) return;
+      this.timers.delete(agentId);
+      void this.resume(paseo, agentId, epoch).catch((error: unknown) => console.error("Faro: auto-resume failed:", error));
+    }, wait);
+    // A week-long timer must not hold a shutting-down daemon (or a test process) open.
+    timer.unref?.();
+    this.timers.set(agentId, timer);
+    if (persist) await this.patch(paseo, agentId, { [LIMIT_META]: { resumeAt: new Date(at).toISOString() } }, "Faro: auto-resume mark:");
     return true;
+  }
+
+  /** The timer fired: send one "continue", unless a turn or another episode took the thread first. */
+  private async resume(paseo: PaseoApi, agentId: string, epoch: number): Promise<void> {
+    let status: string | undefined;
+    try {
+      status = ((await paseo.agents.ref(agentId).refresh())?.agent as { status?: string } | undefined)?.status;
+    } catch {
+      // An old API without refresh: the timer's own guarantees are all there is.
+    }
+    // A turn started (or the resume was cancelled) while the agent was read: no second continue.
+    if ((this.epochs.get(agentId) ?? 0) !== epoch || claimedByOther("limits", agentId)) return;
+    if (status === "running" || status === "initializing") {
+      await this.unmark(paseo, agentId);
+      return;
+    }
+    await this.unmark(paseo, agentId);
+    await paseo.agents
+      .ref(agentId)
+      .send("Your quota reset. Continue exactly where you left off.")
+      .catch((error: unknown) => console.error("Faro: auto-resume failed:", error));
   }
 
   /** After a daemon restart: re-arms every auto-resume still marked on an agent. Runs once. */
@@ -326,11 +532,18 @@ export class Limits {
           const mark = markOf(agent.metadata);
           if (!mark || this.timers.has(agent.id)) continue;
           // It ran again since: the mark is stale.
-          if (agent.status === "running") {
+          if (agent.status === "running" || agent.status === "initializing") {
             await this.unmark(paseo, agent.id);
             continue;
           }
-          if (await this.schedule(paseo, agent.id, mark.resumeAt, false)) armed++;
+          await claimEpisode("limits", paseo, agent.id, agent.metadata);
+          try {
+            // An outage recover may have claimed the same thread while this mark was read: it wins.
+            if (!holdsEpisode("limits", agent.id)) continue;
+            if (await this.schedule(paseo, agent.id, mark.resumeAt, false)) armed++;
+          } finally {
+            releaseEpisode("limits", agent.id);
+          }
         }
         cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
       } while (cursor);
@@ -344,34 +557,59 @@ export class Limits {
   private clearTimer(agentId: string): boolean {
     const timer = this.timers.get(agentId);
     if (timer) clearTimeout(timer);
+    // A callback that already fired may still be awaiting a read: this makes it stand down.
+    // Only threads that ever had a resume get an entry: an ordinary turn must not grow this map.
+    if (this.epochs.has(agentId)) this.epochs.set(agentId, (this.epochs.get(agentId) ?? 0) + 1);
     return this.timers.delete(agentId);
   }
 
-  private async unmark(paseo: PaseoApi, agentId: string): Promise<void> {
-    await paseo.agents
-      .ref(agentId)
-      .setMetadata({ [LIMIT_META]: null })
-      .catch(() => undefined);
+  /** Writes the limit metadata in call order for one agent, so a slow write can't undo a newer one. */
+  private patch(paseo: PaseoApi, agentId: string, patch: Record<string, unknown>, errorLabel?: string): Promise<void> {
+    const prev = this.patches.get(agentId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(() => paseo.agents.ref(agentId).setMetadata(patch as never))
+      .catch((error: unknown) => {
+        if (errorLabel) console.error(errorLabel, error);
+      });
+    this.patches.set(agentId, next);
+    void next.then(() => {
+      if (this.patches.get(agentId) === next) this.patches.delete(agentId);
+    });
+    return next;
   }
 
-  /** Stops a pending auto-resume. With `paseo`, also clears the mark a restart would re-arm. */
+  private async unmark(paseo: PaseoApi, agentId: string): Promise<void> {
+    await this.patch(paseo, agentId, { [LIMIT_META]: null });
+  }
+
+  /**
+   * Stops a pending auto-resume. With `paseo`, also clears the mark a restart would re-arm: that mark
+   * can outlive this process (a restart, a cancel before `recover` ran), so the timer alone can't say
+   * whether anything is pending.
+   */
   cancel(agentId: string, paseo?: PaseoApi | null): boolean {
     const had = this.clearTimer(agentId);
-    if (had && paseo) void this.unmark(paseo, agentId);
+    releaseEpisode("limits", agentId);
+    if (paseo) void this.unmark(paseo, agentId);
     return had;
   }
 
   /**
-   * A new turn started: any pending auto-resume is moot, and an open limit card is settled. The
-   * open mark is only written back when there is one, so ordinary turns cost no metadata write.
+   * A new turn started: any pending auto-resume is moot, and an open limit card is settled. Ordinary
+   * turns (no timer, no mark, no open card) cost no metadata write.
    */
   turnStarted(paseo: PaseoApi, agent: { id: string; metadata?: Record<string, unknown> | null }): void {
-    this.cancel(agent.id, paseo);
-    if (typeof agent.metadata?.[LIMIT_OPEN_META] !== "string") return;
-    void paseo.agents
-      .ref(agent.id)
-      .setMetadata({ [LIMIT_OPEN_META]: null })
-      .catch(() => undefined);
+    // Any handler still deciding for this thread now knows a turn of yours came first.
+    releaseEpisode("limits", agent.id);
+    const had = this.clearTimer(agent.id);
+    const marked = markOf(agent.metadata) !== null;
+    const open = typeof agent.metadata?.[LIMIT_OPEN_META] === "string";
+    if (!had && !marked && !open) return;
+    const patch: Record<string, null> = {};
+    if (had || marked) patch[LIMIT_META] = null;
+    if (open) patch[LIMIT_OPEN_META] = null;
+    void this.patch(paseo, agent.id, patch);
   }
 
   scheduled(agentId: string): boolean {
@@ -429,14 +667,30 @@ export class Limits {
    * files, under the same parent and role, and leaves a card in the stuck agent's chat.
    */
   async handoff(paseo: PaseoApi, agent: AgentLike, values: FaroValues | null, automatic = false, reason: HandoffReason = "quota", confirmed = false): Promise<{ agentId: string; lane: string }> {
+    // A card's tap can race the automatic hand-off, and an account continuation can race both:
+    // the shared claim keeps one child per thread.
+    const release = beginMove(agent.id);
+    try {
+      return await this.handoffNow(paseo, agent, values, automatic, reason, confirmed);
+    } finally {
+      release();
+    }
+  }
+
+  private async handoffNow(paseo: PaseoApi, agent: AgentLike, values: FaroValues | null, automatic: boolean, reason: HandoffReason, confirmed: boolean): Promise<{ agentId: string; lane: string }> {
     const kind = kindOf(agent);
-    const result = await routeNow(paseo, values, { kind, avoidVendors: [vendorOf(agent.provider, agent.model ?? null)] });
+    // A hand-off ranks lanes on current quota: this copy can otherwise be 15 minutes old and pick
+    // a lane that has run out since, leaving the new thread stuck at once.
+    await readFleet(paseo, true).catch(() => undefined);
+    const vendor = vendorOf(agent.provider, agent.model ?? null);
+    const result = await routeNow(paseo, values, { kind, ...(reason === "quota" ? fallbackAsk(agent.provider, agent.model ?? null, vendor) : { avoidVendors: [vendor] }) });
     const pick = result.picks[0];
     if (!pick || pick.score <= -5) throw new Error(result.blocked[0] ?? "No other provider has quota.");
     // Checked before anything is stopped or started, so a refusal changes nothing (the auto-resume stays armed).
     const refusal = paidRefusal(billingOf(pick.lane), values?.paidCredits ?? "ask", automatic, confirmed);
     if (refusal) throw new Error(refusal);
-    this.cancel(agent.id, paseo);
+    // Stops the pending resume without ending the episode: a failed hand-off may arm it again.
+    await this.settle(paseo, agent.id);
     const [ctx, git] = await Promise.all([contextOf(paseo, agent.id), gitSummary(agent.cwd).catch(() => null)]);
     const files = (git?.files ?? []).map((f) => `${f.status} ${f.path}`);
     const config = pickConfig(pick);
@@ -466,9 +720,7 @@ export class Limits {
     const handle = paseo.agents.ref(agent.id);
     // The handoff answers the card still open; that card folds and links here, later ones don't.
     const open = agent.metadata[LIMIT_OPEN_META];
-    await handle
-      .setMetadata({ [HANDOFF_TO_META]: { to: child.id, limitAt: typeof open === "string" ? open : null }, [LIMIT_OPEN_META]: null })
-      .catch(() => undefined);
+    await this.patch(paseo, agent.id, { [HANDOFF_TO_META]: { to: child.id, limitAt: typeof open === "string" ? open : null }, [LIMIT_OPEN_META]: null });
     try {
       await handle.timeline.append({
         type: "plugin",
@@ -496,8 +748,19 @@ export class Limits {
     return { agentId: child.id, lane };
   }
 
+  /** Stops the pending resume for a move already under way; unlike `cancel`, the episode stays open. */
+  private async settle(paseo: PaseoApi, agentId: string): Promise<void> {
+    this.clearTimer(agentId);
+    await this.unmark(paseo, agentId);
+  }
+
   dispose(): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    this.epochs.clear();
+    this.patches.clear();
+    this.handling.clear();
+    releaseEpisodes("limits");
+    releaseMoves();
   }
 }

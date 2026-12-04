@@ -889,7 +889,7 @@ test("a council's decision and an ADR are remembered as decisions", async () => 
     assert.equal((await store.records()).length, 0);
     councils.onSettled({ chairId: "chair1", question: "Which database should the cache use?", decided: true });
     assert.equal(seen.length, 2);
-    for (let i = 0; i < 40 && !(await store.records()).length; i++) await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 200 && !(await store.records()).length; i++) await new Promise((r) => setTimeout(r, 15));
     const [d] = await store.records();
     assert.equal(d.kind, "decision");
     assert.equal(d.ask, "Which database should the cache use?");

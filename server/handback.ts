@@ -14,6 +14,8 @@ import { git } from "./git";
 const MAX_DIFF = 12_000;
 const MAX_UNTRACKED = 200;
 const MAX_UNTRACKED_BYTES = 256 * 1024;
+/** Files hashed at once at a turn's end: a few, so 200 untracked files aren't 200 waits in a row. */
+const HASH_BATCH = 16;
 
 export type TurnEnd = { sha: string; at: string; untracked: Record<string, string> };
 
@@ -30,8 +32,11 @@ export function readSnapshot(v: unknown): TurnEnd | null {
 
 /** Files changed since a snapshot: tracked ones against its tree, untracked ones new or edited since. */
 export async function changedSinceSnapshot(cwd: string, snap: TurnEnd): Promise<{ tracked: string[]; added: string[] }> {
-  const tracked = (await git(cwd, ["diff", "--name-only", snap.sha, "--"]).catch(() => "")).split("\n").map((l) => l.trim()).filter(Boolean);
-  const now = await untrackedHashes(cwd);
+  const [raw, now] = await Promise.all([
+    git(cwd, ["diff", "--name-only", snap.sha, "--"]).catch(() => ""),
+    untrackedHashes(cwd),
+  ]);
+  const tracked = raw.split("\n").map((l) => l.trim()).filter(Boolean);
   const added = Object.keys(now).filter((p) => now[p] !== snap.untracked[p]);
   return { tracked, added };
 }
@@ -43,17 +48,21 @@ async function untrackedHashes(cwd: string): Promise<Record<string, string>> {
     .map((l) => l.trim())
     .filter(Boolean)
     .slice(0, MAX_UNTRACKED);
-  for (const rel of list) {
-    try {
-      const info = await stat(join(cwd, rel));
-      if (!info.isFile() || info.size > MAX_UNTRACKED_BYTES) {
-        out[rel] = `size:${info.size}:${info.mtimeMs}`;
-        continue;
-      }
-      out[rel] = createHash("sha1").update(await readFile(join(cwd, rel))).digest("hex");
-    } catch {
-      // Gone between listing and reading.
-    }
+  for (let i = 0; i < list.length; i += HASH_BATCH) {
+    const batch = list.slice(i, i + HASH_BATCH);
+    const hashed = await Promise.all(
+      batch.map(async (rel): Promise<[string, string] | null> => {
+        try {
+          const info = await stat(join(cwd, rel));
+          if (!info.isFile() || info.size > MAX_UNTRACKED_BYTES) return [rel, `size:${info.size}:${info.mtimeMs}`];
+          return [rel, createHash("sha1").update(await readFile(join(cwd, rel))).digest("hex")];
+        } catch {
+          // Gone between listing and reading.
+          return null;
+        }
+      }),
+    );
+    for (const hit of hashed) if (hit) out[hit[0]] = hit[1];
   }
   return out;
 }
@@ -62,8 +71,12 @@ async function untrackedHashes(cwd: string): Promise<Record<string, string>> {
 export async function snapshotTree(cwd: string): Promise<TurnEnd | null> {
   const head = (await git(cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
   if (!head) return null;
-  const stash = (await git(cwd, ["stash", "create"]).catch(() => "")).trim();
-  return { sha: stash || head, at: new Date().toISOString(), untracked: await untrackedHashes(cwd) };
+  // The stash commit and what git doesn't track are independent: one wait, not two.
+  const [stash, untracked] = await Promise.all([
+    git(cwd, ["stash", "create"]).catch(() => ""),
+    untrackedHashes(cwd),
+  ]);
+  return { sha: stash.trim() || head, at: new Date().toISOString(), untracked };
 }
 
 /** Records the snapshot on the agent when its turn ends. */
@@ -98,8 +111,13 @@ export async function handBack(paseo: PaseoApi, agentId: string, note?: string):
   const end = readSnapshot((snap.metadata as Record<string, unknown> | null | undefined)?.[TURN_END_META]);
   if (!end) throw new Error("Faro has no record of where its last turn ended.");
   const cwd = snap.cwd;
-  const diff = (await git(cwd, ["diff", "--no-color", end.sha, "--"]).catch(() => "")).trimEnd();
-  const { tracked: files, added } = await changedSinceSnapshot(cwd, end);
+  // The full diff and the list of changed files are independent: read them together.
+  const [raw, changed] = await Promise.all([
+    git(cwd, ["diff", "--no-color", end.sha, "--"]).catch(() => ""),
+    changedSinceSnapshot(cwd, end),
+  ]);
+  const diff = raw.trimEnd();
+  const { tracked: files, added } = changed;
   if (!diff && !added.length) return { message: "Nothing changed since its last turn.", files: 0 };
   await handle.send(handbackPrompt(diff, added, note), { activeTurnBehavior: "steer" } as never);
   const n = files.length + added.length;

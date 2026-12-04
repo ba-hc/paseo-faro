@@ -175,7 +175,13 @@ export function registerMission(server: PluginServerContext, deps: MissionDeps):
 
   return {
     afterTurn: (agent, entries) => {
-      overlaps.afterTurn(agent, entries);
+      // The daemon calls this inside the turn's recap chain: a malformed timeline entry must not
+      // take the recap, the guard and every other after-turn step down with it.
+      try {
+        overlaps.afterTurn(agent, entries);
+      } catch (error) {
+        console.error("Faro: overlaps:", error);
+      }
     },
     decision: (d) => {
       eventLog.decide(d);

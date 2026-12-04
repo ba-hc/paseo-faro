@@ -410,7 +410,7 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
           </View>
           <Pressable
             accessibilityRole="switch"
-            accessibilityState={{ checked: quiet }}
+            accessibilityState={{ checked: quiet }} aria-checked={quiet}
             accessibilityLabel={t("Quiet")}
             onPress={toggleQuiet}
             style={(st) => ({

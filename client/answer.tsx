@@ -26,7 +26,7 @@ import { TaintBanner } from "./taint";
 import { useRules } from "./rules";
 import { AlwaysSheet, LEVEL_ICON, LevelSheet, SnoozeSheet, levelTone, say } from "./sheets";
 import { openAgent, openAgentRef } from "./nav";
-import { MONO, R, SANS, T, agentBucket, ago, alpha, folderName, hairline, isLight, isListed, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, T, agentBucket, ago, alpha, folderName, hairline, isLight, isListed, type Colors, type Hover, accentInk } from "./tokens";
 import { offerUndo, useAnswered } from "./undo";
 import { accentFill, haloGlass, Sheen } from "./ui";
 import { installKeys } from "./web";
@@ -188,7 +188,7 @@ function Runs({ c, t, command, file, notes, touch }: { c: Colors; t: Translate; 
       </Text>
       {long ? (
         <Pressable accessibilityRole="button" onPress={() => setOpen((v) => !v)} hitSlop={6}>
-          <Text style={{ color: c.accent, fontSize: T.small, fontFamily: SANS }}>{open ? t("Show less") : t("Show all")}</Text>
+          <Text style={{ color: accentInk(c), fontSize: T.small, fontFamily: SANS }}>{open ? t("Show less") : t("Show all")}</Text>
         </Pressable>
       ) : null}
       {notes?.length ? (
@@ -272,6 +272,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   const snoozeRef = useRef<View | null>(null);
   const levelRef = useRef<View | null>(null);
   const replyRef = useRef<{ focus(): void } | null>(null);
+  // Two letters in one tick land before `answer.sending` paints: claim the question here.
+  const picking = useRef(false);
   // Snooze offers "after the checks" and "when it merges" when the branch has a pull request.
   useEffect(() => {
     if (sheet !== "snooze" || !agent?.cwd) return;
@@ -414,17 +416,25 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   };
 
   const pickChoice = (x: Choice) => {
+    // A second letter while the first is in flight must not "answer" with the stale send.
+    if (picking.current || answer.sending || answer.done) return;
+    picking.current = true;
     setPicked(x.letter);
     void answer.pick(x, taste ? !revealed : undefined).then(() => {
+      picking.current = false;
       onAnswered?.();
       goNext();
     });
   };
 
   // Keys: only while this card has them and nothing else is being typed or shown over it.
+  // The key listener is installed once; every handler it calls comes through this ref, so a new
+  // question on the same card never answers with the previous render's closure.
   const latest = useRef({
     send,
     retry,
+    pickChoice,
+    onOpen,
     choices,
     answerable,
     type,
@@ -436,6 +446,8 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
   latest.current = {
     send,
     retry,
+    pickChoice,
+    onOpen,
     choices,
     answerable,
     type,
@@ -453,14 +465,14 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
       if (s.choices?.length) {
         const hit = s.choices.find((x) => x.letter === key);
         if (hit && !k.shift) {
-          pickChoice(hit);
+          s.pickChoice(hit);
           return true;
         }
       }
       if (key === "Enter" && !k.shift) {
         if (s.answerable && s.type === "permission") s.send("allow");
         else if (s.type === "failure") s.retry();
-        else onOpen(s.agent);
+        else s.onOpen(s.agent);
         return true;
       }
       if (key === "D" && s.answerable) {
@@ -481,7 +493,7 @@ export function AnswerCard({ agentRef, c, touch, compact, onOpen, keys, onAnswer
         return true;
       }
       if (key === "O") {
-        onOpen(s.agent);
+        s.onOpen(s.agent);
         return true;
       }
       return false;

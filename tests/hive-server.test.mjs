@@ -8,6 +8,9 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 const { Hives } = await load("/server/hive.ts");
+const { Builds, slug } = await load("/server/contract-build.ts");
+const { trustRepo, forgetTrust } = await load("/server/trust.ts");
+const SH = await load("/shared/hive.ts");
 
 // The swarm runner end to end, with a real git repository and worktrees, and a fake Paseo whose
 // models "work" by writing files. No daemon, no model.
@@ -37,8 +40,8 @@ const snapshot = [
  * `behave({ role, step, dir, prompt, turn })` edits files and returns the turn's end, or a promise that never settles.
  */
 let n = 0;
-function fakePaseo(behave) {
-  const log = { created: [], archived: [], runs: [], reloads: [] };
+function fakePaseo(behave, opts = {}) {
+  const log = { created: [], archived: [], runs: [], reloads: [], workspaces: [], workspacesArchived: [] };
   const agents = new Map();
   const handle = (id) => ({
     id,
@@ -66,26 +69,35 @@ function fakePaseo(behave) {
     },
   });
   const workspaces = {
+    async list() {
+      return { entries: opts.projects ?? [], pageInfo: { hasMore: false } };
+    },
     async create(o) {
       const id = `ws${++n}`;
       const dir = join(tmp, id);
       git(o.source.cwd, "worktree", "add", "-q", "-b", `b-${id}`, dir, "HEAD");
+      log.workspaces.push({ id, dir });
       return {
         id,
         directory: dir,
         agents: {
-          async create(opts) {
+          async create(agentOpts) {
+            const meta = agentOpts.metadata?.["faro.hive"] ?? {};
+            if (opts.failPlanner && meta.role === "planner") throw new Error("the planner could not start");
             const agentId = `ag${++n}`;
-            const meta = opts.metadata?.["faro.hive"] ?? {};
             const info = { id: agentId, role: meta.role, step: meta.step, rung: meta.rung, dir };
-            log.created.push({ ...info, prompt: opts.prompt, provider: opts.config.provider });
+            log.created.push({ ...info, prompt: agentOpts.prompt, provider: agentOpts.config.provider });
             const entry = { info, turn: 1, first: null };
             agents.set(agentId, entry);
-            entry.first = Promise.resolve().then(() => behave({ ...info, prompt: opts.prompt, turn: 1 }));
+            entry.first = Promise.resolve().then(() => behave({ ...info, prompt: agentOpts.prompt, turn: 1 }));
             return { id: agentId };
           },
         },
       };
+    },
+    async archive(id) {
+      log.workspacesArchived.push(id);
+      return { archivedAt: "now" };
     },
   };
   const paseo = {
@@ -268,6 +280,157 @@ const write = (dir, path, text) => {
   const seen = learned.map((o) => [o.signal, workers.find((w) => w.id === o.agentId)?.rung, o.lane === lane(o.agentId)]).sort();
   assert.deepEqual(seen, [["failed", "first", true], ["verified", "escalate", true], ["verified", "first", true]], JSON.stringify(learned));
   console.log("ok: a swarm's spend is summed and the router learns from Faro's look");
+}
+
+// 6. A provider rate limit is a cooldown, not a failed step or an escalation: the same model continues.
+{
+  const behave = ({ role, dir, turn }) => {
+    if (role === "planner") {
+      write(dir, ".faro/swarm.md", "- [ ] Limited (files: src/limited.ts)\n");
+      return idle;
+    }
+    if (turn === 1) return { status: "error", error: "429 Too Many Requests: rate limit exceeded, try again in 32s" };
+    write(dir, "src/limited.ts", "export const limited = true;\n");
+    return idle;
+  };
+  const { paseo, log } = fakePaseo(behave);
+  const hives = new Hives(async () => undefined, { limitMs: 5, limitTries: 2 });
+  const { workspaceId } = await hives.start(paseo, null, { cwd: repo, projectId: "p", task: "One limited step", size: 2 });
+  const h = await until(() => hives.byWorkspace(workspaceId), (v) => ["done", "partial", "failed", "stopped"].includes(v?.state));
+  assert.equal(h.state, "done", JSON.stringify(h.steps));
+  assert.deepEqual(h.steps.map((s) => s.rung), ["first"], "a quota limit spends no repair or escalation rung");
+  const workers = log.created.filter((c) => c.role === "worker");
+  assert.equal(workers.length, 1, "the same agent continued instead of a second one being made");
+  assert.equal(log.runs.length, 1, "it was sent one continuation after the cooldown");
+  assert.equal(log.archived.length, 0);
+  console.log("ok: a provider rate limit backs off without failing or escalating the step");
+}
+
+// 7. A swarm whose planner cannot start archives its worktree instead of leaking it.
+{
+  const { paseo, log } = fakePaseo(() => idle, { failPlanner: true });
+  const hives = new Hives(async () => undefined);
+  await assert.rejects(hives.start(paseo, null, { cwd: repo, projectId: "p", task: "No planner", size: 2 }), /planner could not start/);
+  const ws = log.workspaces.at(-1);
+  assert.ok(ws, "the worktree was made");
+  assert.deepEqual(log.workspacesArchived, [ws.id], "the unusable worktree is archived");
+  assert.equal(hives.byWorkspace(ws.id)?.state, "failed", "the card says failed, not planning for ever");
+  console.log("ok: a planner that can't start cleans up its worktree");
+}
+
+// 8. Two start RPCs for one folder can't both pass the preflight and build at once.
+{
+  const { paseo } = fakePaseo(() => idle);
+  const builds = new Builds(async () => undefined);
+  const settled = await Promise.allSettled([
+    builds.start(paseo, { parallelBuild: 3 }, repo, "ws"),
+    builds.start(paseo, { parallelBuild: 3 }, repo, "ws"),
+  ]);
+  const rejected = settled.filter((r) => r.status === "rejected").map((r) => String(r.reason?.message ?? r.reason));
+  assert.equal(rejected.filter((m) => /already running/.test(m)).length, 1, rejected.join(" · "));
+  const again = await builds.start(paseo, { parallelBuild: 3 }, repo, "ws").then(() => null, (error) => error);
+  assert.ok(again instanceof Error);
+  assert.doesNotMatch(again.message, /already running/, "the preflight reservation is released when it throws");
+  console.log("ok: concurrent build starts are serialized");
+}
+
+// 8b. A daemon restart marks a build stopped AND its running step rows failed, not still "run".
+{
+  const builds = new Builds(async () => undefined);
+  const cwd = join(tmp, "restart-build");
+  builds.put({
+    cwd, workspaceId: "w", agentId: null, state: "running", baseBranch: "main", baseSha: null,
+    batches: [[0]], batch: 0, integration: null, waveHeads: [], message: "Working.", startedAt: new Date().toISOString(), prs: null,
+    steps: [{ state: "run", agentId: "a1", branch: "b", cwd, note: null }],
+  });
+  builds.recover();
+  const s = builds.status(cwd);
+  assert.equal(s.state, "stopped");
+  assert.equal(s.steps[0].state, "failed");
+  assert.match(s.steps[0].note, /restart/i);
+  console.log("ok: a restarted build's step rows no longer show a phantom run");
+}
+
+// 9. A parallel build's step also waits out a provider quota limit before failing the batch.
+{
+  const buildRepo = join(tmp, "build-repo");
+  mkdirSync(join(buildRepo, ".faro"), { recursive: true });
+  mkdirSync(join(buildRepo, "src"), { recursive: true });
+  git(buildRepo, "init", "-q", "-b", "main");
+  git(buildRepo, "config", "user.email", "t@t");
+  git(buildRepo, "config", "user.name", "t");
+  git(buildRepo, "config", "core.autocrlf", "false");
+  writeFileSync(join(buildRepo, ".faro", "plan.md"), "- [ ] Add one (files: src/one.ts)\n");
+  writeFileSync(join(buildRepo, ".faro", "check"), "git --version\n");
+  writeFileSync(join(buildRepo, "src", "keep.txt"), "keep\n");
+  git(buildRepo, "add", "-A");
+  git(buildRepo, "commit", "-qm", "init");
+  await trustRepo(buildRepo);
+  const behave = ({ dir, turn }) => {
+    if (turn === 1) return { status: "error", error: "429 Too Many Requests: rate limit exceeded" };
+    write(dir, "src/one.ts", "export const one = 1;\n");
+    return idle;
+  };
+  const { paseo, log } = fakePaseo(behave, { projects: [{ id: "proj", projectId: "p", projectRootPath: buildRepo }] });
+  const builds = new Builds(async () => undefined, { limitMs: 5, limitTries: 2 });
+  await builds.start(paseo, { parallelBuild: 3 }, buildRepo, "ws");
+  const state = await until(() => builds.status(buildRepo), (v) => !!v && v.state !== "running");
+  assert.equal(state.state, "done", state.message);
+  assert.equal(log.created.length, 1, "the same build agent continued");
+  assert.equal(log.runs.length, 1);
+  assert.equal(log.archived.length, 0);
+  // Two split taps: the first holds the PR open call; the second must not push/open a second copy.
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const opened = builds.split(paseo, buildRepo, "one", false, { open: async () => { await gate; return { number: 1, url: "u" }; } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await assert.rejects(builds.split(paseo, buildRepo, "one", false, { open: async () => ({ number: 2, url: "v" }) }), /already being opened/);
+  release();
+  assert.equal((await opened).opened, true);
+  await forgetTrust(buildRepo);
+  console.log("ok: a parallel build backs off a rate limit instead of failing the build");
+}
+
+// 10. Build Stop archives the models at work and wins over a sibling step's failure.
+{
+  const stopRepo = join(tmp, "build-stop");
+  mkdirSync(join(stopRepo, ".faro"), { recursive: true });
+  mkdirSync(join(stopRepo, "src"), { recursive: true });
+  git(stopRepo, "init", "-q", "-b", "main");
+  git(stopRepo, "config", "user.email", "t@t");
+  git(stopRepo, "config", "user.name", "t");
+  git(stopRepo, "config", "core.autocrlf", "false");
+  writeFileSync(join(stopRepo, ".faro", "plan.md"), "- [ ] Wait forever (files: src/wait.ts)\n");
+  writeFileSync(join(stopRepo, ".faro", "check"), "git --version\n");
+  writeFileSync(join(stopRepo, "src", "keep.txt"), "keep\n");
+  git(stopRepo, "add", "-A");
+  git(stopRepo, "commit", "-qm", "init");
+  await trustRepo(stopRepo);
+  const { paseo, log } = fakePaseo(() => new Promise(() => {}), { projects: [{ id: "proj", projectId: "p", projectRootPath: stopRepo }] });
+  const builds = new Builds(async () => undefined);
+  await builds.start(paseo, { parallelBuild: 3 }, stopRepo, "ws");
+  const running = await until(() => builds.status(stopRepo), (v) => v?.steps[0]?.state === "run" && !!v.steps[0].agentId);
+  const agentId = running.steps[0].agentId;
+  const t0 = Date.now();
+  assert.equal(builds.stop(stopRepo, paseo), true);
+  const stopped = await until(() => builds.status(stopRepo), (v) => v?.state === "stopped", 5000);
+  assert.ok(Date.now() - t0 < 5000, "Stop doesn't wait for the model's hour");
+  assert.ok(log.archived.includes(agentId), "the model at work was archived");
+  assert.equal(stopped.state, "stopped", "Stop wins over the step it interrupted");
+  assert.equal(builds.stop(stopRepo, paseo), false, "a stopped build isn't running");
+  await forgetTrust(stopRepo);
+  console.log("ok: Build Stop archives its agents, wakes its steps and wins the state race");
+}
+
+// 11. Windows path spellings and branch names: a case-only file difference is one file, and a
+//     reserved device name never becomes a branch segment.
+{
+  assert.equal(slug("CON"), "plan-con");
+  assert.equal(slug("Patient intake in 3 steps!"), "patient-intake-in-3-steps");
+  const win = process.platform === "win32";
+  assert.equal(SH.pathKnown("SRC/Keep.TXT", SH.repoPaths(["src/keep.txt"])), win);
+  assert.deepEqual(SH.outOfScope(["Src/Keep.txt"], ["src/keep.txt"]), win ? [] : ["Src/Keep.txt"]);
+  console.log("ok: Windows path case and reserved branch names are safe");
 }
 
 try {

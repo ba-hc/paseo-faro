@@ -20,7 +20,7 @@ import {
 } from "../shared/interrupt";
 import { useT, type Translate } from "./i18n";
 import { Popover } from "./popover";
-import { MONO, R, SANS, T, alpha, hairline, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, T, alpha, hairline, type Colors, type Hover, accentInk } from "./tokens";
 import { accentFill } from "./ui";
 
 /** A label template, translated. */
@@ -74,7 +74,7 @@ function Row({
   return (
     <Pressable
       accessibilityRole={checked === undefined ? "button" : "radio"}
-      accessibilityState={checked === undefined ? undefined : { checked }}
+      accessibilityState={checked === undefined ? undefined : { checked }} aria-checked={checked}
       accessibilityLabel={hint ? `${label}. ${hint}` : label}
       onPress={onPress}
       style={(s) => ({
@@ -198,7 +198,7 @@ export function SnoozeSheet({
             parsed ? (
               <Pressable accessibilityRole="button" onPress={() => pick(parsed)} style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: touch ? 36 : 24 }}>
                 <Icon name="CornerDownLeft" size={13} color={c.accent} />
-                <Text style={{ color: c.accent, fontSize: T.small, fontWeight: "500", fontFamily: SANS }}>{say(t, wakeLabel(parsed, new Date()))}</Text>
+                <Text style={{ color: accentInk(c), fontSize: T.small, fontWeight: "500", fontFamily: SANS }}>{say(t, wakeLabel(parsed, new Date()))}</Text>
               </Pressable>
             ) : (
               <Text style={{ color: c.foregroundMuted, fontSize: T.small, fontFamily: SANS }}>{t("Not sure when that is.")}</Text>

@@ -71,6 +71,7 @@ import { runHelper } from "./critic";
 import { fileOf, shellOf } from "./interrupt";
 import { redactSecrets } from "../shared/redact";
 import { asksUser, readRecap } from "../shared/recap";
+import { hasOwnBranch } from "../shared/mission";
 import { openDraftPr } from "./pr";
 
 /** The tree when the mission started: what the whole mission's changes are measured against. */
@@ -232,6 +233,12 @@ const isoNow = (now: () => number) => new Date(now()).toISOString();
 /** Metadata values must be plain JSON. */
 const plain = <T>(v: T): never => JSON.parse(JSON.stringify(v)) as never;
 
+/** Whether the evidence report itself was written; a bare confirmation before it has no `check` key yet. */
+const evidenceWritten = (meta: Readonly<Record<string, unknown>>): boolean => {
+  const raw = meta[MISSION_EVIDENCE_META];
+  return !!raw && typeof raw === "object" && Object.prototype.hasOwnProperty.call(raw, "check");
+};
+
 export class Contracts {
   private readonly deps: ContractDeps;
   private readonly now: () => number;
@@ -245,6 +252,8 @@ export class Contracts {
   /** Milestone calls seen this turn, and nudges sent: an agent that forgets is asked once per milestone. */
   private called = new Set<string>();
   private nudged = new Set<string>();
+  /** A mission whose evidence report is being written: two triggers must not run the check twice. */
+  private finishing = new Set<string>();
 
   constructor(deps: ContractDeps) {
     this.deps = deps;
@@ -262,6 +271,30 @@ export class Contracts {
     return next;
   }
 
+  /** One of Faro's own sends failed before it started a turn: give back only that one mark. */
+  private dropOwn(agentId: string): void {
+    const n = this.own.get(agentId) ?? 0;
+    if (n <= 1) this.own.delete(agentId);
+    else this.own.set(agentId, n - 1);
+  }
+
+  /**
+   * An agent is gone (archived, or its mission settled): its per-agent memory goes with it. Without
+   * this, a long daemon run keeps a base snapshot (with every untracked hash) and nudge marks for
+   * each mission it ever ran. Safe to call while a chain settles: the pending job holds its own
+   * references and its cleanup only deletes the map entry if it is still the current one.
+   */
+  forget(agentId: string): void {
+    this.chains.delete(agentId);
+    this.own.delete(agentId);
+    this.called.delete(agentId);
+    this.finishing.delete(agentId);
+    const prefix = `${agentId}:`;
+    for (const key of [...this.bases.keys()]) if (key.startsWith(prefix)) this.bases.delete(key);
+    for (const key of [...this.nudged]) if (key.startsWith(prefix)) this.nudged.delete(key);
+    for (const key of [...this.checking]) if (key.startsWith(prefix)) this.checking.delete(key);
+  }
+
   /** Whether a message to this agent starts a turn of its own (it isn't mid-turn). */
   private async isIdle(ref: { refresh(): Promise<{ agent: { status?: string } } | null> }): Promise<boolean> {
     const status = (await ref.refresh().catch(() => null))?.agent.status;
@@ -270,7 +303,11 @@ export class Contracts {
 
   private async read(paseo: PaseoApi, agentId: string) {
     const ref = paseo.agents.ref(agentId);
-    const fresh = (await ref.refresh().catch(() => null))?.agent as { cwd?: string; title?: string | null; workspaceId?: string | null; provider?: string; model?: string | null; metadata?: Record<string, unknown> | null; status?: string } | undefined;
+    const fresh = (await ref.refresh().catch(() => null))?.agent as
+      | { cwd?: string; title?: string | null; workspaceId?: string | null; provider?: string; model?: string | null; metadata?: Record<string, unknown> | null; status?: string; archivedAt?: string | null }
+      | undefined;
+    // A hard-deleted agent can't come back: drop what only it could have used.
+    if (!fresh) this.forget(agentId);
     const meta = fresh?.metadata ?? {};
     return { ref, agent: fresh, contract: contractOf(meta), progress: progressOf(meta), drift: readDrift(meta), meta };
   }
@@ -359,15 +396,23 @@ export class Contracts {
   /** `faro_milestone`: where the lead is. A finished milestone goes to the checker when the contract says so. */
   milestone(paseo: PaseoApi, agent: HookAgent, input: { n: number; status: "start" | "done" | "blocked"; evidence?: string }): Promise<{ text: string; isError?: boolean }> {
     return this.chain(agent.id, async () => {
-      const { ref, contract, progress } = await this.read(paseo, agent.id);
+      const { ref, agent: fresh, contract, progress } = await this.read(paseo, agent.id);
+      if (fresh?.archivedAt) {
+        this.forget(agent.id);
+        return { text: "This mission was archived.", isError: true };
+      }
       if (!contract || !progress) return { text: "There is no mission contract on this agent.", isError: true };
       const i = input.n - 1;
       if (i < 0 || i >= progress.ms.length) return { text: `There is no milestone ${input.n}. The contract has ${progress.ms.length}.`, isError: true };
-      if (progress.st === "stopped") return { text: "The user stopped this mission. Stop and summarise." };
+      if (progress.st === "stopped") {
+        this.forget(agent.id);
+        return { text: "The user stopped this mission. Stop and summarise." };
+      }
       if (progress.st === "drift") return { text: "This mission is paused on a drift. Wait for the user." };
-      this.called.add(agent.id);
       let evidence = input.evidence?.trim() ?? null;
       if (input.status === "done" && !evidence) return { text: "Say what proves it: a command and its result, a file, a log. Then call again.", isError: true };
+      // Only a call that moved the mission counts as "said where it is": a rejected one must still get the nudge.
+      this.called.add(agent.id);
       if (evidence) evidence = redactSecrets(evidence);
       const { progress: next, needsCheck } = advance(contract, progress, i, input.status, evidence, isoNow(this.now));
       // The tree a milestone starts from, so the checker reads only its own changes.
@@ -380,6 +425,9 @@ export class Contracts {
         }
       }
       await ref.setMetadata({ [MISSION_META]: plain(next) });
+      // The base (with every untracked hash) is only needed until the checker reads it. Without a
+      // checker the milestone ends here, and the in-memory snapshot must not outlive it.
+      if (!needsCheck && next.ms[i]!.s === "done") this.bases.delete(`${agent.id}:${i}`);
       if (input.status === "done" && next.ms[i]!.s !== "wait") {
         await ref.timeline.append({ type: "plugin", id: `milestone-${contract.id}-${i}-${this.now()}`, kind: MILESTONE_KIND, version: 1, data: { index: i, at: isoNow(this.now) } }).catch((e: unknown) => console.error("Faro: milestone card:", e));
       }
@@ -399,7 +447,11 @@ export class Contracts {
     if (this.checking.has(key)) return;
     this.checking.add(key);
     try {
-      const { contract, meta, progress } = await this.read(paseo, agent.id);
+      const { agent: fresh, contract, meta, progress } = await this.read(paseo, agent.id);
+      if (fresh?.archivedAt) {
+        this.forget(agent.id);
+        return;
+      }
       if (!contract || !progress) return;
       const missionBase = readSnapshot(meta[MISSION_BASE_META]);
       const base: string | null = progress.ms[i]?.base && isSha(progress.ms[i]!.base) ? progress.ms[i]!.base! : (missionBase?.sha ?? null);
@@ -426,14 +478,23 @@ export class Contracts {
       await this.settle(paseo, agent, i, verdict, files);
     } finally {
       this.checking.delete(key);
+      // The milestone's untracked hashes can be large and are never read again once the verdict is in.
+      this.bases.delete(key);
     }
   }
 
   /** Writes a verdict: the milestone is done, or the mission stops on a drift. */
   async settle(paseo: PaseoApi, agent: HookAgent, i: number, verdict: Verdict, files: readonly string[] = []): Promise<void> {
     await this.chain(agent.id, async () => {
-      const { ref, contract, progress } = await this.read(paseo, agent.id);
-      if (!contract || !progress) return;
+      const { ref, agent: fresh, contract, progress } = await this.read(paseo, agent.id);
+      // An archived agent must not get a verdict card or a fresh drift: the user put it away.
+      if (fresh?.archivedAt) {
+        this.forget(agent.id);
+        return;
+      }
+      // A checker that returns after the user stopped the mission (or after it was already closed)
+      // must not bring it back: its verdict only applies while the mission still runs.
+      if (!contract || !progress || progress.st === "stopped" || progress.st === "done") return;
       const next = settleCheck(contract, progress, i, verdict, isoNow(this.now));
       const patch: Record<string, unknown> = { [MISSION_META]: next };
       let drift: Drift | null = null;
@@ -443,6 +504,8 @@ export class Contracts {
         patch[DRIFT_META] = drift;
       }
       await ref.setMetadata(plain(patch));
+      // The verdict is in: the base snapshot will not be read again, drift or not.
+      this.bases.delete(`${agent.id}:${i}`);
       await ref.timeline.append({ type: "plugin", id: `milestone-${contract.id}-${i}-${this.now()}`, kind: MILESTONE_KIND, version: 1, data: { index: i, at: isoNow(this.now) } }).catch(() => undefined);
       if (drift) await this.holdOnDrift(paseo, agent, drift, "It left the contract at a milestone");
       else if (next.st === "done") void this.finish(paseo, agent).catch((e) => console.error("Faro: mission end:", e));
@@ -458,7 +521,7 @@ export class Contracts {
     const idle = await this.isIdle(ref);
     if (idle) this.own.set(agent.id, (this.own.get(agent.id) ?? 0) + 1);
     await ref.send(`Stop. ${drift.did[0]!.toUpperCase()}${drift.did.slice(1)}, which the contract limits (${drift.says}). Do nothing else until the user answers.`, { activeTurnBehavior: "steer" }).catch((e: unknown) => {
-      if (idle) this.own.delete(agent.id);
+      if (idle) this.dropOwn(agent.id);
       console.error("Faro: drift stop:", e);
     });
     await this.deps
@@ -501,6 +564,8 @@ export class Contracts {
         const ref = paseo.agents.ref(leadId);
         const fresh = await this.read(paseo, leadId);
         if (readDrift(fresh.meta)?.state === "open") return;
+        // The mission may have ended while the request was being answered: don't reopen it as a drift.
+        if (fresh.progress && (fresh.progress.st === "done" || fresh.progress.st === "stopped")) return;
         const next = fresh.progress ? { ...fresh.progress, st: "drift" as const } : null;
         await ref.setMetadata(plain({ [DRIFT_META]: drift, ...(next ? { [MISSION_META]: next } : {}) }));
         await this.holdOnDrift(paseo, { ...agent, id: leadId, title: fresh.agent?.title ?? agent.title }, drift, "It asked for something the contract forbids");
@@ -532,8 +597,19 @@ export class Contracts {
    */
   async after(paseo: PaseoApi, agent: HookAgent, outcome: string): Promise<void> {
     if (outcome !== "completed" || agent.background) return;
-    const { contract, progress, meta, drift } = await this.read(paseo, agent.id);
-    if (!contract || !progress || progress.st !== "run") return;
+    const { agent: fresh, contract, progress, meta, drift } = await this.read(paseo, agent.id);
+    // The 2 s delayed hook can land after the user archived the thread: it has no mission to nudge.
+    if (fresh?.archivedAt) {
+      this.forget(agent.id);
+      return;
+    }
+    if (!contract || !progress) return;
+    if (progress.st !== "run") {
+      // A budget stop arrived just before this hook: release the mission's marks. A finished
+      // mission is left to `finish`, which is the one serializing its last write.
+      if (progress.st === "stopped") this.forget(agent.id);
+      return;
+    }
     const asks = asksUser(readRecap(meta));
     const base = readSnapshot(meta[MISSION_BASE_META]);
     if (base && agent.cwd && contract.limits.some((l) => l.on && l.kind === "folders")) {
@@ -552,12 +628,13 @@ export class Contracts {
         return;
       }
     }
-    const i = currentMilestone(progress);
+    // The milestone actually running, not one already with the checker.
+    const i = progress.ms.findIndex((m) => m.s === "run");
     const nudgeKey = `${agent.id}:${i}`;
     if (i >= 0 && !asks && !this.called.has(agent.id) && !this.nudged.has(nudgeKey) && progress.ms[i]!.s === "run") {
       this.nudged.add(nudgeKey);
       this.own.set(agent.id, (this.own.get(agent.id) ?? 0) + 1);
-      await paseo.agents.ref(agent.id).send(`Faro: say where milestone ${i + 1} stands with faro_milestone (start, done or blocked), with the evidence.`).catch(() => this.own.delete(agent.id));
+      await paseo.agents.ref(agent.id).send(`Faro: say where milestone ${i + 1} stands with faro_milestone (start, done or blocked), with the evidence.`).catch(() => this.dropOwn(agent.id));
     }
   }
 
@@ -595,9 +672,11 @@ export class Contracts {
       const idle = await this.isIdle(ref);
       if (idle) this.own.set(agentId, (this.own.get(agentId) ?? 0) + 1);
       await ref.send(steer, { activeTurnBehavior: behavior }).catch((e: unknown) => {
-        if (idle) this.own.delete(agentId);
+        if (idle) this.dropOwn(agentId);
         throw e;
       });
+      // The mission is over (or paused no more): its per-agent memory goes now, not at restart.
+      if (action === "stop") this.forget(agentId);
       return { ok: true, message: action === "stop" ? "Stopped the mission." : action === "allow" ? `Allowed ${drift.allow} for this mission.` : "Back to the plan." };
     });
   }
@@ -618,24 +697,61 @@ export class Contracts {
 
   /** Mission over: the report card, and a push. Runs your trusted check, and only that. */
   async finish(paseo: PaseoApi, agent: HookAgent): Promise<void> {
-    const { ref, contract, progress, meta } = await this.read(paseo, agent.id);
-    if (!contract || !progress || meta[MISSION_EVIDENCE_META]) return;
-    let check: { ok: boolean; command: string; at: string } | null = null;
-    if (agent.cwd && contract.doneWhen.some((d) => d.by === "test")) {
-      const runnable = await runnableCheck(agent.cwd).catch(() => null);
-      if (runnable) {
-        const run = await runCheck(agent.cwd).catch(() => null);
-        if (run?.command) check = { ok: run.ok, command: run.command, at: isoNow(this.now) };
+    // A milestone's last verdict and a finishing checker can both land here; the check runs once.
+    if (this.finishing.has(agent.id)) return;
+    this.finishing.add(agent.id);
+    try {
+      const { ref, agent: first, contract, progress, meta } = await this.read(paseo, agent.id);
+      if (first?.archivedAt) {
+        this.forget(agent.id);
+        return;
       }
+      if (!contract || !progress || progress.st !== "done" || evidenceWritten(meta)) {
+        // Stopped or already reported: the mission is over, so nothing else needs its per-agent marks.
+        if (progress?.st === "done" || progress?.st === "stopped") this.forget(agent.id);
+        return;
+      }
+      let check: { ok: boolean; command: string; at: string } | null = null;
+      if (agent.cwd && contract.doneWhen.some((d) => d.by === "test")) {
+        const runnable = await runnableCheck(agent.cwd).catch(() => null);
+        if (runnable) {
+          const run = await runCheck(agent.cwd).catch(() => null);
+          if (run?.command) check = { ok: run.ok, command: run.command, at: isoNow(this.now) };
+        }
+      }
+      // The check took time: don't report a mission the user stopped meanwhile, and keep a
+      // confirmation that landed while it ran. Another trigger that finished first wins. This
+      // last read-and-write shares the agent's chain with a confirmation tap, so neither can
+      // overwrite the other's `check`/`confirmed` with a snapshot read before it.
+      let at: string | null = null;
+      const wrote = await this.chain(agent.id, async () => {
+        const fresh = await this.read(paseo, agent.id);
+        if (fresh.agent?.archivedAt) {
+          this.forget(agent.id);
+          return false;
+        }
+        if (fresh.progress?.st !== "done") {
+          if (fresh.progress?.st === "stopped") this.forget(agent.id);
+          return false;
+        }
+        if (evidenceWritten(fresh.meta)) return false;
+        const stored = (fresh.meta[MISSION_EVIDENCE_META] ?? {}) as { confirmed?: number[] };
+        const confirmed = Array.isArray(stored.confirmed) ? stored.confirmed : [];
+        at = isoNow(this.now);
+        await ref.setMetadata(plain({ [MISSION_EVIDENCE_META]: { at, check, confirmed } }));
+        return true;
+      });
+      if (!wrote || !at) return;
+      await ref.timeline.append({ type: "plugin", id: `mission-evidence-${contract.id}`, kind: MISSION_EVIDENCE_KIND, version: 1, data: { at } }).catch((e: unknown) => console.error("Faro: evidence card:", e));
+      const items = await this.evidence(paseo, agent.id);
+      const n = evidenceCounts(items);
+      await this.deps
+        .alert(paseo, agent, { type: "finished", title: `Mission done: ${contract.goal}`.slice(0, 120), body: `${n.ok} of ${n.total} confirmed${n.no ? `, ${n.no} not confirmed` : ""}${n.you ? `, ${n.you} for you` : ""}.`, key: `mission-done:${agent.id}` })
+        .catch((e) => console.error("Faro: mission notice:", e));
+      this.forget(agent.id);
+    } finally {
+      this.finishing.delete(agent.id);
     }
-    const at = isoNow(this.now);
-    await ref.setMetadata(plain({ [MISSION_EVIDENCE_META]: { at, check, confirmed: [] } }));
-    await ref.timeline.append({ type: "plugin", id: `mission-evidence-${contract.id}`, kind: MISSION_EVIDENCE_KIND, version: 1, data: { at } }).catch((e: unknown) => console.error("Faro: evidence card:", e));
-    const items = await this.evidence(paseo, agent.id);
-    const n = evidenceCounts(items);
-    await this.deps
-      .alert(paseo, agent, { type: "finished", title: `Mission done: ${contract.goal}`.slice(0, 120), body: `${n.ok} of ${n.total} confirmed${n.no ? `, ${n.no} not confirmed` : ""}${n.you ? `, ${n.you} for you` : ""}.`, key: `mission-done:${agent.id}` })
-      .catch((e) => console.error("Faro: mission notice:", e));
   }
 
   /** The report as it stands: each done-when against what is on record. */
@@ -656,7 +772,7 @@ export class Contracts {
   }
 
   async evidenceAct(paseo: PaseoApi, agentId: string, action: "read" | "proof" | "confirm" | "pr", index?: number, all?: boolean): Promise<{ items: EvItem[]; message: string; url?: string }> {
-    const { ref, contract, meta } = await this.read(paseo, agentId);
+    const { ref, contract } = await this.read(paseo, agentId);
     if (!contract) return { items: [], message: "There is no mission here." };
     if (action === "proof") {
       if (index === undefined || !contract.doneWhen[index]) return { items: await this.evidence(paseo, agentId), message: "Pick one to ask about." };
@@ -664,13 +780,24 @@ export class Contracts {
       return { items: await this.evidence(paseo, agentId), message: "Asked for the proof." };
     }
     if (action === "confirm") {
-      const stored = (meta[MISSION_EVIDENCE_META] ?? {}) as { at?: string; check?: unknown; confirmed?: number[] };
-      const items = await this.evidence(paseo, agentId);
-      // "Confirm the rest" settles what is yours and what wasn't proved; one item settles only itself.
-      const pick = index !== undefined ? [index] : items.flatMap((x, i) => (x.state === "you" || (all && x.state === "no") ? [i] : []));
-      const confirmed = [...new Set([...(stored.confirmed ?? []), ...pick])].sort((a, b) => a - b);
-      await ref.setMetadata(plain({ [MISSION_EVIDENCE_META]: { ...stored, at: stored.at ?? isoNow(this.now), confirmed } }));
-      return { items: await this.evidence(paseo, agentId), message: pick.length ? "Confirmed." : "Nothing left to confirm." };
+      // A confirmation tap and the mission's final report can land together. Serialize them and
+      // re-read the evidence record just before writing, so this never overwrites the report's
+      // `check` (or another tap's `confirmed`) with a snapshot taken before it.
+      return this.chain(agentId, async () => {
+        const fresh = await this.read(paseo, agentId);
+        if (!fresh.contract) return { items: [], message: "There is no mission here." };
+        if (index !== undefined && !fresh.contract.doneWhen[index]) {
+          return { items: await this.evidence(paseo, agentId), message: "Pick one to confirm." };
+        }
+        const items = await this.evidence(paseo, agentId);
+        // "Confirm the rest" settles what is yours and what wasn't proved; one item settles only itself.
+        const pick = index !== undefined ? [index] : items.flatMap((x, i) => (x.state === "you" || (all && x.state === "no") ? [i] : []));
+        const latest = ((await fresh.ref.refresh().catch(() => null))?.agent.metadata ?? {}) as Record<string, unknown>;
+        const stored = (latest[MISSION_EVIDENCE_META] ?? {}) as { at?: string; confirmed?: number[] };
+        const confirmed = [...new Set([...(Array.isArray(stored.confirmed) ? stored.confirmed : []), ...pick])].sort((a, b) => a - b);
+        await fresh.ref.setMetadata(plain({ [MISSION_EVIDENCE_META]: { ...stored, at: stored.at ?? isoNow(this.now), confirmed } }));
+        return { items: await this.evidence(paseo, agentId), message: pick.length ? "Confirmed." : "Nothing left to confirm." };
+      });
     }
     if (action === "pr") {
       const cwd = (await ref.refresh().catch(() => null))?.agent.cwd;
@@ -678,8 +805,8 @@ export class Contracts {
       const head = (await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim();
       const upstream = (await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).catch(() => "")).trim().replace(/^origin\//, "") || "main";
       if (!head || head === "HEAD") return { items: await this.evidence(paseo, agentId), message: "Not on a branch: switch to one first." };
-      // Never the branch everything merges into: a draft needs its own.
-      if (head === upstream || head === "main" || head === "master") return { items: await this.evidence(paseo, agentId), message: `You're on ${head}: switch to a branch for this mission first.` };
+      // Never a trunk branch (main, master, develop, trunk…): a draft needs its own. Same rule as the PR chips.
+      if (head === upstream || !hasOwnBranch(head)) return { items: await this.evidence(paseo, agentId), message: `You're on ${head}: switch to a branch for this mission first.` };
       const items = await this.evidence(paseo, agentId);
       // "Checked by Faro" under the mission's own list, when the setting is on and Faro knows something.
       const proof = ((await this.deps.evidence?.(paseo, cwd, agentId).catch(() => "")) ?? "").trim();

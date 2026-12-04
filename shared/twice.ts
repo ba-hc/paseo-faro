@@ -579,6 +579,41 @@ export const normOf = (kind: number, raw: number): number => (kind === ID ? ID_H
 
 /** Source text as a stream, imports and re-exports left out. */
 export function streamOf(src: string, d: Dialect): Stream {
+  const fast = acceleration?.stream;
+  if (fast && d === DIALECTS[d.id]) {
+    try {
+      const out = fast(src, STREAM_IDS[d.id]!);
+      if (isStream(out, src)) return out;
+    } catch {
+      // A native accelerator that cannot answer must never break the pure path.
+    }
+  }
+  return streamOfJs(src, d);
+}
+
+/** The numeric ids `native/faro-core` uses for the built-in dialects. */
+const STREAM_IDS: Record<string, number> = {
+  js: 0, java: 1, cs: 2, go: 3, rs: 4, kt: 5, swift: 6, scala: 7, dart: 8, php: 9, c: 10, py: 11, rb: 12,
+};
+
+function isStream(value: unknown, src: string): value is Stream {
+  if (!value || typeof value !== "object") return false;
+  const s = value as Stream;
+  if (!Number.isInteger(s.n) || s.n < 0 || s.n > src.length) return false;
+  if (!(s.raw instanceof Uint32Array) || s.raw.length !== s.n) return false;
+  if (!(s.kind instanceof Uint8Array) || s.kind.length !== s.n) return false;
+  if (!(s.line instanceof Uint32Array) || s.line.length !== s.n) return false;
+  let line = 0;
+  for (let i = 0; i < s.n; i++) {
+    if (s.kind[i]! > LIT) return false;
+    // Tokens arrive in source order, on line 1 and up, and no token starts before the one before it.
+    if (s.line[i]! < 1 || s.line[i]! < line) return false;
+    line = s.line[i]!;
+  }
+  return true;
+}
+
+function streamOfJs(src: string, d: Dialect): Stream {
   const r = scan(src, d);
   const drop = boilerplate(r);
   let n = 0;
@@ -641,6 +676,28 @@ export function meaningfulLines(s: Stream, a = 0, b = s.n): number {
 
 // ── Fingerprints ───────────────────────────────────────────────────────────────────────────────
 
+/**
+ * An optional native accelerator (server/wasm.ts). It is injected instead of imported so this
+ * file stays pure: no Node builtins, no WebAssembly, nothing that a client bundle cannot load.
+ * Every call falls back to the JavaScript loops below when no accelerator is registered or when
+ * it throws or returns the wrong shape.
+ */
+export type TwiceAcceleration = {
+  kgrams?: (norm: Uint32Array) => Uint32Array;
+  winnow?: (h: Uint32Array, w: number) => number[];
+  /** The whole `streamOf` pipeline for a built-in dialect id (see `STREAM_IDS`). */
+  stream?: (src: string, dialect: number) => Stream | null;
+  /** Normal form + k-grams + winnow in one pass: the fingerprints `Corpus.addStream` adds. */
+  fingerprints?: (raw: Uint32Array, kind: Uint8Array, w: number) => { hash: Uint32Array; tok: Uint32Array } | null;
+};
+
+let acceleration: TwiceAcceleration | null = null;
+
+/** Registers or clears the native accelerator. Passing `null` restores the pure JavaScript path. */
+export function setTwiceWasm(accel: TwiceAcceleration | null): void {
+  acceleration = accel;
+}
+
 const B = 16777619;
 let BK = 1;
 for (let i = 0; i < K - 1; i++) BK = Math.imul(BK, B);
@@ -656,6 +713,19 @@ function mix(h: number): number {
 
 /** The hash of each run of K tokens, one for every place a run can start, by a rolling polynomial hash. */
 export function kgrams(norm: Uint32Array): Uint32Array {
+  const fast = acceleration?.kgrams;
+  if (fast) {
+    try {
+      const out = fast(norm);
+      if (out instanceof Uint32Array && out.length === Math.max(0, norm.length - K + 1)) return out;
+    } catch {
+      // A native accelerator that cannot answer must never break the pure path.
+    }
+  }
+  return kgramsJs(norm);
+}
+
+function kgramsJs(norm: Uint32Array): Uint32Array {
   const count = norm.length - K + 1;
   if (count <= 0) return new Uint32Array(0);
   const out = new Uint32Array(count);
@@ -675,6 +745,19 @@ export function kgrams(norm: Uint32Array): Uint32Array {
  * 2 / (W + 1) of the k-grams are kept. Returns the index of each kept k-gram, which is the token it starts at.
  */
 export function winnow(h: Uint32Array, w = W): number[] {
+  const fast = acceleration?.winnow;
+  if (fast) {
+    try {
+      const out = fast(h, w);
+      if (Array.isArray(out)) return out;
+    } catch {
+      // A native accelerator that cannot answer must never break the pure path.
+    }
+  }
+  return winnowJs(h, w);
+}
+
+function winnowJs(h: Uint32Array, w: number): number[] {
   const n = h.length;
   const out: number[] = [];
   if (n === 0) return out;
@@ -722,7 +805,16 @@ class Grow<T extends Uint8Array | Uint32Array> {
     this.a[this.n++] = v;
   }
   append(src: ArrayLike<number>): void {
-    for (let i = 0; i < src.length; i++) this.push(src[i]!);
+    const need = this.n + src.length;
+    if (need > this.a.length) {
+      let size = Math.max(1, this.a.length);
+      while (size < need) size *= 2;
+      const bigger = this.make(size);
+      bigger.set(this.a.subarray(0, this.n));
+      this.a = bigger;
+    }
+    this.a.set(src, this.n);
+    this.n = need;
   }
   /** Gives back the room that was kept for growing. */
   trim(): void {
@@ -762,13 +854,41 @@ export class Corpus {
     this.raw.append(s.raw);
     this.kind.append(s.kind);
     this.line.append(s.line);
-    const kg = kgrams(normStream(s));
-    for (const idx of winnow(kg)) {
-      this.fpHash.push(kg[idx]!);
-      this.fpTok.push(start + idx);
+    if (!this.addFingerprints(s, start)) {
+      const kg = kgrams(normStream(s));
+      for (const idx of winnow(kg)) {
+        this.fpHash.push(kg[idx]!);
+        this.fpTok.push(start + idx);
+      }
     }
     this.files.push({ path, start, end: start + s.n, test: isTestFile(path) });
     return this.files.length - 1;
+  }
+
+  /** The native one-pass fingerprints, or false to let the JavaScript loops fill the table. */
+  private addFingerprints(s: Stream, start: number): boolean {
+    const fast = acceleration?.fingerprints;
+    if (!fast) return false;
+    try {
+      const out = fast(s.raw, s.kind, W);
+      if (!out || !(out.hash instanceof Uint32Array) || !(out.tok instanceof Uint32Array)) return false;
+      const most = s.n - K + 1;
+      if (out.hash.length !== out.tok.length || out.hash.length === 0 || out.hash.length > most) return false;
+      let previous = -1;
+      for (let i = 0; i < out.hash.length; i++) {
+        const at = out.tok[i]!;
+        // Winnow keeps indices in source order, once each; anything else is not its answer.
+        if (at >= s.n || at <= previous) return false;
+        previous = at;
+      }
+      for (let i = 0; i < out.hash.length; i++) {
+        this.fpHash.push(out.hash[i]!);
+        this.fpTok.push(start + out.tok[i]!);
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Reads source text and adds it. False when the file isn't one this reads, or is too short. */

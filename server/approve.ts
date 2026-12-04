@@ -7,9 +7,10 @@
  */
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import type { PaseoApi } from "./paseo";
 import { denyAction, fileOf, onceAction, shellOf } from "./interrupt";
+import { realOf, realUnder } from "./trust";
 import { redactSecrets } from "../shared/redact";
 import {
   AP_KIND,
@@ -54,6 +55,8 @@ export class ApproveForMe {
   private readonly chains = new Map<string, Promise<unknown>>();
   /** The card in the chat that new entries go under; a turn's end or ten quiet minutes starts another. */
   private readonly cards = new Map<string, { id: string; at: number }>();
+  /** Keeps two cards made in the same millisecond (a turn ending and the next one asking) distinct. */
+  private cardSeq = 0;
 
   constructor(deps: ApproveDeps) {
     this.deps = deps;
@@ -71,10 +74,16 @@ export class ApproveForMe {
    */
   async handle(agent: HookAgent, request: Request, enabled: boolean): Promise<boolean> {
     if (!enabled || agent.background || !isApproving(agent.metadata) || typeof request.id !== "string") return false;
-    const prev = readApprovals(agent.metadata);
-    if (prev.paused) return false;
+    // The hook's snapshot can predate a resume: `latest` has what this daemon last wrote.
+    const state = this.latest.get(agent.id) ?? readApprovals(agent.metadata);
+    if (state.paused) return false;
     const run = (this.chains.get(agent.id) ?? Promise.resolve()).then(() => this.decide(agent, request, request.id as string), () => this.decide(agent, request, request.id as string));
-    this.chains.set(agent.id, run.catch(() => false));
+    const settled = run.catch(() => false);
+    this.chains.set(agent.id, settled);
+    // The queue only needs the previous request while it runs; keeping it forever leaks one entry per agent.
+    void settled.then(() => {
+      if (this.chains.get(agent.id) === settled) this.chains.delete(agent.id);
+    });
     return run;
   }
 
@@ -85,8 +94,19 @@ export class ApproveForMe {
     const state = this.latest.get(agent.id) ?? readApprovals(agent.metadata);
     if (state.paused) return false;
     const shell = shellOf(request as never);
-    const file = shell ? null : fileOf(request as never, agent.cwd);
-    const facts = { kind: request.kind ?? null, command: shell?.command ?? null, cwd: shell?.cwd ?? agent.cwd ?? null, file };
+    const rawFile = shell ? null : fileOf(request as never, agent.cwd);
+    const cwd = shell?.cwd ?? agent.cwd ?? null;
+    // Resolve ".." (file and cwd the same way): "inside the project" must not be fooled by a path
+    // that climbs out of it, and a Windows-style cwd must compare against a Windows-style file.
+    const file = rawFile && isAbsolute(rawFile) ? resolve(rawFile) : rawFile;
+    let facts = { kind: request.kind ?? null, command: shell?.command ?? null, cwd: cwd && isAbsolute(cwd) ? resolve(cwd) : cwd, file };
+    // A symlink inside the project can point out of it. Compare the real paths, not the spelling:
+    // when the real file leaves, keep its outside path so triage asks instead of allowing it.
+    if (file && isAbsolute(file) && cwd && isAbsolute(cwd)) {
+      const realCwd = await realOf(cwd);
+      const realFile = await realUnder(realCwd, file);
+      facts = { ...facts, cwd: realCwd, file: realFile ?? (await realOf(file)) };
+    }
     let t = triage(facts);
     let by: Entry["by"] = "rules";
     let judgeLabel = state.judge;
@@ -100,19 +120,31 @@ export class ApproveForMe {
         judgeLabel = judge.label;
       } else t = { v: "ask", r: 1, why: "No judge is set up, so this one is yours." };
     }
+    // The daemon answers a bare allow with the first allow option offered. If the only allow options
+    // remember the grant ("Always allow", "Don't ask again"), Faro must not grant more than this request.
+    if (t.v === "ok" && Array.isArray(request.actions) && request.actions.length > 0 && !onceAction(request.actions)) {
+      t = { v: "ask", r: t.r, why: "Its only way to allow would also remember it, so this one is yours." };
+    }
     const v: Verdict = t.v === "judge" ? "ask" : t.v;
     const at = new Date(this.deps.now()).toISOString();
     const card = this.cardFor(agent.id, at);
     const label = shell ? shell.command : (file ?? String(request.kind ?? "request"));
-    let entry: Entry = { req: requestId, at, cmd: redactSecrets(label).replace(/s+/g, " ").slice(0, 200), v, r: t.r, why: t.why, by, card: card.id };
+    let entry: Entry = { req: requestId, at, cmd: redactSecrets(label).replace(/\s+/g, " ").slice(0, 200), v, r: t.r, why: t.why, by, card: card.id };
     // Answer first: a decision that didn't go through is logged as left to you, not as approved or blocked.
     let answered = false;
     if (v !== "ask") {
       try {
-        const response = v === "ok" ? { behavior: "allow" as const, ...(onceAction(request.actions) ? { selectedActionId: onceAction(request.actions) } : {}) } : { behavior: "deny" as const, message: `Faro blocked this: ${t.why} Choose another way, or ask the user.`, ...(denyAction(request.actions) ? { selectedActionId: denyAction(request.actions) } : {}) };
+        const once = v === "ok" ? onceAction(request.actions) : undefined;
+        const deny = v === "no" ? denyAction(request.actions) : undefined;
+        const response = v === "ok" ? { behavior: "allow" as const, ...(once ? { selectedActionId: once } : {}) } : { behavior: "deny" as const, message: `Faro blocked this: ${t.why} Choose another way, or ask the user.`, ...(deny ? { selectedActionId: deny } : {}) };
         await this.answer(agent.id, requestId, response);
         answered = true;
-        this.deps.decided?.(agent.id, entry.cmd);
+        // A logging hook must never turn a delivered answer into a logged "left to you".
+        try {
+          this.deps.decided?.(agent.id, entry.cmd);
+        } catch (error) {
+          console.error("Faro: approve decided:", error);
+        }
       } catch (error) {
         console.error(`Faro: approve ${agent.id.slice(0, 8)}:`, error);
         entry = { ...entry, v: "ask", why: "Faro couldn't answer it, so it's yours." };
@@ -120,6 +152,7 @@ export class ApproveForMe {
     }
     const { next, pausedNow } = record({ ...state, judge: judgeLabel }, entry);
     this.latest.set(agent.id, next);
+    this.trimCaches();
     await this.deps.setMeta(agent.id, { [APPROVALS_META]: next as unknown as Record<string, unknown> }).catch(() => undefined);
     if (card.fresh) await this.deps.append(agent.id, card.id, { id: card.id, at }).catch((error) => console.error("Faro: approvals card:", error));
     if (pausedNow) await this.deps.push("Approve for me paused", `${PAUSE_TEXT} Open the thread to turn it back on.`, `approve-paused:${agent.id}:${at}`.slice(0, 128), agent.id).catch(() => undefined);
@@ -135,7 +168,7 @@ export class ApproveForMe {
         return;
       } catch (error) {
         last = error;
-        await new Promise((done) => setTimeout(done, 200 * (attempt + 1)));
+        if (attempt < 2) await new Promise((done) => setTimeout(done, 200 * (attempt + 1)));
       }
     }
     throw last;
@@ -148,15 +181,33 @@ export class ApproveForMe {
     const now = this.deps.now();
     const hit = this.cards.get(agentId);
     if (hit && now - hit.at < CARD_WINDOW_MS) return { id: hit.id, fresh: false };
-    const id = `approvals-${agentId.slice(0, 8)}-${at.replace(/[^0-9]/g, "").slice(0, 14)}`;
+    const id = `approvals-${agentId.slice(0, 8)}-${at.replace(/[^0-9]/g, "").slice(0, 17)}-${++this.cardSeq}`;
     this.cards.set(agentId, { id, at: now });
+    this.trimCaches();
     return { id, fresh: true };
+  }
+
+  /**
+   * A turn only calls `endTurn` when it completes. Failed and canceled turns (and agents archived
+   * without one) would otherwise leave a cache entry per agent for the daemon's whole life.
+   */
+  private trimCaches(): void {
+    for (const key of this.cards.keys()) {
+      if (this.cards.size <= 1_000) break;
+      this.cards.delete(key);
+    }
+    // Never drop a paused entry: losing it could let a request be decided after the pause.
+    for (const [id, state] of this.latest) {
+      if (this.latest.size <= 1_000) break;
+      if (!state.paused) this.latest.delete(id);
+    }
   }
 
   /** Turn it back on after a pause: the count starts over. */
   async resume(agentId: string, metadata: Readonly<Record<string, unknown>> | null | undefined): Promise<void> {
     const next = resumed(readApprovals(metadata));
     this.latest.set(agentId, next);
+    this.trimCaches();
     await this.deps.setMeta(agentId, { [APPROVALS_META]: next as unknown as Record<string, unknown> });
   }
 

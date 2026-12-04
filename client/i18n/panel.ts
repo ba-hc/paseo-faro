@@ -785,4 +785,16 @@ export const ES_PANEL: Readonly<Record<string, string>> = {
   "Tap again to archive": "Toca otra vez para archivar",
   Context: "Contexto",
   "Review, rewind and more": "Revisar, rebobinar y más",
+  // ── 1.13 Swarm View 2.0 (hive.tsx, hive-dag.tsx) ──
+  "Swarm view": "Vista del enjambre",
+  Honeycomb: "Panal",
+  DAG: "Grafo",
+  "Rate limited: attempt {a}/{m}, retry in {s}s": "Límite alcanzado: intento {a}/{m}, reintento en {s}s",
+  "1 step cooling down after rate limit (auto-resuming).": "1 paso enfriándose tras el límite de tasa (se reanuda solo).",
+  "{n} steps cooling down after rate limit (auto-resuming).": "{n} pasos enfriándose tras el límite de tasa (se reanudan solos).",
+  "Step {n} diff · {title}": "Diff del paso {n} · {title}",
+  "Close diff": "Cerrar diff",
+  "Large diff trimmed to 50 files / 120 KB preview cap.": "Diff grande recortado al límite de vista previa de 50 archivos / 120 KB.",
+  "Step {n}: {text}": "Paso {n}: {text}",
+  "Retry failed ({n})": "Reintentar fallidos ({n})",
 };

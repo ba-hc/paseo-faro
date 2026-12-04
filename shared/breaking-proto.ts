@@ -79,6 +79,8 @@ export type PService = { full: string; file: string; line: number; rpcs: Map<str
 export type PModel = { pkg: string; messages: Map<string, PMessage>; enums: Map<string, PEnum>; services: Map<string, PService> };
 
 const MAX_FIELD = 536870911;
+/** Messages may nest, but not without end: a fuzzed file can't exhaust the stack. */
+const MAX_NEST = 100;
 
 /** One file's declarations. `pkg` replaces the file's own package when given (to compare a file whose package changed). */
 export function parseProto(file: string, src: string, pkg?: string): { ok: true; model: PModel } | { ok: false; reason: string; line: number } {
@@ -231,8 +233,9 @@ function readProto(file: string, src: string, pkgOverride: string | undefined): 
     throw new Bad("[ is never closed", toks[toks.length - 1]?.line ?? 1);
   };
 
-  const message = (scope: string): void => {
+  const message = (scope: string, depth = 0): void => {
     const n = name();
+    if (depth > MAX_NEST) throw new Bad("messages are nested too deeply", n.line);
     const f = full(scope, n.v);
     const m: PMessage = { full: f, file, line: n.line, fields: new Map(), reserved: [], reservedNames: new Set() };
     model.messages.set(f, m);
@@ -254,7 +257,7 @@ function readProto(file: string, src: string, pkgOverride: string | undefined): 
       switch (t.v) {
         case "message":
           i++;
-          message(inner);
+          message(inner, depth + 1);
           break;
         case "enum":
           i++;
@@ -471,23 +474,60 @@ const reservedHas = (ranges: ReadonlyArray<[number, number]>, n: number): boolea
 
 const knownOf = (m: PModel): Set<string> => new Set([...m.messages.keys(), ...m.enums.keys()]);
 
-/** The places that name a message: field types and rpc types of the new files that end with its name. */
-function referencesTo(side: Side, fullName: string): string[] {
+type RefIndex = { places: string[]; byName: Map<string, Set<number>> };
+
+/** Every place that names another type, once, by the name it uses: looking one up doesn't scan them all. */
+function referenceIndex(model: PModel): RefIndex {
+  const places: string[] = [];
+  const byName = new Map<string, Set<number>>();
   const names = (raw: string): string[] => (/^map<([^,]+),(.+)>$/.exec(raw)?.slice(1) ?? [raw]).map((x) => x.replace(/^\./, ""));
-  const hits = (raw: string): boolean => names(raw).some((n) => n === fullName || fullName.endsWith(`.${n}`));
-  const out: string[] = [];
-  for (const m of side.model.messages.values()) for (const f of m.fields.values()) if (hits(f.type)) out.push(`${m.full}.${f.name}`);
-  for (const s of side.model.services.values()) for (const r of s.rpcs.values()) if (hits(r.req) || hits(r.res)) out.push(`${s.full}.${r.name}`);
-  return out;
+  const add = (raw: string, at: number): void => {
+    for (const name of names(raw)) {
+      const held = byName.get(name);
+      if (held) held.add(at);
+      else byName.set(name, new Set([at]));
+    }
+  };
+  for (const m of model.messages.values()) {
+    for (const f of m.fields.values()) {
+      const at = places.length;
+      places.push(`${m.full}.${f.name}`);
+      add(f.type, at);
+    }
+  }
+  for (const s of model.services.values()) {
+    for (const r of s.rpcs.values()) {
+      const at = places.length;
+      places.push(`${s.full}.${r.name}`);
+      add(r.req, at);
+      add(r.res, at);
+    }
+  }
+  return { places, byName };
+}
+
+/** The places that name a message: field types and rpc types of the new files that end with its name. */
+function referencesTo(index: RefIndex, fullName: string): string[] {
+  const hits = new Set<number>();
+  // A type is named by its full name or by any suffix of it that starts a part: `p.User`, `User`.
+  for (let name = fullName; ; ) {
+    for (const at of index.byName.get(name) ?? []) hits.add(at);
+    const dot = name.indexOf(".");
+    if (dot < 0) break;
+    name = name.slice(dot + 1);
+  }
+  return [...hits].sort((a, b) => a - b).map((at) => index.places[at]!);
 }
 
 function diffModels(oldSide: Side, newSide: Side, out: Finding[]): void {
   const o = oldSide.model;
   const n = newSide.model;
+  let newRefs: RefIndex | null = null;
+  const refsOf = (fullName: string): string[] => referencesTo((newRefs ??= referenceIndex(n)), fullName);
   for (const [fullName, was] of o.messages) {
     const now = n.messages.get(fullName);
     if (!now) {
-      const refs = referencesTo(newSide, fullName);
+      const refs = refsOf(fullName);
       if (refs.length) {
         const shown = refs.slice(0, 2).join(", ");
         out.push(finding(was.file, "proto-message-removed-used", fullName, { n: refs.length, where: refs.length > 2 ? `${shown}, +${refs.length - 2}` : shown }, { breaking: true, line: was.line, lineIn: "old" }));
@@ -534,17 +574,26 @@ function diffModels(oldSide: Side, newSide: Side, out: Finding[]): void {
     const now = n.enums.get(fullName);
     if (!now) {
       // An enum that is gone while fields still name it is as bad as a message that is.
-      const refs = referencesTo(newSide, fullName);
+      const refs = refsOf(fullName);
       if (refs.length) out.push(finding(was.file, "proto-message-removed-used", fullName, { n: refs.length, where: refs.slice(0, 2).join(", ") + (refs.length > 2 ? `, +${refs.length - 2}` : "") }, { breaking: true, line: was.line, lineIn: "old" }));
       else out.push(finding(was.file, "proto-message-removed", fullName, {}, { breaking: false, line: was.line, lineIn: "old" }));
       continue;
     }
     const taken = new Set<string>();
+    // The values a number could have been renamed to, by number: a wide enum is not scanned once
+    // per removed value (which is quadratic).
+    const spare = new Map<number, PValue[]>();
+    for (const x of now.values.values()) {
+      if (was.values.has(x.name)) continue;
+      const list = spare.get(x.number);
+      if (list) list.push(x);
+      else spare.set(x.number, [x]);
+    }
     for (const [vname, v] of was.values) {
       const w = now.values.get(vname);
       const point = `${fullName}.${vname} = ${v.number}`;
       if (!w) {
-        const other = [...now.values.values()].find((x) => x.number === v.number && !was.values.has(x.name));
+        const other = spare.get(v.number)?.[0];
         if (other) {
           taken.add(other.name);
           out.push(finding(now.file, "proto-enum-value-renamed", point, { to: other.name }, { breaking: true, line: other.line }));

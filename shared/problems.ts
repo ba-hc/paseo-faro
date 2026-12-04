@@ -526,31 +526,245 @@ export function matchProblems(base: readonly Problem[], now: readonly Problem[],
   const paired = new Array<number>(base.length).fill(-1);
   /** A column apart is a tie-break and never a reason to refuse. */
   const cols = (a: Problem, b: Problem): number => (a.col !== undefined && b.col !== undefined ? Math.min(Math.abs(a.col - b.col), 999) : 0);
-  const pass = (distance: (slot: Slot, p: Problem) => number | null): void => {
-    for (let i = 0; i < base.length; i++) {
-      const slot = slots[i]!;
-      if (paired[i]! >= 0 || slot.path === null) continue;
-      let best = -1;
-      let bestD = Number.POSITIVE_INFINITY;
-      for (const j of groups.get(slot.key) ?? []) {
-        if (taken[j]) continue;
-        const d = distance(slot, now[j]!);
-        if (d === null) continue;
-        const total = d * 1000 + cols(base[i]!, now[j]!);
-        if (total < bestD) {
-          best = j;
-          bestD = total;
+
+  const pick = (i: number, j: number): void => {
+    paired[i] = j;
+    taken[j] = true;
+  };
+
+  // Each key is paired on its own: two problems with different tools, files, codes or messages
+  // never meet. A small group is cheaper to scan than to index; a large one (thousands of copies
+  // of the same message) is answered by sorted lines and columns, so it isn't quadratic.
+  const slotsOf = new Map<string, number[]>();
+  for (let i = 0; i < base.length; i++) {
+    const slot = slots[i]!;
+    if (slot.path === null) continue;
+    const list = slotsOf.get(slot.key);
+    if (list) list.push(i);
+    else slotsOf.set(slot.key, [i]);
+  }
+
+  const SCAN = 4096;
+  for (const [key, at] of slotsOf) {
+    const found = groups.get(key);
+    if (!found || !found.length) continue;
+    if (at.length * found.length <= SCAN) {
+      const pass = (distance: (slot: Slot, p: Problem) => number | null): void => {
+        for (const i of at) {
+          if (paired[i]! >= 0) continue;
+          const slot = slots[i]!;
+          let best = -1;
+          let bestD = Number.POSITIVE_INFINITY;
+          for (const j of found) {
+            if (taken[j]) continue;
+            const d = distance(slot, now[j]!);
+            if (d === null) continue;
+            const total = d * 1000 + cols(base[i]!, now[j]!);
+            if (total < bestD) {
+              best = j;
+              bestD = total;
+            }
+          }
+          if (best >= 0) pick(i, best);
         }
+      };
+      pass((s, p) => (s.exact && p.line === s.line ? 0 : null));
+      pass((s, p) => (Math.abs(p.line - s.line) <= NEAR ? Math.abs(p.line - s.line) : null));
+      pass((s, p) => Math.abs(p.line - s.line));
+      continue;
+    }
+
+    // A new problem at a line and column, with where it sits in the group (its order is the last tie-break).
+    type Item = { j: number; line: number; col: number | undefined; li: number; ci: number };
+    type Line = {
+      all: Item[];
+      allAt: number;
+      none: Item[];
+      noneAt: number;
+      cols: number[];
+      colItems: Item[][];
+      colAt: number[];
+      colCount: number[];
+      next: number[];
+      prev: number[];
+    };
+    const items: Item[] = found.map((j) => ({ j, line: now[j]!.line, col: now[j]!.col, li: -1, ci: -1 }));
+    const itemOf = new Map<number, Item>(items.map((it) => [it.j, it]));
+    const byLine = new Map<number, Item[]>();
+    for (const it of items) {
+      const list = byLine.get(it.line);
+      if (list) list.push(it);
+      else byLine.set(it.line, [it]);
+    }
+    const lineNos = [...byLine.keys()].sort((a, b) => a - b);
+    const lineAt = new Map<number, number>();
+    lineNos.forEach((line, li) => lineAt.set(line, li));
+
+    // "The first still-free index at or after this one", and the same going down. Taking a line or
+    // column only ever removes it, so the chains never have to be undone.
+    const findNext = (next: number[], n: number, from: number): number => {
+      let at = from;
+      while (at < n && next[at] !== at) at = next[at]!;
+      while (from < n && next[from] !== from) {
+        const step = next[from]!;
+        next[from] = at;
+        from = step;
       }
-      if (best >= 0) {
-        paired[i] = best;
-        taken[best] = true;
+      return at;
+    };
+    const findPrev = (prev: number[], from: number): number => {
+      if (from < 0) return -1;
+      let at = from;
+      while (at >= 0 && prev[at] !== at) at = prev[at]!;
+      while (from >= 0 && prev[from] !== from) {
+        const step = prev[from]!;
+        prev[from] = at;
+        from = step;
+      }
+      return at;
+    };
+    const lower = (values: readonly number[], value: number): number => {
+      let lo = 0;
+      let hi = values.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (values[mid]! < value) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+
+    const lines: Line[] = [];
+    const lineCount: number[] = [];
+    lineNos.forEach((line, li) => {
+      const list = byLine.get(line)!;
+      list.sort((a, b) => a.j - b.j);
+      const none = list.filter((it) => it.col === undefined);
+      const byCol = new Map<number, Item[]>();
+      for (const it of list) {
+        it.li = li;
+        if (it.col === undefined) continue;
+        const col = byCol.get(it.col);
+        if (col) col.push(it);
+        else byCol.set(it.col, [it]);
+      }
+      const colVals = [...byCol.keys()].sort((a, b) => a - b);
+      const colItems = colVals.map((col, ci) => {
+        const held = byCol.get(col)!;
+        held.sort((a, b) => a.j - b.j);
+        for (const it of held) it.ci = ci;
+        return held;
+      });
+      const n = colVals.length;
+      lines.push({ all: list, allAt: 0, none, noneAt: 0, cols: colVals, colItems, colAt: new Array<number>(n).fill(0), colCount: colItems.map((held) => held.length), next: Array.from({ length: n }, (_, k) => k), prev: Array.from({ length: n }, (_, k) => k) });
+      lineCount.push(list.length);
+    });
+    const lineNext = Array.from({ length: lineNos.length }, (_, k) => k);
+    const linePrev = Array.from({ length: lineNos.length }, (_, k) => k);
+
+    const remove = (it: Item): void => {
+      const li = it.li;
+      if (--lineCount[li]! === 0) {
+        lineNext[li] = findNext(lineNext, lineNos.length, li + 1);
+        linePrev[li] = findPrev(linePrev, li - 1);
+      }
+      if (it.ci < 0) return;
+      const line = lines[li]!;
+      if (--line.colCount[it.ci]! === 0) {
+        line.next[it.ci] = findNext(line.next, line.cols.length, it.ci + 1);
+        line.prev[it.ci] = findPrev(line.prev, it.ci - 1);
+      }
+    };
+
+    /** The best free problem on one line for a column: nearest column first, then the earlier problem. */
+    const onLine = (li: number, col: number | undefined): { d: number; j: number } | null => {
+      const line = lines[li]!;
+      while (line.allAt < line.all.length && taken[line.all[line.allAt]!.j]) line.allAt++;
+      const earliest = (): { d: number; j: number } | null => (line.allAt < line.all.length ? { d: 0, j: line.all[line.allAt]!.j } : null);
+      if (col === undefined) return earliest();
+      let best: { d: number; j: number } | null = null;
+      while (line.noneAt < line.none.length && taken[line.none[line.noneAt]!.j]) line.noneAt++;
+      if (line.noneAt < line.none.length) best = { d: 0, j: line.none[line.noneAt]!.j };
+      const take = (ci: number): void => {
+        if (ci < 0 || ci >= line.cols.length) return;
+        const held = line.colItems[ci]!;
+        let at = line.colAt[ci]!;
+        while (at < held.length && taken[held[at]!.j]) at++;
+        line.colAt[ci] = at;
+        if (at >= held.length) return;
+        const d = Math.abs(line.cols[ci]! - col);
+        // 999 is the cap: from there on every column counts the same, so the earliest problem wins.
+        if (d >= 999) return;
+        const j = held[at]!.j;
+        if (!best || d < best.d || (d === best.d && j < best.j)) best = { d, j };
+      };
+      const lo = lower(line.cols, col);
+      take(findNext(line.next, line.cols.length, lo));
+      take(findPrev(line.prev, lo - 1));
+      if (best) return best;
+      // Every free problem on the line is 999 or more columns away: they all count alike.
+      return line.allAt < line.all.length ? { d: 999, j: line.all[line.allAt]!.j } : null;
+    };
+
+    const nearest = (line: number): Array<{ li: number; d: number }> => {
+      const lo = lower(lineNos, line);
+      const up = findNext(lineNext, lineNos.length, lo);
+      const down = findPrev(linePrev, lo - 1);
+      const du = up < lineNos.length ? lineNos[up]! - line : Number.POSITIVE_INFINITY;
+      const dd = down >= 0 ? line - lineNos[down]! : Number.POSITIVE_INFINITY;
+      const d = Math.min(du, dd);
+      const out: Array<{ li: number; d: number }> = [];
+      if (d === Number.POSITIVE_INFINITY) return out;
+      if (du === d) out.push({ li: up, d: du });
+      if (dd === d) out.push({ li: down, d: dd });
+      return out;
+    };
+
+    // 1. The same line, when the diff says the line itself is still there.
+    for (const i of at) {
+      if (paired[i]! >= 0) continue;
+      const slot = slots[i]!;
+      if (!slot.exact) continue;
+      const li = lineAt.get(slot.line);
+      if (li === undefined) continue;
+      const best = onLine(li, base[i]!.col);
+      if (best) {
+        pick(i, best.j);
+        remove(itemOf.get(best.j)!);
       }
     }
-  };
-  pass((s, p) => (s.exact && p.line === s.line ? 0 : null));
-  pass((s, p) => (Math.abs(p.line - s.line) <= NEAR ? Math.abs(p.line - s.line) : null));
-  pass((s, p) => Math.abs(p.line - s.line));
+    // 2. Within three lines, and 3. the same file, code and message anywhere.
+    for (const reach of [NEAR, Number.POSITIVE_INFINITY]) {
+      for (const i of at) {
+        if (paired[i]! >= 0) continue;
+        const slot = slots[i]!;
+        const near = reach === NEAR ? (dl: number): boolean => dl <= NEAR : (): boolean => true;
+        let best: { total: number; j: number } | null = null;
+        const consider = (li: number, d: number): void => {
+          if (!near(d)) return;
+          const got = onLine(li, base[i]!.col);
+          if (!got) return;
+          const total = d * 1000 + got.d;
+          if (!best || total < best.total || (total === best.total && got.j < best.j)) best = { total, j: got.j };
+        };
+        if (reach === NEAR) {
+          for (let d = 0; d <= NEAR; d++) {
+            for (const line of d === 0 ? [slot.line] : [slot.line - d, slot.line + d]) {
+              const li = lineAt.get(line);
+              if (li !== undefined) consider(li, d);
+            }
+          }
+        } else {
+          for (const hit of nearest(slot.line)) consider(hit.li, hit.d);
+        }
+        if (best) {
+          const j = (best as { total: number; j: number }).j;
+          pick(i, j);
+          remove(itemOf.get(j)!);
+        }
+      }
+    }
+  }
   return {
     fresh: now.filter((_, j) => !taken[j]).sort(byPlace),
     fixed: base.filter((_, i) => paired[i]! < 0).sort(byPlace),
@@ -735,12 +949,15 @@ const MAX_TOOLS = 6;
 /** JSON with comments and trailing commas, as tsconfig.json is written, read as plain JSON. */
 function plainJson(text: string): string {
   let out = "";
+  // Where the last comma went, while only blanks have followed it: a closing bracket takes it away.
+  let comma = -1;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     if (ch === '"') {
       let j = i + 1;
       while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
       out += text.slice(i, j + 1);
+      comma = -1;
       i = j;
     } else if (ch === "/" && text[i + 1] === "/") {
       while (i < text.length && text[i] !== "\n") i++;
@@ -748,9 +965,30 @@ function plainJson(text: string): string {
     } else if (ch === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
       i = end < 0 ? text.length : end + 1;
-    } else out += ch;
+    } else {
+      // A `,}` inside a string is part of the string, not a trailing comma: the scan above copies strings whole.
+      if (ch === ",") comma = out.length;
+      else if (ch === "}" || ch === "]") {
+        if (comma >= 0) out = out.slice(0, comma) + out.slice(comma + 1);
+        comma = -1;
+      } else if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r") comma = -1;
+      out += ch;
+    }
   }
-  return out.replace(/,(\s*[}\]])/g, "$1");
+  return out;
+}
+
+/** A relative path with `.` and `..` folded, or null when it climbs out of the folder (a tsconfig reference, a tool's path). */
+function foldRel(path: string): string | null {
+  const out: string[] = [];
+  for (const part of slashes(path).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!out.length) return null;
+      out.pop();
+    } else out.push(part);
+  }
+  return out.join("/");
 }
 
 /**
@@ -766,8 +1004,8 @@ export function tsconfigInfo(text: string): { solution: boolean; refs: string[] 
   }
   if (!isObject(data) || !Array.isArray(data.references)) return { solution: false, refs: [] };
   const refs = data.references
-    .map((r) => (isObject(r) && typeof r.path === "string" ? slashes(r.path).replace(/^\.\//, "").replace(/\/+$/, "") : ""))
-    .filter((p) => p && !p.startsWith("..") && !absolute(p))
+    .map((r) => (isObject(r) && typeof r.path === "string" && !absolute(slashes(r.path)) ? foldRel(r.path) : null))
+    .filter((p): p is string => !!p)
     .map((p) => (/\.json$/i.test(p) ? p : `${p}/tsconfig.json`));
   const solution = refs.length > 0 && ((Array.isArray(data.files) && data.files.length === 0) || (data.files === undefined && data.include === undefined));
   return { solution, refs };

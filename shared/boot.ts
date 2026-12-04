@@ -75,12 +75,14 @@ export const READY_MAX = 200;
 export const READY_LINE = 400;
 /** A group that repeats inside a repeated group: the shape that makes a regex take forever on a long line. */
 const NESTED = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d)/;
+/** Alternation in a repeated group (`(a|aa)+`): overlapping choices make the same exponential backtracking. */
+const ALTERNATION = /\((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d)/;
 
 /** The pattern a config names for "it is ready", or null when it is too long, too risky or not a pattern. */
 export function readyRegex(source: unknown): RegExp | null {
   if (typeof source !== "string") return null;
   const text = source.trim();
-  if (!text || text.length > READY_MAX || NESTED.test(text)) return null;
+  if (!text || text.length > READY_MAX || NESTED.test(text) || ALTERNATION.test(text)) return null;
   try {
     return new RegExp(text, "i");
   } catch {
@@ -376,7 +378,15 @@ function managerOf(pkg: Record<string, unknown>, lockfiles: readonly string[]): 
 }
 
 /** A script that only fails or prints something: npm's placeholder and an empty one. */
-const placeholder = (script: string): boolean => /no test specified/i.test(script) || /^\s*(?:echo\b[^&|;]*)?\s*$/.test(script) || /^\s*exit\s+\d+\s*$/.test(script);
+const placeholder = (script: string): boolean => {
+  if (/no test specified/i.test(script)) return true;
+  // Written as string checks: `^\s*(?:echo\b[^&|;]*)?\s*$` took O(n²) on a long line of spaces
+  // (placeholder() is asked on every panel poll, and package.json can be half a megabyte).
+  const line = script.trim();
+  if (!line) return true;
+  if (/^echo\b/.test(line)) return !/[&|;]/.test(line.slice(4));
+  return /^exit\s+\d+$/.test(line);
+};
 
 /**
  * How to start the app from the repo's own files, and nothing else is guessed: Django's

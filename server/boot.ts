@@ -188,6 +188,8 @@ type Answer = { status: number | null; error: PageError | null };
 /** One GET to an IP on this computer: no redirect is followed, and the body is read (to a limit) so the app sees a normal request. */
 function get(ip: string, port: number, hostHeader: string, path: string, signal: AbortSignal | undefined): Promise<Answer> {
   return new Promise((done) => {
+    // A Stop that landed before this request was set up must not wait out its timeout.
+    if (signal?.aborted) return done({ status: null, error: "other" });
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (a: Answer): void => {
@@ -421,7 +423,12 @@ async function startIn(s: Start): Promise<Outcome> {
   const deadline = started + setup.seconds * 1000;
   const running: Promise<ShellRun> = runShell(s.dir, line, { timeoutMs: setup.seconds * 1000 + 120_000, env, signal: stopper.signal, keep: 64 * 1024, tail: 6000 });
   let ended: ShellRun | null = null;
-  void running.then((r) => void (ended = r));
+  // A shell that couldn't be started at all rejects: the `finally` below still awaits it, so this
+  // observer must not leave a second, unhandled rejection behind.
+  void running.then(
+    (r) => void (ended = r),
+    () => undefined,
+  );
 
   try {
     halt(ctx);
@@ -493,8 +500,15 @@ async function startIn(s: Start): Promise<Outcome> {
   } finally {
     ctx.signal?.removeEventListener("abort", relay);
     stopper.abort();
-    await running;
-    await log.remove();
+    // The log is ours to remove whether the shell ended cleanly or its promise rejected.
+    try {
+      await running;
+    } catch {
+      // The rejection already came from the body's own await, or the run is failing; either way
+      // the answer is above and the log still goes.
+    } finally {
+      await log.remove();
+    }
   }
 }
 
@@ -624,6 +638,8 @@ export function registerBoot(server: PluginServerContext, deps: BootDeps = {}): 
     if (disposed) return { ok: false, message: "Faro is restarting." };
     if (!isAbsolute(cwd)) return { ok: false, message: "The folder must be an absolute path." };
     const at = await repoTop(cwd);
+    // The daemon may have started disposing while git was answering: don't begin a run for it.
+    if (disposed) return { ok: false, message: "Faro is restarting." };
     if (!at) return { ok: false, message: "This folder isn't in a git repository, so there is nothing to copy." };
     const key = normPath(cwd);
     if (jobs.has(key)) return { ok: false, message: "Faro is already starting the app here." };

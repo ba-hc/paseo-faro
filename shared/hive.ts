@@ -62,6 +62,19 @@ export const hiveStep = z.object({
   rung: z.enum(["first", "repair", "escalate"]).default("first"),
   /** What its models (the cheap one, and one a tier up) spent on it so far (1.21). */
   spend: spendShape.nullable().default(null),
+  /**
+   * A 429 cooldown, while its provider's quota is cooling down (1.23): the DAG shows a countdown
+   * chip, and clears it the moment the model runs again. Absent on records from before.
+   */
+  rate: z
+    .object({
+      attempt: z.number(),
+      maxAttempts: z.number().optional(),
+      until: z.string(),
+      lastError: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 export type HiveStep = z.infer<typeof hiveStep>;
 
@@ -137,6 +150,32 @@ export const hiveStop = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
 
+/** One step's diff against its base, capped at 50 files / 120 KB (kebab-case: the SDK's RPC name guard is lowercase only). */
+export const hiveStepDiff = defineRpc({
+  name: "faro.hive.step-diff",
+  input: z.object({ id: z.string(), stepIndex: z.number().int().min(0) }),
+  output: z.object({
+    ok: z.boolean(),
+    diff: z
+      .object({
+        stepIndex: z.number(),
+        title: z.string(),
+        files: z.array(z.object({ path: z.string(), adds: z.number(), dels: z.number() })),
+        patch: z.string(),
+        truncated: z.boolean().optional(),
+      })
+      .nullable(),
+    message: z.string(),
+  }),
+});
+
+/** Selective re-run of the failed steps of a finished swarm, in their preserved worktrees. */
+export const hiveRetry = defineRpc({
+  name: "faro.hive.retry",
+  input: z.object({ id: z.string(), steps: z.array(z.number().int().min(0)).optional() }),
+  output: z.object({ ok: z.boolean(), retried: z.array(z.number()), message: z.string() }),
+});
+
 // ── Pure pieces ───────────────────────────────────────────────────────────────────────────────
 
 /** What the planner is told. It plans; it doesn't build. */
@@ -195,6 +234,7 @@ export const HIVE_ESCALATE_SHARE = 0.3;
 
 /** How many steps of a swarm of `total` may be handed a tier up. Pure, for tests. */
 export function escalationsAllowed(total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
   return Math.max(1, Math.ceil(total * HIVE_ESCALATE_SHARE));
 }
 
@@ -286,7 +326,7 @@ export function repoPaths(lsFiles: readonly string[]): { files: Set<string>; dir
   const files = new Set<string>();
   const dirs = new Set<string>();
   for (const raw of lsFiles) {
-    const p = planPath(raw);
+    const p = hivePath(raw);
     if (!p) continue;
     files.add(p);
     for (let i = p.lastIndexOf("/"); i > 0; i = p.lastIndexOf("/", i - 1)) dirs.add(p.slice(0, i));
@@ -294,9 +334,19 @@ export function repoPaths(lsFiles: readonly string[]): { files: Set<string>; dir
   return { files, dirs };
 }
 
+/**
+ * A plan path for comparing with git's. Windows treats case as part of the folder path but not of
+ * the file it names, so `src/Foo.ts` and `src/foo.ts` are one file there; a step must not fail its
+ * scope gate over that spelling.
+ */
+const hivePath = (p: string): string => {
+  const clean = planPath(p);
+  return process.platform === "win32" ? clean.toLowerCase() : clean;
+};
+
 /** A path a plan may name: a file or folder git knows, or a new file in a folder that exists (a glob counts from its fixed part). */
 export function pathKnown(path: string, repo: { files: ReadonlySet<string>; dirs: ReadonlySet<string> }): boolean {
-  let p = planPath(path);
+  let p = hivePath(path);
   const glob = p.search(/[*?[{]/);
   if (glob >= 0) p = p.slice(0, glob).replace(/\/[^/]*$/, "").replace(/\/+$/, "");
   if (!p) return true;
@@ -384,10 +434,10 @@ const stemOf = (p: string): string =>
  */
 export function outOfScope(changed: readonly string[], files: readonly string[]): string[] {
   if (!files.length) return [];
-  const listed = files.map(planPath).filter(Boolean);
+  const listed = files.map(hivePath).filter(Boolean);
   const stems = new Set(listed.map(stemOf).filter((s) => s.length >= 2));
   return changed.filter((raw) => {
-    const p = planPath(raw);
+    const p = hivePath(raw);
     if (!p || p.startsWith(".faro/")) return false;
     if (overlapPaths([p], listed)) return false;
     const slash = p.lastIndexOf("/");
@@ -426,6 +476,15 @@ export function stepHolds(h: Pick<HardChecks, "skipped" | "tests"> & Partial<Har
 export const HIVE_BUDGET_FLOOR_MS = 10 * 60_000;
 /** Before any sibling has finished, a turn may take this long. */
 export const HIVE_BUDGET_FIRST_MS = 45 * 60_000;
+
+/**
+ * A turn a provider cut short on a quota/rate limit is not a miss: the same model continues after a
+ * short cooldown, up to LIMIT_RETRIES times, before the step/build counts it against the model.
+ * Shared by the swarm runner and parallel builds so both back off the same way.
+ */
+export const LIMIT_CONTINUE_TEXT = "Continue exactly where you left off.";
+export const LIMIT_RETRY_MS = 20_000;
+export const LIMIT_RETRIES = 2;
 
 /**
  * How long one turn of a step may run before Faro stops it and the ladder takes over: three times

@@ -111,9 +111,17 @@ export class CardPrs {
 
   private async fetch(cwd: string): Promise<void> {
     const key = normPath(cwd);
+    // A git read that fails (a lock, an index being rewritten) says nothing about whether the
+    // branch has a PR: leave the folder uncached so the next look asks again.
+    let branch: string | null;
+    try {
+      branch = await this.branchOf(cwd);
+    } catch {
+      return;
+    }
     try {
       // main has no PR of its own: one cheap git call spares gh.
-      if (!hasOwnBranch(await this.branchOf(cwd))) {
+      if (!hasOwnBranch(branch)) {
         this.cache.set(key, { at: this.now(), chip: null });
         return;
       }

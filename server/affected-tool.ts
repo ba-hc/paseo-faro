@@ -125,6 +125,20 @@ export function registerAffected(server: PluginServerContext, deps: AffectedDeps
   const gate = deps.gate ?? new LabGate(1);
   const tool = affectedTool({ enabled: async () => (await deps.values())?.affectedTool !== false });
   const jobs = new Map<string, Job>();
+  /** One Tell at a time per agent, so two taps can't both read an empty queue and add the same list twice. */
+  const tells = new Map<string, Promise<unknown>>();
+  const serialTell = <T>(agentId: string, job: () => Promise<T>): Promise<T> => {
+    const run = (tells.get(agentId) ?? Promise.resolve()).then(job, job);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    tells.set(agentId, tail);
+    void tail.then(() => {
+      if (tells.get(agentId) === tail) tells.delete(agentId);
+    });
+    return run;
+  };
   let disposed = false;
 
   type Snap = { status?: string; metadata?: Record<string, unknown> | null };
@@ -172,7 +186,7 @@ export function registerAffected(server: PluginServerContext, deps: AffectedDeps
       // With nothing changed, the reason the scope is empty (no kept turn) is the better sentence.
       why: got.changes.length ? answer.none : (got.note ?? answer.none),
       note: got.changes.length ? got.note : null,
-      commands: answer.commands.map((c) => ({ runner: c.runner, dir: c.dir, text: c.text, files: c.files.length })),
+      commands: answer.commands.map((c) => ({ runner: c.runner, dir: c.dir, text: redactSecrets(c.text).slice(0, 7200), files: c.files.length })),
       noCommand: answer.noCommand,
       runnable: !blocked && answer.commands.length > 0 && !answer.everything && !answer.tooBig,
       blocked,
@@ -257,27 +271,29 @@ export function registerAffected(server: PluginServerContext, deps: AffectedDeps
 
   // Sent now, or queued for the end of the turn when the agent is working, through the same send and queue
   // Fix uses. The text is built here from a fresh read; the client sends only whom to tell.
-  server.handle(affectedTell, async ({ cwd, agentId, scope }, { paseo }) => {
-    const via = fixDepsOf(paseo);
-    try {
-      const agent = await via.agent(agentId);
-      if (!agent) return { ok: false, message: "That agent is gone.", queued: false };
-      const got = await changedFor(paseo, cwd, agentId, scope ?? "branch", null);
-      const [answer, check] = await Promise.all([answerOf(cwd, got, true), checkCommand(cwd).catch(() => null)]);
-      const text = tellText(answer, { check: check?.command ?? null });
-      if (!text) return { ok: false, message: "There is nothing to send: no test file reaches this change.", queued: false };
-      const message = redactSecrets(text);
-      if (!busy(agent.status)) {
-        await via.send(agentId, message);
-        return { ok: true, queued: false, message: "Sent to the agent." };
+  server.handle(affectedTell, async ({ cwd, agentId, scope }, { paseo }) =>
+    serialTell(agentId, async () => {
+      const via = fixDepsOf(paseo);
+      try {
+        const agent = await via.agent(agentId);
+        if (!agent) return { ok: false, message: "That agent is gone.", queued: false };
+        const got = await changedFor(paseo, cwd, agentId, scope ?? "branch", null);
+        const [answer, check] = await Promise.all([answerOf(cwd, got, true), checkCommand(cwd).catch(() => null)]);
+        const text = tellText(answer, { check: check?.command ?? null });
+        if (!text) return { ok: false, message: "There is nothing to send: no test file reaches this change.", queued: false };
+        const message = redactSecrets(text);
+        if (!busy(agent.status)) {
+          await via.send(agentId, message);
+          return { ok: true, queued: false, message: "Sent to the agent." };
+        }
+        if ((await via.queue.read(agentId)).includes(message)) return { ok: true, queued: true, message: "That is already queued for the agent." };
+        await via.queue.add(agentId, message);
+        return { ok: true, queued: true, message: "Queued for when the turn ends." };
+      } catch (error) {
+        return { ok: false, message: firstLine(error) || "Couldn't reach the agent.", queued: false };
       }
-      if ((await via.queue.read(agentId)).includes(message)) return { ok: true, queued: true, message: "That is already queued for the agent." };
-      await via.queue.add(agentId, message);
-      return { ok: true, queued: true, message: "Queued for when the turn ends." };
-    } catch (error) {
-      return { ok: false, message: firstLine(error) || "Couldn't reach the agent.", queued: false };
-    }
-  });
+    }),
+  );
 
   return {
     tools: () => [tool],

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Platform, View, type ViewStyle } from "react-native";
 import { placeTip, tipDelay } from "./overlays";
 import { EASE, EASE_FLUID, EASE_OUT, POP_SHADOW_DARK, POP_SHADOW_LIGHT, SANS, isLight, type Colors } from "./tokens";
-import { useReducedMotion } from "./ui";
+import { useReducedMotion } from "./ui/motion-store";
 
 const WEB = Platform.OS === "web";
 export { EASE, EASE_FLUID, EASE_OUT, POP_SHADOW_DARK, POP_SHADOW_LIGHT };

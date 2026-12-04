@@ -17,7 +17,7 @@ import { hasVendorMark, VendorMark } from "./art";
 import { useT, type Translate } from "./i18n";
 import { Collapse } from "./motion";
 import { openFaroSettings } from "./nav";
-import { R, SANS, T, alpha, hairline, type Colors, type Hover } from "./tokens";
+import { R, SANS, T, alpha, hairline, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Enter, PixelLoader, edge, useEase } from "./ui";
 
 // ── Reading ───────────────────────────────────────────────────────────────────────────────────
@@ -123,7 +123,7 @@ function Way({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled: !!disabled, busy: !!busy, ...(expanded != null ? { expanded } : {}) }}
+      accessibilityState={{ disabled: !!disabled, busy: !!busy, ...(expanded != null ? { expanded } : {}) }} aria-expanded={expanded ?? undefined} aria-disabled={!!disabled} aria-busy={!!busy}
       disabled={disabled || busy}
       onPress={onPress}
       style={(s) => [
@@ -347,7 +347,7 @@ export function LimitAccountsRow({ c, agentId, hostId }: { c: Colors; agentId: s
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
           <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{`${t("Other accounts")}: ${names[policy.accounts]} · ${t("Paid credits")}: ${paidNames[policy.paid]}`}</Text>
           <Pressable accessibilityRole="link" accessibilityLabel={t("Change in Settings")} hitSlop={6} onPress={openFaroSettings}>
-            {(s) => <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600", fontFamily: SANS, textDecorationLine: (s as Hover).hovered ? "underline" : "none" }}>{t("Change")}</Text>}
+            {(s) => <Text style={{ color: accentInk(c), fontSize: 11.5, fontWeight: "600", fontFamily: SANS, textDecorationLine: (s as Hover).hovered ? "underline" : "none" }}>{t("Change")}</Text>}
           </Pressable>
         </View>
       </View>

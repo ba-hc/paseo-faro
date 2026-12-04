@@ -148,9 +148,25 @@ export async function readPeek(paseo: PaseoApi, agentId: string): Promise<PeekSt
  * until the card closes. The subscription is the daemon's own, so it costs nothing while nothing happens.
  */
 export function servePeek(paseo: PaseoApi, agentId: string, push: (state: PeekState) => Promise<void>, signal: AbortSignal, gap = 700): void {
+  // A card that closed before its feed opened: subscribing now would leave a poll and a
+  // timeline subscription behind with no abort event left to release them.
+  if (signal.aborted) return;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let last = 0;
   let dead = false;
+  let stop: (() => void) | null = null;
+  const abort = () => {
+    dead = true;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    const release = stop;
+    stop = null;
+    try {
+      release?.();
+    } catch {
+      // Already released.
+    }
+  };
   const send = async () => {
     timer = null;
     last = Date.now();
@@ -165,26 +181,15 @@ export function servePeek(paseo: PaseoApi, agentId: string, push: (state: PeekSt
     if (dead || timer) return;
     timer = setTimeout(() => void send(), Math.max(0, gap - (Date.now() - last)));
   };
+  signal.addEventListener("abort", abort, { once: true });
   void send();
-  let stop: (() => void) | null = null;
   try {
     stop = paseo.agents.ref(agentId).timeline.subscribe(() => later()) as unknown as () => void;
   } catch (error) {
     console.error("Faro: peek subscribe:", error);
   }
-  signal.addEventListener(
-    "abort",
-    () => {
-      dead = true;
-      if (timer) clearTimeout(timer);
-      try {
-        stop?.();
-      } catch {
-        // Already released.
-      }
-    },
-    { once: true },
-  );
+  // An abort between the check above and the listener or the subscribe: release it now.
+  if (signal.aborted) abort();
 }
 
 // ── The pulse: every working thread, from the stream ──────────────────────────────────────────
@@ -317,7 +322,9 @@ export class Pulses {
       }) as unknown as Handle;
     } catch (error) {
       console.error("Faro: pulse watch:", error);
-      this.live.delete(id);
+      // The seed above was already announced. Removing it without telling the listeners would
+      // leave a row working forever in the last snapshot they received.
+      if (this.live.delete(id)) this.emit();
       return;
     }
     handle.ready?.catch(() => this.unwatch(id));
@@ -353,7 +360,9 @@ async function runningIds(paseo: PaseoApi): Promise<string[]> {
       const a = entry.agent as unknown as { id: string; status?: string; background?: boolean; parentAgentId?: string | null };
       if (a.status === "running" && !a.background && !a.parentAgentId) ids.push(a.id);
     }
-    cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    const next = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    // A paging answer that repeats its cursor must not spin here forever.
+    cursor = next && next !== cursor ? next : undefined;
   } while (cursor);
   return ids;
 }
@@ -373,6 +382,8 @@ export function registerPeek(server: PluginServerContext): { dispose(): void } {
     servePeek(paseo, agentId, push, signal);
   });
   server.handle(watchPulse, (_input, { paseo, push, signal }) => {
+    // A client that left before the feed opened: no listener, no timer, no watches.
+    if (signal.aborted) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let due = 0;
     const send = () => {
@@ -389,21 +400,26 @@ export function registerPeek(server: PluginServerContext): { dispose(): void } {
       due = at;
       timer = setTimeout(send, at - Date.now());
     });
-    const stop = pulses.listen(paseo, () => runningIds(paseo));
-    signal.addEventListener(
-      "abort",
-      () => {
-        off();
-        stop();
-        if (timer) clearTimeout(timer);
-      },
-      { once: true },
-    );
-    send();
+    let stop: (() => void) | null = null;
+    const abort = () => {
+      off();
+      const release = stop;
+      stop = null;
+      release?.();
+      if (timer) clearTimeout(timer);
+      timer = null;
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    stop = pulses.listen(paseo, () => runningIds(paseo));
+    // An abort that landed between the check above and the subscription is not replayed.
+    if (signal.aborted) abort();
+    else send();
   });
   const hooks = [
     server.addHook("agent.turn.before", async ({ agent }, { paseo }) => pulses.turnStarted(paseo, agent)),
     server.addHook("agent.turn.after", async ({ agent }) => pulses.turnEnded(agent.id)),
+    // An archived thread will never send its turn-end event: drop its subscription and row now.
+    server.addHook("agent.archive.after", async ({ agent }) => pulses.turnEnded(agent.id)),
   ];
   return {
     dispose() {

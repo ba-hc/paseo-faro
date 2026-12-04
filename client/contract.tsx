@@ -10,7 +10,7 @@
  */
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import {
@@ -42,7 +42,7 @@ import { contractLimit, driftAction, missionEvidence, type contractCard, type dr
 import { VendorMark, hasVendorMark } from "./art";
 import { useT } from "./i18n";
 import { Chevron, Collapse } from "./motion";
-import { MONO, SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "./tokens";
+import { MONO, SANS, T, alpha, isLight, neutral, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Card, CardFoot, CardHeader, Dot, PixelLoader, Progress, Resolved, Tag, dataMark, ring, useEase } from "./ui";
 
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -132,12 +132,12 @@ export function LimitChip({ c, limit, onPress, disabled }: { c: Colors; limit: L
   const body = (hovered: boolean) => (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 24, paddingVertical: 3, paddingHorizontal: 9, borderRadius: 999, backgroundColor: limit.on ? k.well : "transparent", ...ring(limit.on ? k.line2 : hovered ? alpha(c.foreground, 0.22) : k.line) }}>
       <Icon name={limit.on ? LIMIT_ICON[limit.kind] : "LockOpen"} size={12} color={limit.on ? c.foreground : c.foregroundMuted} />
-      <Text style={{ flexShrink: 1, color: limit.on ? c.foreground : c.foregroundMuted, fontSize: 12, fontFamily: SANS, textDecorationLine: limit.on ? "none" : "line-through" }}>{limit.text}</Text>
+      <Text style={{ flexShrink: 1, minWidth: 0, color: limit.on ? c.foreground : c.foregroundMuted, fontSize: 12, fontFamily: SANS, textDecorationLine: limit.on ? "none" : "line-through" }}>{limit.text}</Text>
     </View>
   );
   if (!onPress) return body(false);
   return (
-    <Pressable accessibilityRole="switch" accessibilityState={{ checked: limit.on, disabled }} accessibilityLabel={limit.text} disabled={disabled} onPress={onPress}>
+    <Pressable accessibilityRole="switch" accessibilityState={{ checked: limit.on, disabled }} aria-checked={limit.on} aria-disabled={disabled} accessibilityLabel={limit.text} disabled={disabled} onPress={onPress}>
       {(s) => body(!!(s as Hover).hovered)}
     </Pressable>
   );
@@ -291,7 +291,7 @@ export function ContractCard({ theme, agentId }: PluginTimelineItemProps<z.outpu
   return (
     <View style={[COLUMN, { paddingVertical: 6 }]}>
       <Card c={c} padded={false}>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={open ? t("Fold the mission contract") : t("Open the mission contract")} onPress={() => setOpen((v) => !v)}>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} accessibilityLabel={open ? t("Fold the mission contract") : t("Open the mission contract")} onPress={() => setOpen((v) => !v)}>
           {(s) => (
             <View style={[{ backgroundColor: (s as Hover).hovered ? k.hover : "transparent" }, ease]}>
               <CardHeader
@@ -473,10 +473,28 @@ export function useEvidence(agentId: string, enabled: boolean) {
   const read = useRpc(missionEvidence);
   const [state, setState] = useState<{ items: EvItem[]; url: string | null } | null>(null);
   const [version, setVersion] = useState(0);
+  const live = useRef(true);
+  /** The newest read wins: a slow read for an older agent or state must not overwrite it. */
+  const seq = useRef(0);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    // A different lead's evidence is not this lead's evidence.
+    seq.current++;
+    setState(null);
+    setVersion(0);
+  }, [agentId]);
   const act = async (action: "read" | "proof" | "confirm" | "pr", index?: number, all?: boolean) => {
+    const mine = ++seq.current;
     const r = await read({ agentId, action, ...(index !== undefined ? { index } : {}), ...(all ? { all } : {}) });
-    setState({ items: r.items as EvItem[], url: r.url });
-    setVersion((v) => v + 1);
+    if (live.current && mine === seq.current) {
+      setState({ items: r.items as EvItem[], url: r.url });
+      setVersion((v) => v + 1);
+    }
     return r;
   };
   return { state, act, version, enabled };
@@ -498,12 +516,12 @@ function EvidenceRows({ c, contract, items, onProof, busy }: { c: Colors; contra
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500", lineHeight: 17, fontFamily: SANS }}>{d.text}</Text>
               <Text selectable style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17, marginTop: 1, fontFamily: x.state === "ok" ? MONO : SANS }}>
-                {x.state === "no" ? <Text style={{ color: c.statusWarning, fontWeight: "600", fontFamily: SANS }}>{t("Not confirmed")}. </Text> : x.state === "you" ? <Text style={{ color: c.accent, fontWeight: "600", fontFamily: SANS }}>{t("Yours to check")}. </Text> : null}
+                {x.state === "no" ? <Text style={{ color: c.statusWarning, fontWeight: "600", fontFamily: SANS }}>{t("Not confirmed")}. </Text> : x.state === "you" ? <Text style={{ color: accentInk(c), fontWeight: "600", fontFamily: SANS }}>{t("Yours to check")}. </Text> : null}
                 {x.state === "you" ? null : x.detail}
               </Text>
             </View>
             <ByTag c={c} by={d.by} />
-            {x.askable ? <Button c={c} size="xs" variant="secondary" label={t("Ask for proof")} busy={busy === i} onPress={() => onProof(i)} /> : null}
+            {x.askable ? <Button c={c} size="xs" variant="secondary" label={t("Ask for proof")} busy={busy === i} disabled={busy !== null && busy !== i} onPress={() => onProof(i)} /> : null}
           </View>
         );
       })}
@@ -524,7 +542,7 @@ export function EvidenceCard({ theme, agentId }: PluginTimelineItemProps<z.outpu
   useEffect(() => {
     if (mission.contract) void ev.act("read").catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [!!mission.contract, confirmedKey, mission.progress?.st]);
+  }, [!!mission.contract, confirmedKey, mission.progress?.st, mission.evidence?.at]);
   const contract = mission.contract;
   if (!contract) return null;
   const items = ev.state?.items ?? [];
@@ -563,8 +581,8 @@ export function EvidenceCard({ theme, agentId }: PluginTimelineItemProps<z.outpu
           </View>
         </View>
         <CardFoot c={c}>
-          <Button c={c} size="sm" variant="primary" icon="GitPullRequest" label={t("Open draft PR")} accessibilityLabel={t("Open a draft pull request: pushes this branch")} tip={t("Pushes this branch and opens a draft PR")} busy={busy === "pr"} onPress={() => void run("pr", () => ev.act("pr"))} />
-          <Button c={c} size="sm" variant="secondary" label={t("Confirm the rest")} busy={busy === "all"} onPress={() => void run("all", () => ev.act("confirm", undefined, true))} />
+          <Button c={c} size="sm" variant="primary" icon="GitPullRequest" label={t("Open draft PR")} accessibilityLabel={t("Open a draft pull request: pushes this branch")} tip={t("Pushes this branch and opens a draft PR")} busy={busy === "pr"} disabled={busy !== null && busy !== "pr"} onPress={() => void run("pr", () => ev.act("pr"))} />
+          <Button c={c} size="sm" variant="secondary" label={t("Confirm the rest")} busy={busy === "all"} disabled={busy !== null && busy !== "all"} onPress={() => void run("all", () => ev.act("confirm", undefined, true))} />
           <View style={{ flex: 1 }} />
         </CardFoot>
         {ev.state?.url ? (
@@ -601,7 +619,7 @@ export function MissionSection({ c, agentId }: { c: Colors; agentId: string }) {
   useEffect(() => {
     if (done) void ev.act("read").catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [done, (mission.evidence?.confirmed ?? []).join(",")]);
+  }, [done, (mission.evidence?.confirmed ?? []).join(","), mission.evidence?.at]);
   const [busy, setBusy] = useState<number | null>(null);
   const { contract, progress } = mission;
   if (!contract || !progress) return null;

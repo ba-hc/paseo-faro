@@ -10,7 +10,7 @@ import { writeFileAtomic } from "./atomic";
 import { recordFor } from "./bootstrap";
 import { checkCommand, invalidateCheck } from "./check";
 import { CONFIG_FILE, readProjectConfig } from "./project";
-import { COMMAND_FILE_MAX_BYTES, hashCommandFiles, oversizedCommandFiles, readCommandFiles, safeCommand, trustIfUnchanged, trustState, trustedHash } from "./trust";
+import { COMMAND_FILE_MAX_BYTES, hashCommandFiles, safeCommand, trustIfUnchanged, trustState, trustedHash } from "./trust";
 
 /** Per file, so a long rules list still shows; the card is for reading, not for diffing. */
 /** The trust card shows every byte the trust hash covers, so nothing trusted goes unseen. */
@@ -56,10 +56,14 @@ export async function configureRepo(cwd: string): Promise<{ path: string; check:
   if (await exists(path)) throw new Error(`${CONFIG_FILE} already exists; Faro won't overwrite it.`);
   // One read decides both: what is already trusted is exactly what gets trusted again with the config.
   // A command file over 64 KB can't be trusted: refuse before writing, not after.
-  const big = await oversizedCommandFiles(cwd);
+  const state = await trustState(cwd);
+  const big = state.oversized;
   if (big.length) throw new Error(`${big.join(" and ")} ${big.length > 1 ? "are" : "is"} over 64 KB; Faro won't trust ${big.length > 1 ? "them" : "it"}. Shorten it first.`);
-  const before = await readCommandFiles(cwd);
-  if (before.length && (await trustedHash(cwd)) !== hashCommandFiles(before)) {
+  // Only files in this folder are being kept trusted beside the new config: a worktree that uses
+  // its main checkout's files has none of its own. The trust state already covers a copy of the
+  // main checkout's files when they are byte for byte the ones trusted there.
+  const before = state.home === cwd ? state.files : [];
+  if (before.length && !state.trusted) {
     throw new Error("This repo has a .faro/check you haven't trusted. Inspect and trust it first.");
   }
   const check = safeCommand((await checkCommand(cwd).catch(() => null))?.command);

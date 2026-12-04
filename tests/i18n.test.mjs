@@ -9,6 +9,10 @@ const load = (p) => import(pathToFileURL(root + p).href);
 const dicts = await Promise.all(["common", "home", "inbox", "mission", "panel", "settings", "timeline", "lab", "radar", "safety", "memory", "track", "harvest", "taint", "why", "ship", "coverage", "profile", "ripple", "problems", "affected", "boot", "fragile", "size", "data", "breaking", "house", "bench", "twice", "envs", "stack"].map((f) => load(`/client/i18n/${f}.ts`)));
 const ES = Object.assign({}, ...dicts.flatMap((m) => Object.values(m)));
 
+// The daemon's pack is the same table: a map that exists but is not merged would ship nowhere.
+const { sourceStrings } = await load("/client/i18n/pack.ts");
+assert.deepEqual(sourceStrings(), ES, "the pack merges every Spanish map");
+
 async function sources(dir) {
   const out = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {

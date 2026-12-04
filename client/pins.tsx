@@ -41,7 +41,7 @@ import {
 import { guarded } from "./boundary";
 import { useT } from "./i18n";
 import { Collapse } from "./motion";
-import { MONO, R, SANS, alpha, isLight, type Colors, type Hover } from "./tokens";
+import { MONO, R, SANS, alpha, isLight, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Enter, Kbd, edge, useReducedMotion } from "./ui";
 import { installKeys } from "./web";
 
@@ -342,7 +342,7 @@ function AreaBox({ c, pin, n, hot, draft, selected }: { c: Colors; pin: Pick<Pin
 /** One saved pin on a layer: a disc you can press (select) or drag (move), or an area with its disc. */
 function PinMark({ c, pin, rect, mark, hot, selected, onSelect, onMove }: { c: Colors; pin: NumberedPin; rect: { width: number; height: number }; mark: boolean; hot: boolean; selected: boolean; onSelect: (id: string) => void; onMove: (id: string, x: number, y: number) => void }) {
   const t = useT();
-  const drag = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+  const drag = useRef<{ px: number; py: number; x: number; y: number; moved: boolean; to: { x: number; y: number } | null } | null>(null);
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const area = isArea(pin);
   const x = at?.x ?? pin.x;
@@ -360,7 +360,7 @@ function PinMark({ c, pin, rect, mark, hot, selected, onSelect, onMove }: { c: C
     onStartShouldSetResponder: () => mark,
     onResponderTerminationRequest: () => false,
     onResponderGrant: (e: GestureResponderEvent) => {
-      drag.current = { px: e.nativeEvent.pageX, py: e.nativeEvent.pageY, x: pin.x, y: pin.y, moved: false };
+      drag.current = { px: e.nativeEvent.pageX, py: e.nativeEvent.pageY, x: pin.x, y: pin.y, moved: false, to: null };
     },
     onResponderMove: (e: GestureResponderEvent) => {
       const d = drag.current;
@@ -370,12 +370,14 @@ function PinMark({ c, pin, rect, mark, hot, selected, onSelect, onMove }: { c: C
       if (!d.moved && Math.hypot(dx, dy) < 4) return;
       d.moved = true;
       const moved = moveTo(pin, d.x + dx / rect.width, d.y + dy / rect.height);
+      // Keep the last point here as well as in state: a release can arrive before React paints it.
+      d.to = { x: moved.x, y: moved.y };
       setAt({ x: moved.x, y: moved.y });
     },
     onResponderRelease: () => {
       const d = drag.current;
       drag.current = null;
-      if (d?.moved && at) onMove(pin.id, at.x, at.y);
+      if (d?.moved && d.to) onMove(pin.id, d.to.x, d.to.y);
       else onSelect(pin.id);
       setAt(null);
     },
@@ -618,7 +620,7 @@ function UndoLine({ c, ed }: { c: Colors; ed: PinEditor }) {
         <Icon name="Undo2" size={13} color={c.foregroundMuted} />
         <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{ed.undo.text}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t("Undo")} hitSlop={8} onPress={ed.undo.restore}>
-          {(s) => <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600", fontFamily: SANS, textDecorationLine: (s as Hover).hovered ? "underline" : "none" }}>{t("Undo")}</Text>}
+          {(s) => <Text style={{ color: accentInk(c), fontSize: 12.5, fontWeight: "600", fontFamily: SANS, textDecorationLine: (s as Hover).hovered ? "underline" : "none" }}>{t("Undo")}</Text>}
         </Pressable>
       </View>
     </Enter>
@@ -642,7 +644,7 @@ export function PinPanel({ c, ed, gap = 10, onMiddle }: { c: Colors; ed: PinEdit
         {ed.mark && !ed.draft ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 7, rowGap: 2, minHeight: 32, paddingVertical: 3, paddingLeft: 10, paddingRight: 6, borderRadius: 10, backgroundColor: alpha(c.accent, 0.12) }} accessibilityRole="summary">
             <Icon name="MousePointerClick" size={14} color={c.accent} />
-            <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, color: c.accent, fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>
+            <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, color: accentInk(c), fontSize: 12.5, lineHeight: 17, fontFamily: SANS }}>
               {t("Tap to drop a pin, drag to frame an area. Drag a pin to move it.")}
             </Text>
             {onMiddle ? <Button c={c} size="xs" variant="ghost" icon="Crosshair" label={t("Pin the middle")} onPress={onMiddle} /> : null}
@@ -747,10 +749,10 @@ function Viewer({ c, card, host, at, onClose, onStep }: { c: Colors; card: SentC
           <View style={{ maxWidth: "100%", gap: 12 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <Icon name="Pin" size={15} color={ink} />
-              <Text numberOfLines={1} style={{ flexShrink: 1, color: ink, fontSize: 13, fontWeight: "600", fontFamily: SANS }}>
+              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: ink, fontSize: 13, fontWeight: "600", fontFamily: SANS }}>
                 {t(FRAME_NAME[frame.frame])}
               </Text>
-              <Text numberOfLines={1} style={{ flexShrink: 1, color: "rgba(255, 255, 255, 0.6)", fontSize: 12, fontFamily: SANS }}>
+              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: "rgba(255, 255, 255, 0.6)", fontSize: 12, fontFamily: SANS }}>
                 {t("as the agent got it")}
               </Text>
               <View style={{ flex: 1 }} />

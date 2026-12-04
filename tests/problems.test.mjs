@@ -9,6 +9,7 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 const S = await load("/shared/problems.ts");
+const B = await load("/shared/breaking.ts");
 const K = await load("/shared/problems-contracts.ts");
 const { parseProjectConfig } = await load("/server/project.ts");
 const { configCommands } = await load("/server/check.ts");
@@ -268,6 +269,55 @@ const keys = (list) => list.map((p) => `${p.path}:${p.line} ${p.message}`);
   m = S.matchProblems([pb("f.ts", 5, A, { col: 20 }), pb("f.ts", 5, A, { col: 2 })], [pb("f.ts", 5, A, { col: 2 }), pb("f.ts", 5, A, { col: 20 }), pb("a.ts", 9, A), pb("f.ts", 1, A)], []);
   assert.deepEqual(keys(m.fresh), [`a.ts:9 ${A}`, `f.ts:1 ${A}`]);
   assert.equal(S.matchProblems([], [], []).kept, 0);
+}
+
+// ── Thousands of copies of one problem: indexed, not compared one against another ──
+{
+  const A = "'a' is defined but never used.";
+  const N = 20_000;
+  const base = Array.from({ length: N }, (_, i) => pb("f.ts", i + 1, A, { col: (i % 40) + 1 }));
+  const now = Array.from({ length: N }, (_, i) => pb("f.ts", N - i, A, { col: (i % 40) + 1 }));
+  const began = Date.now();
+  const m = S.matchProblems(base, now, null);
+  assert.deepEqual([m.kept, m.fresh.length, m.fixed.length], [N, 0, 0], "every copy is paired exactly once");
+  // One line, repeated lines and columns, and problems without a column: the tie-breaks still hold.
+  const oneLine = Array.from({ length: 5_000 }, (_, i) => pb("f.ts", 7, A, i % 3 === 0 ? {} : { col: (i % 7) + 1 }));
+  const same = S.matchProblems(oneLine, oneLine.map((p) => ({ ...p })), []);
+  assert.deepEqual([same.kept, same.fresh.length, same.fixed.length], [5_000, 0, 0]);
+  // The nearest column is taken at each of 70 lines, even when the same message also sits 5,000 columns away.
+  const columnBase = Array.from({ length: 70 }, (_, i) => pb("f.ts", 10, A, { col: i + 1 }));
+  const nearCols = Array.from({ length: 70 }, (_, i) => pb("f.ts", 10, A, { col: i + 1 }));
+  const farCols = Array.from({ length: 70 }, (_, i) => pb("f.ts", 10, A, { col: 5_000 + i }));
+  const close = S.matchProblems(columnBase, [...nearCols, ...farCols], []);
+  assert.equal(close.kept, 70);
+  assert.deepEqual(close.fresh.map((p) => p.col), farCols.map((p) => p.col));
+  // A quadratic scan takes seconds here; the indexed match is a small fraction of this even on a slow runner.
+  assert.ok(Date.now() - began < 5_000, `20,000 same-key problems took ${Date.now() - began} ms`);
+}
+
+// ── Malformed contracts stop at their limits; a nested `allOf` tree can't run past its deadline ──
+{
+  const list = (n) => `${"[".repeat(n)}Int${"]".repeat(n)}`;
+  assert.equal(B.parseGraphql("s.graphql", `type Q { f: ${list(5000)} }\n`).ok, false, "a deeply nested type is unreadable, not a stack overflow");
+  const nested = `${"message M {".repeat(500)}${"}".repeat(500)}`;
+  assert.equal(B.parseProto("a.proto", nested).ok, false, "deeply nested messages are unreadable, not a stack overflow");
+  const schema = (i) => (i >= 24 ? { type: "string" } : { allOf: [{ $ref: `#/components/schemas/S${i + 1}` }, { $ref: `#/components/schemas/S${i + 1}` }] });
+  const spec = JSON.stringify({
+    openapi: "3.0.0",
+    paths: { "/x": { get: { responses: { 200: { description: "ok", content: { "application/json": { schema: { $ref: "#/components/schemas/S0" } } } } } } } },
+    components: { schemas: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`S${i}`, schema(i)])) },
+  });
+  const began = Date.now();
+  const stopped = B.compareOpenApi("openapi.json", "openapi.json", spec, spec, 0);
+  assert.deepEqual([stopped.status, stopped.why?.kind], ["skipped", "skipped-time"], "a `$ref` tree that doubles at every level is cut off, not expanded to the end");
+  assert.ok(Date.now() - began < 3_000, `the deadline was read inside the tree (${Date.now() - began} ms)`);
+  // A long flow list used to read the whole line again for every quoted value.
+  const flow = `a: [${Array.from({ length: 60_000 }, () => '"x"').join(",")}]`;
+  const flowBegan = Date.now();
+  const parsed = B.parseYaml(flow);
+  assert.ok(parsed.ok);
+  assert.equal(parsed.doc.value.a.length, 60_000);
+  assert.ok(Date.now() - flowBegan < 3_000, `60,000 flow values took ${Date.now() - flowBegan} ms`);
 }
 
 // ── Several tools, and what is said ──

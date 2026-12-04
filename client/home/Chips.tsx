@@ -47,7 +47,7 @@ export function ComposerIcon({
       }}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ selected: !!on }}
+      accessibilityState={{ selected: !!on }} aria-selected={!!on}
       onPress={onPress}
       style={(st) => [
         {
@@ -92,7 +92,7 @@ export function ComposerChip({
       }}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ expanded: open }}
+      accessibilityState={{ expanded: open }} aria-expanded={open}
       onPress={onPress}
       style={(st) => [
         {
@@ -167,7 +167,7 @@ export function MenuRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ selected: !!selected, disabled: !!disabled }}
+      accessibilityState={{ selected: !!selected, disabled: !!disabled }} aria-selected={!!selected} aria-disabled={!!disabled}
       disabled={disabled}
       onPress={onPress}
       style={(st) => [
