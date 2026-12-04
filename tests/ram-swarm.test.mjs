@@ -4,7 +4,7 @@
 // and nothing limits a swarm (no RAM cap, no WorktreePool dispose, no throttle).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -44,20 +44,29 @@ test("gitCommonDir: the main checkout, a subfolder and a linked worktree resolve
     await writeFile(join(repo, "a.txt"), "a\n");
     execFileSync("git", ["-C", repo, "add", "-A"], { windowsHide: true });
     git(repo, "commit", "-qm", "a");
+    await mkdir(join(repo, "sub"));
     execFileSync("git", ["-C", repo, "worktree", "add", "-q", "--detach", join(base, "wt"), "HEAD"], { windowsHide: true });
     const main = await Git.gitCommonDir(repo);
     assert.ok(main && !main.includes("\\") && /\/\.git$/.test(main), String(main));
     assert.equal(await Git.gitCommonDir(join(base, "wt")), main, "the linked worktree shares the main checkout's git folder");
-    // The CLI fallback answers the same (a sidecar without the op, or none).
-    Git.resetCommonDirs();
+    // The CLI fallback answers the same (a sidecar without the op, or none). native.ts reads FARO_NATIVE
+    // only when it first inspects the binary, so the switch is followed by nativeReset(): no daemon
+    // started earlier in this process keeps answering.
+    const N = await mod("server/native.ts");
     let asked = 0;
     const cli = (cwd, args, opts) => {
       if (args[0] === "rev-parse" && args[1] === "--git-common-dir") asked++;
       return Git.git(cwd, args, opts);
     };
-    const N = await mod("server/native.ts");
     const off = process.env.FARO_NATIVE;
+    const restore = () => {
+      if (off === undefined) delete process.env.FARO_NATIVE;
+      else process.env.FARO_NATIVE = off;
+      N.nativeReset();
+    };
+    Git.resetCommonDirs();
     process.env.FARO_NATIVE = "0";
+    N.nativeReset();
     try {
       assert.equal(await Git.gitCommonDir(join(base, "wt"), { run: cli }), main);
       assert.equal(await Git.gitCommonDir(repo, { run: cli }), main);
@@ -65,18 +74,44 @@ test("gitCommonDir: the main checkout, a subfolder and a linked worktree resolve
       // Remembered per folder: a second ask spawns nothing.
       assert.equal(await Git.gitCommonDir(repo, { run: cli }), main);
       assert.equal(asked, 2);
+      assert.equal(N.nativeStatus().running, false, "no sidecar with FARO_NATIVE=0");
     } finally {
-      if (off === undefined) delete process.env.FARO_NATIVE;
-      else process.env.FARO_NATIVE = off;
-      N.nativeDispose?.();
+      restore();
+    }
+
+    // The native path: a faro-native binary that knows `common_dir` answers with no git process, and its
+    // canonical folder is the CLI's key exactly. An older binary (unknown op) or none falls back, as above.
+    Git.resetCommonDirs();
+    process.env.FARO_NATIVE = "1";
+    N.nativeReset();
+    try {
+      const direct = await N.nativeCall("common_dir", repo).catch(() => null);
+      if (direct && typeof direct.common_dir === "string") {
+        asked = 0;
+        assert.equal(await Git.gitCommonDir(repo, { run: cli }), main, "native and CLI agree on the main checkout");
+        assert.equal(await Git.gitCommonDir(join(base, "wt"), { run: cli }), main, "and on the linked worktree");
+        assert.equal(await Git.gitCommonDir(join(repo, "sub"), { run: cli }), main, "and on a subfolder");
+        assert.equal(asked, 0, "the sidecar answered all three: no git process");
+        assert.equal(direct.common_dir.replace(/\\/g, "/").toLowerCase().endsWith("/.git"), true, String(direct.common_dir));
+        assert.equal(N.nativeStatus().disabledOps.includes("common_dir"), false);
+      } else {
+        // No v2 binary on this machine: the fallback above is the whole contract.
+        assert.equal(await Git.gitCommonDir(repo), main);
+      }
+    } finally {
+      restore();
     }
     assert.equal(await Git.gitCommonDir("relative/path"), null);
-    assert.equal(await Git.gitCommonDir(await mkdtemp(join(tmpdir(), "faro-nogit-"))), null, "outside a repository: null, not remembered");
+    const nogit = join(base, "nogit");
+    await mkdir(nogit);
+    assert.equal(await Git.gitCommonDir(nogit), null, "outside a repository: null, not remembered");
     // The idle pruner only drops entries past their lifetime.
     assert.equal(Git.resetCommonDirs(10 * 60_000), 0);
     assert.ok(Git.pruneGitCache(Date.now()) >= 0);
   } finally {
     Git.resetCommonDirs();
+    // No faro-native process outlives the test.
+    (await mod("server/native.ts")).nativeReset();
     await rm(base, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
 });

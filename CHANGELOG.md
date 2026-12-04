@@ -2,7 +2,7 @@
 
 ## 1.26.0 — 2026-12-04
 
-A four-step setup wizard, answers that draw their own tables and charts in a compact ChatGPT-web layout, and a lighter plugin: it activates in about 1 ms and evicts its own caches before its resident memory passes 200 MB.
+A four-step setup wizard, answers that draw their own tables and charts in a compact ChatGPT-web layout, and a lighter plugin: it activates in about 1 ms, highlights code in Rust/WASM instead of Shiki, and keeps memory nearly flat as worktrees multiply, with no artificial limits.
 
 ### Onboarding
 - `/onboarding [look|router|workflow|ready]` opens a four-step setup wizard: Look & feel, Models & router, Workflow, Ready. It is also in the Command Center, and Home shows a first-run banner.
@@ -17,9 +17,14 @@ A four-step setup wizard, answers that draw their own tables and charts in a com
 - The plugin CSS fits a 5.55 ms frame budget: 0 stepped keyframes, 0 hot `box-shadow` transitions, `content-visibility: auto` on user and assistant turns, and `contain: layout style paint`.
 - `data-faro-still` and `prefers-reduced-motion` freeze motion. This covers Faro's own CSS and render work; the frame rate you see still depends on the display and the host's Electron compositor.
 
-### ~1 ms lazy init and an active 200 MB RAM guard
-- `contribute()` activates in 0.96 ms p50 (20 runs). WASM init and the RAM guard start on `setImmediate`, and unloading leaves 0 deferred work behind.
-- `RamGuard` (`server/ram-guard.ts`) samples memory and runs registered cache evictors: soft above 160 MB RSS, hard above 200 MB, then `global.gc()` when Node runs with `--expose-gc`. Its timer is unref'd. Measured 2 s after activation: 97.4 MB RSS, 27.2 MB heap used, 40.2 MB above Node's 57.2 MB baseline.
+### ~1 ms lazy init and Rust/WASM syntax highlighting
+- `contribute()` activates in 0.73–1.20 ms p50 (20 runs; 0.61 ms min). WASM init and RAM telemetry start on `setImmediate`, and unloading leaves 0 deferred work behind.
+- `@shikijs` is gone. A zero-heap Rust/WASM scanner for the 14 `SYNTAX_LANGS` (`native/faro-core/src/syntax.rs`, a 59,458-byte `.wasm`) takes its place. The server bundle drops from ~2.51 MB to **~2.13 MB**, and activated RSS is **96.7 MB** (26.4 MB heap used).
+
+### O(1) multi-subagent memory, with zero artificial limits
+- `faro-native` has a native `common_dir` op. `affected`, `cochange` and `twice` share one immutable index per `commonDir@head` across every linked worktree, and `twice` keeps its corpus as a packed `Uint32Array` CSR.
+- Measured with `scripts/bench-ram-swarm.mjs` over 20 worktrees: 0.0154 MB extra heap per extra worktree, 0 refused.
+- `RamGuard` (`server/ram-guard.ts`) is telemetry plus idle cleanup of stale caches. It never disables `WorktreePool` and never throttles parallel agents.
 
 ### `compressToolOutput`
 - A general condenser for any tool or worker answer (`shared/compress.ts`). On a mixed npm, bundler, node-test and diff sample it saves 94.1 % of tokens (5,098 → 300, 6.9 ms) and keeps every error, `file:line`, count and exit code.

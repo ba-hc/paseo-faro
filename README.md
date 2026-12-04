@@ -94,7 +94,7 @@ The main session never sees worker chatter, so it stays cheap and ready for your
 
 ### Measured on this tree
 
-Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1.0, measured with `scripts/bench-micro.mjs`, `scripts/bench-ab.mjs`, `scripts/soak-247.mjs` and `scripts/bench-perf.mjs`.
+Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1.0, measured with `scripts/bench-micro.mjs`, `scripts/bench-ab.mjs`, `scripts/soak-247.mjs`, `scripts/bench-perf.mjs` and `scripts/bench-ram-swarm.mjs`.
 
 | What | Result |
 |---|---|
@@ -107,8 +107,9 @@ Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1
 | WASM accelerator | `estimateTokens` **2.20×** p50 on a 1 MB source corpus, same count as JS (257,741 = 257,741) · `kgrams + winnow` fingerprints **1.74×** p95 |
 | Router decision | **0.032 ms** p50 / 0.109 ms p95 over 1,000 `route-sim` calls |
 | 24/7 soak | 400 cycles (80 h simulated): **0** errors, 0 unhandled rejections, 0 leaked claims or timers; 2,800 routes at 0.059 ms p50 |
-| Plugin activation (`contribute()`, 20 runs) | **0.96 ms** p50 (0.62 ms min, 4.43 ms p95). WASM init and the RAM guard are deferred with `setImmediate`; 0 deferred work leaked on unload |
-| Resident memory (`server/faro.bundle.js`, 2 s after activation) | **97.4 MB** RSS (27.2 MB heap used; 40.2 MB above Node's 57.2 MB baseline). The active `RamGuard` evicts caches above 160 MB (soft) and 200 MB (hard, then GC) |
+| Plugin activation (`contribute()`, 20 runs) | **0.73–1.20 ms** p50 across measurements (0.61 ms min). WASM init and RAM telemetry are deferred with `setImmediate`; 0 deferred work leaked on unload |
+| Resident memory (`server/faro.bundle.js`, 2 s after activation) | **96.7 MB** RSS (26.4 MB heap used; 39.5 MB above Node's 57.2 MB baseline). Replacing JS `@shikijs` with zero-heap Rust/WASM syntax highlighting (`native/faro-core/src/syntax.rs`, a 59,458-byte `.wasm`) removed a ~31–50 MB runtime spike. `RamGuard` (`server/ram-guard.ts`) is telemetry plus idle cleaning of stale caches: **0** artificial caps or throttles |
+| Multi-worktree swarm RAM (`scripts/bench-ram-swarm.mjs`: 20 linked worktrees of a 240-file repo) | **+0.0154 MB** heap per extra worktree (0.292 MB extra heap across 19 extra worktrees; 134.1 MB RSS for all 20), **0** refused worktrees. One shared `affected` base, one `cochange` history and one packed `Uint32Array` CSR `twice` corpus (254 KB), keyed by native `common_dir@head` |
 | Generative UI parser (`parseGenUi()`, 400 runs) | **0.0013 ms** p95 on plain prose, **0.054 ms** p95 across 5 inline widgets (`table`, `steps`, `kpi`, `chart`, `callout`), inside a 5.55 ms (180 Hz) frame budget |
 | 180 Hz CSS pipeline | **0** stepped keyframes, 0 hot `box-shadow` transitions, `content-visibility: auto` on user and assistant turns, `contain: layout style paint`, motion frozen by `data-faro-still` and `prefers-reduced-motion`. This covers Faro's CSS and render work; the frame rate you see still depends on the display and the host's Electron compositor |
 | Tool-log condenser (`compressToolOutput`) | **94.1 %** fewer tokens: 5,098 → 300 on a mixed npm, bundler, node-test and diff sample in 6.9 ms, keeping every error, `file:line`, count and exit code |
@@ -118,9 +119,9 @@ Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1
 | Folder | Runs in | Holds |
 |---|---|---|
 | `client/` | Every Paseo app | The UI, written with React Native primitives so one codebase covers desktop, web, iOS and Android. Ships as `client/faro.bundle.js` (~1.92 MB). |
-| `server/` | The Paseo daemon | Hooks, routing, fleet, checks and RPCs. Ships as `server/faro.bundle.js` (~2.45 MB). |
+| `server/` | The Paseo daemon | Hooks, routing, fleet, checks and RPCs. Ships as `server/faro.bundle.js` (~2.13 MB, 331 KB smaller without Shiki). |
 | `shared/` | Both | Pure logic with no `node:*` imports, held to the invariants in [docs/INVARIANTS.md](docs/INVARIANTS.md). |
-| `native/` | Optional accelerators | `faro-core` (Rust → WASM: tokens, fingerprints) and `faro-native` (Rust sidecar: git). Prebuilt for win32-x64, linux-x64, linux-arm64 and darwin-arm64, each checked by SHA-256 against [the manifest](native/faro-native/manifest.json). Without them, Faro falls back to TypeScript and the `git` CLI. |
+| `native/` | Optional accelerators | `faro-core` (Rust → WASM, `server/faro-core.wasm`, 59.5 KB: tokens, fingerprints and zero-heap syntax highlighting for all 14 `SYNTAX_LANGS`) and `faro-native` (Rust sidecar: git, including `common_dir`). Prebuilt for win32-x64, linux-x64, linux-arm64 and darwin-arm64, each checked by SHA-256 against [the manifest](native/faro-native/manifest.json). Without them, Faro falls back to TypeScript and the `git` CLI. |
 
 ## Install & first steps
 
