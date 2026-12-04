@@ -289,7 +289,7 @@ test("a synchronous optional ship reader cannot crash the gather", async () => {
 // 6. A quoted Win32 PATH entry is read, and a quoted root drive keeps its separator.
 test("quoted PATH entries and a root drive survive onPath", async () => {
   assert.deepEqual(Pr.pathDirs('"C:\\Program Files\\nodejs";"C:\\";C:\\Tools;"D:\\a;b"', true), ["C:\\Program Files\\nodejs", "C:\\", "C:\\Tools", "D:\\a;b"]);
-  assert.deepEqual(Pr.pathDirs('"/opt/a";/opt/b', false), ["/opt/a", "/opt/b"]);
+  assert.deepEqual(Pr.pathDirs('"/opt/a":/opt/b', false), ["/opt/a", "/opt/b"]);
 
   const dir = await tmp("faro-path-");
   const name = `faro-probe-${process.pid}-${Math.random().toString(36).slice(2)}`;

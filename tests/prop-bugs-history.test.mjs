@@ -188,7 +188,9 @@ test("H05 outOfScope: a lockfile beside its listed manifest stays in scope; on W
     const [lock, manifest] = pairs[pair];
     const changed = [`${dir}${flip(lock, lockCase)}`, ...(stray ? ["src/unrelated.ts"] : [])];
     const out = Hive.outOfScope(changed, [`${dir}${manifest}`]);
-    const lockInScope = lockCase === "same" || process.platform === "win32";
+    // Exact case is in scope everywhere (a case flip can be a no-op, e.g. an all-lowercase name);
+    // any other case only on Win32, whose filesystem is case-insensitive.
+    const lockInScope = changed[0] === `${dir}${lock}` || process.platform === "win32";
     assert.deepEqual(out, [...(lockInScope ? [] : [changed[0]]), ...(stray ? ["src/unrelated.ts"] : [])]);
     // Another folder's lockfile is never covered.
     assert.deepEqual(Hive.outOfScope([`other/${lock}`], [`${dir}${manifest}`]).length, dir === "other/" ? 0 : 1);

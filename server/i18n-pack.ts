@@ -44,7 +44,9 @@ export function esPack(): I18nPack {
 
 /** The pack as gzipped JSON (tests, and scripts/build.mjs when it writes the define). */
 export function esPackBuffer(): Buffer {
-  return gzipSync(Buffer.from(JSON.stringify(esPack()), "utf8"), { level: 9 });
+  const buf = gzipSync(Buffer.from(JSON.stringify(esPack()), "utf8"), { level: 9 });
+  buf[9] = 3; // gzip OS byte: pin to Unix so the bundle is byte-identical on every host
+  return buf;
 }
 
 /** The pack as it enters the bundle: gzipped, then base64. */

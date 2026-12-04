@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { forAll, g, exhaustive, product, rng } from "./_prop.mjs";
@@ -1186,12 +1186,12 @@ test("F2 paths: pathDirs keeps quoted separators and root drives intact", () => 
     "pathDirs posix",
     posix,
     (entries) => {
-      const raw = entries.map((e) => (e.quote ? `"${e.dir}"` : e.dir)).join(delimiter);
+      const raw = entries.map((e) => (e.quote ? `"${e.dir}"` : e.dir)).join(":");
       assert.deepEqual(ProblemsServer.pathDirs(raw, false), entries.map((e) => e.dir));
     },
     { runs: 80, seed: 124004 },
   );
-  assert.deepEqual(ProblemsServer.pathDirs(`"/a${delimiter}b"${delimiter}/opt/c`, false), [`/a${delimiter}b`, "/opt/c"]);
+  assert.deepEqual(ProblemsServer.pathDirs(`"/a:b":/opt/c`, false), ["/a:b", "/opt/c"]);
 });
 
 test("F2 pr: any http(s) PR URL on any host parses, and keeps owner, repo and number", () => {
@@ -1826,7 +1826,13 @@ test("F1 actions: fileDiff masks an untracked symlink instead of reading its tar
     async (name) => {
       await mkdir(join(outside, name, ".."), { recursive: true });
       await writeFile(join(outside, name), "TOKEN=super-secret-value\n");
-      const out = await Actions.fileDiff(repo, `link/${name}`);
+      // Where git lists the untracked link depends on the platform: a Win32 junction is a folder
+      // ("?? link/", expanded to "link/<name>"), a POSIX symlink is one entry ("?? link"). Ask for
+      // the file through the link and, when git doesn't list it, for the link itself: both masked.
+      const out = await Actions.fileDiff(repo, `link/${name}`).catch(async (error) => {
+        assert.match(String(error?.message), /no changes/);
+        return Actions.fileDiff(repo, "link");
+      });
       assert.match(out.diff, /symlink/i);
       assert.doesNotMatch(out.diff, /super-secret-value/);
     },

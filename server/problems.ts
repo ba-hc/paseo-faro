@@ -17,7 +17,7 @@
  * on one side says nothing about what is new: the result is "Couldn't compare", never a guess.
  */
 import { readFile, readdir, realpath, stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./paseo";
 import {
@@ -114,7 +114,7 @@ const EXE_MEMO_MS = 15_000;
  * one entry never starts another. Exported for tests.
  */
 export function pathDirs(raw: string, win = process.platform === "win32"): string[] {
-  const sep = win ? ";" : delimiter;
+  const sep = win ? ";" : ":";
   const out: string[] = [];
   let current = "";
   let quoted = false;

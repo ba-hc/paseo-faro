@@ -37,6 +37,8 @@ const git = (cwd, ...args) => execFileSync("git", ["-c", "core.autocrlf=false", 
 async function makeRepo() {
   const dir = await tmp("faro-high-");
   git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "t@t");
+  git(dir, "config", "user.name", "t");
   await writeFile(join(dir, "README.md"), "# repo\n");
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "init");
@@ -273,6 +275,8 @@ test("the lab works on a SHA-256 repository", async (t) => {
     t.skip("this git cannot make SHA-256 repositories");
     return;
   }
+  git(repo, "config", "user.email", "t@t");
+  git(repo, "config", "user.name", "t");
   await writeFile(join(repo, "README.md"), "# sha256\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "init");

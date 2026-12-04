@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
-const src = (rel) => readFileSync(`${root}/${rel}`, "utf8");
+const src = (rel) => readFileSync(`${root}/${rel}`, "utf8").replace(/\r\n/g, "\n");
 const mod = (rel) => import(pathToFileURL(`${root}/${rel}`).href);
 
 // ── 1. WindowedRows: more than 50 rows with no cap publish once, not on every render ───────────

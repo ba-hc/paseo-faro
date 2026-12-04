@@ -202,6 +202,30 @@ fn slash(path: &str) -> String {
   path.replace('\\', "/").trim_end_matches('/').to_string()
 }
 
+/// One spelling for a folder, whoever reports it. On Windows the temp folder can come back as a
+/// DOS 8.3 short name (`C:/Users/RUNNER~1/...`) from one side and the long name (`runneradmin`)
+/// from the other, and `canonicalize` adds a `\\?\` verbatim prefix; macOS has `/var` vs
+/// `/private/var`. Resolve through the filesystem, drop the verbatim prefix, then normalise the
+/// slashes (and the case on Windows, whose filesystem is case-insensitive).
+fn canon(path: &str) -> String {
+  let resolved = fs::canonicalize(path)
+    .map(|full| full.to_string_lossy().into_owned())
+    .unwrap_or_else(|_| path.to_string());
+  let plain = if let Some(rest) = resolved.strip_prefix(r"\\?\UNC\") {
+    format!(r"\\{rest}")
+  } else if let Some(rest) = resolved.strip_prefix(r"\\?\") {
+    rest.to_string()
+  } else {
+    resolved
+  };
+  let out = slash(&plain);
+  if cfg!(windows) {
+    out.to_lowercase()
+  } else {
+    out
+  }
+}
+
 #[test]
 fn head_and_top_match_git() {
   let dir = repo();
@@ -209,12 +233,14 @@ fn head_and_top_match_git() {
   let head = faro.call("head", dir.path(), &[]);
   assert_eq!(head["head"], json!(git(dir.path(), &["rev-parse", "HEAD"]).trim()));
   let top = faro.call("top", dir.path(), &[]);
-  let expected = git(dir.path(), &["rev-parse", "--show-toplevel"]);
-  assert_eq!(slash(top["top"].as_str().expect("top")), slash(expected.trim()));
+  let expected = canon(git(dir.path(), &["rev-parse", "--show-toplevel"]).trim());
+  assert_eq!(canon(top["top"].as_str().expect("top")), expected);
+  // Both name the folder this test created, however the OS spells it.
+  assert_eq!(canon(&dir.path().to_string_lossy()), expected);
 
   // From a subfolder, both still answer about the repository root.
   let top = faro.call("top", &dir.path().join("src"), &[]);
-  assert_eq!(slash(top["top"].as_str().expect("top")), slash(expected.trim()));
+  assert_eq!(canon(top["top"].as_str().expect("top")), expected);
 }
 
 #[test]

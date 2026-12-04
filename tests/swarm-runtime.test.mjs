@@ -15,7 +15,7 @@ const B = await load("/server/swarm/backoff.ts");
 const { LeaseBook, HIVE_LEASE_KEY } = await load("/server/swarm/leases.ts");
 const O = await load("/shared/ownership.ts");
 const { faroState } = await load("/server/state.ts");
-const { resetExhausted } = await load("/server/fleet.ts");
+const { invalidateFleet, resetExhausted } = await load("/server/fleet.ts");
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const tmp = mkdtempSync(join(tmpdir(), "faro-swarm-runtime-"));
@@ -216,6 +216,9 @@ const snapshot = [
 let n = 0;
 function fakePaseo(behave, opts = {}) {
   const providers = opts.providers ?? snapshot;
+  // The router keeps providers and usage for a minute, module-wide: a new fake host must not be
+  // routed from the last one's catalogue (a Codex lane it doesn't have would dodge a Claude cap).
+  invalidateFleet();
   const log = { created: [], archived: [], workspaces: [], workspacesArchived: [], runs: [] };
   const agents = new Map();
   const handle = (id) => ({
@@ -345,6 +348,7 @@ async function until(read, ok, ms = 20_000) {
   const { workspaceId } = await hives.start(paseo, null, { cwd: repo, projectId: "p", task: "Two capped steps", size: 2 });
   const hive = await until(() => hives.byWorkspace(workspaceId), (v) => ["done", "partial", "failed", "stopped"].includes(v?.state));
   assert.equal(hive.state, "done", JSON.stringify(hive.steps));
+  assert.deepEqual(log.created.filter((c) => c.role === "worker").map((c) => c.provider.split("/")[0]), ["claude", "claude"], "both steps on the only subscription");
   assert.equal(peak, 1, "one agent on the Claude subscription at a time");
   assert.equal(log.created.filter((c) => c.role === "worker").length, 2, "both steps eventually ran");
   console.log("ok: Hives caps agents per subscription");

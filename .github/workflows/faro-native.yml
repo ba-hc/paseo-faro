@@ -27,6 +27,9 @@ jobs:
   build:
     name: Build and test (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    # Only entries marked `optional` may fail without failing the run; the three core targets
+    # (win32-x64, linux-x64, linux-arm64) are never masked, and the manifest job re-checks them.
+    continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -35,10 +38,13 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: faro-native.exe
+          # Hosted macOS capacity and labels come and go (macos-14 was refused in run 47409700169),
+          # so this target is best effort: a failure here must not hold back the other three.
           - platform: darwin-arm64
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
             exe: faro-native
+            optional: true
           - platform: linux-x64
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -117,7 +123,13 @@ jobs:
   manifest:
     name: Assemble manifest.json
     needs: build
+    # Run even when an optional build failed or was refused a runner; the step below fails the job
+    # unless every required platform produced its artifact.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    env:
+      REQUIRED_PLATFORMS: win32-x64 linux-x64 linux-arm64
+      OPTIONAL_PLATFORMS: darwin-arm64
     steps:
       - uses: actions/checkout@v4
 
@@ -126,6 +138,31 @@ jobs:
           pattern: faro-native-*
           path: dist
           merge-multiple: true
+
+      # An artifact is only uploaded after test, build, staging and smoke test all pass, so a
+      # missing one means that platform failed. Required ones fail the job; optional ones warn.
+      - name: Check every required platform was built
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for platform in $REQUIRED_PLATFORMS; do
+            if [ -f "dist/$platform.json" ] && [ -d "dist/bin/$platform" ]; then
+              echo "$platform: built"
+            else
+              echo "::error::required platform $platform has no artifact (its build job failed)"
+              missing=1
+            fi
+          done
+          for platform in $OPTIONAL_PLATFORMS; do
+            if [ -f "dist/$platform.json" ] && [ -d "dist/bin/$platform" ]; then
+              echo "$platform: built"
+            else
+              echo "::warning::optional platform $platform was not built; its committed manifest entry is kept"
+              echo "- :warning: \`$platform\` not built in this run (optional); committed manifest entry kept" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$missing"
 
       - name: Write manifest.json
         shell: bash

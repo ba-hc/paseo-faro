@@ -45,6 +45,7 @@ export function compressShikiBuffer() {
   /* eslint-enable @typescript-eslint/no-require-imports */
   const json = Buffer.from(JSON.stringify({ themes, langs }), "utf8");
   const buffer = gzipSync(json, { level: 9 });
+  buffer[9] = 3; // gzip OS byte: pin to Unix so the bundle is byte-identical on every host
   return { rawBytes: json.length, gzBytes: buffer.length, base64: buffer.toString("base64"), buffer };
 }
 
