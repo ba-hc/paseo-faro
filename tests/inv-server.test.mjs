@@ -185,13 +185,14 @@ test("track: outcome log model", () => {
   );
 });
 
-test("track: bounded log", { todo: "pending triage: the writing agent was cut off by the OpenCode Go quota before checking whether this is a real counterexample or a wrong model in the test" }, () => {
+test("track: bounded log", () => {
   const track = new Track();
-  for (let i = 0; i < 4100; i++) track.add({ at: at(Date.now() - i * 1000), lane: `L${i % 7}`, kind: "build", signal: "verified", agentId: `a${i % 11}` });
+  // Outcomes arrive in time order, as a running Faro adds them.
+  for (let i = 0; i < 4100; i++) track.add({ at: at(Date.now() - (4099 - i) * 1000), lane: `L${i % 7}`, kind: "build", signal: "verified", agentId: `a${i % 11}` });
   assert.equal(track.count(), 4000);
-  // The newest 4000 are kept, not an arbitrary 4000 of the oldest.
-  assert.equal(track.outcomes.at(-1).lane, "L3");
-  assert.equal(track.outcomes[0].lane, "L3");
+  // The newest 4000 are kept (i = 100..4099), not an arbitrary 4000 of the oldest.
+  assert.equal(track.outcomes.at(-1).lane, `L${4099 % 7}`);
+  assert.equal(track.outcomes[0].lane, `L${100 % 7}`);
 });
 
 // ── thrash / strikes ──────────────────────────────────────────────────────────────────────────
@@ -238,7 +239,7 @@ test("thrash: three-round streak", () => {
   );
 });
 
-test("strikes: escalation threshold", { todo: "pending triage: the writing agent was cut off by the OpenCode Go quota before checking whether this is a real counterexample or a wrong model in the test" }, () => {
+test("strikes: escalation threshold", () => {
   forAll(
     "counts are per agent and the threshold is exactly two",
     g.array(g.tuple(g.oneOf("a", "b", "c"), g.oneOf("fail", "clear")), 20),
@@ -319,15 +320,16 @@ test("check keys: idempotent, one command", () => {
   );
 });
 
-test("overlaps: symmetric window", { todo: "pending triage: the writing agent was cut off by the OpenCode Go quota before checking whether this is a real counterexample or a wrong model in the test" }, () => {
+test("overlaps: symmetric window", () => {
   const dirs = ["/repo", "/repo", "/other"];
   const paths = ["src/a.ts", "src/b.ts", "README.md", "src/ui/form.tsx"];
   forAll(
     "A sees B iff B sees A under the same window",
     g.tuple(g.record({ a: g.constant("a"), b: g.constant("b"), d: g.nat(2), at: g.nat(1000), files: g.array(g.oneOf(...paths), 4) }), g.nat(2), g.nat(1000), g.array(g.oneOf(...paths), 4), g.nat(1_800_000)),
     ([mine, dA, atB, files, delta]) => {
-      const a = { agentId: "a", title: "A", cwd: dirs[dA], files: mine.files, at: 1_000_000 };
-      const b = { agentId: "b", title: "B", cwd: dirs[atB], files, at: 1_000_000 - delta };
+      // `atB` only shifts B's clock; the folders come from the two small indexes.
+      const a = { agentId: "a", title: "A", cwd: dirs[mine.d], files: mine.files, at: 1_000_000 };
+      const b = { agentId: "b", title: "B", cwd: dirs[dA], files, at: 1_000_000 - delta + atB };
       const ab = G.overlaps(a, [b]);
       const ba = G.overlaps(b, [a]);
       assert.equal(ab.length > 0, ba.length > 0, "symmetric result");
@@ -433,7 +435,7 @@ function agentsOf(claims, cwd) {
   return [...by].map(([agentId, paths]) => ({ agentId, paths }));
 }
 
-test("claims: release is scoped", { todo: "pending triage: the writing agent was cut off by the OpenCode Go quota before checking whether this is a real counterexample or a wrong model in the test" }, () => {
+test("claims: release is scoped", () => {
   forAll(
     "release(agent, cwd, paths) removes only those claims",
     g.tuple(g.oneOf("a", "b"), g.oneOf("/repo", "/other"), g.array(g.oneOf("src", "src/a.ts", "README.md"), 5), g.bool()),
@@ -444,8 +446,9 @@ test("claims: release is scoped", { todo: "pending triage: the writing agent was
       claims.claim("/other", "a", "A", ["src"]);
       claims.claim(cwd, agent, "T", asked);
       const paths = scoped ? asked : undefined;
+      const expected = claims.board(cwd).filter((c) => c.agentId === agent && (paths === undefined || asked.includes(c.path))).length;
       const n = claims.release(agent, cwd, paths);
-      assert.equal(n, scoped ? claims.board(cwd).filter((c) => c.agentId === agent && asked.includes(c.path)).length : 0);
+      assert.equal(n, expected, "release counts exactly the claims it dropped ([] drops none)");
       for (const c of claims.board(cwd)) {
         if (c.agentId !== agent) continue;
         if (scoped) assert.ok(!asked.includes(c.path), "named paths are gone");
@@ -454,8 +457,8 @@ test("claims: release is scoped", { todo: "pending triage: the writing agent was
       if (!scoped) {
         assert.ok(!claims.board(cwd).some((c) => c.agentId === agent));
       }
-      // The other folder is untouched by a scoped release.
-      assert.ok(claims.board("/other").some((c) => c.agentId === "a"));
+      // The other folder is untouched by a release scoped to /repo.
+      if (cwd !== "/other") assert.ok(claims.board("/other").some((c) => c.agentId === "a"));
     },
     { runs: 300, seed: 0x7a1c00a },
   );
@@ -582,7 +585,7 @@ test("backoff: micro verdict", () => {
   );
 });
 
-test("budget: ceilings", { todo: "pending triage: the writing agent was cut off by the OpenCode Go quota before checking whether this is a real counterexample or a wrong model in the test" }, () => {
+test("budget: ceilings", () => {
   forAll(
     "spend only grows, a stop latches, and remaining never goes negative",
     g.record({ maxTokens: g.oneOf(null, 0, 1, 100, 1000), maxUsd: g.oneOf(null, 0, 1, 5), events: g.array(g.tuple(g.oneOf("observe", "stop"), g.nat(2000), g.oneOf(null, 0.1, 1, 10)), 12) }),
@@ -590,8 +593,10 @@ test("budget: ceilings", { todo: "pending triage: the writing agent was cut off 
       const budget = new SwarmBudget({ maxTokens, maxUsd });
       let tokens = 0;
       let usd = null;
-      let stopped = false;
-      let why = null;
+      // A token ceiling of 0 is already reached before anything is spent.
+      let stopped = maxTokens === 0;
+      let why = stopped ? budget.stopReason() : null;
+      assert.equal(budget.blocked, stopped);
       for (const [op, t, u] of events) {
         if (op === "stop") {
           budget.stop("test stop");
@@ -618,7 +623,7 @@ test("budget: ceilings", { todo: "pending triage: the writing agent was cut off 
         assert.equal(snap.stopped, stopped);
         if (stopped) assert.equal(snap.reason, why, "the first stop reason is latched");
       }
-      if (maxTokens === null && maxUsd === null) assert.equal(budget.blocked, false, "unlimited never stops on spend");
+      if (maxTokens === null && maxUsd === null && !events.some(([op]) => op === "stop")) assert.equal(budget.blocked, false, "unlimited never stops on spend");
     },
     { runs: 300, seed: 0x7a1c00e },
   );
@@ -657,7 +662,7 @@ test("lanes: cap and release", () => {
   );
 });
 
-test("lanes: FIFO and cancel", { todo: "pending triage: the writing agent was cut off by the OpenCode Go quota before checking whether this is a real counterexample or a wrong model in the test" }, async () => {
+test("lanes: FIFO and cancel", async () => {
   const lane = { provider: "claude/claude-haiku-5-5", vendor: "anthropic" };
   const broker = new LaneBroker({ claude: 2 });
   const holders = [await broker.acquire(lane, undefined, "h0"), await broker.acquire(lane, undefined, "h1")];
@@ -671,17 +676,23 @@ test("lanes: FIFO and cancel", { todo: "pending triage: the writing agent was cu
   assert.deepEqual(order, [2, 3], "waiters are served in ticket order");
   p2.release();
   p3.release();
+  const [p4, p5] = await Promise.all([waiters[2], waiters[3]]);
+  assert.deepEqual(order, [2, 3, 4, 5], "every waiter is served, in ticket order");
+  // The lane is full again (h4, h5): a new waiter queues, and aborting it takes it out.
   const aborted = new AbortController();
   const never = broker.acquire(lane, aborted.signal, "gone");
+  assert.equal(broker.snapshot().waiting, 1);
   aborted.abort();
   await assert.rejects(never, (e) => e.name === "AbortError");
-  assert.equal(broker.snapshot().waiting, 1, "an aborted waiter leaves the queue");
+  assert.equal(broker.snapshot().waiting, 0, "an aborted waiter leaves the queue");
+  p5.release();
   const running = await broker.acquire(lane, undefined, "keep");
   const queued = broker.acquire(lane, undefined, "drop");
   broker.cancelWaiters();
   await assert.rejects(queued, (e) => e.name === "AbortError");
-  assert.equal(broker.snapshot().running, 1, "cancelWaiters never touches a running holder");
+  assert.equal(broker.snapshot().running, 2, "cancelWaiters never touches a running holder");
   running.release();
+  p4.release();
 });
 
 test("leases: one per step", () => {
@@ -725,11 +736,16 @@ test("leases: one per step", () => {
   );
 });
 
-test("leases: expiry boundary", { todo: "pending triage: the writing agent was cut off by the OpenCode Go quota before checking whether this is a real counterexample or a wrong model in the test" }, () => {
+test("leases: expiry boundary", () => {
+  // A store write replaces the whole map, as the real store does (a removed lease is gone).
+  const replace = (store, all) => {
+    for (const key of Object.keys(store)) delete store[key];
+    Object.assign(store, all);
+  };
   for (const dt of [0, 999, 1000, 1001, 5000]) {
     let now = 1_000_000;
     const store = {};
-    const book = new LeaseBook({ now: () => now, ttlMs: 1000, store: { read: () => store, write: (all) => Object.assign(store, all) } });
+    const book = new LeaseBook({ now: () => now, ttlMs: 1000, store: { read: () => store, write: (all) => replace(store, all) } });
     book.start({ hiveId: "h", step: 1 });
     now += dt;
     assert.equal(book.expired().length, dt >= 1000 ? 1 : 0, `at +${dt}`);
@@ -741,7 +757,7 @@ test("leases: expiry boundary", { todo: "pending triage: the writing agent was c
   }
   // releaseHive never touches another hive.
   const store = {};
-  const book = new LeaseBook({ now: () => 1, store: { read: () => store, write: (all) => Object.assign(store, all) } });
+  const book = new LeaseBook({ now: () => 1, store: { read: () => store, write: (all) => replace(store, all) } });
   book.start({ hiveId: "h1", step: 0 });
   book.start({ hiveId: "h2", step: 0 });
   book.releaseHive("h1");

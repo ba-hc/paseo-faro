@@ -234,6 +234,22 @@ export class LaneBroker {
     return true;
   }
 
+  /**
+   * The plugin is unloading: every queued wait is rejected with an abort error, so no swarm in the
+   * old instance keeps waiting on a slot that will never be granted. Permits already held stay.
+   */
+  dispose(): void {
+    for (const state of this.lanes.values()) {
+      const waiters = state.waiters.splice(0);
+      for (const waiter of waiters) {
+        if (waiter.settled) continue;
+        waiter.settled = true;
+        if (waiter.signal && waiter.onAbort) waiter.signal.removeEventListener("abort", waiter.onAbort);
+        waiter.reject(laneAbortError());
+      }
+    }
+  }
+
   /** Grants queued permits while there is room, oldest first. */
   private pump(state: LaneState): void {
     while (state.holders.length < state.cap && state.waiters.length) {

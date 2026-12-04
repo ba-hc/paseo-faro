@@ -9,7 +9,7 @@ import { EmptyState } from "../art";
 import { AgentGlyph, StateDot, dotState } from "../graph";
 import { useT } from "../i18n";
 import { LiveLineView, OverlapBadge, PrBadge, VerdictTag, statusLook } from "../mission-chips";
-import { useMission } from "../mission-peek";
+import { useFocusOf, useMission } from "../mission-peek";
 import { peekKindOf, statusLine } from "../mission-state";
 import type { PeekTarget } from "../peek";
 import { SANS, agentBucket, alpha, folderName, isLight, modelLabel, neutral, type Colors } from "../tokens";
@@ -30,6 +30,7 @@ export const ListRow = memo(function ListRow({ agentRef, c, actions, wide, touch
   const t = useT();
   const agent = useAgent(agentRef);
   const mission = useMission();
+  const focusMark = useFocusOf(agentRef.id);
   useReadMarks();
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -108,7 +109,7 @@ export const ListRow = memo(function ListRow({ agentRef, c, actions, wide, touch
           minHeight: wide ? 44 : 52,
           paddingHorizontal: 14,
           paddingVertical: wide ? 0 : 7,
-          backgroundColor: mission.kbId === agent.id ? alpha(c.accent, 0.12) : mission.hoverId === agent.id ? alpha(c.accent, 0.07) : hover ? k.hover : "transparent",
+          backgroundColor: focusMark === "kb" ? alpha(c.accent, 0.12) : focusMark === "hover" ? alpha(c.accent, 0.07) : hover ? k.hover : "transparent",
           borderBottomWidth: last ? 0 : 1,
           borderBottomColor: k.line2,
         },

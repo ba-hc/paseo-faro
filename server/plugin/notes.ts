@@ -4,8 +4,12 @@ import { keyBlocked } from "../../shared/router";
 import { TOOL_WAIT_MAX_S } from "../fleet";
 import { NEWLINE } from "./constants";
 
-/** The main agent leads and delegates; Faro names the user's workhorses when it can. */
-export function mainNote(workhorses: string[], blocked: string[] = [], autoChecks = false): string {
+/**
+ * The main agent leads and delegates; Faro names the user's workhorses when it can. `inspect` says
+ * whether the lead has `faro_inspect` (1.24), so the batching line is only there when the tool is.
+ * The stop rule lives in DISCIPLINE (roles.ts); this note doesn't repeat it.
+ */
+export function mainNote(workhorses: string[], blocked: string[] = [], autoChecks = false, inspect = false): string {
   const horses = workhorses.length ? workhorses.join(" and ") : "the models Faro picks by task and quota";
   // The checks track must finish while the lead builds, and cheaply: Haiku when Claude is a workhorse.
   // In the 1.22 benchmark a max-effort gateway model took 18 minutes or never answered, and a Sonnet
@@ -28,14 +32,14 @@ export function mainNote(workhorses: string[], blocked: string[] = [], autoCheck
     "- As soon as your code passes its checks, before docs or polish, start one `faro_delegate` (`kind: review`, no wait) on your diff against the spec: structure and naming, edge cases, the written deliverable, needless complexity and test gaps (caches, cleanup, concurrency, error messages), and for interfaces layout, states, dark theme and phone width. Ask for at most ten findings, most important first, no edits. While it runs, finish the deliverable; then fix the findings that are right. Give it three minutes after your work is done; finish without it if it's late.",
     "- Delegate searches, mechanical edits, written deliverables (`FIXES.md`, `REFACTOR.md`, `DESIGN.md`, READMEs) and bounded non-core modules or UI polish to the workhorses with `faro_delegate` (`kind: build` or `kind: quick`, no wait), in parallel with the `kind: review` delegate or your own building. Collect each with `faro_result`; reserve yourself for understanding, architecture, core code, hard bugs, integration and final verification.",
     `- Launch independent tasks together and collect each with \`faro_result\` (it waits up to ${TOOL_WAIT_MAX_S} s per call; do other work between calls).`,
-    "- Subagents can't see this chat. Every brief needs goal, files to write and files not to touch, limits, check and reply format.",
-    "- You own what a subagent returns: read the diff and run the check.",
+    "- Subagents can't see this chat: every brief needs goal, files to write and not to touch, limits, check and reply format. You own what comes back: read the diff, run the check.",
+    "- Stuck after two tries, or want an audit: a read-only `faro_delegate` (`kind: plan`, `debug` or `review`) investigates and reports back, keeping your context clean.",
+    ...(inspect ? ["- Read the repo through `faro_inspect`: start with `capsule`, and batch independent reads in one call, `{ ops: [...] }` (up to 6)."] : []),
     "- When the problem has a known standard algorithm, use it instead of designing your own.",
-    "- Stop once those checks and the project check pass and the review is handled: no `/tmp` stress scripts, mutant loops, coverage hunting, extra seeds or bigger inputs. Delete placeholder tests the starter left and notes saying failures are expected.",
+    "- Stop once those checks and the project check pass and the review is handled; no coverage hunting. Delete placeholder tests the starter left and notes saying failures are expected.",
     "- For interface work, load a design skill first if your skills include one.",
-    "- Reviews: `kind: review` goes to another vendor.",
+    "- Reviews: `kind: review` goes to another vendor. Set `model` only with a reason.",
     "- For a hard decision with defensible options, `faro_council` has several vendors debate it. It's costly.",
-    "- Set `model` only with a reason.",
     "- Other agents may share this folder: `faro_claim` the files you will edit first, and check `faro_board` when unsure.",
   ].join(NEWLINE);
 }
@@ -51,7 +55,7 @@ export const ORCHESTRATOR_NOTE = [
   "- Ideas: for a task with open design choices, start one `faro_delegate` (`kind: explore`, no wait) asking a free model for two or three approaches and the risks of each. It costs nothing; read it before you commit to a plan.",
   "- Gate (loop 1): a worker's change is done only when the checks and the project check pass. When they fail, send the failing output and the same file list back in a new `faro_delegate` with `attempt: 2`. Fix it yourself only when it is a line or two.",
   "- Strikes (loop 2): a worker that fails the gate or the review twice is not tried a third time on the same model: re-delegate with `attempt: 3` (Faro escalates one tier, to another vendor) or take that part yourself.",
-  "- Cross-lab review: after the gate passes, review goes to another vendor. For a change over about 150 lines or one that touches a public interface, start two `kind: review` delegates at once, the second with `avoid` naming the first one's vendor, so two labs read it. Fix the findings both agree on first.",
+  "- Cross-lab review: for a change over about 150 lines or one that touches a public interface, start two `kind: review` delegates at once after the gate, the second with `avoid` naming the first one's vendor. Fix the findings both agree on first.",
   "- Rules (loop 3): when a review finding or a gate failure shows a mistake that could happen again in this repo, save it with `faro_note` as one short rule. Faro also learns from which models' work you kept or undid and routes the next task with it.",
   "- Ship a verified diff: gate green, review handled, nothing left to the next person.",
 ].join(NEWLINE);

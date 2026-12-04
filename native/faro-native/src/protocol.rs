@@ -16,7 +16,9 @@ pub struct Request {
   /// The folder the question is about. Repository discovery walks up from here.
   #[serde(default)]
   pub cwd: String,
-  /// Operation-specific strings (paths for `hash_files`, filters for `ls_files`).
+  /// Operation-specific strings: paths for `hash_files`, `--branch` for `status`, a commit limit
+  /// (`--max-count=N`, `-n N` or a bare `N`) for `rev_count` and `log_touches`, `--cached` for
+  /// `diff_numstat`.
   #[serde(default)]
   pub args: Vec<String>,
 }

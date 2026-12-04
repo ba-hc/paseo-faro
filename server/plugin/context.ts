@@ -117,9 +117,43 @@ export function createContext(host: PluginServerContext): FaroContext {
   // Faro's console lines also go to an in-memory ring that Settings → Diagnostics reads.
   const releaseLogs = capture();
 
-  const settings = server.registerSettings(faroSettings);
+  const registered = server.registerSettings(faroSettings);
+  // 1.24: one read per change, not four to seven per turn. The latest state is kept in memory and
+  // concurrent readers share one in-flight read; a change drops it (and the decider) at once.
+  type State = Awaited<ReturnType<typeof registered.read>>;
+  let cached: State | null = null;
+  let reading: Promise<State> | null = null;
+  let generation = 0;
+  const readSettings = (): Promise<State> => {
+    if (cached) return Promise.resolve(cached);
+    if (reading) return reading;
+    const started = generation;
+    const p = registered.read().then(
+      (state) => {
+        // A change that landed while this read was out may have made it stale: keep it for these
+        // callers, but don't cache it.
+        if (started === generation) cached = state;
+        return state;
+      },
+    );
+    reading = p;
+    const done = () => {
+      if (reading === p) reading = null;
+    };
+    p.then(done, done);
+    return p;
+  };
+  const settings = {
+    read: readSettings,
+    subscribe: (listener: () => void) => registered.subscribe(listener) as () => void,
+  };
   // A changed decider setting (or a key just configured) is picked up at once, not in 5 minutes.
-  const unsubscribeSettings = settings.subscribe(() => resetDecider()) as () => void;
+  const unsubscribeSettings = registered.subscribe(() => {
+    cached = null;
+    reading = null;
+    generation++;
+    resetDecider();
+  }) as () => void;
 
   async function values(): Promise<FaroValues> {
     const current = await settings.read();

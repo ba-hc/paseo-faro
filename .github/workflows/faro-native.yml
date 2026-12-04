@@ -1,0 +1,190 @@
+name: faro-native
+
+# Builds the optional git sidecar for every platform Faro ships, runs its parity tests against the
+# real `git` CLI on each one, and hands back the binaries plus a manifest.json in the exact shape
+# server/native.ts verifies (`{ version: 1, binaries: { <platform>: { sha256, version } } }`).
+# Nothing is committed or released from here: the artifact is copied into native/faro-native/.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+      - "native-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faro-native-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  MANIFEST_PATH: native/faro-native/Cargo.toml
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win32-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: faro-native.exe
+          - platform: darwin-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            exe: faro-native
+          - platform: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe: faro-native
+          # A native arm64 runner: the tests spawn the binary and git, which cross cannot do.
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            exe: faro-native
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/faro-native -> target
+          key: ${{ matrix.target }}
+
+      - name: Show toolchain and git
+        run: |
+          rustc --version
+          cargo --version
+          git --version
+
+      # The parity tests build throwaway repositories with the git CLI and compare answers.
+      - name: Test
+        run: cargo test --locked --manifest-path "$MANIFEST_PATH" --target ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --locked --release --manifest-path "$MANIFEST_PATH" --target ${{ matrix.target }}
+
+      - name: Stage binary, checksum and version
+        id: stage
+        run: |
+          set -euo pipefail
+          src="native/faro-native/target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          test -f "$src"
+          out="dist/bin/${{ matrix.platform }}"
+          mkdir -p "$out"
+          cp "$src" "$out/${{ matrix.exe }}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sum=$(sha256sum "$out/${{ matrix.exe }}" | cut -d' ' -f1)
+          else
+            sum=$(shasum -a 256 "$out/${{ matrix.exe }}" | cut -d' ' -f1)
+          fi
+          # The package version, i.e. the first `version = "..."` in Cargo.toml ([package] comes first).
+          version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$MANIFEST_PATH" | head -n1)
+          test -n "$sum"
+          test -n "$version"
+          printf '{"platform":"%s","sha256":"%s","version":"%s"}\n' \
+            "${{ matrix.platform }}" "$sum" "$version" > "dist/${{ matrix.platform }}.json"
+          echo "sha256=$sum" >> "$GITHUB_OUTPUT"
+          echo "${{ matrix.platform }}: $sum (v$version)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test the release binary
+        run: |
+          set -euo pipefail
+          answer=$(printf '{"id":1,"op":"ping","cwd":"."}\n' | "dist/bin/${{ matrix.platform }}/${{ matrix.exe }}")
+          echo "$answer"
+          echo "$answer" | grep -q '"ok":true'
+          echo "$answer" | grep -q '"merkle_root"'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: faro-native-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  manifest:
+    name: Assemble manifest.json
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: faro-native-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+
+          dist = pathlib.Path("dist")
+          # Start from the committed manifest so its schema (and any platform this run did not
+          # build) carries over, then overwrite every platform built here.
+          current = json.loads(pathlib.Path("native/faro-native/manifest.json").read_text())
+          manifest = {"version": current.get("version", 1), "binaries": dict(current.get("binaries", {}))}
+          for entry in sorted(dist.glob("*.json")):
+              data = json.loads(entry.read_text())
+              manifest["binaries"][data["platform"]] = {"sha256": data["sha256"], "version": data["version"]}
+              entry.unlink()
+          manifest["binaries"] = dict(sorted(manifest["binaries"].items()))
+          text = json.dumps(manifest, indent=2) + "\n"
+          (dist / "manifest.json").write_text(text)
+          print(text)
+          PY
+
+      - name: Verify every checksum against its binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+
+          dist = pathlib.Path("dist")
+          manifest = json.loads((dist / "manifest.json").read_text())
+          for platform, entry in manifest["binaries"].items():
+              folder = dist / "bin" / platform
+              if not folder.is_dir():
+                  print(f"{platform}: kept from the committed manifest (not built in this run)")
+                  continue
+              binary = next(folder.iterdir())
+              digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+              assert digest == entry["sha256"], f"{platform}: {digest} != {entry['sha256']}"
+              print(f"{platform}: {digest} ok")
+          PY
+
+      - name: Summary
+        shell: bash
+        run: |
+          {
+            echo '### faro-native manifest.json'
+            echo '```json'
+            cat dist/manifest.json
+            echo '```'
+            echo 'Copy `bin/` and `manifest.json` from the `faro-native-bundle` artifact into `native/faro-native/`.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: faro-native-bundle
+          path: |
+            dist/bin/
+            dist/manifest.json
+          if-no-files-found: error
+          retention-days: 90

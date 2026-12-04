@@ -43,7 +43,8 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
   const reduce = useReducedMotion();
   const motionLook = useMotionLook();
   const attention = useSettings(faroAttention);
-  const fills = fillsFor(c);
+  // One object per palette, so memo(WorkspaceRow) sees the same fills on every render.
+  const fills = useMemo(() => fillsFor(c), [c]);
   useEffect(() => setRefOpener(navigation.openAgent), [navigation.openAgent]);
   // Where you are, for the quiet sounds and the island: the workspace and thread open here.
   const openWorkspaceKey = active.workspace?.key ?? null;
@@ -169,7 +170,8 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
     groupBy: (ws) => (listBy === "time" ? `t:${timeSection(lastActive(ws), now)}` : `p:${projectOf(ws).key}`),
   });
   const busy = useMemo(() => new Set(busyGroups.map((g) => String(g.key))), [busyGroups]);
-  const open = (ref: WorkspaceRef) => navigation.openWorkspace(ref);
+  const openWorkspace = navigation.openWorkspace;
+  const open = useCallback((ref: WorkspaceRef) => openWorkspace(ref), [openWorkspace]);
 
   // A thread started from a "+" opens once its workspace reaches this window's state.
   const route = useRpc(routeTask) as RouteFn;
@@ -361,7 +363,7 @@ export function FaroSidebarView({ theme, active, navigation, layout }: PluginSid
             {chrome ? (
               <>
                 <SideBrand c={c} compact={layout.compact} />
-                <NewThreadRow c={c} compact={layout.compact} tuned={!!filter || show !== "all" || listBy !== "time" || dense} menu={(close) => <ViewMenu c={c} query={query} setQuery={setQuery} close={close} options={viewOptions} />} />
+                <NewThreadRow c={c} compact={layout.compact} tuned={!!filter || show !== "all" || listBy !== "time" || !dense} menu={(close) => <ViewMenu c={c} query={query} setQuery={setQuery} close={close} options={viewOptions} />} />
               </>
             ) : (
               <ListBar c={c} query={query} setQuery={setQuery} compact={layout.compact} tuned={show !== "all" || listBy !== "time" || !dense} options={viewOptions} />

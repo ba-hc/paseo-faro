@@ -71,11 +71,12 @@ export function useMissionData({
   const captainCwd = useAgent(captain ?? "", (a) => a.cwd);
   const captainWorkspace = useAgent(captain ?? "", (a) => a.workspaceId);
   const captainWorking = captainStatus === "running" || captainStatus === "initializing";
-  const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
+  const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}), staleTime: 30_000 });
   const tasteGroups = useAgents({ where: (a) => listed(a) && agentBucket(a) === "needs" && isTaste(readRecap(a.metadata)), groupBy: (a) => a.title?.trim() || "Untitled" });
 
   const cwdGroups = useAgents({ where: (a) => isListed(a) && !isCaptain(a), groupBy: (a) => a.cwd });
-  const cwds = useMemo(() => cwdGroups.map((g) => String(g.key)), [cwdGroups]);
+  // Sorted, so the PR query key doesn't change when only the agents' order does.
+  const cwds = useMemo(() => cwdGroups.map((g) => String(g.key)).sort(), [cwdGroups]);
   const prs = useCardPrs(host.id, cwds);
   const pairs = useOverlaps(host.id);
   const { links, refresh: refreshLinks } = useLinks(host.id);

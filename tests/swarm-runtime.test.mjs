@@ -15,6 +15,7 @@ const B = await load("/server/swarm/backoff.ts");
 const { LeaseBook, HIVE_LEASE_KEY } = await load("/server/swarm/leases.ts");
 const O = await load("/shared/ownership.ts");
 const { faroState } = await load("/server/state.ts");
+const { resetExhausted } = await load("/server/fleet.ts");
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const tmp = mkdtempSync(join(tmpdir(), "faro-swarm-runtime-"));
@@ -404,6 +405,8 @@ async function until(read, ok, ms = 20_000) {
 }
 
 // ── 8b. A live step owns a persisted lease with its worktree, a heartbeat, and gives it back ──
+// 8a's simulated 429 marked "claude" out of quota: this block's one-provider fleet must start clean.
+resetExhausted();
 {
   let clock = Date.parse("2026-12-04T12:00:00Z");
   const behave = ({ role, dir }) => {

@@ -6,7 +6,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FaroValues } from "../shared/contracts";
 import { KIND_LABEL, type TaskKind } from "../shared/router";
 import { trackForget, trackTableRpc } from "../shared/track-contracts";
@@ -31,6 +31,13 @@ export function TrackSettings({ values, patch, hostId }: { values: FaroValues; p
   const read = useRpc(trackTableRpc);
   const forget = useRpc(trackForget);
   const [sure, setSure] = useState(false);
+  const sureTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (sureTimer.current) clearTimeout(sureTimer.current);
+    },
+    [],
+  );
   const table = useQuery({ queryKey: ["faro-track", hostId], queryFn: () => read({}), staleTime: 30_000, refetchInterval: 120_000, retry: 0 });
   const rows = table.data?.rows ?? [];
   const shown = rows.slice(0, 12);
@@ -68,13 +75,20 @@ export function TrackSettings({ values, patch, hostId }: { values: FaroValues; p
             hint={sure ? t("Tap again: every outcome goes and routing goes back to quota, kind and vendor alone.") : t("{n} outcomes on this host.", { n: table.data?.outcomes ?? 0 })}
             actionLabel={sure ? t("Forget all") : t("Forget")}
             onPress={() => {
+              if (sureTimer.current) clearTimeout(sureTimer.current);
+              sureTimer.current = null;
               if (!sure) {
                 setSure(true);
-                setTimeout(() => setSure(false), 4000);
+                sureTimer.current = setTimeout(() => {
+                  sureTimer.current = null;
+                  setSure(false);
+                }, 4000);
                 return;
               }
               setSure(false);
-              void forget({}).then(() => table.refetch());
+              void forget({})
+                .then(() => table.refetch())
+                .catch(() => undefined);
             }}
           />
         ) : null}

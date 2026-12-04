@@ -192,12 +192,45 @@ export function Popover({
         if (live && r) setRect((was) => (was && Math.abs(was.x - r.x) < 0.5 && Math.abs(was.y - r.y) < 0.5 && was.w === r.w && was.h === r.h ? was : r));
       });
     };
-    const id = setInterval(sample, 200);
-    (id as { unref?: () => void }).unref?.();
+    // No 200ms polling: re-measure (once per frame at most) when the anchor or the boxes around it
+    // change size, or when anything scrolls or the window resizes.
+    type Raf = (fn: () => void) => number;
+    const g = globalThis as {
+      requestAnimationFrame?: Raf;
+      cancelAnimationFrame?: (id: number) => void;
+      ResizeObserver?: new (cb: () => void) => { observe(el: unknown): void; disconnect(): void };
+      addEventListener?: (t: string, f: () => void, o?: unknown) => void;
+      removeEventListener?: (t: string, f: () => void, o?: unknown) => void;
+    };
+    let frameId: number | null = null;
+    const schedule = () => {
+      if (!live || frameId !== null) return;
+      if (!g.requestAnimationFrame) return sample();
+      frameId = g.requestAnimationFrame(() => {
+        frameId = null;
+        sample();
+      });
+    };
+    let observer: { observe(el: unknown): void; disconnect(): void } | null = null;
+    const node = anchor.current as { parentElement?: unknown } | null;
+    if (WEB && g.ResizeObserver && node && typeof node === "object" && "parentElement" in node) {
+      observer = new g.ResizeObserver(schedule);
+      // The anchor and a few boxes above it: a row folding in above moves the anchor by resizing them.
+      let el: { parentElement?: unknown } | null = node;
+      for (let i = 0; el && i < 6; i++) {
+        observer.observe(el);
+        el = (el.parentElement as { parentElement?: unknown } | null) ?? null;
+      }
+    }
+    g.addEventListener?.("scroll", schedule, true);
+    g.addEventListener?.("resize", schedule);
     doc?.addEventListener?.("visibilitychange", sample);
     return () => {
       live = false;
-      clearInterval(id);
+      if (frameId !== null) g.cancelAnimationFrame?.(frameId);
+      observer?.disconnect();
+      g.removeEventListener?.("scroll", schedule, true);
+      g.removeEventListener?.("resize", schedule);
       doc?.removeEventListener?.("visibilitychange", sample);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

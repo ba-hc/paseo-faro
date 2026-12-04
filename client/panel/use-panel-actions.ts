@@ -56,7 +56,7 @@ export function usePanelActions(
 
   const when = (iso: string | null | undefined) => t(ago(iso));
 
-  const guarded = async (key: string, job: () => Promise<void>) => {
+  const guarded = async (key: string, job: () => Promise<unknown>) => {
     if (q.busyAction) return;
     q.setBusyAction(key);
     try {
@@ -68,16 +68,19 @@ export function usePanelActions(
     }
   };
 
-  const send = async (text: string, done: string) => {
+  /** True once the lead has the message; false when there's no lead or the send failed (already toasted). */
+  const send = async (text: string, done: string): Promise<boolean> => {
     if (!q.lead) {
       toast.error(t("No main agent here"));
-      return;
+      return false;
     }
     try {
       await paseo.agents.ref(q.lead).send(text, { activeTurnBehavior: "steer" });
       toast.show(done);
+      return true;
     } catch (e) {
       toast.error(errText(e));
+      return false;
     }
   };
 
@@ -262,6 +265,15 @@ export function usePanelActions(
     q.setDecisions((cur) => ({ ...cur, [h.key]: "keep" }));
   };
 
+  /** Takes a hunk's "keep" back: the hunk is undecided again. */
+  const unkeepHunk = (h: ChangeHunk) =>
+    q.setDecisions((cur) => {
+      if (cur[h.key] !== "keep") return cur;
+      const next = { ...cur };
+      delete next[h.key];
+      return next;
+    });
+
   const undoHunk = (note: ReviewNote, h: ChangeHunk) =>
     q.setNotes((cur) => (cur.some((n) => n.path === note.path && n.note === note.note) ? cur : [...cur, { ...note, hk: h.key } as never].slice(0, 50)));
 
@@ -386,5 +398,5 @@ export function usePanelActions(
       }
     });
 
-  return { when, guarded, send, copy, runLocally, verify, rewind, toggleDiff, commit, startAgent, configure, setViewed, keepHunk, undoHunk, openPr, restartFresh, moreGroups, trustDetected, trustFiles, canVerify, toast };
+  return { when, guarded, send, copy, runLocally, verify, rewind, toggleDiff, commit, startAgent, configure, setViewed, keepHunk, unkeepHunk, undoHunk, openPr, restartFresh, moreGroups, trustDetected, trustFiles, canVerify, toast };
 }

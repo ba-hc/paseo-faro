@@ -9,7 +9,7 @@ import { EtaLine } from "../eta";
 import { AgentGlyph, useFluid } from "../graph";
 import { useT } from "../i18n";
 import { LiveLineView, OverlapBadge, PrBadge, Ring, StatusLineView } from "../mission-chips";
-import { useMission } from "../mission-peek";
+import { useFocusOf, useMission } from "../mission-peek";
 import { peekKindOf, statusLine } from "../mission-state";
 import { useReadMarks } from "../nav";
 import type { PeekTarget } from "../peek";
@@ -24,6 +24,7 @@ export const BoardCard = memo(function BoardCard({ agentRef, c, actions, threads
   const t = useT();
   const agent = useAgent(agentRef);
   const mission = useMission();
+  const focusMark = useFocusOf(agentRef.id);
   useReadMarks();
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -95,7 +96,7 @@ export const BoardCard = memo(function BoardCard({ agentRef, c, actions, threads
         lift,
       ]}
     >
-      <Ring c={c} on={mission.kbId === agent.id} radius={CARD_R} />
+      <Ring c={c} on={focusMark === "kb"} radius={CARD_R} />
       {touch ? null : (
         <ActionCapsule c={c} show={showActions} style={{ top: 8, right: 8 }}>
           <ActionButtons c={c} agent={agent} actions={actions} onBusy={setBusy} />

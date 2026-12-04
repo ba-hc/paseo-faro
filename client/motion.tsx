@@ -219,6 +219,9 @@ export type TipProps = {
   onHoverIn: () => void;
   onHoverOut: () => void;
   onPressIn: () => void;
+  /** Keyboard focus shows the tip as a hover does, and leaving focus hides it. */
+  onFocus: () => void;
+  onBlur: () => void;
 };
 
 /**
@@ -257,7 +260,7 @@ export function useTooltip(c: Colors, text: string | null | undefined, shortcut?
     hideTip(owner);
   }, [owner]);
   if (!WEB || typeof document === "undefined" || !text) return {};
-  return { ref, onHoverIn, onHoverOut, onPressIn: onHoverOut };
+  return { ref, onHoverIn, onHoverOut, onPressIn: onHoverOut, onFocus: onHoverIn, onBlur: onHoverOut };
 }
 
 // ── Copy → check ──────────────────────────────────────────────────────────────────────────────

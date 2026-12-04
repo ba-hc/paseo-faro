@@ -5,12 +5,14 @@
  * records or 4 MB: once the file runs a tenth past that, it is rewritten whole (atomically) from
  * the newest. Nothing here calls a model or leaves the machine; the words are masked first.
  */
-import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { appendFile, mkdir, open, readFile, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
   CAPS,
+  cleanRecord,
   MAX_BYTES,
   MAX_RECORDS,
   compactRecords,
@@ -23,9 +25,12 @@ import {
   recallText,
   searchMemory,
   toLine,
+  type Hit,
   type MemoryKind,
   type MemoryRecord,
 } from "../shared/memory";
+import { annotateStaleNotes, filesToVerify, type CurrentHashes } from "../shared/memguard";
+import { normPath } from "../shared/path";
 import { writeFileAtomic } from "./atomic";
 import { git } from "./git";
 
@@ -265,6 +270,75 @@ export function resetProjects(): void {
   projectCache.clear();
 }
 
+// ── MemGuard: the files a note is about, hashed ──────────────────────────────────────────────
+
+/** A file past this is not hashed: a note about a 50 MB fixture is not worth reading it twice. */
+export const HASH_MAX_BYTES = 2 * 1024 * 1024;
+/** Files hashed at once on a recall. */
+const HASH_CONCURRENCY = 6;
+
+/**
+ * The sha256 of a file inside `cwd`, or null when it is missing, too large, not a file, or (through
+ * `..`, an absolute path or a symlink) outside `cwd`. Never throws.
+ */
+export async function hashFileIn(cwd: string, file: string, maxBytes = HASH_MAX_BYTES): Promise<string | null> {
+  if (!cwd || !file || isAbsolute(file) || /^[A-Za-z]:/.test(file)) return null;
+  try {
+    const root = await realpath(cwd);
+    const real = await realpath(resolve(root, file));
+    const rootKey = normPath(root);
+    const realKey = normPath(real);
+    if (realKey !== rootKey && !realKey.startsWith(`${rootKey}/`)) return null;
+    const handle = await open(real, "r");
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > maxBytes) return null;
+      const data = await handle.readFile();
+      return createHash("sha256").update(data).digest("hex");
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The current hash of each file (null when gone or out of reach), a few at a time. */
+export async function hashFiles(cwd: string, files: readonly string[]): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  const queue = [...new Set(files)].slice(0, 64);
+  const work = async () => {
+    for (let f = queue.shift(); f !== undefined; f = queue.shift()) out[f] = await hashFileIn(cwd, f);
+  };
+  await Promise.all(Array.from({ length: Math.min(HASH_CONCURRENCY, queue.length) }, work));
+  return out;
+}
+
+/** A record with the hash of each of its files that can be read now; one with none comes back as it was. */
+export async function withFileHashes(record: MemoryRecord, cwd: string, now: () => number = Date.now): Promise<MemoryRecord> {
+  if (!record.files.length) return record;
+  const found = await hashFiles(cwd, record.files);
+  const hashes: Record<string, string> = {};
+  for (const [f, h] of Object.entries(found)) if (h) hashes[f] = h;
+  if (!Object.keys(hashes).length) return record;
+  return cleanRecord({ ...record, hashes, verifiedAt: now() });
+}
+
+/**
+ * Search hits checked against the files as they are now: a hit whose file changed is marked stale and
+ * placed after the fresh ones, or dropped with `freshOnly`. Only records of `project` are checked,
+ * in `cwd` (the recalling agent's folder); others pass as they are.
+ */
+export async function guardHits(hits: readonly Hit[], cwd: string, opts: { project: string | null; freshOnly?: boolean }): Promise<Hit[]> {
+  const mine = hits.filter((h) => h.record.hashes && (!opts.project || h.record.project === opts.project));
+  if (!mine.length) return [...hits];
+  const current: CurrentHashes = await hashFiles(cwd, filesToVerify(mine.map((h) => h.record)));
+  const checked = new Set(mine);
+  return annotateStaleNotes(hits, current, { freshOnly: opts.freshOnly, meta: (h) => (checked.has(h) ? h.record : {}) }).map((g) =>
+    g.stale ? { ...g.entry, stale: true, score: g.entry.score * 0.5 } : g.entry,
+  );
+}
+
 // ── Agent tools ───────────────────────────────────────────────────────────────────────────────
 
 /** The one line in an agent's instructions: static, so the prompt cache stays warm. */
@@ -296,11 +370,16 @@ export function memoryTools(deps: MemoryToolDeps): AgentToolDefinition[] {
         query: z.string().min(1).max(300).describe("Words to look for: a file, a function, an error, a decision"),
         limit: z.number().int().min(1).max(8).optional().describe("How many results, 1 to 8 (default 5)"),
         everywhere: z.boolean().optional().describe("Search every project, not only this one"),
+        freshOnly: z.boolean().optional().describe("Leave out notes about files that changed since they were written"),
       }),
-      async execute({ query, limit, everywhere }, { agent }) {
+      async execute({ query, limit, everywhere, freshOnly }, { agent }) {
         if (!(await deps.enabled())) return { text: "Project memory is turned off in Faro's settings." };
-        const project = everywhere ? null : (await projectFor(agent.cwd)).project;
-        const hits = searchMemory(await deps.store.records(), query, { project, limit: limit ?? 5 });
+        const here = (await projectFor(agent.cwd)).project;
+        const project = everywhere ? null : here;
+        const want = limit ?? 5;
+        // A few more than shown, so a fresh one can take the place of a stale one.
+        const found = searchMemory(await deps.store.records(), query, { project, limit: Math.min(16, want * 2) });
+        const hits = (await guardHits(found, agent.cwd, { project: here, freshOnly: !!freshOnly })).slice(0, want);
         return { text: recallText(hits, { everywhere: !!everywhere }) };
       },
     }),
@@ -318,8 +397,10 @@ export function memoryTools(deps: MemoryToolDeps): AgentToolDefinition[] {
         const left = notes.get(agent.id) ?? 0;
         if (left >= NOTES_PER_THREAD) return { text: `This thread already left ${NOTES_PER_THREAD} notes. Keep the ones that matter.`, isError: true };
         const project = await projectFor(agent.cwd);
-        const record = noteRecord({ text, ...(files ? { files } : {}), agent, project });
-        if (!record) return { text: "Nothing to note.", isError: true };
+        const made = noteRecord({ text, ...(files ? { files } : {}), agent, project });
+        if (!made) return { text: "Nothing to note.", isError: true };
+        // MemGuard: the content of each file it names, so a later recall can tell when the note went stale.
+        const record = await withFileHashes(made, agent.cwd);
         if (await deps.store.add(record)) {
           // The count is per thread, and a daemon may see thousands: keep the map bounded.
           if (!notes.has(agent.id) && notes.size >= NOTES_THREADS) notes.delete(notes.keys().next().value as string);

@@ -43,17 +43,16 @@ export function setIslandHost(client: Host | null): () => void {
   };
 }
 
-const useHost = (): Host | null =>
-  useSyncExternalStore(
-    (fn) => {
-      hostListeners.add(fn);
-      return () => {
-        hostListeners.delete(fn);
-      };
-    },
-    () => host,
-    () => null,
-  );
+// Stable subscribe/read functions: inline arrows would resubscribe on every render.
+const subscribeHost = (fn: () => void): (() => void) => {
+  hostListeners.add(fn);
+  return () => {
+    hostListeners.delete(fn);
+  };
+};
+const readHost = (): Host | null => host;
+const readNoHost = (): Host | null => null;
+const useHost = (): Host | null => useSyncExternalStore(subscribeHost, readHost, readNoHost);
 
 // ── Events and the panel's state ──────────────────────────────────────────────────────────────
 
@@ -121,17 +120,14 @@ function setSummary(next: Summary): void {
   summary = next;
   for (const l of Array.from(summaryListeners)) l();
 }
-const useSummary = (): Summary =>
-  useSyncExternalStore(
-    (fn) => {
-      summaryListeners.add(fn);
-      return () => {
-        summaryListeners.delete(fn);
-      };
-    },
-    () => summary,
-    () => summary,
-  );
+const subscribeSummary = (fn: () => void): (() => void) => {
+  summaryListeners.add(fn);
+  return () => {
+    summaryListeners.delete(fn);
+  };
+};
+const readSummary = (): Summary => summary;
+const useSummary = (): Summary => useSyncExternalStore(subscribeSummary, readSummary, readSummary);
 
 /** The header button's icon: the glyph of what leads, or a quiet green dot when all is calm. */
 function IslandIcon({ theme, size }: PluginButtonIconProps) {

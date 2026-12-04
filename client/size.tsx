@@ -261,6 +261,9 @@ export function SizeSection({ c, cwd, workspaceId, hostId, agentId }: { c: Color
     queryKey: ["faro-size", hostId, workspaceId, cwd],
     queryFn: () => state({ cwd }),
     enabled: !!cwd,
+    // Fresh for 15 s: a card mounting again (a tab switch) reuses it; polling stops while the window is hidden.
+    staleTime: 15_000,
+    refetchIntervalInBackground: false,
     // While a run is under way, look every couple of seconds; otherwise a slow look is enough.
     refetchInterval: (query) => (query.state.data?.job ? 2000 : 20_000),
     retry: false,

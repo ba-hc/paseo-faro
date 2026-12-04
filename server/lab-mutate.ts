@@ -180,3 +180,173 @@ export async function mutateWith(ctx: MutateCtx): Promise<MutateCore> {
     await sandbox.dispose();
   }
 }
+
+// ── Faro 1.24: the fast diff-hunk gate ─────────────────────────────────────────────────────────
+
+export type DiffLine = { path: string; line: number; text?: string };
+
+export type HunkMutant = { path: string; line: number; op: Mutant["op"]; before: string; after: string; end: "killed" | "survived" | "broke" | "untried"; hung?: boolean };
+
+export type HunkSummary = {
+  /** Faults the check gave an answer on: killed + survived. */
+  tested: number;
+  killed: number;
+  survived: number;
+  /** Faults that stopped the code building: they say nothing about the tests. */
+  broke: number;
+  untried: number;
+  /** The check each fault was judged by, and where it came from. */
+  command: string | null;
+  source: "caller" | "affected" | null;
+  /** Why nothing was tested, when nothing was. */
+  reason: string | null;
+  mutants: HunkMutant[];
+};
+
+export type HunkOptions = {
+  maxMutants?: number;
+  /** The check to judge each fault by. Without it the tests that reach the changed files are found and run. */
+  testCmd?: string;
+  /** Find the affected tests when no `testCmd` is given (default true). */
+  runAffectedFirst?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /** For tests: the shortest a fault's run may be allowed. */
+  floorMs?: number;
+};
+
+const HUNK_MAX = 12;
+const HUNK_MAX_CAP = 60;
+const COMMIT = /^[0-9a-f]{40,64}$/;
+
+const relOk = (p: string): boolean => !!p && !p.startsWith("/") && !/^[A-Za-z]:/.test(p) && !p.split("/").some((s) => s === ".." || s === "") && !p.includes("\0");
+
+async function headCommit(cwd: string): Promise<string | null> {
+  const head = (await git(cwd, ["rev-parse", "--verify", "HEAD"], { timeout: 15_000 }).catch(() => "")).trim();
+  return COMMIT.test(head) ? head : null;
+}
+
+/**
+ * Breaks only the lines a caller names (the lines a diff added or edited), runs only the tests that reach
+ * them (or `testCmd`), and counts which faults the tests killed. Every run happens in a throwaway copy of
+ * the repository (HEAD with your changes laid over it), so your folder is never written. The faults come
+ * from `mutantsIn`, the same reader the full probe uses (with `faro-core.wasm` when `initWasm()` ran).
+ * Paths are relative to `cwd`.
+ */
+export async function mutateDiffHunks(cwd: string, diffLines: readonly DiffLine[], opts: HunkOptions = {}): Promise<HunkSummary> {
+  const max = Math.max(1, Math.min(HUNK_MAX_CAP, Math.floor(opts.maxMutants ?? HUNK_MAX)));
+  const out = (more: Partial<HunkSummary>): HunkSummary => ({ tested: 0, killed: 0, survived: 0, broke: 0, untried: 0, command: null, source: null, reason: null, mutants: [], ...more });
+
+  // The named lines, per file, with the text the caller saw when it gave one.
+  const wanted = new Map<string, Map<number, string | undefined>>();
+  for (const d of diffLines) {
+    const path = String(d?.path ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!relOk(path) || !isSourcePath(path) || !Number.isInteger(d.line) || d.line < 1) continue;
+    const lines = wanted.get(path) ?? new Map<number, string | undefined>();
+    lines.set(d.line, typeof d.text === "string" ? d.text : undefined);
+    wanted.set(path, lines);
+  }
+  if (!wanted.size) return out({ reason: mutateWhy.noMutants });
+
+  const files: SourceFile[] = [];
+  for (const [path, lines] of [...wanted].slice(0, MAX_FILES)) {
+    const file = join(cwd, ...path.split("/"));
+    // A link isn't followed: what it leads to isn't this file.
+    const info = await lstat(file).catch(() => null);
+    if (!info?.isFile() || info.size > MAX_FILE_BYTES) continue;
+    const content = await readFile(file, "utf8").catch(() => null);
+    if (content === null) continue;
+    const rows = content.split("\n");
+    // A line whose text isn't what the caller saw has moved on: it is left alone.
+    const added = [...lines].filter(([n, text]) => text === undefined || (rows[n - 1] ?? "").replace(/\r$/, "") === text.replace(/\r$/, "")).map(([n]) => n);
+    if (added.length) files.push({ path, content, added });
+  }
+  const plan = planMutants(files, max);
+  if (!plan.length) return out({ reason: mutateWhy.noMutants });
+
+  // The check: the caller's, or the tests that reach the changed files.
+  let command: string | null = opts.testCmd?.trim() || null;
+  let source: HunkSummary["source"] = command ? "caller" : null;
+  let commands: Array<{ dir: string; text: string }> = command ? [{ dir: "", text: command }] : [];
+  if (!command && opts.runAffectedFirst !== false) {
+    const { computeAffected } = await import("./affected");
+    const touched = [...new Set(plan.map((m) => m.path))].map((path): Change => ({ status: "M", path }));
+    const answer = await computeAffected(cwd, touched).catch(() => null);
+    commands = (answer?.commands ?? []).filter((c) => !c.dir || relOk(c.dir)).map((c) => ({ dir: c.dir, text: c.text }));
+    if (commands.length) {
+      command = commands.map((c) => (c.dir ? `(cd ${c.dir}) ${c.text}` : c.text)).join(" && ");
+      source = "affected";
+    }
+  }
+  const untried = (reason: string): HunkSummary =>
+    out({ untried: plan.length, command, source, reason, mutants: plan.map((m) => ({ path: m.path, line: m.line, op: m.op, ...shown(m), end: "untried" as const })) });
+  if (!commands.length) return untried("No test reaches these lines and no test command was given.");
+
+  const head = await headCommit(cwd);
+  if (!head) return untried("This folder isn't in a git repository with a commit.");
+  const changes = await changesSince(cwd, head);
+  const sandbox = await createSandbox(cwd, head, opts.signal);
+  try {
+    // Your files as they are: HEAD with every change laid over it.
+    await sandbox.overlay(overlayOf(changes));
+    const { runLine } = await import("./affected");
+    const runAll = async (timeoutMs: number): Promise<{ ok: boolean; timedOut: boolean; output: string; ms: number }> => {
+      const started = Date.now();
+      let output = "";
+      for (const c of commands) {
+        const dir = c.dir ? join(sandbox.runDir, ...c.dir.split("/")) : sandbox.runDir;
+        const left = timeoutMs - (Date.now() - started);
+        if (left <= 0) return { ok: false, timedOut: true, output, ms: Date.now() - started };
+        const r = await runLine(dir, c.text, { timeoutMs: left, ...(opts.signal ? { signal: opts.signal } : {}) });
+        if (r.stopped) throw new Stopped();
+        output += `${r.output}\n`;
+        if (!r.ok) return { ok: false, timedOut: r.timedOut, output, ms: Date.now() - started };
+      }
+      return { ok: true, timedOut: false, output, ms: Date.now() - started };
+    };
+    const first = await runAll(opts.timeoutMs ?? RUN_TIMEOUT_MS);
+    if (!first.ok) return untried(first.timedOut ? mutateWhy.baselineSlow : mutateWhy.failsFirst);
+    const patience = Math.min(RUN_TIMEOUT_MS, Math.max(opts.floorMs ?? FLOOR_MS, PATIENCE * first.ms));
+    const mutants: HunkMutant[] = [];
+    for (const m of plan) {
+      const row = { path: m.path, line: m.line, op: m.op, ...shown(m) };
+      const file = join(sandbox.runDir, ...m.path.split("/"));
+      // Never write through a link: in the copy a link can lead into your folder.
+      const plain = (await lstat(file).catch(() => null))?.isFile() === true;
+      const original = plain ? await readFile(file).catch(() => null) : null;
+      const broken = original ? applyMutant(original.toString("utf8"), m) : null;
+      if (!original || broken === null || opts.signal?.aborted) {
+        mutants.push({ ...row, end: "untried" });
+        continue;
+      }
+      await writeFile(file, broken);
+      // The copy goes back to your files, whatever happened: the next fault starts from them.
+      const r = await runAll(patience).finally(() => writeFile(file, original));
+      if (r.timedOut) mutants.push({ ...row, end: "killed", hung: true });
+      else if (r.ok) mutants.push({ ...row, end: "survived" });
+      else mutants.push({ ...row, end: brokeBuild(r.output, m.path) ? "broke" : "killed" });
+    }
+    const count = (end: HunkMutant["end"]): number => mutants.filter((x) => x.end === end).length;
+    const killed = count("killed");
+    const survived = count("survived");
+    return out({ tested: killed + survived, killed, survived, broke: count("broke"), untried: count("untried"), command, source, mutants });
+  } finally {
+    await sandbox.dispose();
+  }
+}
+
+/** The lines your folder adds or edits against HEAD (untracked source files: every line), relative to `cwd`, ready for `mutateDiffHunks`. */
+export async function changedLinesOf(cwd: string): Promise<DiffLine[]> {
+  const head = await headCommit(cwd);
+  const at = head ? await repoTop(cwd) : null;
+  if (!head || !at) return [];
+  const sources = await sourcesOf(at.top, head, await changesSince(cwd, head));
+  const lead = at.prefix ? `${at.prefix.replace(/\/+$/, "")}/` : "";
+  const out: DiffLine[] = [];
+  for (const f of sources) {
+    if (lead && !f.path.startsWith(lead)) continue;
+    const rows = f.content.split("\n");
+    for (const line of f.added) out.push({ path: f.path.slice(lead.length), line, text: (rows[line - 1] ?? "").replace(/\r$/, "") });
+  }
+  return out;
+}

@@ -179,6 +179,9 @@ export function HouseCard({ c, cwd, hostId, agentId }: { c: Colors; cwd: string;
     queryKey: ["faro-house", hostId, cwd],
     queryFn: () => read({ cwd }),
     enabled: !!cwd,
+    // Fresh for 15 s: a card mounting again (a tab switch) reuses it; polling stops while the window is hidden.
+    staleTime: 15_000,
+    refetchIntervalInBackground: false,
     refetchInterval: 30_000,
     retry: false,
   });

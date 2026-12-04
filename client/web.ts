@@ -28,6 +28,8 @@ export const {
   ensureMotionCss,
   flipList,
   releaseLook,
+  stopTitleBadge,
+  stopStrain,
   currentThemeKey,
   setAppQueryClient,
   switchTheme,

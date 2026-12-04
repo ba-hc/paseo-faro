@@ -9,14 +9,14 @@ import type { FaroContext } from "../plugin/context";
 import { inChatsFolder } from "../plugin/paths";
 import type { FaroRuntime } from "../plugin/runtime";
 import type { FaroServices } from "../plugin/services";
-import { smallSpec } from "../task-size";
+import { smallSpecAsync } from "../task-size";
 import { latestExchange } from "../timeline";
 import { closeQuestion } from "../turns";
 
 export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices, runtime: FaroRuntime): Array<() => void> {
   const removers: Array<() => void> = [];
-  // A question is closed once per turn id, even if the hook fires twice for the same turn.
-  const closedQuestionFor = new Map<string, string | null>();
+  // A question is closed once per turn id, even if the hook fires twice for the same turn (kept on the runtime, pruned on archive).
+  const closedQuestionFor = runtime.closedQuestionFor;
 
   function closeQuestionForTurn(paseo: PaseoApi, agent: { id: string; metadata?: Record<string, unknown> | null }, turnId: string | null): void {
     if (turnId && closedQuestionFor.get(agent.id) === turnId) return;
@@ -41,7 +41,9 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
         .valuesOrNull()
         .then((current) => services.visual.before(agent, current?.visualChecks !== false))
         .catch((error) => console.error("Faro: visual:", error));
-      // A silent checkpoint of the tree, so this turn can be rewound.
+      // A silent checkpoint of the tree, so this turn can be rewound. 1.24: a Single agent is the plain
+      // model; its prompt never waits up to 3 s on a checkpoint.
+      if (crewOf(agent.metadata) === "solo") return;
       await services.guards.before(paseo, agent, await ctx.valuesOrNull()).catch((error) => console.error("Faro: checkpoint:", error));
     }),
   );
@@ -61,6 +63,10 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
         skipChecksTrack(agent.id);
         return;
       }
+      // 1.24: the track is decided on the lead's opening turn only; turns 2..N don't refresh the agent again.
+      if (runtime.checksEvaluated.has(agent.id)) return;
+      runtime.checksEvaluated.add(agent.id);
+      if (runtime.checksEvaluated.size > 5_000) runtime.checksEvaluated.delete(runtime.checksEvaluated.values().next().value as string);
       void (async () => {
         const current = await ctx.valuesOrNull();
         if (!current || !agent.cwd || inChatsFolder(agent.cwd, current)) return;
@@ -84,7 +90,7 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
         }
         if (!request?.trim()) return;
         // A small spec: a parallel writer costs more than it saves (see task-size.ts), so the lead works alone.
-        if (smallSpec(request, agent.cwd)) {
+        if (await smallSpecAsync(request, agent.cwd)) {
           skipChecksTrack(agent.id);
           return;
         }

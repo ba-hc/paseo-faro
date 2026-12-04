@@ -68,6 +68,7 @@ export type PanelChangesTabProps = {
   onRemoveNote: (n: ReviewNote) => void;
   onEditNote: (n: ReviewNote, next: ReviewNote) => void;
   onKeepHunk: (h: ChangeHunk, path: string) => void;
+  onUnkeepHunk: (h: ChangeHunk) => void;
   onUndoHunk: (note: ReviewNote, h: ChangeHunk) => void;
   onRemoveNoteAt: (i: number) => void;
   onClearNotes: () => void;
@@ -112,7 +113,7 @@ export function PanelChangesTab(p: PanelChangesTabProps) {
                   hunks={{
                     decisions,
                     onKeep: (h) => p.onKeepHunk(h, open.path),
-                    onUnkeep: (h) => p.onKeepHunk(h, open.path),
+                    onUnkeep: (h) => p.onUnkeepHunk(h),
                     onUndo: p.onUndoHunk,
                     onAllDecided: () => {
                       if (!marks[open.path]?.viewed) p.onSetViewed(open.path, true);

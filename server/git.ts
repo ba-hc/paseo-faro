@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFile, lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { GitFile } from "../shared/contracts";
@@ -38,10 +39,12 @@ export async function gitTopOf(cwd: string, now = Date.now()): Promise<string | 
   const hit = tops.get(key);
   if (hit && now - hit.at < TOP_MS) return hit.top;
   let top: string | null = null;
-  // The sidecar answers from the repository it already has open; the file walk below stays as
-  // the answer when it is off, missing, or only asked for a bare repository.
+  // The sidecar answers from the repository it already has open: a folder, or null for "not in a
+  // repository" (1.24: that answer stands; no walk up the parents with a stat per level). The file
+  // walk below is the answer only when the sidecar is off, missing or failed.
   const native = await nativeCall<{ top: string | null }>("top", cwd).catch(() => null);
-  if (typeof native?.top === "string" && native.top) top = native.top;
+  if (native && typeof native.top === "string" && native.top) top = native.top;
+  else if (native && native.top === null) top = null;
   else if (await stat(cwd).then((s) => s.isDirectory(), () => false)) {
     for (let dir = resolve(cwd); ; ) {
       if (await stat(join(dir, ".git")).then(() => true, () => false)) {
@@ -205,6 +208,79 @@ export async function dirtyPathsOrNull(cwd: string): Promise<string[] | null> {
   }
   try {
     return parseStatus(await git(cwd, ["status", "--porcelain=v1", "-z", "-unormal"])).entries.map((e) => e.path);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The indexed files under `cwd`, relative to it (`git ls-files -z`): the sidecar first, the CLI
+ * when it is off or failed. Null when neither could read them.
+ */
+export async function gitLsFiles(cwd: string): Promise<string[] | null> {
+  if (!isAbsolute(cwd)) return null;
+  const native = await nativeCall<{ files: string[] }>("ls_files", cwd).catch(() => null);
+  if (Array.isArray(native?.files) && native.files.every((f) => typeof f === "string")) return native.files;
+  try {
+    return (await git(cwd, ["ls-files", "-z"], { timeout: 15_000 })).split("\0").filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * SHA-256 of each file's content (paths relative to `cwd`), null for a missing or unreadable file:
+ * the sidecar hashes them in parallel; without it, Node reads them one at a time.
+ */
+export async function fileHashes(cwd: string, paths: readonly string[]): Promise<Record<string, string | null>> {
+  if (!isAbsolute(cwd) || !paths.length) return {};
+  const native = await nativeCall<{ hashes: Record<string, string | null> }>("hash_files", cwd, [...paths]).catch(() => null);
+  const hashes = native?.hashes;
+  if (hashes && typeof hashes === "object" && paths.every((p) => hashes[p] === null || typeof hashes[p] === "string")) {
+    return Object.fromEntries(paths.map((p) => [p, hashes[p] ?? null]));
+  }
+  const out: Record<string, string | null> = {};
+  for (const p of paths) {
+    try {
+      out[p] = createHash("sha256").update(await readFile(resolve(cwd, p))).digest("hex");
+    } catch {
+      out[p] = null;
+    }
+  }
+  return out;
+}
+
+export type GitStatusSummary = { branch: string | null; upstream: string | null; ahead: number; behind: number; dirty: number; head: string | null; hasHead: boolean };
+
+/**
+ * Branch, divergence, how many paths are dirty and the current commit, in one read: the sidecar's
+ * `summary` first, `git status` and `git rev-parse` when it is off. Null outside a repository.
+ */
+export async function gitStatusSummary(cwd: string): Promise<GitStatusSummary | null> {
+  if (!isAbsolute(cwd)) return null;
+  const native = await nativeCall<Partial<GitStatusSummary>>("summary", cwd).catch(() => null);
+  if (
+    native &&
+    (native.branch === null || typeof native.branch === "string") &&
+    typeof native.ahead === "number" &&
+    typeof native.behind === "number" &&
+    typeof native.dirty === "number"
+  ) {
+    const head = typeof native.head === "string" ? native.head : null;
+    return {
+      branch: native.branch ?? null,
+      upstream: typeof native.upstream === "string" ? native.upstream : null,
+      ahead: native.ahead,
+      behind: native.behind,
+      dirty: native.dirty,
+      head,
+      hasHead: typeof native.hasHead === "boolean" ? native.hasHead : head !== null,
+    };
+  }
+  try {
+    const parsed = parseStatus(await git(cwd, ["status", "--porcelain=v1", "--branch", "-z", "-unormal"]));
+    const head = (await git(cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim() || null;
+    return { ...parsed.head, dirty: parsed.entries.length, head, hasHead: head !== null };
   } catch {
     return null;
   }

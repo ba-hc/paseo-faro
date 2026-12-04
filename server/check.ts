@@ -19,8 +19,14 @@ import { COMMAND_FILE_MAX_BYTES, allowedCheck, safeCommand, trustGeneration, tru
 export type Check = { command: string; source: string; detected?: boolean };
 
 const CACHE_MS = 2 * 60 * 1000;
+/**
+ * 1.24: an answer this young is checked against the trust generation and the three files people
+ * and agents actually edit to change the check (`HOT`), not the ~30 `stat` calls of `stampOf`. A
+ * turn calls `invalidateCheck` when it ends, so the rarer files can wait five seconds.
+ */
+const TRUST_MS = 5_000;
 /** `stamp`: the size and mtime of every file detection reads, so an edit to one is seen at once. */
-const cache = new Map<string, { at: number; stamp: string; value: Check | null }>();
+const cache = new Map<string, { at: number; stamp: string; hot: string; value: Check | null }>();
 
 /** Scripts in the order that best means "the whole check". */
 const SCRIPT_ORDER = ["verify", "check", "validate", "ci", "test", "typecheck"];
@@ -59,6 +65,21 @@ const WATCHED = [
   "composer.json",
   ...MONOREPO_FILES,
 ];
+
+/** The files a quick re-read still stats: a new script, a Verify template, a config. */
+const HOT = [".faro/check", CONFIG_FILE, "package.json"];
+
+async function hotStampOf(cwd: string): Promise<string> {
+  const parts = await Promise.all(
+    HOT.map((f) =>
+      stat(join(cwd, f)).then(
+        (info) => `${info.size}:${info.mtimeMs}`,
+        () => "-",
+      ),
+    ),
+  );
+  return `${trustGeneration()}|${parts.join("|")}`;
+}
 
 async function stampOf(cwd: string): Promise<string> {
   const parts = await Promise.all(
@@ -125,8 +146,10 @@ function runScript(manager: string, script: string, args = ""): string {
 
 /** A script that starts a watcher never exits: an agent running it waits until the timeout. */
 export function watches(script: string): boolean {
-  if (/--watch(?:All)?(?:=false)?\b/.test(script) && !/--watch(?:All)?=false|--no-watch/.test(script)) return true;
-  return /(?:^|[\s&;|])(?:nodemon|chokidar|tsc\s+(?:-w|--watch))\b/.test(script) || /\bwatch\b/.test(script.replace(/--watch(?:All)?=false|--no-watch/g, ""));
+  // An explicit "off" (`--watch=false`, `--watch false`, `--no-watch`) is not a watcher anywhere.
+  const s = script.replace(/--watch(?:All)?(?:=|\s+)false\b|--no-watch\b/g, " ");
+  if (/--watch(?:All)?\b/.test(s)) return true;
+  return /(?:^|[\s&;|])(?:nodemon|chokidar|tsc\s+-w)\b/.test(s) || /\bwatch\b/.test(s);
 }
 
 /** Bare `vitest` watches when it thinks someone is looking; `--run` makes it run once. */
@@ -334,10 +357,11 @@ export async function checkCommand(cwd: string, now = Date.now()): Promise<Check
   // invalidation must reach every spelling.
   const key = normPath(cwd);
   const hit = cache.get(key);
+  if (hit && now >= hit.at && now - hit.at < TRUST_MS && (await hotStampOf(cwd)) === hit.hot) return hit.value;
   const stamp = hit && now - hit.at < CACHE_MS ? await stampOf(cwd) : null;
   if (hit && stamp !== null && stamp === hit.stamp) return hit.value;
   let value: Check | null = null;
-  const fresh = stamp ?? (await stampOf(cwd));
+  const [fresh, hot] = await Promise.all([stamp ?? stampOf(cwd), hotStampOf(cwd)]);
   try {
     if ((await stat(cwd)).isDirectory()) {
       const state = await trustState(cwd);
@@ -353,7 +377,7 @@ export async function checkCommand(cwd: string, now = Date.now()): Promise<Check
   } catch {
     value = null;
   }
-  cache.set(key, { at: now, stamp: fresh, value });
+  cache.set(key, { at: now, stamp: fresh, hot, value });
   if (cache.size > 200) cache.delete(cache.keys().next().value as string);
   return value;
 }

@@ -1,14 +1,14 @@
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import type { AgentRef } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { clockOf, pairKey } from "../../shared/mission";
 import { AnswerCard } from "../answer";
 import { SectionLabel, StateDot } from "../graph";
 import { useT } from "../i18n";
 import type { Pair } from "../mission-data";
-import { useMission } from "../mission-peek";
+import { useFocusOf, useMission } from "../mission-peek";
 import type { PeekTarget } from "../peek";
 import { R, SANS, alpha, isLight, neutral, type Colors } from "../tokens";
 import { Button, Enter, Kbd, liquid, useFlip } from "../ui";
@@ -42,8 +42,9 @@ export function Lane({ c, state, title, count, tools, below, wide, children }: {
   );
 }
 
-export function NeedCell({ agentRef, c, cell, minWidth, delay, touch, compact, onOpen, first }: { agentRef: AgentRef; c: Colors; cell: number; minWidth: number; delay: number; touch: boolean; compact: boolean; onOpen: (agent: PluginAgentSnapshot) => void; first: boolean }) {
+export const NeedCell = memo(function NeedCell({ agentRef, c, cell, minWidth, delay, touch, compact, onOpen, first }: { agentRef: AgentRef; c: Colors; cell: number; minWidth: number; delay: number; touch: boolean; compact: boolean; onOpen: (agent: PluginAgentSnapshot) => void; first: boolean }) {
   const mission = useMission();
+  const focusMark = useFocusOf(agentRef.id);
   const anchor = useRef<View | null>(null);
   const target = useMemo<PeekTarget>(() => ({ key: `grid:${agentRef.key}`, ref: agentRef, kind: "ask", anchor }), [agentRef.key]);
   const { register } = mission;
@@ -55,12 +56,12 @@ export function NeedCell({ agentRef, c, cell, minWidth, delay, touch, compact, o
     <Enter delay={delay} style={cell ? { width: cell } : { flexGrow: 1, flexBasis: minWidth, minWidth: 0 }}>
       <View ref={anchor}>
         <AnswerCard agentRef={agentRef} c={c} touch={touch} compact={compact} onOpen={onOpen} keys={first && !touch} />
-        <Ring c={c} on={mission.kbId === agentRef.id} radius={CARD_R} />
-        <Ring c={c} on={mission.hoverId === agentRef.id && mission.kbId !== agentRef.id} soft radius={CARD_R} />
+        <Ring c={c} on={focusMark === "kb"} radius={CARD_R} />
+        <Ring c={c} on={focusMark === "hover"} soft radius={CARD_R} />
       </View>
     </Enter>
   );
-}
+});
 
 export function PairsStrip({ c, pairs, nameOf, busy, onCoordinate }: { c: Colors; pairs: readonly Pair[]; nameOf: (id: string) => string; busy: string | null; onCoordinate: (pair: Pair) => void }) {
   const t = useT();

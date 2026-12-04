@@ -191,6 +191,9 @@ export function CoverageSection({ c, cwd, workspaceId, hostId, agentId }: { c: C
     queryKey: ["faro-coverage", hostId, workspaceId, cwd, agentId ?? ""],
     queryFn: () => state({ cwd, agentId }),
     enabled: !!cwd,
+    // Fresh for 15 s: a card mounting again (a tab switch) reuses it; polling stops while the window is hidden.
+    staleTime: 15_000,
+    refetchIntervalInBackground: false,
     // While a run is under way, look every couple of seconds; otherwise a slow look is enough.
     refetchInterval: (query) => (query.state.data?.job ? 2000 : 20_000),
     retry: false,

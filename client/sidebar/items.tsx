@@ -100,25 +100,26 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     };
   }, [presence]);
 
+  // Two one-time fixes in one save: two saves on the same revision raced, and the second lost.
   // 1.12: the old default backdrop (the painting) becomes the new one (the painting as dots), once.
   // A backdrop you picked yourself (fields, plain) stays.
-  useEffect(() => {
-    if (settings.status !== "ready" || settings.values.lookVersion >= 2) return;
-    const v = settings.values;
-    void settings.save({ ...v, backdrop: v.backdrop === "painting" ? "dots" : v.backdrop, lookVersion: 2 }, settings.revision).catch(() => undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.status, revision]);
-
   // The digest keeps quiet at night in the user's zone, so the first device that opens Faro tells it.
   useEffect(() => {
-    if (settings.status !== "ready" || settings.values.timeZone) return;
-    let zone = "";
-    try {
-      zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
-    } catch {
-      return;
+    if (settings.status !== "ready") return;
+    const v = settings.values;
+    let patch: Partial<typeof v> = {};
+    if (v.lookVersion < 2) patch = { backdrop: v.backdrop === "painting" ? "dots" : v.backdrop, lookVersion: 2 };
+    if (!v.timeZone) {
+      let zone = "";
+      try {
+        zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+      } catch {
+        zone = "";
+      }
+      if (zone) patch = { ...patch, timeZone: zone };
     }
-    if (zone) void settings.save({ ...settings.values, timeZone: zone }, settings.revision).catch(() => undefined);
+    if (Object.keys(patch).length === 0) return;
+    void settings.save({ ...v, ...patch }, settings.revision).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.status, revision]);
 
@@ -135,7 +136,8 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     const check = () =>
       fingerprint({})
         .then((r) => !cancelled && setCustomKey(r.key))
-        .catch(() => undefined);
+        // No fingerprint: fall back to the theme's painting rather than waiting on it forever.
+        .catch(() => !cancelled && setCustomKey((k) => (k === undefined ? null : k)));
     void check();
     const timer = setInterval(check, 60_000);
     return () => {
@@ -144,11 +146,15 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
     };
   }, [revision, fingerprint, wantsCustom]);
 
+  // Nothing loads before settings are ready and the custom image is known (null = none): a
+  // default painting fetched on the defaults was thrown away a moment later for the real one.
+  const lookReady = settings.status === "ready";
   useEffect(() => {
     if (!pictured) {
       setImage(null);
       return;
     }
+    if (!lookReady || customKey === undefined) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let tries = 0;
@@ -174,7 +180,7 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [pictured, customKey, faroTheme?.scenery, fetchCustom, fetchScenery]);
+  }, [pictured, lookReady, customKey, faroTheme?.scenery, fetchCustom, fetchScenery]);
 
   // Glass over a backdrop: the painting (as dots or as it is) once it loaded, or the colour fields.
   // Plain keeps the theme's own solid surfaces, the panes floating on a shade of them.

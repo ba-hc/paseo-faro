@@ -156,6 +156,8 @@ export class Strikes {
 
 /** Why a thread should go to a stronger model, or null when it shouldn't. */
 export function escalationReason(status: WorkerStatus | null, failures: number): string | null {
+  // A worker that says DONE finished its job: earlier failures on the way are not a reason.
+  if (status === "DONE") return null;
   if (status === "BLOCKED") return "came back BLOCKED";
   if (status === "DONE_WITH_CONCERNS") return "finished with concerns";
   if (failures >= 2) return `failed ${failures} times`;
@@ -178,7 +180,7 @@ export function overlaps(mine: Touch, others: Iterable<Touch>, windowMs = TOUCH_
   const cwd = normPath(mine.cwd);
   const out: Array<{ agentId: string; title: string; files: string[] }> = [];
   for (const o of others) {
-    if (o.agentId === mine.agentId || normPath(o.cwd) !== cwd || mine.at - o.at > windowMs) continue;
+    if (o.agentId === mine.agentId || normPath(o.cwd) !== cwd || Math.abs(mine.at - o.at) > windowMs) continue;
     const shared = o.files.filter((f) => files.has(normPath(f)));
     if (shared.length) out.push({ agentId: o.agentId, title: o.title, files: shared });
   }

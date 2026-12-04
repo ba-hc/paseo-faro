@@ -24,7 +24,7 @@ import { observeChecks, checkCommand, runnableCheck, type Check } from "./check"
 import { baseRef } from "./hardchecks";
 import { checkpointAlive, currentBranch, readCheckpoint } from "./guard";
 import { LabGate, cleanStale, recordRun, repoTop, runsOf, treeOf } from "./lab";
-import { mutateWith } from "./lab-mutate";
+import { changedLinesOf, mutateDiffHunks, mutateWith, type DiffLine, type HunkOptions, type HunkSummary } from "./lab-mutate";
 import { Stopped, bisectWith, changesSince, proveWith, snapshotNow, untrackedCount } from "./lab-run";
 import { fixDepsOf } from "./review-wire";
 
@@ -40,8 +40,19 @@ export type LabWire = {
   afterTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, values: FaroValues | null): void;
   /** The gate that keeps at most one lab job per repository and two in all: anything else that runs the check in a copy goes through it. */
   gate: LabGate;
+  /**
+   * Faro 1.24, the fast diff-hunk gate: breaks only the given lines (or, without them, the lines your folder adds
+   * against HEAD) and runs only the tests that reach them. Goes through the gate like every other lab job.
+   */
+  hunkGate(cwd: string, lines?: readonly DiffLine[], opts?: HunkOptions): Promise<HunkSummary | { refused: string }>;
   dispose(): void;
 };
+
+/** The diff-hunk gate on a folder, outside any gate: the lines given, or what the folder adds against HEAD. */
+export async function diffHunkGate(cwd: string, lines?: readonly DiffLine[], opts: HunkOptions = {}): Promise<HunkSummary> {
+  if (!isAbsolute(cwd)) throw new Error("The folder must be an absolute path.");
+  return mutateDiffHunks(cwd, lines ?? (await changedLinesOf(cwd)), opts);
+}
 
 type HookAgent = { id: string; cwd?: string | null; background?: boolean; parentAgentId?: string | null; metadata?: Readonly<Record<string, unknown>> | null };
 
@@ -464,6 +475,18 @@ export function registerLab(server: PluginServerContext, deps: LabDeps): LabWire
   return {
     afterTurn,
     gate,
+    async hunkGate(cwd, lines, opts) {
+      if (disposed) return { refused: "Faro is shutting down." };
+      const at = isAbsolute(cwd) ? await repoTop(cwd) : null;
+      if (!at) return { refused: "This folder isn't in a git repository." };
+      const release = gate.acquire(at.top);
+      if (typeof release === "string") return { refused: release };
+      try {
+        return await diffHunkGate(cwd, lines, opts);
+      } finally {
+        release();
+      }
+    },
     dispose() {
       disposed = true;
       unobserve();

@@ -1,5 +1,5 @@
 import { blobUrlFor as blobUrlForRef, rippleBackdrop, syncLook } from "./backdrop";
-import { anchorRect, canPickFiles, dialogOnScreen, installCaptainShortcut, installKeys, installNextShortcut, installShortcuts, isBusy, isMacKeys, liteEffects, openExternal, pickFiles, pickSurfaceHost, pluginSideRows, pressPaseo, probeEffects, routeOnScreen, setReviewing, setTitleBadge, showPaseoShortcuts, strainVersion, subscribeStrain, toggleSidebar, watchBusy, watchPresence } from "./files";
+import { anchorRect, canPickFiles, dialogOnScreen, installCaptainShortcut, installKeys, installNextShortcut, installShortcuts, isBusy, isMacKeys, liteEffects, openExternal, pickFiles, pickSurfaceHost, pluginSideRows, pressPaseo, probeEffects, routeOnScreen, setReviewing, setTitleBadge, showPaseoShortcuts, stopStrain, stopTitleBadge, strainVersion, subscribeStrain, toggleSidebar, watchBusy, watchPresence } from "./files";
 import { bindLook } from "./look";
 import { ensureMotionCss, flipList, pageAsleep, stickyHead, viewMorph } from "./motion";
 import { setCrumbTitles } from "./panes";
@@ -27,7 +27,10 @@ export function createWeb() {
     PIXEL_MS,
     ensureMotionCss: () => ensureMotionCss(state),
     flipList,
+    /** Plugin unload: the last look owner's release also stops the title and strain watchers. */
     releaseLook: look.releaseLook,
+    stopTitleBadge,
+    stopStrain,
     currentThemeKey,
     setAppQueryClient: look.setAppQueryClient,
     switchTheme: look.switchTheme,

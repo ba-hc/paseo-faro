@@ -71,6 +71,9 @@ export function FragileCard({ c, cwd, hostId, agentId }: { c: Colors; cwd: strin
     queryKey: ["faro-fragile", hostId, cwd],
     queryFn: () => read({ cwd, scope: "branch" }),
     enabled: !!cwd,
+    // Fresh for 15 s: a card mounting again (a tab switch) reuses it; polling stops while the window is hidden.
+    staleTime: 15_000,
+    refetchIntervalInBackground: false,
     // A repository's first reading can take a while: ask again soon, then settle.
     refetchInterval: (query) => (query.state.data?.ready === false ? 8_000 : 60_000),
     retry: false,

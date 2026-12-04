@@ -18,6 +18,50 @@ export function createRuntime(ctx: FaroContext, services: FaroServices) {
   const threads = new Map<string, Map<string, ThreadState>>();
   const parentOf = new Map<string, string>();
   const titles = new Map<string, string>();
+  // 1.24: when each agent's last turn ended, so a session reopened within five minutes keeps the
+  // 5-minute prompt cache (claudeEnv's idleMinutes). Pruned on archive.
+  const lastTurnAt = new Map<string, number>();
+  // 1.24: leads whose checks track was already decided: turns 2..N never refresh the agent again.
+  const checksEvaluated = new Set<string>();
+  // A question is closed once per turn id, even if the hook fires twice for the same turn.
+  const closedQuestionFor = new Map<string, string | null>();
+  // 1.24: `git rev-list --count` per folder. Once a repo has two commits it always will, so it is
+  // never asked again; a younger one is asked again after a minute. Bounded.
+  const commitCounts = new Map<string, { count: number; at: number }>();
+  const COMMIT_COUNTS_MAX = 500;
+
+  /** Notes that an agent's turn just ended (bounded: the oldest entry goes first). */
+  function turnEnded(agentId: string, at = Date.now()): void {
+    lastTurnAt.delete(agentId);
+    lastTurnAt.set(agentId, at);
+    if (lastTurnAt.size > 5_000) lastTurnAt.delete(lastTurnAt.keys().next().value as string);
+  }
+
+  /** Minutes since this agent's last turn ended: 0 for a new session, undefined when Faro never saw one. */
+  function idleMinutes(agentId: string, fresh: boolean, now = Date.now()): number | undefined {
+    if (fresh) return 0;
+    const last = lastTurnAt.get(agentId);
+    return last === undefined ? undefined : Math.max(0, (now - last) / 60_000);
+  }
+
+  /** A folder's commit count, capped at 2, read once for a deep repo. */
+  async function commitCount(cwd: string, read: () => Promise<number>): Promise<number> {
+    const hit = commitCounts.get(cwd);
+    if (hit && (hit.count >= 2 || Date.now() - hit.at < 60_000)) return hit.count;
+    const count = await read();
+    commitCounts.delete(cwd);
+    commitCounts.set(cwd, { count, at: Date.now() });
+    if (commitCounts.size > COMMIT_COUNTS_MAX) commitCounts.delete(commitCounts.keys().next().value as string);
+    return count;
+  }
+
+  /** Every per-agent entry the hooks keep, for the archive hook. */
+  function forgetAgent(agentId: string): void {
+    titles.delete(agentId);
+    lastTurnAt.delete(agentId);
+    checksEvaluated.delete(agentId);
+    closedQuestionFor.delete(agentId);
+  }
 
   /** The composer has no cwd; the folder on the agent's metadata lets Tools find its repo. */
   function stampCwd(paseo: PaseoApi, agent: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null; background?: boolean }): void {
@@ -75,5 +119,20 @@ export function createRuntime(ctx: FaroContext, services: FaroServices) {
     void recoverOrphanBtw(paseo);
   });
 
-  return { threads, parentOf, titles, stampCwd, workhorseNames, recoverOrphanBtw, services };
+  return {
+    threads,
+    parentOf,
+    titles,
+    lastTurnAt,
+    checksEvaluated,
+    closedQuestionFor,
+    turnEnded,
+    idleMinutes,
+    commitCount,
+    forgetAgent,
+    stampCwd,
+    workhorseNames,
+    recoverOrphanBtw,
+    services,
+  };
 }

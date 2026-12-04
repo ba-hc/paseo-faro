@@ -21,6 +21,7 @@ import { hasVendorMark, VendorMark } from "./art";
 import { effortBars, modelStem, tidyName } from "./logic";
 import { fuzzyHas } from "./fuzzy";
 import { useFleet, vendorColor } from "./fleet";
+import { useQueryClient } from "@tanstack/react-query";
 import { useLang, useT } from "./i18n";
 import { Chevron, useTooltip } from "./motion";
 import { POP_PAD, PopDivider, PopHeader, PopRow, Popover, rowFill, swallowEscape, useKeepInView } from "./popover";
@@ -77,6 +78,7 @@ function startEffort(lane: Lane, horses: string[] | undefined): string | null {
 export function useModels(hostId: string): { loading: boolean; options: ModelOption[]; all: ModelOption[]; refresh: () => Promise<void>; refreshing: boolean } {
   const fleet = useFleet(hostId);
   const fetchFleet = useRpc(readFleet);
+  const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
   const refreshingRef = useRef(false);
   const alive = useRef(true);
@@ -93,8 +95,9 @@ export function useModels(hostId: string): { loading: boolean; options: ModelOpt
     refreshingRef.current = true;
     setRefreshing(true);
     try {
-      await fetchFleet({ force: true });
-      await fleet.refetch();
+      // The forced read is the fresh answer: put it in the cache rather than reading the fleet again.
+      const fresh = await fetchFleet({ force: true });
+      queryClient.setQueryData(["faro-fleet", hostId], fresh);
     } finally {
       refreshingRef.current = false;
       if (alive.current) setRefreshing(false);

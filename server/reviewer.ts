@@ -5,11 +5,14 @@
  * review is kept per folder with each finding's state (To address, Fixing, Fixed in <sha>, Not
  * valid); a finding you call not valid is remembered for this folder and kept out of the next review.
  */
+import { execFile } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { faroState } from "./state";
 import { normPath } from "../shared/path";
+import { compressCheckOutput } from "../shared/compress";
 import {
+  findingId,
   fingerprint,
   parseReview,
   readStates,
@@ -205,4 +208,411 @@ export class Reviewer {
 export function resetReviews(): void {
   faroState.set(STORE, {});
   faroState.set(DISMISSED, {});
+}
+
+// ── Executable-proof reviews (1.24) ───────────────────────────────────────────────────────────
+
+export const REVIEW_SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+export type ReviewSeverity = (typeof REVIEW_SEVERITIES)[number];
+
+/** One finding a critic gave as JSON: where, how bad, a command that shows it, and the fix. */
+export type StructuredFinding = { file: string; line?: number; sev: ReviewSeverity; repro_cmd?: string; fix: string };
+
+const SEV_ALIASES: Record<string, ReviewSeverity> = { blocker: "critical", major: "high", error: "high", minor: "low", nit: "low", warning: "medium", warn: "medium", note: "info" };
+const MAX_STRUCTURED = 50;
+
+function sevOf(v: unknown): ReviewSeverity {
+  const s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  if ((REVIEW_SEVERITIES as readonly string[]).includes(s)) return s as ReviewSeverity;
+  return SEV_ALIASES[s] ?? "medium";
+}
+
+function findingOf(v: unknown): StructuredFinding | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const file = typeof o.file === "string" ? o.file.trim().replace(/\\/g, "/").slice(0, 300) : "";
+  if (!file) return null;
+  const fixRaw = o.fix ?? o.suggestion ?? o.message ?? o.title;
+  const out: StructuredFinding = { file, sev: sevOf(o.sev ?? o.severity), fix: typeof fixRaw === "string" ? fixRaw.trim().slice(0, 1000) : "" };
+  const line = typeof o.line === "number" ? o.line : typeof o.line === "string" ? Number.parseInt(o.line, 10) : NaN;
+  if (Number.isInteger(line) && line > 0) out.line = line;
+  const repro = o.repro_cmd ?? o.repro;
+  if (typeof repro === "string" && repro.trim()) out.repro_cmd = repro.trim().slice(0, 400);
+  return out;
+}
+
+function findingsOfJson(json: string): StructuredFinding[] | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (data && typeof data === "object" && !Array.isArray(data) && Array.isArray((data as { findings?: unknown }).findings)) data = (data as { findings: unknown[] }).findings;
+  if (!Array.isArray(data)) return null;
+  const list = data.map(findingOf).filter((f): f is StructuredFinding => !!f);
+  return list.length ? list.slice(0, MAX_STRUCTURED) : null;
+}
+
+/** The end of the JSON array that opens at `start`, skipping brackets inside strings, or -1. */
+function arrayEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "[" || ch === "{") depth++;
+    else if (ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 0) return ch === "]" ? i : -1;
+      if (depth < 0) return -1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * A critic's findings as `[{ file, line?, sev, repro_cmd?, fix }]`: from a fenced ```json block
+ * (an array, or an object with `findings`), else the first inline JSON array of objects in the text.
+ * Plain prose gives an empty list.
+ */
+export function parseStructuredReview(text: string | null | undefined): StructuredFinding[] {
+  if (!text || typeof text !== "string") return [];
+  const fence = /```(?:json|jsonc)?[^\S\r\n]*\r?\n([\s\S]*?)```/gi;
+  for (let m = fence.exec(text); m; m = fence.exec(text)) {
+    const got = findingsOfJson(m[1]!.trim());
+    if (got) return got;
+  }
+  const opener = /\[\s*\{/g;
+  for (let m = opener.exec(text); m; m = opener.exec(text)) {
+    const end = arrayEnd(text, m.index);
+    if (end < 0) continue;
+    const got = findingsOfJson(text.slice(m.index, end + 1));
+    if (got) return got;
+  }
+  return [];
+}
+
+export type ReproRun = { code: number | null; stdout: string; stderr: string; timedOut?: boolean };
+export type ReproExec = (cmd: string, args: string[], opts: { cwd: string; timeoutMs: number }) => Promise<ReproRun>;
+export type ProvenFinding = StructuredFinding & { proven: boolean | null; reason?: string; proof?: string };
+
+/** The default and the ceiling for one repro run. */
+export const REPRO_TIMEOUT_MS = 60_000;
+export const REPRO_TIMEOUT_MAX_MS = 120_000;
+
+/** Characters that would let a command chain, pipe, redirect, substitute, glob or expand, in any shell. */
+const SHELL_META = /[;&|<>`$\n\r%^!(){}*?~]/;
+const NODE_EVAL = new Set(["-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--loader", "--experimental-loader", "-i", "--interactive", "--inspect", "--inspect-brk"]);
+const NPM_LIKE = new Set(["npm", "pnpm", "yarn"]);
+const NPM_SCRIPTS = /^(?:test(?::[\w.-]+)?|check|typecheck|lint)$/;
+
+/** Splits a command on spaces, honouring simple quotes; null when a quote is left open. */
+export function splitCommand(cmd: string): string[] | null {
+  const out: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let has = false;
+  for (const ch of cmd) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (cur || has) out.push(cur);
+      cur = "";
+      has = false;
+    } else cur += ch;
+  }
+  if (quote) return null;
+  if (cur || has) out.push(cur);
+  return out;
+}
+
+/** Why a repro command may not run, or null when it is a plain test or type-check invocation. */
+export function reproRefusal(cmd: string): string | null {
+  if (!cmd || cmd.length > 400) return "no command, or one too long";
+  if (SHELL_META.test(cmd)) return "shell chaining, pipes, redirects or expansion";
+  const argv = splitCommand(cmd);
+  if (!argv?.length) return "the command doesn't parse";
+  const [prog, ...args] = argv as [string, ...string[]];
+  if (prog.includes("/") || prog.includes("\\")) return "a program given by path";
+  const name = prog.toLowerCase().replace(/\.(?:cmd|exe)$/, "");
+  for (const a of args) {
+    if (/(?:^|[\\/=])\.\.(?:[\\/]|$)/.test(a)) return "a path outside the project";
+    if (/^(?:[\\/]|[A-Za-z]:)/.test(a) || /=(?:[\\/]|[A-Za-z]:)/.test(a)) return "an absolute path";
+  }
+  const lower = args.map((a) => a.toLowerCase());
+  // Flags that write files, update snapshots, watch, or run other code.
+  if (lower.some((a) => /^(?:-u|--update(?:snapshots?)?|--updatesnapshot|--fix|--write|--watch|--ui|--exec|-c)(?:=.*)?$/.test(a))) return "a flag that writes or runs other code";
+  switch (name) {
+    case "node":
+      if (!lower.includes("--test")) return "node only with --test";
+      if (lower.some((a) => NODE_EVAL.has(a.split("=")[0]!))) return "node with code from the command line";
+      return null;
+    case "pytest":
+    case "jest":
+      return null;
+    case "vitest":
+      return lower[0] === "run" ? null : "vitest only as `vitest run`";
+    case "tsc":
+      return lower.includes("--noemit") ? null : "tsc only with --noEmit";
+    case "python":
+    case "python3":
+    case "py":
+      return lower[0] === "-m" && lower[1] === "pytest" ? null : "python only as `python -m pytest`";
+    case "cargo":
+      return lower[0] === "test" ? null : "cargo only as `cargo test`";
+    case "go":
+      return lower[0] === "test" || lower[0] === "vet" ? null : "go only as `go test` or `go vet`";
+    case "deno":
+      return lower[0] === "test" && !lower.some((a) => a.startsWith("--allow") || a === "-a") ? null : "deno only as `deno test` without permissions";
+    case "npx": {
+      const at = lower[0] === "--no-install" || lower[0] === "--no" ? 1 : 0;
+      const tool = lower[at];
+      if (tool === "vitest") return lower[at + 1] === "run" ? null : "vitest only as `vitest run`";
+      if (tool === "jest") return null;
+      if (tool === "tsc") return lower.includes("--noemit") ? null : "tsc only with --noEmit";
+      return "npx only for vitest, jest or tsc";
+    }
+    default:
+      if (NPM_LIKE.has(name)) {
+        if (lower[0] === "test" || lower[0] === "t") return null;
+        if (lower[0] === "run" && lower[1] && NPM_SCRIPTS.test(lower[1])) return null;
+        return `${name} only for test, check, typecheck or lint`;
+      }
+      return `${prog} isn't a test runner Faro will run`;
+  }
+}
+
+/** Runs a vetted command without a shell (Windows' npm-style `.cmd` shims excepted), bounded in time and output. */
+const defaultExec: ReproExec = (cmd, args, opts) => {
+  const win = process.platform === "win32";
+  const name = cmd.toLowerCase();
+  const shim = win && (NPM_LIKE.has(name) || name === "npx");
+  const file = name === "node" ? process.execPath : shim ? `${name}.cmd` : cmd;
+  const env: NodeJS.ProcessEnv = { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" };
+  // Run from inside a node test (Faro's own suite), a child `node --test` would report to its parent instead.
+  delete env.NODE_TEST_CONTEXT;
+  return new Promise((done) => {
+    execFile(
+      file,
+      args,
+      { cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true, shell: shim, env },
+      (error, stdout, stderr) => {
+        const e = error as (Error & { killed?: boolean; code?: number | string }) | null;
+        const timedOut = !!e?.killed;
+        const code = !e ? 0 : typeof e.code === "number" ? e.code : null;
+        done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") || (e && code === null && !timedOut ? e.message : ""), timedOut });
+      },
+    );
+  });
+};
+
+/**
+ * Runs a finding's `repro_cmd` to see whether it shows the problem: `proven: true` when it fails (a
+ * repro fails while the bug is there), false when it passes, null when it wasn't run. It runs only
+ * when `trusted` is true and the command is a plain test or type-check invocation (no chaining,
+ * pipes, redirects, expansion, eval flags or paths outside `cwd`), in `cwd`, for at most two minutes.
+ */
+export async function verifyReviewRepro(
+  cwd: string,
+  finding: StructuredFinding,
+  opts: { trusted?: boolean; exec?: ReproExec; timeoutMs?: number } = {},
+): Promise<ProvenFinding> {
+  const cmd = finding.repro_cmd?.trim() ?? "";
+  if (!cmd) return { ...finding, proven: null, reason: "no repro command" };
+  if (opts.trusted !== true) return { ...finding, proven: null, reason: "not trusted to run commands" };
+  const refusal = reproRefusal(cmd);
+  if (refusal) return { ...finding, proven: null, reason: `refused: ${refusal}` };
+  const [prog, ...args] = splitCommand(cmd)!;
+  const timeoutMs = Math.min(REPRO_TIMEOUT_MAX_MS, Math.max(1000, opts.timeoutMs ?? REPRO_TIMEOUT_MS));
+  try {
+    const run = await (opts.exec ?? defaultExec)(prog!.replace(/\.(?:cmd|exe)$/i, ""), args, { cwd, timeoutMs });
+    const proof = compressCheckOutput(`${run.stdout}\n${run.stderr}`, { maxChars: 600, maxLines: 16, runner: cmd }).text;
+    if (run.timedOut) return { ...finding, proven: null, reason: `timed out after ${Math.round(timeoutMs / 1000)}s`, proof };
+    if (run.code === null) return { ...finding, proven: null, reason: "it couldn't be started", proof };
+    return { ...finding, proven: run.code !== 0, reason: run.code !== 0 ? `exits ${run.code}: the problem shows` : "passes: the problem doesn't show", proof };
+  } catch (error) {
+    return { ...finding, proven: null, reason: `it couldn't be run: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+  }
+}
+
+// ── Critic findings across turns ──────────────────────────────────────────────────────────────
+
+export type CriticState = "open" | "resolved" | "dismissed";
+export type CriticEntry = {
+  key: string;
+  file: string;
+  line: number | null;
+  sev: ReviewSeverity;
+  fix: string;
+  state: CriticState;
+  /** Reviews that raised it. Past one while open, it was seen and left as it was. */
+  seen: number;
+  firstAt: string;
+  at: string;
+  /** Why it was dismissed, when someone said. */
+  reason?: string;
+  proven?: boolean | null;
+};
+export type CriticSummary = { open: number; resolved: number; dismissed: number; ignored: number };
+
+/** Where the entries live: Faro's state by default, anything with get/set in tests. */
+export type CriticStore = { get(key: string): unknown; set(key: string, value: unknown): void };
+
+const CRITIC_KEY = "criticFindings";
+const CRITIC_THREADS = 200;
+const CRITIC_PER_THREAD = 100;
+
+/** A finding's identity across reviews: its file and what it asks for, not its line (lines move). */
+export function criticKey(f: Pick<StructuredFinding, "file" | "fix">): string {
+  return findingId({ file: normPath(f.file.replace(/\\/g, "/")), title: f.fix.slice(0, 200) });
+}
+
+/**
+ * What a thread's critic said and what became of it: each finding is open, resolved or dismissed,
+ * kept with Faro's state. A later review settles the earlier one: an open finding it no longer raises
+ * is resolved, one it raises again stays open and counts as ignored, a resolved one that comes back
+ * is open again, and a dismissed one stays dismissed.
+ */
+export class CriticFindings {
+  private readonly store: CriticStore;
+  private readonly now: () => number;
+
+  constructor(opts: { store?: CriticStore; now?: () => number } = {}) {
+    this.store = opts.store ?? { get: (k) => faroState.get(k), set: (k, v) => faroState.set(k, v as never) };
+    this.now = opts.now ?? Date.now;
+  }
+
+  private all(): Record<string, CriticEntry[]> {
+    const raw = this.store.get(CRITIC_KEY);
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, CriticEntry[]>) } : {};
+  }
+
+  private save(thread: string, list: CriticEntry[]): void {
+    const all = this.all();
+    // The thread written last goes to the end, so the oldest threads are the ones let go.
+    delete all[thread];
+    all[thread] = list.slice(-CRITIC_PER_THREAD);
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - CRITIC_THREADS))) delete all[k];
+    this.store.set(CRITIC_KEY, JSON.parse(JSON.stringify(all)));
+  }
+
+  list(thread: string): CriticEntry[] {
+    const list = this.all()[thread];
+    return Array.isArray(list) ? list.map((e) => ({ ...e })) : [];
+  }
+
+  open(thread: string): CriticEntry[] {
+    return this.list(thread).filter((e) => e.state === "open");
+  }
+
+  /**
+   * A new review of the thread; returns the entries as they now stand. With `partial` (a review of
+   * part of the work), findings it doesn't raise are left as they were instead of resolved.
+   */
+  record(thread: string, findings: ReadonlyArray<StructuredFinding & { proven?: boolean | null }>, opts: { partial?: boolean } = {}): CriticEntry[] {
+    const at = new Date(this.now()).toISOString();
+    const list = this.list(thread);
+    const byKey = new Map(list.map((e) => [e.key, e]));
+    const raised = new Set<string>();
+    for (const f of findings) {
+      const key = criticKey(f);
+      if (raised.has(key)) continue;
+      raised.add(key);
+      const was = byKey.get(key);
+      if (!was) {
+        const entry: CriticEntry = { key, file: f.file, line: f.line ?? null, sev: f.sev, fix: f.fix, state: "open", seen: 1, firstAt: at, at };
+        if (f.proven !== undefined) entry.proven = f.proven;
+        list.push(entry);
+        byKey.set(key, entry);
+        continue;
+      }
+      was.seen += 1;
+      was.line = f.line ?? was.line;
+      if (f.proven !== undefined) was.proven = f.proven;
+      if (was.state === "resolved") {
+        was.state = "open";
+        was.at = at;
+      }
+    }
+    if (!opts.partial) {
+      for (const e of list) {
+        if (e.state === "open" && !raised.has(e.key)) {
+          e.state = "resolved";
+          e.at = at;
+        }
+      }
+    }
+    this.save(thread, list);
+    return list.map((e) => ({ ...e }));
+  }
+
+  private move(thread: string, key: string, to: CriticState, reason?: string): CriticEntry | null {
+    const list = this.list(thread);
+    const hit = list.find((e) => e.key === key);
+    if (!hit) return null;
+    hit.state = to;
+    hit.at = new Date(this.now()).toISOString();
+    if (to === "dismissed" && reason) hit.reason = reason.slice(0, 300);
+    else delete hit.reason;
+    this.save(thread, list);
+    return { ...hit };
+  }
+
+  resolve(thread: string, key: string): CriticEntry | null {
+    return this.move(thread, key, "resolved");
+  }
+
+  dismiss(thread: string, key: string, reason?: string): CriticEntry | null {
+    return this.move(thread, key, "dismissed", reason);
+  }
+
+  reopen(thread: string, key: string): CriticEntry | null {
+    return this.move(thread, key, "open");
+  }
+
+  /** Counts by state; `ignored` are open findings raised more than once. */
+  summary(thread: string): CriticSummary {
+    const out: CriticSummary = { open: 0, resolved: 0, dismissed: 0, ignored: 0 };
+    for (const e of this.list(thread)) {
+      if (e.state in out) out[e.state]++;
+      if (e.state === "open" && e.seen > 1) out.ignored++;
+    }
+    return out;
+  }
+
+  /** A few lines for the lead's next turn: what is still open, and how often it was raised. */
+  followUp(thread: string, max = 8): string {
+    const open = this.open(thread);
+    if (!open.length) return "";
+    const lines = open
+      .slice(0, max)
+      .map((e) => `- [${e.sev}] ${e.file}${e.line ? `:${e.line}` : ""}: ${e.fix.slice(0, 160)}${e.seen > 1 ? ` (raised ${e.seen} times)` : ""}${e.proven ? " (its repro fails)" : ""}`);
+    if (open.length > max) lines.push(`… and ${open.length - max} more`);
+    return [`Open critic findings (${open.length}):`, ...lines].join("\n");
+  }
+
+  forget(thread: string): void {
+    const all = this.all();
+    if (!(thread in all)) return;
+    delete all[thread];
+    this.store.set(CRITIC_KEY, JSON.parse(JSON.stringify(all)));
+  }
+}
+
+/** Tests. */
+export function resetCriticFindings(): void {
+  faroState.set(CRITIC_KEY, {});
 }

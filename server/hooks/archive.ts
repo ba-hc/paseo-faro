@@ -42,6 +42,8 @@ export function registerArchiveHook(ctx: FaroContext, services: FaroServices, ru
     forgetPrRecords(agent.id);
     runtime.parentOf.delete(agent.id);
     runtime.threads.delete(agent.id);
+    // 1.24: titles, last-turn times, checks decisions and closed questions go with the agent.
+    runtime.forgetAgent(agent.id);
     collectedReviews.delete(agent.id);
     // A checks track dies with its lead or its writer: no entry, no deadline timer left behind.
     // An expired or failed writer keeps its outcome so faro_result "checks" can still say why it

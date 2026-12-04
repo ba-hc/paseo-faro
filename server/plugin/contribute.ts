@@ -17,6 +17,10 @@ import { registerFeatureRpc } from "../rpc/features";
 import { registerFleetRpc } from "../rpc/fleet";
 import { registerI18nRpc } from "../rpc/i18n";
 import { registerWorkspaceRpc } from "../rpc/workspace";
+import { insights } from "../insights";
+import { nativeDispose } from "../native";
+import { faroState } from "../state";
+import { initWasm } from "../wasm";
 import { createContext } from "./context";
 import { createMaintenance } from "./maintenance";
 import { createRuntime } from "./runtime";
@@ -24,7 +28,24 @@ import { createServices } from "./services";
 import { startTimers } from "./timers";
 import { createWires } from "./wires";
 
+/** Writes the Insights counters now, through `flush()` when the module has one. */
+async function flushInsights(): Promise<void> {
+  const store = insights as unknown as { flush?: () => Promise<void>; timer?: ReturnType<typeof setTimeout> | null; save?: () => Promise<void> };
+  if (typeof store.flush === "function") return store.flush();
+  // Insights saves on a short timer: write now instead of losing the last second's counts.
+  if (store.timer && typeof store.save === "function") {
+    clearTimeout(store.timer);
+    store.timer = null;
+    await store.save();
+  }
+}
+
 export default function contribute(host: PluginServerContext): () => Promise<void> {
+  // 1.24: the clone fingerprints, mutation lexer and token estimate run on faro-core.wasm when it
+  // loads; a missing or bad module leaves the JavaScript implementations in place.
+  void Promise.resolve()
+    .then(() => initWasm())
+    .catch((e) => console.error("Faro: wasm:", e));
   const ctx = createContext(host);
   const services = createServices(ctx);
   const maintenance = createMaintenance(ctx, services);
@@ -65,5 +86,11 @@ export default function contribute(host: PluginServerContext): () => Promise<voi
     services.interrupts.dispose();
     services.limits.dispose();
     for (const remove of removers) remove();
+    // No faro-native process outlives the plugin, and the last second of state reaches the disk.
+    nativeDispose();
+    await Promise.all([
+      faroState.dispose().catch((error) => console.error("Faro: state:", error)),
+      flushInsights().catch((error) => console.error("Faro: insights:", error)),
+    ]);
   };
 }

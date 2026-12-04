@@ -232,7 +232,7 @@ export type HiveRung = "first" | "repair" | "escalate";
 /** At most this share of a swarm's steps may go a tier up: past it the plan or the lane is the problem. */
 export const HIVE_ESCALATE_SHARE = 0.3;
 
-/** How many steps of a swarm of `total` may be handed a tier up. Pure, for tests. */
+/** How many steps of a swarm of `total` may be handed a tier up: 30 %, and always at least one. Pure, for tests. */
 export function escalationsAllowed(total: number): number {
   if (!Number.isFinite(total) || total <= 0) return 0;
   return Math.max(1, Math.ceil(total * HIVE_ESCALATE_SHARE));
@@ -416,6 +416,8 @@ const LOCK_OF: Record<string, string> = {
   "Gemfile.lock": "Gemfile",
   "composer.lock": "composer.json",
 };
+/** The same table keyed in lower case: on Windows `hivePath` lower-cases every path it compares. */
+const LOCK_OF_LOWER: Record<string, string> = Object.fromEntries(Object.entries(LOCK_OF).map(([k, v]) => [k.toLowerCase(), v.toLowerCase()]));
 
 /** "src/csv.test.ts" → "csv": a test's subject, to let a step add the test for a file it owns. */
 const stemOf = (p: string): string =>
@@ -442,7 +444,8 @@ export function outOfScope(changed: readonly string[], files: readonly string[])
     if (overlapPaths([p], listed)) return false;
     const slash = p.lastIndexOf("/");
     const dir = slash < 0 ? "" : p.slice(0, slash + 1);
-    const manifest = LOCK_OF[p.slice(slash + 1)];
+    const name = p.slice(slash + 1);
+    const manifest = process.platform === "win32" ? LOCK_OF_LOWER[name.toLowerCase()] : LOCK_OF[name];
     if (manifest && listed.includes(`${dir}${manifest}`)) return false;
     if (isTestFile(p) && stems.has(stemOf(p))) return false;
     return true;
@@ -468,6 +471,7 @@ export function stepHolds(h: Pick<HardChecks, "skipped" | "tests"> & Partial<Har
     if (t.removedTests > 0) out.push(t.removedTests === 1 ? "1 test removed" : `${t.removedTests} tests removed`);
     if (t.removedAssertions > 0) out.push(t.removedAssertions === 1 ? "1 assertion removed" : `${t.removedAssertions} assertions removed`);
   }
+  // A loosened assertion holds even when the step was asked to rewrite tests: rewriting is not weakening.
   for (const l of t.loosened) out.push(`assertion loosened: ${l.path}:${l.line} ${l.text}`);
   return out.slice(0, 12);
 }

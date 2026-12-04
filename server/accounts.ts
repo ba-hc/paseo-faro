@@ -47,12 +47,18 @@ async function runningByProvider(paseo: PaseoApi, force = false): Promise<Record
   if (!force && running && Date.now() - running.at < RUNNING_TTL_MS) return running.byProvider;
   const byProvider: Record<string, number> = {};
   try {
-    const page = await paseo.agents.list();
-    for (const entry of page.entries) {
-      const a = entry.agent as { provider?: string; status?: string; archivedAt?: string | null };
-      if ((a.status !== "running" && a.status !== "initializing") || a.archivedAt || !a.provider) continue;
-      byProvider[a.provider] = (byProvider[a.provider] ?? 0) + 1;
-    }
+    let cursor: string | undefined;
+    do {
+      const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+      for (const entry of page.entries) {
+        const a = entry.agent as { provider?: string; status?: string; archivedAt?: string | null };
+        if ((a.status !== "running" && a.status !== "initializing") || a.archivedAt || !a.provider) continue;
+        byProvider[a.provider] = (byProvider[a.provider] ?? 0) + 1;
+      }
+      const info = (page as { pageInfo?: { hasMore?: boolean; nextCursor?: string | null } }).pageInfo;
+      const next = info?.hasMore ? (info.nextCursor ?? undefined) : undefined;
+      cursor = next && next !== cursor ? next : undefined;
+    } while (cursor);
   } catch (error) {
     console.error("Faro: accounts load:", error);
   }

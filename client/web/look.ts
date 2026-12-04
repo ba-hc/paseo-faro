@@ -3,7 +3,8 @@ import { EASE_FLUID, R, isLight, neutral, type Colors } from "../tokens";
 import { GRAIN_SVG, blobUrlFor, ensureFonts, fadeOutScenery, holdBackdrop, installGlow, releaseSceneryBlob, rippleBackdrop, setLayer, syncHalftone, uninstallGlow } from "./backdrop";
 import { buildChromeCss, buildHeaderLookCss, buildSideChromeCss } from "./chrome-css";
 import { motionOff, pageAsleep, releaseMotion, watchLoops } from "./motion";
-import { attempt, claimLook, computedStyleOf, docRef, handOff, isWeb, locRef, lookOwners, mixRgb, navRef, nextFrame, ObserverCtor, olderDrewLast, readJson, releaseStyle, retainStyle, rgbOf, safely, setLookWant, storageRef } from "./state";
+import { attempt, claimLook, computedStyleOf, docRef, handOff, isWeb, locRef, lookOwners, mixRgb, navRef, nextFrame, ObserverCtor, olderDrewLast, readJson, releaseStyle, retainStyle, rgbOf, safely, setLookWant, storageRef, styleHolds } from "./state";
+import { stopStrain, stopTitleBadge } from "./files";
 import { enterScreen, findPanes, framePanes, glassify, hasUserBubble, markBubbles, markCrumb, markScreen, markTabs, refreshBubble, tidyComposer } from "./panes";
 import { APP_SETTINGS_KEY, APP_SETTINGS_QUERY, themeId } from "./presets";
 import { ATMOS_ID, ATMOS_STYLE_ID, BACKDROP_LAYERS, CHROME_ID, DITHER_ID, DYN_ID, FONTS_ID, GLASS, GRAIN_ID, HALFTONE_ID, LITE_GLASS, LOOK_MARK, MAIN_GLASS, PANE, SCENERY_ID, SCREEN_ID, SIDE_GLASS, VEIL_ID, type AppQueryClient, type AtmosphereConfig, type FaroElement, type FaroMutation, type SceneryConfig, type WebState } from "./types";
@@ -18,6 +19,8 @@ const REVEAL_MS = 780;
 const REVEAL_STYLE_ID = "faro-reveal";
 const HEADER_LOOK_ID = "faro-header-look";
 const SIDE_CHROME_ID = "faro-side-chrome";
+/** Styles and the tooltip that `clearLook` sweeps when the last look owner leaves. */
+const LEFTOVER_IDS = [HEADER_LOOK_ID, SIDE_CHROME_ID, "faro-hide-picker", REVEAL_STYLE_ID, "faro-tip"] as const;
 const PANEL_STATE_KEY = "panel-state";
 const SIDE_WIDTH_DONE = "faro:side-width-268";
 const PROTOTYPE_SIDE = 268;
@@ -257,7 +260,7 @@ export function bindLook(state: WebState) {
     state.sceneryShown = image ? { image, canvas: config.canvas, shade } : null;
     if (!image) releaseSceneryBlob(state);
     const html = image ? `${shade ? `linear-gradient(${shade}, ${shade}) fixed, ` : ""}${config.canvas} url("${image}") center / cover no-repeat fixed` : config.canvas;
-    style.textContent = `${LOOK_MARK}
+    const css = `${LOOK_MARK}
 html { background: ${html} !important; }
 body { background: transparent !important; }
 :root:root { --colors-surface-sidebar: ${sideFill} !important; }
@@ -288,6 +291,8 @@ body { background: transparent !important; }
   backdrop-filter: ${sideBlur};
 }
 `;
+    // Same css, no write: rewriting textContent re-parses the sheet and restyles the whole page.
+    if (style.textContent !== css) style.textContent = css;
     if (!existing) doc.head.appendChild(style);
     syncLoop();
   }
@@ -357,6 +362,14 @@ body { background: transparent !important; }
     const doc = docRef();
     if (!doc) return;
     for (const id of [CHROME_ID, DYN_ID, SCENERY_ID, ...BACKDROP_LAYERS, ATMOS_STYLE_ID, FONTS_ID]) doc.getElementById(id)?.remove();
+    // The last owner is gone: no Faro style or tooltip outlives it, and the head and strain watchers stop.
+    const holds = styleHolds();
+    for (const id of LEFTOVER_IDS) {
+      holds.delete(id);
+      doc.getElementById(id)?.remove();
+    }
+    stopTitleBadge();
+    stopStrain();
     for (const attr of [GLASS, PANE]) for (const el of Array.from(doc.querySelectorAll(`[${attr}]`))) el.removeAttribute(attr);
     uninstallGlow();
     syncHalftone(state, null, pageAsleep);
@@ -370,6 +383,10 @@ body { background: transparent !important; }
     state.loopsAwake = null;
     const owners = lookOwners();
     owners.delete(state.owner);
+    // This owner's holds on shared styles go with it, however many it took.
+    for (const [id, mine] of [...styleHolds()]) {
+      while (mine.has(state.owner)) releaseStyle(state.owner, id);
+    }
     state.chromeState = null;
     state.sceneryState = null;
     state.mainPane = null;

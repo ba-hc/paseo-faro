@@ -344,6 +344,8 @@ export type EstimateKind = "prose" | "code" | "json";
 const MAX_ESTIMATE_CHARS = 1_000_000;
 const KIND_SAMPLE = 4_000;
 const SPANISH_SAMPLE = 2_500;
+/** Spanish prose this short earns a per-word bonus (its vocabulary splits more); exported for the WASM path. */
+export const SPANISH_SHORT = 200;
 
 const SPANISH_STOP = new Set([
   "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "que", "y", "en", "por", "para", "con", "sin", "sobre",
@@ -549,7 +551,9 @@ function tokensOf(text: string, kind: EstimateKind): number {
   } else {
     tokens = s.wordCost + s.punctRuns * 0.35 + s.newlines * 0.4 + s.spaceRuns * 0.05 + s.nonAscii * 0.12;
     // A short Spanish sentence has less common vocabulary, which the tokenizers split more.
-    if (spanish && sample.length < 200) tokens += s.words * 0.18;
+    // Only the words that start in the first 200 characters earn it, so appending text past that
+    // point never takes the bonus away (the estimate stays monotone; below 200 nothing changes).
+    if (spanish) tokens += (sample.length < SPANISH_SHORT ? s.words : scan(sample.slice(0, SPANISH_SHORT), kind, spanish).words) * 0.18;
   }
   if (text.length > sample.length) tokens *= text.length / sample.length;
   const rounded = Math.max(0, Math.round(tokens));
@@ -567,5 +571,23 @@ function tokensOf(text: string, kind: EstimateKind): number {
 export function estimateTokens(text: string, kind?: EstimateKind): { tokens: number; exact: false } {
   const value = typeof text === "string" ? text : "";
   const chosen = kind === "prose" || kind === "code" || kind === "json" ? kind : detectKind(value);
+  if (tokenAccelerator && value) {
+    // The native scanner gives the same number; null (or a throw) means it can't, and JS answers.
+    try {
+      const fast = tokenAccelerator(value, chosen);
+      if (typeof fast === "number" && Number.isFinite(fast) && fast >= 0) return { tokens: fast, exact: false };
+    } catch {
+      // fall through to JavaScript
+    }
+  }
   return { tokens: tokensOf(value, chosen), exact: false };
+}
+
+/** The same count as `estimateTokens` from a native scanner (server/wasm.ts), or null when it can't. */
+export type TokenAccelerator = (text: string, kind: EstimateKind) => number | null;
+let tokenAccelerator: TokenAccelerator | null = null;
+
+/** Registers (or, with null, removes) the native scanner `estimateTokens` tries first. */
+export function setTokenWasm(fn: TokenAccelerator | null): void {
+  tokenAccelerator = fn;
 }

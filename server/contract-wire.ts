@@ -235,6 +235,9 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
     enforce: (paseo, agent, request) => contracts.enforce(paseo, agent, request),
     dispose() {
       clearInterval(timer);
+      // Cancel the swarms' waits for a subscription slot and the builds' waits on their models.
+      hives.dispose();
+      builds.dispose();
       for (const remove of removers) remove();
     },
   };

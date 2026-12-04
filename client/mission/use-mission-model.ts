@@ -1,9 +1,9 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { useOrderEnv, useOrders } from "../brief";
 import { useT } from "../i18n";
 import { markAgentsRead } from "../nav";
-import type { MissionCtxValue } from "../mission-peek";
+import { createFocusStore, type MissionCtxValue } from "../mission-peek";
 import { ago } from "../tokens";
 import { useMissionActions } from "./use-mission-actions";
 import { useMissionData } from "./use-mission-data";
@@ -71,11 +71,15 @@ export function useMissionModel({ theme, layout, navigation, params, host, math 
   const cell = state.contentW > 0 ? math.gridCell(state.contentW, cols) : 0;
   const toolsBelow = state.contentW > 0 && (state.wide ? state.contentW / 2 : state.contentW) < 470;
 
+  // The keyboard's card and the brief's pointer go to the cards through their own store, so moving
+  // them leaves the context value (and every memoised card that doesn't change) alone.
+  const [focus] = useState(createFocusStore);
+  useLayoutEffect(() => focus.set({ kbId: state.kbId, hoverId: state.hoverId }), [focus, state.kbId, state.hoverId]);
+
   const missionCtx: MissionCtxValue = useMemo(
     () => ({
       peek: state.peeks.api,
-      kbId: state.kbId,
-      hoverId: state.hoverId,
+      focus,
       register: state.register,
       prs: data.prs,
       pairs: data.livePairs,
@@ -85,7 +89,7 @@ export function useMissionModel({ theme, layout, navigation, params, host, math 
       nameOf: data.nameOf,
       hold: state.holdLane,
     }),
-    [state.peeks.api, state.kbId, state.hoverId, state.register, data.prs, data.livePairs, state.prefs.line, data.nameOf, state.holdLane],
+    [state.peeks.api, focus, state.register, data.prs, data.livePairs, state.prefs.line, data.nameOf, state.holdLane],
   );
 
   return {

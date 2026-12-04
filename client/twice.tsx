@@ -105,6 +105,9 @@ export function TwiceCard({ c, cwd, hostId, agentId }: { c: Colors; cwd: string;
     queryKey: ["faro-twice", hostId, cwd],
     queryFn: () => read({ cwd }),
     enabled: !!cwd,
+    // Fresh for 15 s: a card mounting again (a tab switch) reuses it; polling stops while the window is hidden.
+    staleTime: 15_000,
+    refetchIntervalInBackground: false,
     // The first look at a commit reads all of its code: ask again soon, then settle.
     refetchInterval: (query) => (query.state.data?.ready === false ? 5_000 : 45_000),
     retry: false,

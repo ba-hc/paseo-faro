@@ -31,15 +31,18 @@ export function setThisHost(id: string): void {
 /** The host this copy of Faro serves, outside React (keyboard shortcuts). */
 export const getThisHost = (): string | null => thisHost;
 
+// Module-level subscribe/read functions: an inline arrow is a new `subscribe` every render, and
+// useSyncExternalStore unsubscribes and subscribes again each time it changes.
+const subscribeThisHost = (fn: () => void): (() => void) => {
+  hostListeners.add(fn);
+  return () => {
+    hostListeners.delete(fn);
+  };
+};
+const readThisHost = (): string | null => thisHost;
+
 export function useThisHost(): string | null {
-  return useSyncExternalStore(
-    (fn) => {
-      hostListeners.add(fn);
-      return () => hostListeners.delete(fn);
-    },
-    () => thisHost,
-    () => thisHost,
-  );
+  return useSyncExternalStore(subscribeThisHost, readThisHost, readThisHost);
 }
 
 export function setOpenScreen(fn: ((input: PluginOpenScreenInput) => void) | null): void {
@@ -140,25 +143,29 @@ export function onHomeProject(fn: () => void): () => void {
 // ── Touch ─────────────────────────────────────────────────────────────────────────────────────
 
 type MediaQuery = { matches: boolean; addEventListener?(type: "change", fn: () => void): void; removeEventListener?(type: "change", fn: () => void): void };
+/** One shared query list for every caller, made again only if `matchMedia` itself is replaced. */
+let coarseCache: { mm: unknown; query: MediaQuery | null } | null = null;
 const coarseQuery = (): MediaQuery | null => {
   const mm = (globalThis as { matchMedia?: (q: string) => MediaQuery }).matchMedia;
-  return typeof mm === "function" ? mm.call(globalThis, "(any-pointer: coarse)") : null;
+  if (coarseCache && coarseCache.mm === mm) return coarseCache.query;
+  const query = typeof mm === "function" ? mm.call(globalThis, "(any-pointer: coarse)") : null;
+  coarseCache = { mm, query };
+  return query;
 };
+const subscribeCoarse = (fn: () => void): (() => void) => {
+  const q = coarseQuery();
+  q?.addEventListener?.("change", fn);
+  return () => q?.removeEventListener?.("change", fn);
+};
+const readCoarse = (): boolean => coarseQuery()?.matches ?? true;
+const readCoarseServer = (): boolean => true;
 
 /**
  * True where hover can't be relied on: native, and any web device with a touch pointer (an iPad,
  * a touchscreen laptop). Hover-only controls stay visible there.
  */
 export function useCoarsePointer(): boolean {
-  return useSyncExternalStore(
-    (fn) => {
-      const q = coarseQuery();
-      q?.addEventListener?.("change", fn);
-      return () => q?.removeEventListener?.("change", fn);
-    },
-    () => coarseQuery()?.matches ?? true,
-    () => true,
-  );
+  return useSyncExternalStore(subscribeCoarse, readCoarse, readCoarseServer);
 }
 
 // ── Read marks ────────────────────────────────────────────────────────────────────────────────
@@ -212,16 +219,17 @@ export function isMarkedRead(agent: { id: string; lastActivityAt: string }): boo
 }
 
 /** Re-renders when marks change; read `isMarkedRead` during render after calling it. */
+const subscribeReadMarks = (fn: () => void): (() => void) => {
+  const s = readStore();
+  s.listeners.add(fn);
+  return () => {
+    s.listeners.delete(fn);
+  };
+};
+const readMarksVersion = (): number => readStore().version;
+
 export function useReadMarks(): number {
-  return useSyncExternalStore(
-    (fn) => {
-      const s = readStore();
-      s.listeners.add(fn);
-      return () => s.listeners.delete(fn);
-    },
-    () => readStore().version,
-    () => readStore().version,
-  );
+  return useSyncExternalStore(subscribeReadMarks, readMarksVersion, readMarksVersion);
 }
 
 let openSettingsFn: (() => void) | null = null;

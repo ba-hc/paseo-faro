@@ -495,3 +495,443 @@ fn a_malformed_line_is_answered_and_the_stream_stays_alive() {
     json!(git(dir.path(), &["rev-parse", "HEAD"]).trim())
   );
 }
+
+// ── rev_count, diff_numstat, log_touches, merkle_root ─────────────────────────────────────────
+
+/// Git with fixed author and committer dates, so history order never rests on a same-second tie.
+fn git_at(cwd: &Path, args: &[&str], epoch: u64) -> String {
+  let date = format!("{epoch} +0000");
+  let output = Command::new("git")
+    .args([
+      "-c",
+      "core.autocrlf=false",
+      "-c",
+      "user.email=t@t",
+      "-c",
+      "user.name=t",
+    ])
+    .args(args)
+    .current_dir(cwd)
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("GIT_AUTHOR_DATE", &date)
+    .env("GIT_COMMITTER_DATE", &date)
+    .output()
+    .expect("run git");
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  String::from_utf8(output.stdout).expect("git output is UTF-8 in these tests")
+}
+
+/// Writes `text` to `path`, stages everything and commits at `epoch`.
+fn commit_at(cwd: &Path, path: &str, text: &str, message: &str, epoch: u64) {
+  write(cwd, path, text);
+  git(cwd, &["add", "-A"]);
+  git_at(cwd, &["commit", "-qm", message], epoch);
+}
+
+/// A history with a merge in the middle and linear commits on top of it:
+/// init → side branch commit + main commit → merge → two more main commits.
+fn history() -> TempDir {
+  let dir = TempDir::new("history");
+  git(dir.path(), &["init", "-q", "-b", "main"]);
+  write(dir.path(), "README.md", "# hello\n");
+  write(dir.path(), "src/a.txt", "one\n");
+  commit_at(dir.path(), "src/gone.txt", "bye\n", "init", 1_700_000_000);
+  git(dir.path(), &["checkout", "-q", "-b", "side"]);
+  commit_at(dir.path(), "side.txt", "side\n", "side", 1_700_000_100);
+  git(dir.path(), &["checkout", "-q", "main"]);
+  commit_at(dir.path(), "src/a.txt", "one\ntwo\n", "main two", 1_700_000_200);
+  git_at(dir.path(), &["merge", "-q", "--no-ff", "-m", "merge side", "side"], 1_700_000_300);
+  commit_at(dir.path(), "src/a.txt", "one\ntwo\nthree\n", "main three", 1_700_000_400);
+  write(dir.path(), "src/b.txt", "b\n");
+  git(dir.path(), &["rm", "-q", "src/gone.txt"]);
+  commit_at(dir.path(), "src/a.txt", "one\ntwo\nthree\nfour\n", "main four", 1_700_000_500);
+  dir
+}
+
+fn count_of(data: &Value) -> u64 {
+  data["count"].as_u64().expect("count is a number")
+}
+
+#[test]
+fn rev_count_matches_rev_list_with_and_without_a_limit() {
+  let dir = history();
+  let mut faro = Sidecar::new();
+  let all: u64 = git(dir.path(), &["rev-list", "--count", "HEAD"]).trim().parse().unwrap();
+  assert_eq!(all, 6, "init, side, main two, merge, main three, main four");
+  assert_eq!(count_of(&faro.call("rev_count", dir.path(), &[])), all);
+
+  // The exact read hooks/open.ts makes, and the other spellings of a limit.
+  let two: u64 = git(dir.path(), &["rev-list", "--max-count=2", "--count", "HEAD"])
+    .trim()
+    .parse()
+    .unwrap();
+  assert_eq!(count_of(&faro.call("rev_count", dir.path(), &["--max-count=2"])), two);
+  assert_eq!(count_of(&faro.call("rev_count", dir.path(), &["-n", "3"])), 3);
+  assert_eq!(count_of(&faro.call("rev_count", dir.path(), &["1"])), 1);
+  assert_eq!(count_of(&faro.call("rev_count", dir.path(), &["--max-count=0"])), 0);
+  // A limit above the history is the whole history, merges included.
+  assert_eq!(count_of(&faro.call("rev_count", dir.path(), &["--max-count=100"])), all);
+  // From a subfolder it still counts the repository's HEAD.
+  assert_eq!(count_of(&faro.call("rev_count", &dir.path().join("src"), &[])), all);
+}
+
+#[test]
+fn rev_count_of_an_unborn_branch_is_zero() {
+  let dir = TempDir::new("unborn-count");
+  git(dir.path(), &["init", "-q", "-b", "main"]);
+  write(dir.path(), "new.txt", "new\n");
+  let mut faro = Sidecar::new();
+  assert_eq!(faro.call("rev_count", dir.path(), &[]), json!({ "count": 0 }));
+  assert_eq!(faro.call("rev_count", dir.path(), &["--max-count=2"]), json!({ "count": 0 }));
+}
+
+#[test]
+fn rev_count_rejects_a_limit_that_is_not_a_number() {
+  let dir = repo();
+  let mut faro = Sidecar::new();
+  let request = json!({ "id": 1, "op": "rev_count", "cwd": dir.path(), "args": ["--max-count=lots"] });
+  writeln!(faro.stdin, "{request}").unwrap();
+  faro.stdin.flush().unwrap();
+  let mut line = String::new();
+  faro.stdout.read_line(&mut line).unwrap();
+  let response: Value = serde_json::from_str(&line).unwrap();
+  assert_eq!(response["ok"], json!(false), "{response}");
+}
+
+type NumstatRows = (Vec<(String, u64, u64, bool)>, u64, u64);
+
+/// `git diff --numstat --no-renames <args>` as sorted (path, added, deleted, binary) rows plus totals.
+fn cli_numstat(cwd: &Path, args: &[&str]) -> NumstatRows {
+  let mut full = vec!["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv"];
+  full.extend_from_slice(args);
+  let raw = git(cwd, &full);
+  let mut rows = Vec::new();
+  let (mut added, mut deleted) = (0, 0);
+  for line in raw.lines().filter(|line| !line.is_empty()) {
+    let mut parts = line.splitn(3, '\t');
+    let plus = parts.next().unwrap();
+    let minus = parts.next().unwrap();
+    let path = parts.next().unwrap().to_string();
+    if plus == "-" {
+      rows.push((path, 0, 0, true));
+      continue;
+    }
+    let (plus, minus): (u64, u64) = (plus.parse().unwrap(), minus.parse().unwrap());
+    added += plus;
+    deleted += minus;
+    rows.push((path, plus, minus, false));
+  }
+  rows.sort();
+  (rows, added, deleted)
+}
+
+fn native_numstat(data: &Value) -> NumstatRows {
+  let mut rows: Vec<(String, u64, u64, bool)> = data["files"]
+    .as_array()
+    .expect("files")
+    .iter()
+    .map(|file| {
+      (
+        file["path"].as_str().expect("path").to_string(),
+        file["added"].as_u64().expect("added"),
+        file["deleted"].as_u64().expect("deleted"),
+        file["binary"].as_bool().unwrap_or(false),
+      )
+    })
+    .collect();
+  rows.sort();
+  (
+    rows,
+    data["added"].as_u64().expect("added total"),
+    data["deleted"].as_u64().expect("deleted total"),
+  )
+}
+
+#[test]
+fn diff_numstat_matches_git_for_the_worktree_and_the_index() {
+  let dir = repo();
+  write(dir.path(), "keep.txt", "same\n");
+  write(dir.path(), "tail.txt", "x\ny");
+  write(dir.path(), "bin.dat", "a\0b");
+  git(dir.path(), &["add", "-A"]);
+  git(dir.path(), &["commit", "-qm", "more"]);
+
+  // Worktree-only edit: one line changed, one added.
+  write(dir.path(), "src/a.txt", "one changed\nmore\n");
+  // A file deleted from disk but still in the index.
+  fs::remove_file(dir.path().join("README.md")).unwrap();
+  // A staged new file, then edited again in the worktree.
+  write(dir.path(), "src/staged.txt", "s1\ns2\n");
+  git(dir.path(), &["add", "src/staged.txt"]);
+  write(dir.path(), "src/staged.txt", "s1\ns2\ns3\n");
+  // A staged deletion.
+  git(dir.path(), &["rm", "-q", "src/gone.txt"]);
+  // Rewritten with the same bytes: not a change.
+  write(dir.path(), "keep.txt", "same\n");
+  // Only the newline at the end changes: git counts that line.
+  write(dir.path(), "tail.txt", "x\ny\n");
+  // Binary content is listed without counts.
+  write(dir.path(), "bin.dat", "a\0c");
+  // Untracked and ignored files are never part of a diff against HEAD.
+  write(dir.path(), "untracked.txt", "nope\n");
+  write(dir.path(), ".gitignore", "ignored.txt\n");
+  write(dir.path(), "ignored.txt", "nope\n");
+
+  let mut faro = Sidecar::new();
+  let worktree = native_numstat(&faro.call("diff_numstat", dir.path(), &[]));
+  let expected = cli_numstat(dir.path(), &["HEAD"]);
+  assert_eq!(worktree, expected);
+  assert!(
+    expected.0.iter().any(|row| row.0 == "tail.txt" && row.1 == 1 && row.2 == 1),
+    "{expected:?}"
+  );
+  assert!(expected.0.iter().any(|row| row.0 == "bin.dat" && row.3), "{expected:?}");
+  assert!(!expected.0.iter().any(|row| row.0 == "keep.txt"), "{expected:?}");
+
+  let staged = native_numstat(&faro.call("diff_numstat", dir.path(), &["--cached"]));
+  assert_eq!(staged, cli_numstat(dir.path(), &["--cached", "HEAD"]));
+  assert_eq!(
+    native_numstat(&faro.call("diff_numstat", dir.path(), &["--staged"])),
+    staged
+  );
+
+  // Paths stay relative to the repository root from a subfolder, like `git diff --numstat`.
+  let from_sub = native_numstat(&faro.call("diff_numstat", &dir.path().join("src"), &[]));
+  assert_eq!(from_sub, expected);
+}
+
+#[test]
+fn diff_numstat_of_a_clean_tree_is_empty() {
+  let dir = repo();
+  let mut faro = Sidecar::new();
+  assert_eq!(
+    faro.call("diff_numstat", dir.path(), &[]),
+    json!({ "files": [], "added": 0, "deleted": 0 })
+  );
+  assert_eq!(
+    faro.call("diff_numstat", dir.path(), &["--cached"]),
+    json!({ "files": [], "added": 0, "deleted": 0 })
+  );
+}
+
+#[test]
+fn diff_numstat_of_an_unborn_branch_diffs_against_the_empty_tree() {
+  // The SHA-1 empty tree: what an unborn HEAD stands for.
+  const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+  let dir = TempDir::new("unborn-numstat");
+  git(dir.path(), &["init", "-q", "-b", "main"]);
+  write(dir.path(), "staged.txt", "a\nb\n");
+  git(dir.path(), &["add", "staged.txt"]);
+  write(dir.path(), "staged.txt", "a\nb\nc\n");
+  write(dir.path(), "untracked.txt", "nope\n");
+
+  let mut faro = Sidecar::new();
+  let staged = native_numstat(&faro.call("diff_numstat", dir.path(), &["--cached"]));
+  assert_eq!(staged, cli_numstat(dir.path(), &["--cached"]));
+  assert_eq!(staged.1, 2);
+
+  let worktree = native_numstat(&faro.call("diff_numstat", dir.path(), &[]));
+  assert_eq!(worktree, cli_numstat(dir.path(), &[EMPTY_TREE]));
+  assert_eq!(worktree.1, 3);
+}
+
+type Touches = (u64, std::collections::BTreeMap<String, u64>);
+
+/// `git log --no-merges -n N --name-only --no-renames` folded into (commits, path → touches).
+fn cli_touches(cwd: &Path, n: usize) -> Touches {
+  let limit = format!("--max-count={n}");
+  let commits = git(cwd, &["log", "--no-merges", limit.as_str(), "--format=%H"])
+    .lines()
+    .filter(|line| !line.is_empty())
+    .count() as u64;
+  let mut touches = std::collections::BTreeMap::new();
+  for path in git(cwd, &["log", "--no-merges", limit.as_str(), "--name-only", "--no-renames", "--format="])
+    .lines()
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+  {
+    *touches.entry(path.to_string()).or_insert(0u64) += 1;
+  }
+  (commits, touches)
+}
+
+fn native_touches(data: &Value) -> Touches {
+  let touches = data["touches"]
+    .as_object()
+    .expect("touches")
+    .iter()
+    .map(|(path, count)| (path.clone(), count.as_u64().expect("count")))
+    .collect();
+  (data["commits"].as_u64().expect("commits"), touches)
+}
+
+#[test]
+fn log_touches_matches_git_log_name_only() {
+  let dir = history();
+  let mut faro = Sidecar::new();
+
+  // The default window covers this whole history: five non-merge commits.
+  let all = native_touches(&faro.call("log_touches", dir.path(), &[]));
+  assert_eq!(all, cli_touches(dir.path(), 500));
+  assert_eq!(all.0, 5);
+  assert_eq!(all.1.get("src/a.txt"), Some(&4), "{all:?}");
+  assert_eq!(all.1.get("side.txt"), Some(&1), "{all:?}");
+  assert_eq!(all.1.get("src/gone.txt"), Some(&2), "added at the root, deleted at the top: {all:?}");
+
+  // A limit counts non-merge commits only, newest first.
+  for n in [1usize, 2, 3, 4] {
+    let limit = format!("--max-count={n}");
+    let native = native_touches(&faro.call("log_touches", dir.path(), &[limit.as_str()]));
+    assert_eq!(native, cli_touches(dir.path(), n), "n = {n}");
+    assert_eq!(native.0, n as u64);
+  }
+  assert_eq!(
+    native_touches(&faro.call("log_touches", dir.path(), &["-n", "2"])),
+    cli_touches(dir.path(), 2)
+  );
+  assert_eq!(
+    native_touches(&faro.call("log_touches", dir.path(), &["2"])),
+    cli_touches(dir.path(), 2)
+  );
+}
+
+#[test]
+fn log_touches_of_an_unborn_branch_is_empty() {
+  let dir = TempDir::new("unborn-log");
+  git(dir.path(), &["init", "-q", "-b", "main"]);
+  write(dir.path(), "new.txt", "new\n");
+  let mut faro = Sidecar::new();
+  assert_eq!(
+    faro.call("log_touches", dir.path(), &[]),
+    json!({ "commits": 0, "touches": {} })
+  );
+}
+
+/// Files `git add -A` would pick up: tracked and still on disk, or untracked and not ignored.
+fn cli_worktree_files(cwd: &Path) -> usize {
+  git(cwd, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    .split('\0')
+    .filter(|path| !path.is_empty())
+    .collect::<std::collections::BTreeSet<_>>()
+    .into_iter()
+    .filter(|path| cwd.join(path).is_file())
+    .count()
+}
+
+fn root_of(data: &Value) -> String {
+  let root = data["root"].as_str().expect("root").to_string();
+  assert_eq!(root.len(), 64, "a SHA-256 in hex: {root}");
+  assert!(root.bytes().all(|byte| byte.is_ascii_hexdigit()), "{root}");
+  root
+}
+
+#[test]
+fn merkle_root_covers_tracked_and_untracked_files_and_moves_with_content() {
+  let dir = repo();
+  write(dir.path(), ".gitignore", "ignored.txt\nbuild/\n");
+  write(dir.path(), "untracked.txt", "new\n");
+  write(dir.path(), "newdir/one.txt", "1\n");
+  write(dir.path(), "newdir/deep/two.txt", "2\n");
+  write(dir.path(), "ignored.txt", "never hashed\n");
+  write(dir.path(), "build/out.txt", "never hashed\n");
+
+  let mut faro = Sidecar::new();
+  let first = faro.call("merkle_root", dir.path(), &[]);
+  let root = root_of(&first);
+  assert_eq!(first["count"].as_u64().unwrap() as usize, cli_worktree_files(dir.path()));
+  // README.md, src/a.txt, src/gone.txt, .gitignore, untracked.txt, newdir/one.txt, newdir/deep/two.txt.
+  assert_eq!(first["count"], json!(7));
+
+  // Stable across calls and across the folder the question is asked from.
+  assert_eq!(root_of(&faro.call("merkle_root", dir.path(), &[])), root);
+  assert_eq!(root_of(&faro.call("merkle_root", &dir.path().join("src"), &[])), root);
+
+  // Ignored files do not move it.
+  write(dir.path(), "ignored.txt", "changed, still ignored\n");
+  write(dir.path(), "build/more.txt", "ignored too\n");
+  assert_eq!(root_of(&faro.call("merkle_root", dir.path(), &[])), root);
+
+  // A tracked edit moves it; restoring the bytes brings it back.
+  write(dir.path(), "src/a.txt", "one changed\n");
+  let edited = root_of(&faro.call("merkle_root", dir.path(), &[]));
+  assert_ne!(edited, root);
+  write(dir.path(), "src/a.txt", "one\n");
+  assert_eq!(root_of(&faro.call("merkle_root", dir.path(), &[])), root);
+
+  // An edit deep inside an untracked folder moves it too.
+  write(dir.path(), "newdir/deep/two.txt", "2 changed\n");
+  assert_ne!(root_of(&faro.call("merkle_root", dir.path(), &[])), root);
+  write(dir.path(), "newdir/deep/two.txt", "2\n");
+
+  // A new file adds a leaf; a deleted tracked file removes one.
+  write(dir.path(), "added.txt", "+\n");
+  let grown = faro.call("merkle_root", dir.path(), &[]);
+  assert_eq!(grown["count"], json!(8));
+  assert_ne!(root_of(&grown), root);
+  fs::remove_file(dir.path().join("added.txt")).unwrap();
+  fs::remove_file(dir.path().join("src/gone.txt")).unwrap();
+  let shrunk = faro.call("merkle_root", dir.path(), &[]);
+  assert_eq!(shrunk["count"], json!(6));
+  assert_eq!(shrunk["count"].as_u64().unwrap() as usize, cli_worktree_files(dir.path()));
+  assert_ne!(root_of(&shrunk), root);
+
+  // Restored, it is the same tree again; the same bytes under another name are not.
+  git(dir.path(), &["checkout", "--", "src/gone.txt"]);
+  assert_eq!(root_of(&faro.call("merkle_root", dir.path(), &[])), root);
+  fs::rename(dir.path().join("untracked.txt"), dir.path().join("renamed.txt")).unwrap();
+  assert_ne!(root_of(&faro.call("merkle_root", dir.path(), &[])), root);
+}
+
+#[test]
+fn merkle_root_of_an_unborn_repository_hashes_its_untracked_files() {
+  let dir = TempDir::new("unborn-merkle");
+  git(dir.path(), &["init", "-q", "-b", "main"]);
+  let mut faro = Sidecar::new();
+  let empty = faro.call("merkle_root", dir.path(), &[]);
+  assert_eq!(empty["count"], json!(0));
+  assert_eq!(
+    empty["root"],
+    json!("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  );
+  write(dir.path(), "new.txt", "new\n");
+  let one = faro.call("merkle_root", dir.path(), &[]);
+  assert_eq!(one["count"], json!(1));
+  assert_ne!(one["root"], empty["root"]);
+}
+
+#[test]
+fn merkle_root_and_numstat_refuse_the_git_directory_like_status() {
+  let dir = repo();
+  let mut faro = Sidecar::new();
+  for op in ["merkle_root", "diff_numstat"] {
+    let request = json!({ "id": 1, "op": op, "cwd": dir.path().join(".git"), "args": [] });
+    writeln!(faro.stdin, "{request}").unwrap();
+    faro.stdin.flush().unwrap();
+    let mut line = String::new();
+    faro.stdout.read_line(&mut line).unwrap();
+    let response: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(response["ok"], json!(false), "{op}: {response}");
+    assert!(response["error"].as_str().unwrap().contains("work tree"), "{op}: {response}");
+  }
+}
+
+#[test]
+fn ping_lists_the_new_ops() {
+  let dir = repo();
+  let mut faro = Sidecar::new();
+  let pong = faro.call("ping", dir.path(), &[]);
+  assert!(pong["version"].is_string());
+  let ops: Vec<&str> = pong["ops"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|op| op.as_str().unwrap())
+    .collect();
+  for op in ["head", "status", "rev_count", "diff_numstat", "log_touches", "merkle_root"] {
+    assert!(ops.contains(&op), "{op} in {ops:?}");
+  }
+}

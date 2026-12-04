@@ -115,7 +115,7 @@ function ReviewLine({ agentRef, c, onOpen, load }: { agentRef: AgentRef; c: Colo
  * changes" (stop telling me; it comes back when it asks again, fails or starts something new). Both
  * wait out the same five seconds as an answer, with an Undo.
  */
-function Triage({ c, agentRef, touch }: { c: Colors; agentRef: AgentRef; touch: boolean }) {
+function Triage({ c, agentRef, touch, onAnswered }: { c: Colors; agentRef: AgentRef; touch: boolean; onAnswered?: () => void }) {
   const t = useT();
   const paseo = usePaseo();
   const toast = useToast();
@@ -137,6 +137,8 @@ function Triage({ c, agentRef, touch }: { c: Colors; agentRef: AgentRef; touch: 
       },
       onError: (m) => toast.error(m),
     });
+    // Settle and Ignore take the card out of Process like an answer does: count it as handled.
+    onAnswered?.();
   };
   const button = (kind: "settle" | "ignore", icon: string, label: string) => (
     <Pressable
@@ -295,7 +297,7 @@ function Process({
         {ref ? (
           <View key={current.id} style={{ gap: 6 }}>
             <AnswerCard agentRef={ref} c={c} touch={touch} compact={compact} onOpen={onOpen} keys focus onAnswered={answered} />
-            <Triage c={c} agentRef={ref} touch={touch} />
+            <Triage c={c} agentRef={ref} touch={touch} onAnswered={answered} />
           </View>
         ) : null}
       </Animated.View>

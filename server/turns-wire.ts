@@ -193,11 +193,21 @@ export function registerTurns(server: PluginServerContext, deps: TurnsWireDeps):
   );
 
   // After a daemon restart the tries that were waiting are armed again, as soon as there is an API to use.
+  // Both recoveries run once and keep a `recovered` flag that a failure resets: once both stand,
+  // the 15 s timer has nothing left to do and stops (1.24).
+  const recoveredOf = (o: unknown): boolean => (o as { recovered?: unknown }).recovered === true;
+  let recovering = false;
   const recoverTimer = setInterval(() => {
     const paseo = deps.paseo();
-    if (!paseo) return;
-    void outages.recover(paseo);
-    void deps.limits.recover(paseo).catch((error) => console.error("Faro: auto-resume recover:", error));
+    if (!paseo || recovering) return;
+    recovering = true;
+    void Promise.all([
+      outages.recover(paseo).catch((error) => console.error("Faro: outage recover:", error)),
+      deps.limits.recover(paseo).catch((error) => console.error("Faro: auto-resume recover:", error)),
+    ]).finally(() => {
+      recovering = false;
+      if (recoveredOf(outages) && recoveredOf(deps.limits)) clearInterval(recoverTimer);
+    });
   }, 15_000);
   (recoverTimer as { unref?: () => void }).unref?.();
 

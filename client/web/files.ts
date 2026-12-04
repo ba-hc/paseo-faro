@@ -12,7 +12,7 @@ const TEST_ID = /^[a-z0-9][a-z0-9_-]*$/i;
 const IMAGE_MAX = 8 * 1024 * 1024;
 const TEXT_MAX = 400 * 1024;
 
-type Strain = { busy: boolean; battery: boolean; version: number; started: boolean; heat?: ReturnType<typeof setTimeout>; calm?: ReturnType<typeof setTimeout>; listeners: Set<() => void> };
+type Strain = { busy: boolean; battery: boolean; version: number; started: boolean; heat?: ReturnType<typeof setTimeout>; calm?: ReturnType<typeof setTimeout>; listeners: Set<() => void>; stop?: () => void };
 type PickedBlob = { name: string; type: string; size: number; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> };
 type FileInput = { type: string; multiple: boolean; style: { display: string }; files: ArrayLike<PickedBlob> | null; addEventListener(type: string, fn: () => void): void; click(): void; remove(): void };
 type Pressable = FaroElement & { click?: () => void; outerHTML?: string };
@@ -131,16 +131,47 @@ export function setTitleBadge(count: number): void {
   }
 }
 
+/** Stops watching the document head for the title badge (the plugin unloading). */
+export function stopTitleBadge(): void {
+  const state = titleState();
+  state.watch?.disconnect?.();
+  state.watch = null;
+}
+
+/** Stops the CPU pressure and battery watchers; the next `subscribeStrain` starts them again. */
+export function stopStrain(): void {
+  const s = strain();
+  s.stop?.();
+  s.stop = undefined;
+  if (s.heat) clearTimeout(s.heat);
+  if (s.calm) clearTimeout(s.calm);
+  s.heat = undefined;
+  s.calm = undefined;
+  s.started = false;
+}
+
 function watchStrain(): void {
   const s = strain();
   if (s.started || !isWeb()) return;
   s.started = true;
+  let stopped = false;
+  const stops: Array<() => void> = [];
+  s.stop = () => {
+    stopped = true;
+    for (const stop of stops.splice(0)) {
+      try {
+        stop();
+      } catch {
+        // Already gone.
+      }
+    }
+  };
   const emit = () => {
     s.version++;
     for (const l of Array.from(s.listeners)) l();
   };
   try {
-    const P = (globalThis as { PressureObserver?: new (cb: (records: Array<{ state: string }>) => void) => { observe(src: string, opts?: { sampleInterval?: number }): Promise<void> } }).PressureObserver;
+    const P = (globalThis as { PressureObserver?: new (cb: (records: Array<{ state: string }>) => void) => { observe(src: string, opts?: { sampleInterval?: number }): Promise<void>; disconnect?(): void } }).PressureObserver;
     if (typeof P === "function") {
       const watch = new P((records) => {
         const last = records[records.length - 1];
@@ -170,6 +201,7 @@ function watchStrain(): void {
         }
       });
       void watch.observe("cpu", { sampleInterval: 2_000 }).catch(() => undefined);
+      stops.push(() => watch.disconnect?.());
     }
   } catch {
     // Ignore unsupported PressureObserver.
@@ -177,6 +209,7 @@ function watchStrain(): void {
   void navRef()
     ?.getBattery?.()
     .then((battery) => {
+      if (stopped) return;
       const read = () => {
         const low = !battery.charging && battery.level <= 0.2;
         if (low === s.battery) return;
@@ -186,6 +219,11 @@ function watchStrain(): void {
       read();
       battery.addEventListener("levelchange", read);
       battery.addEventListener("chargingchange", read);
+      const off = battery as { removeEventListener?: (type: string, fn: () => void) => void };
+      stops.push(() => {
+        off.removeEventListener?.("levelchange", read);
+        off.removeEventListener?.("chargingchange", read);
+      });
     })
     .catch(() => undefined);
 }
@@ -227,38 +265,69 @@ export function liteEffects(setting: EffectsSetting): boolean {
   return probeEffects().lite;
 }
 
+type PresenceHub = {
+  doc: unknown;
+  win: unknown;
+  now: () => number;
+  reports: Set<(focused: boolean) => void>;
+  last: boolean | null;
+  stop: () => void;
+};
+/** One set of window listeners and one 30 s timer however many surfaces watch presence. */
+const presenceHubs = () => shared("__faroPresence", () => [] as PresenceHub[]);
+
 export function watchPresence(report: (focused: boolean) => void, now: () => number = Date.now): () => void {
   const doc = docRef();
   const win = winRef() as { addEventListener?: (t: string, f: () => void) => void; removeEventListener?: (t: string, f: () => void) => void };
   if (!doc || typeof win.addEventListener !== "function") return () => undefined;
-  let lastInput = now();
-  const looking = () => doc.visibilityState !== "hidden" && (doc.hasFocus?.() ?? true) && now() - lastInput < IDLE_MS;
-  let last: boolean | null = null;
-  const send = (force = false) => {
-    const state = looking();
-    if (!force && state === last) return;
-    last = state;
-    report(state);
-  };
-  const onChange = () => send();
-  const onInput = () => {
-    lastInput = now();
-    if (last === false) send();
-  };
-  win.addEventListener("focus", onChange);
-  win.addEventListener("blur", onChange);
-  doc.addEventListener?.("visibilitychange", onChange);
-  for (const type of INPUT_EVENTS) win.addEventListener(type, onInput);
-  send(true);
-  const timer = setInterval(() => send(last === true && looking()), 30_000);
-  (timer as { unref?: () => void }).unref?.();
+  const hubs = presenceHubs();
+  let hub = hubs.find((h) => h.doc === doc && h.win === win && h.now === now);
+  if (!hub) {
+    let lastInput = now();
+    const looking = () => doc.visibilityState !== "hidden" && (doc.hasFocus?.() ?? true) && now() - lastInput < IDLE_MS;
+    const made: PresenceHub = { doc, win, now, reports: new Set(), last: null, stop: () => undefined };
+    const send = (force = false) => {
+      const state = looking();
+      if (!force && state === made.last) return;
+      made.last = state;
+      for (const fn of Array.from(made.reports)) fn(state);
+    };
+    const onChange = () => send();
+    const onInput = () => {
+      lastInput = now();
+      if (made.last === false) send();
+    };
+    win.addEventListener("focus", onChange);
+    win.addEventListener("blur", onChange);
+    doc.addEventListener?.("visibilitychange", onChange);
+    for (const type of INPUT_EVENTS) win.addEventListener(type, onInput);
+    const timer = setInterval(() => send(made.last === true && looking()), 30_000);
+    (timer as { unref?: () => void }).unref?.();
+    made.last = looking();
+    made.stop = () => {
+      clearInterval(timer);
+      win.removeEventListener?.("focus", onChange);
+      win.removeEventListener?.("blur", onChange);
+      doc.removeEventListener?.("visibilitychange", onChange);
+      for (const type of INPUT_EVENTS) win.removeEventListener?.(type, onInput);
+    };
+    hubs.push(made);
+    hub = made;
+  }
+  const mine = hub;
+  mine.reports.add(report);
+  report(mine.last ?? false);
+  let done = false;
   return () => {
-    clearInterval(timer);
-    win.removeEventListener?.("focus", onChange);
-    win.removeEventListener?.("blur", onChange);
-    doc.removeEventListener?.("visibilitychange", onChange);
-    for (const type of INPUT_EVENTS) win.removeEventListener?.(type, onInput);
-    if (last) report(false);
+    if (done) return;
+    done = true;
+    mine.reports.delete(report);
+    if (mine.reports.size === 0) {
+      mine.stop();
+      const at = hubs.indexOf(mine);
+      if (at >= 0) hubs.splice(at, 1);
+    }
+    if (mine.last) report(false);
   };
 }
 

@@ -25,6 +25,27 @@ import { useReview, type TourState } from "../tour";
 import { useArm } from "../ui";
 import type { ChangeView, PanelSummary, PanelTab } from "./types";
 
+/** How long a panel read counts as fresh: a remount or a refocus inside this window costs no RPC. */
+const PANEL_STALE_MS = 15_000;
+
+function readDecisionsDraft(key: string): Record<string, HunkDecision> {
+  try {
+    const raw = JSON.parse(readDraft(key) || "{}") as unknown;
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, HunkDecision>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readNotesDraft(key: string): ReviewNote[] {
+  try {
+    const raw = JSON.parse(readDraft(key) || "[]") as unknown;
+    return Array.isArray(raw) ? (raw as ReviewNote[]).slice(0, 50) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanelProps, "workspaceId" | "host">) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -34,14 +55,7 @@ export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanel
   const [markDraft, setMarkDraft] = useState<Record<string, ViewMark | undefined>>({});
   const markSeq = useRef(new Map<string, number>());
   const hunkKey = `review-hunks:${workspaceId}`;
-  const [decisions, setDecisions] = useState<Record<string, HunkDecision>>(() => {
-    try {
-      const raw = JSON.parse(readDraft(hunkKey) || "{}") as unknown;
-      return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, HunkDecision>) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [decisions, setDecisions] = useState<Record<string, HunkDecision>>(() => readDecisionsDraft(hunkKey));
   const [checkRun, setCheckRun] = useState<{ ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean; at: string } | null>(null);
   const [tab, setTab] = useState<PanelTab>("overview");
   usePanelTabAsk(workspaceId, setTab);
@@ -63,16 +77,39 @@ export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanel
   const editor = settings.status === "ready" ? settings.values.editor : "vscode";
 
   const reviewKey = `review:${workspaceId}`;
-  const [notes, setNotes] = useState<ReviewNote[]>(() => {
-    try {
-      const raw = JSON.parse(readDraft(reviewKey) || "[]") as unknown;
-      return Array.isArray(raw) ? (raw as ReviewNote[]).slice(0, 50) : [];
-    } catch {
-      return [];
-    }
-  });
-  useEffect(() => writeDraft(reviewKey, notes.length ? JSON.stringify(notes) : ""), [reviewKey, notes]);
-  useEffect(() => writeDraft(hunkKey, Object.keys(decisions).length ? JSON.stringify(decisions) : ""), [hunkKey, decisions]);
+  const [notes, setNotes] = useState<ReviewNote[]>(() => readNotesDraft(reviewKey));
+
+  // Another workspace in the same mounted panel: load its drafts and drop this one's state before
+  // anything commits. Adjusting state during render means no effect ever sees the new key with the
+  // old notes, and the ref keeps the draft writers off until the new key is hydrated.
+  const hydratedFor = useRef(workspaceId);
+  const [stateFor, setStateFor] = useState(workspaceId);
+  if (stateFor !== workspaceId) {
+    setStateFor(workspaceId);
+    setNotes(readNotesDraft(reviewKey));
+    setDecisions(readDecisionsDraft(hunkKey));
+    setOpenFile(null);
+    setCheckRun(null);
+    setLookedAt(null);
+    setTour(null);
+    setFocus(null);
+    setMarkDraft({});
+    markSeq.current = new Map();
+  }
+  const hydrated = stateFor === workspaceId;
+  useEffect(() => {
+    if (hydrated) hydratedFor.current = workspaceId;
+  }, [hydrated, workspaceId]);
+  useEffect(() => {
+    if (!hydrated || hydratedFor.current !== workspaceId) return;
+    writeDraft(reviewKey, notes.length ? JSON.stringify(notes) : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewKey, notes, hydrated]);
+  useEffect(() => {
+    if (!hydrated || hydratedFor.current !== workspaceId) return;
+    writeDraft(hunkKey, Object.keys(decisions).length ? JSON.stringify(decisions) : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hunkKey, decisions, hydrated]);
 
   const agents = useAgents({
     where: (a) => a.workspaceId === workspaceId && !a.background,
@@ -118,14 +155,18 @@ export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanel
     queryKey: ["faro-git", host.id, cwd],
     queryFn: () => git({ cwd }) as unknown as Promise<PanelSummary>,
     enabled: !!cwd,
+    staleTime: PANEL_STALE_MS,
     refetchInterval: busy ? 6_000 : 30_000,
   });
 
   const hasCheckpoint = !!lead && !!checkpointAt;
+  // This turn's changes are read only while Changes shows them.
+  const turnWanted = !!cwd && hasCheckpoint && tab === "changes" && view === "turn";
   const turn = useQuery({
     queryKey: ["faro-turn", host.id, cwd, lead?.id ?? "", checkpointAt ?? ""],
     queryFn: () => readTurn({ cwd, agentId: lead!.id }),
-    enabled: !!cwd && hasCheckpoint,
+    enabled: turnWanted,
+    staleTime: PANEL_STALE_MS,
     refetchInterval: busy ? 6_000 : 30_000,
     retry: false,
   });
@@ -148,6 +189,7 @@ export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanel
     queryKey: ["faro-since", host.id, cwd, lookedAt ?? ""],
     queryFn: () => sinceRpc({ cwd }),
     enabled: !!cwd && tab === "changes" && !!lookedAt,
+    staleTime: PANEL_STALE_MS,
     refetchInterval: busy ? 8_000 : 30_000,
     retry: false,
   });
@@ -155,6 +197,7 @@ export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanel
     queryKey: ["faro-repo-files", host.id, cwd],
     queryFn: () => preview({ cwd }),
     enabled: !!cwd && !!summary.data?.isRepo,
+    staleTime: 30_000,
     refetchInterval: 120_000,
     retry: false,
   });
@@ -165,12 +208,16 @@ export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanel
     if (seenDiff.current === diffKey) return;
     seenDiff.current = diffKey;
     if (cwd) void summary.refetch();
-    if (cwd && hasCheckpoint) void turn.refetch();
+    if (turnWanted) void turn.refetch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [diffKey]);
 
+  // Refetch the repo files only when trust flips: on mount the query fetches by itself already.
   const untrustedKey = summary.data?.untrusted ? "1" : "0";
+  const seenUntrusted = useRef(untrustedKey);
   useEffect(() => {
+    if (seenUntrusted.current === untrustedKey) return;
+    seenUntrusted.current = untrustedKey;
     if (cwd && summary.data?.isRepo) void repo.refetch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [untrustedKey]);
@@ -185,6 +232,7 @@ export function usePanelQueries({ workspaceId, host }: Pick<PluginWorkspacePanel
     queryKey: ["faro-marks", host.id, cwd, markPaths.join("\n")],
     queryFn: () => marksRpc({ cwd, paths: markPaths }),
     enabled: !!cwd && tab === "changes" && markPaths.length > 0,
+    staleTime: PANEL_STALE_MS,
     refetchInterval: busy ? 10_000 : 60_000,
     retry: false,
   });

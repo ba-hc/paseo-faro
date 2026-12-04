@@ -28,6 +28,7 @@ import { decideKind } from "./decider";
 import { readCouncil, type CouncilState } from "../shared/council";
 import { cleanOutput, failureExcerpt } from "../shared/clean";
 import { redactSecrets } from "../shared/redact";
+import { compressCheckOutput } from "../shared/compress";
 import { parseWorkerResult, verifyClaim, type Verified } from "../shared/worker";
 import { runCheck } from "./check";
 import { dirtyPaths, git } from "./git";
@@ -66,17 +67,25 @@ export async function readLoad(paseo: PaseoApi): Promise<Record<string, number>>
 }
 
 function refreshLoad(paseo: PaseoApi): Promise<Record<string, number>> {
+  // One read at a time: every route that finds the copy stale used to start its own full list.
+  if (loadPending) return loadPending;
   const generation = fleetGeneration;
   const job = (async () => {
     const byProvider: Record<string, number> = {};
     try {
-      const page = await paseo.agents.list();
-      for (const entry of page.entries) {
-        const a = entry.agent as { provider?: string; status?: string; archivedAt?: string | null };
-        if (a.status !== "running" || a.archivedAt || !a.provider) continue;
-        const plan = subscriptionOf(a.provider);
-        byProvider[plan] = (byProvider[plan] ?? 0) + 1;
-      }
+      let cursor: string | undefined;
+      do {
+        const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+        for (const entry of page.entries) {
+          const a = entry.agent as { provider?: string; status?: string; archivedAt?: string | null };
+          if (a.status !== "running" || a.archivedAt || !a.provider) continue;
+          const plan = subscriptionOf(a.provider);
+          byProvider[plan] = (byProvider[plan] ?? 0) + 1;
+        }
+        const info = (page as { pageInfo?: { hasMore?: boolean; nextCursor?: string | null } }).pageInfo;
+        const next = info?.hasMore ? (info.nextCursor ?? undefined) : undefined;
+        cursor = next && next !== cursor ? next : undefined;
+      } while (cursor);
     } catch (error) {
       console.error("Faro: agent load:", error);
     }
@@ -232,6 +241,11 @@ export function markExhausted(gateway: string, until: number | null, now = Date.
   exhaustedUntil.set(gateway, at);
 }
 
+/** Forgets every gateway marked out of quota (tests, and a fresh start). */
+export function resetExhausted(): void {
+  exhaustedUntil.clear();
+}
+
 /** Gateways out of quota right now. */
 export function exhaustedNow(now = Date.now()): string[] {
   const out: string[] = [];
@@ -281,16 +295,20 @@ export async function routeNow(
   req: RouteRequest,
   cwd?: string | null,
   read: FreshRead = false,
+  /** The project's config when the caller already read it; `undefined` reads it from `cwd`. */
+  preloaded?: ProjectConfig | null,
+  /** The caller's clock (ms) for the out-of-quota marks, when it runs on its own (a swarm under test). */
+  now?: number,
 ): Promise<RouteResult> {
   const fresh = wantsFresh(read);
   const [fleet, running, config] = await Promise.all([
     readFleet(paseo, fresh),
     req.load ? Promise.resolve(req.load) : readLoad(paseo),
-    cwd ? projectConfig(cwd).catch(() => null) : Promise.resolve(null),
+    preloaded !== undefined ? Promise.resolve(preloaded) : cwd ? projectConfig(cwd).catch(() => null) : Promise.resolve(null),
   ]);
   // Your own record nudges each model a little, unless you turned it off or the caller brought its own.
   const learned = req.track ?? (values?.learnRouting === false || !trackSource ? undefined : trackSource());
-  const out = exhaustedNow();
+  const out = exhaustedNow(now);
   const exhausted = out.length || req.exhausted?.length ? [...new Set([...(req.exhausted ?? []), ...out])] : undefined;
   return route(fleet.providers, fleet.quotas, withProject(prefsOf(values), config), { ...req, load: running, ...(exhausted ? { exhausted } : {}), ...(learned && learned.size ? { track: learned } : {}) });
 }
@@ -453,6 +471,16 @@ const KIND_HELP = "plan, build, debug, review, ui, explore or quick. Faro infers
 /** Who starts a subagent: the tool's calling agent or, for the checks track, the lead from a hook. */
 type Caller = { id: string; workspaceId: string | null; cwd: string; provider: string };
 
+/**
+ * Threads faro_delegate started, so faro_result can skip the council probe for them: a delegated
+ * thread is never a council chair. Bounded like the other id sets.
+ */
+const delegatedThreads = new Set<string>();
+function markDelegated(id: string): void {
+  if (delegatedThreads.size >= 500) delegatedThreads.delete(delegatedThreads.values().next().value as string);
+  delegatedThreads.add(id);
+}
+
 /** Routes one delegated task and starts it under `caller`. No pick (or only blocked ones): no child. */
 async function spawnDelegate(
   paseo: PaseoApi,
@@ -465,11 +493,14 @@ async function spawnDelegate(
   // the avoid penalty is small enough that the router still picks it.
   let checksVendor: string | null = null;
   if (req.kind === "review") {
-    const lane = checksTrackOf(caller.id)?.lane;
-    const vendor = lane ? vendorOf("other", lane) : null;
+    const track = checksTrackOf(caller.id);
+    // The writer's real provider and model, not the display label: "Sonnet 4.6 · high" says no vendor.
+    const vendor = track?.provider ? vendorOf(track.provider, track.model ?? null) : null;
     if (vendor && vendor !== "other") checksVendor = vendor;
   }
   const avoid = checksVendor && !req.avoid.includes(checksVendor) ? [...req.avoid, checksVendor] : req.avoid;
+  // Read once: the route and the workhorse count below both need it.
+  const config = await projectConfig(caller.cwd).catch(() => null);
   const result = await routeNow(
     paseo,
     current,
@@ -481,6 +512,8 @@ async function spawnDelegate(
       ...(req.ignoreLoad ? { ignoreLoad: true } : {}),
     },
     caller.cwd,
+    false,
+    config,
   );
   const pick = result.picks[0];
   if (!pick || pick.score <= -5) return { result, pick: null, childId: null };
@@ -496,7 +529,8 @@ async function spawnDelegate(
     ? await paseo.workspaces.ref(caller.workspaceId).agents.create(options)
     : await paseo.agents.create({ ...options, cwd: caller.cwd });
   insights.record("delegations");
-  if (isWorkhorse(pick.lane, (await projectConfig(caller.cwd).catch(() => null))?.route.workhorses ?? prefsOf(current).workhorses)) insights.record("workhorse");
+  markDelegated(child.id);
+  if (isWorkhorse(pick.lane, config?.route.workhorses ?? prefsOf(current).workhorses)) insights.record("workhorse");
   return { result, pick, childId: child.id };
 }
 
@@ -509,7 +543,11 @@ async function spawnDelegate(
 type ChecksTrack = {
   agentId: string;
   at: number;
+  /** Display label, for the lead's messages. */
   lane: string;
+  /** The writer's real provider and model, for vendor checks (a label is not parseable). */
+  provider?: string;
+  model?: string | null;
   collected?: boolean;
   expired?: boolean;
   /** The message to give the lead when the writer failed or was archived before finishing. */
@@ -593,6 +631,20 @@ export function checksLeadOf(childId: string): string | null {
  * to the lead in its turn. In the pilot, two of three leads never asked for it and wrote a second suite.
  * Returns the text to steer with, or null when there is nothing to hand over.
  */
+/** How much of a finished delegate's answer a lead is handed. */
+export const HANDOVER_MAX = 2000;
+
+/**
+ * A finished delegate's answer as the lead reads it: as written when it fits, otherwise compressed
+ * (a test run becomes counts, failing tests with `file:line` and their assertions; anything else its
+ * start, its error lines and its end) instead of cut off at 2,000 characters mid-sentence.
+ */
+export function handoverAnswer(raw: string, max = HANDOVER_MAX): string {
+  const clean = cleanOutput(raw);
+  if (clean.length <= max) return clean;
+  return compressCheckOutput(raw, { maxChars: max, maxLines: 60 }).text;
+}
+
 export async function checksHandover(paseo: PaseoApi, childId: string, failure?: string | null): Promise<{ leadId: string; text: string } | null> {
   // A tool call is already reading this writer's answer: the turn-after steer would duplicate it.
   if (collecting.has(childId)) return null;
@@ -623,7 +675,7 @@ export async function checksHandover(paseo: PaseoApi, childId: string, failure?:
   const raw = (await lastMessages(paseo, childId)).answer;
   // The timer or a concurrent handover may have settled the track while the answer was read.
   if (track.collected || track.expired || track.failed) return null;
-  const answer = raw ? cleanOutput(raw).slice(0, 2000) : "(no answer: look for the new test file in git status)";
+  const answer = raw ? handoverAnswer(raw) :"(no answer: look for the new test file in git status)";
   // Marked only once the result is read, so a failed read or send can still hand it over later.
   track.collected = true;
   if (track.timer) {
@@ -694,12 +746,20 @@ function markReviewCollected(childId: string): void {
  * the lead kept working and were never read. Delivers finished review findings once to a running
  * lead unless already collected via faro_result or wait=true.
  */
-export async function reviewHandover(paseo: PaseoApi, childId: string, failure?: string | null): Promise<{ leadId: string; text: string } | null> {
+export async function reviewHandover(
+  paseo: PaseoApi,
+  childId: string,
+  failure?: string | null,
+  /** What the caller already holds of the child (the turn-after hook has it), saving a refresh. */
+  info?: { metadata?: Record<string, unknown> | null; provider?: string; model?: string | null },
+): Promise<{ leadId: string; text: string } | null> {
   // A faro_delegate/faro_result call is already reading this answer: don't steer a second copy.
   if (collecting.has(childId) || collectedReviews.has(childId) || checksLeadOf(childId)) return null;
-  const child = (await paseo.agents.ref(childId).refresh().catch(() => null))?.agent as
-    | { provider?: string; model?: string; metadata?: Record<string, unknown> | null }
-    | undefined;
+  const child = (
+    info && info.metadata !== undefined
+      ? info
+      : (await paseo.agents.ref(childId).refresh().catch(() => null))?.agent
+  ) as { provider?: string; model?: string | null; metadata?: Record<string, unknown> | null } | undefined;
   const meta = child?.metadata;
   if (!meta || meta[ROUTE_META.kind] !== "review") return null;
   const leadId = typeof meta[DELEGATED_BY] === "string" ? (meta[DELEGATED_BY] as string) : null;
@@ -721,7 +781,7 @@ export async function reviewHandover(paseo: PaseoApi, childId: string, failure?:
   const raw = (await lastMessages(paseo, childId)).answer;
   if (!raw?.trim()) return null;
   markReviewCollected(childId);
-  const answer = cleanOutput(raw).slice(0, 2000);
+  const answer = handoverAnswer(raw);
   return {
     leadId,
     text: [`Faro: your delegated review${lane ? ` (${lane})` : ""} finished. Its findings:`, "", answer, "", "Fix the findings that are right, skip the rest, run the check once, and stop."].join("\n"),
@@ -770,7 +830,13 @@ export async function startChecksTrack(paseo: PaseoApi, current: FaroValues | nu
       await paseo.agents.ref(childId).archive().catch((error) => console.error("Faro: checks track stop:", error));
       return null;
     }
-    const track: ChecksTrack = { agentId: childId, at: Date.now(), lane: laneLabel(spawned.pick) };
+    const track: ChecksTrack = {
+      agentId: childId,
+      at: Date.now(),
+      lane: laneLabel(spawned.pick),
+      provider: spawned.pick.lane.provider,
+      model: spawned.pick.lane.model ?? null,
+    };
     // The lead may be busy elsewhere when the writer reaches the deadline: stop it and steer the lead now,
     // instead of waiting for the lead's next faro_result call to notice.
     const timer = setTimeout(() => {
@@ -945,7 +1011,10 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
             if (stopped !== null) return { text: stopped, structuredContent: { report: stopped, agentId: id, status: "stopped" } };
           }
         }
-        const council = await councilOf(paseo, id);
+        // Only a thread that could be a council chair is probed: the checks writer and threads
+        // faro_delegate started never are, and the probe is a refresh RPC per call.
+        const knownThread = (track && track.agentId === id) || delegatedThreads.has(id) || checksLeadOf(id) !== null;
+        const council = knownThread ? null : await councilOf(paseo, id);
         const done = council ? await collectCouncil(paseo, id, (wait_seconds ?? TOOL_WAIT_MAX_S) * 1000) : await collect(paseo, id, wait_seconds ?? TOOL_WAIT_MAX_S, (await values())?.verifyResults !== false);
         // The timer may have stopped the writer while this call waited on it.
         if (track && track.agentId === id) {

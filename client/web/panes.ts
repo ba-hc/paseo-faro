@@ -70,6 +70,8 @@ export function markBubbles(state: WebState, root: { getPropertyValue(name: stri
   const col = chat.getBoundingClientRect();
   const messages = Array.from(chat.querySelectorAll('[data-testid="user-message"]'));
   const boxes = messages.length ? messages.flatMap((m) => Array.from(m.querySelectorAll("div"))) : Array.from(chat.querySelectorAll("div"));
+  // Read every box first, then write: a setAttribute between two layout reads forces a reflow each time.
+  const bubbles: FaroElement[] = [];
   for (const el of boxes) {
     if (state.bubblesSeen.has(el) || el.getAttribute(GLASS) === "bubble") continue;
     const w = el.offsetWidth;
@@ -80,8 +82,9 @@ export function markBubbles(state: WebState, root: { getPropertyValue(name: stri
     const box = el.getBoundingClientRect();
     if (box.left < col.left + col.width * 0.12) continue;
     if (el.closest('[data-testid="assistant-message"], [data-testid="turn-changes-card"], pre')) continue;
-    el.setAttribute(GLASS, "bubble");
+    bubbles.push(el);
   }
+  for (const el of bubbles) el.setAttribute(GLASS, "bubble");
 }
 
 export function glassify(state: WebState, panes: Panes | null): void {
@@ -96,8 +99,16 @@ export function glassify(state: WebState, panes: Panes | null): void {
     state.layersSeen = new WeakSet();
   }
   const bg = (el: FaroElement) => computedStyleOf(el).backgroundColor;
+  // Read phase: collect what to mark, then write it all at once (no style read after a write).
+  const writes = new Map<FaroElement, string>();
   const mark = (el: FaroElement, role: string) => {
-    if (el.getAttribute(GLASS) !== role) el.setAttribute(GLASS, role);
+    if (el.getAttribute(GLASS) !== role) writes.set(el, role);
+  };
+  const flush = () => {
+    for (const [el, role] of writes) el.setAttribute(GLASS, role);
+    writes.clear();
+    // Bubbles only when a user message changed (or the look or the size did), not on every sync.
+    if (state.bubbleDirty) markBubbles(state, root);
   };
   const { side, main, row } = panes;
   if (side) mark(side, "side");
@@ -107,7 +118,7 @@ export function glassify(state: WebState, panes: Panes | null): void {
   }
   const width = main.offsetWidth;
   if (!width) {
-    markBubbles(state, root);
+    flush();
     return;
   }
   const queue: Array<{ el: FaroElement; depth: number }> = Array.from(main.children).map((el) => ({ el, depth: 0 }));
@@ -125,7 +136,7 @@ export function glassify(state: WebState, panes: Panes | null): void {
     }
     if (depth < 40) for (const child of Array.from(el.children)) queue.push({ el: child, depth: depth + 1 });
   }
-  markBubbles(state, root);
+  flush();
 }
 
 export function markScreen(state: WebState, main: FaroElement): void {
@@ -197,16 +208,21 @@ export function enterScreen(state: WebState, main: FaroElement): void {
 export function tidyComposer(state: WebState): void {
   const doc = docRef();
   if (!state.chromeState || !doc) return;
+  // Read every composer first, then write: hiding the hint between width reads forced a reflow.
+  const hide: FaroElement[] = [];
+  const clear: FaroElement[] = [];
   for (const root of Array.from(doc.querySelectorAll('[data-testid="message-input-root"]'))) {
     for (const el of Array.from(root.querySelectorAll('div[dir="auto"]'))) {
-      if (el.children.length === 0 && el.getAttribute("data-faro-hide") === null && / to focus$/i.test(el.textContent ?? "")) el.setAttribute("data-faro-hide", "");
+      if (el.children.length === 0 && el.getAttribute("data-faro-hide") === null && / to focus$/i.test(el.textContent ?? "")) hide.push(el);
     }
     const w = root.offsetWidth;
     for (const el of Array.from(root.querySelectorAll("div"))) {
       if (el.offsetWidth < w * 0.95 || el.getAttribute(GLASS) === "clear") continue;
-      if (computedStyleOf(el).backgroundColor !== TRANSPARENT) el.setAttribute(GLASS, "clear");
+      if (computedStyleOf(el).backgroundColor !== TRANSPARENT) clear.push(el);
     }
   }
+  for (const el of hide) el.setAttribute("data-faro-hide", "");
+  for (const el of clear) el.setAttribute(GLASS, "clear");
 }
 
 function walkRules(list: ArrayLike<FaroRule>, visit: (rule: FaroRule) => void): void {
@@ -219,24 +235,28 @@ function walkRules(list: ArrayLike<FaroRule>, visit: (rule: FaroRule) => void): 
 export function refreshBubble(state: WebState): void {
   const doc = docRef();
   if (!state.chromeState || !doc) return;
-  let count = 0;
-  const selectors: string[] = [];
+  const lists: Array<ArrayLike<FaroRule>> = [];
   for (const sheet of Array.from(doc.styleSheets)) {
-    let rules: ArrayLike<FaroRule>;
     try {
-      rules = sheet.cssRules;
+      lists.push(sheet.cssRules);
     } catch {
       continue;
     }
-    walkRules(rules, (rule) => {
-      count++;
-      const t = rule.cssText;
-      const sel = rule.selectorText ?? "";
-      if (sel.startsWith(".unistyles_") && t.includes("var(--colors-surface3)") && t.includes("border-top-right-radius")) selectors.push(sel);
-    });
   }
+  // Count first: serialising every rule's cssText is the expensive part, and an unchanged count
+  // means nothing new to find.
+  let count = 0;
+  for (const rules of lists) walkRules(rules, () => count++);
   if (count === state.lastRuleCount) return;
   state.lastRuleCount = count;
+  const selectors: string[] = [];
+  for (const rules of lists)
+    walkRules(rules, (rule) => {
+      const sel = rule.selectorText ?? "";
+      if (!sel.startsWith(".unistyles_")) return;
+      const t = rule.cssText;
+      if (t.includes("var(--colors-surface3)") && t.includes("border-top-right-radius")) selectors.push(sel);
+    });
   const key = selectors.join(",");
   if (!key || key === state.lastBubble) return;
   state.lastBubble = key;

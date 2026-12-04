@@ -12,7 +12,7 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { estimateTokens, type EstimateKind } from "../shared/token-pack";
+import { estimateTokens, setTokenWasm, SPANISH_SHORT, type EstimateKind } from "../shared/token-pack";
 import { setMutateWasm } from "../shared/mutate";
 import { K, W, kgrams, setTwiceWasm, winnow, type Stream } from "../shared/twice";
 
@@ -163,6 +163,7 @@ function fail(reason: string, enabled = process.env.FARO_WASM !== OFF): false {
   core = null;
   setTwiceWasm(null);
   setMutateWasm(null);
+  setTokenWasm(null);
   status = { enabled, loaded: false, source: "none", bytes: 0, reason };
   return false;
 }
@@ -191,6 +192,7 @@ function load(): boolean {
       status = { enabled: true, loaded: true, source: loaded.source, bytes: loaded.bytes, reason: null };
       setTwiceWasm(accelerator());
       setMutateWasm(mutateAccelerator());
+      setTokenWasm(nativeTokens);
       return true;
     } catch (error) {
       lastError = reasonOf(error);
@@ -293,20 +295,32 @@ function fallbackEstimate(text: string, kind?: EstimateKind): { tokens: number; 
  */
 export function wasmEstimateTokens(text: string, kind?: EstimateKind): { tokens: number; exact: false } {
   const value = typeof text === "string" ? text : "";
+  const tokens = core && value.length > 0 ? nativeTokens(value, kind) : null;
+  return tokens === null ? fallbackEstimate(value, kind) : { tokens, exact: false };
+}
+
+/**
+ * The native count, or null when the module is not loaded, the call failed, or the text is long
+ * Spanish prose: the shipped binary drops the Spanish bonus at 200 characters, while the JS
+ * estimate (1.24) keeps it for the words in the first 200, so that text goes through JS to stay
+ * bit-for-bit equal. Registered with `setTokenWasm`, so it must never call `estimateTokens`.
+ */
+function nativeTokens(value: string, kind?: EstimateKind): number | null {
   const active = core;
-  if (!active || value.length === 0) return fallbackEstimate(value, kind);
+  if (!active || value.length === 0) return null;
   const len = value.length;
   const bytes = len * 2;
+  const rk = rustKind(value, kind);
+  if (rk === 3 && len >= SPANISH_SHORT) return null;
   let ptr = 0;
   try {
     ptr = active.exports.faro_alloc(bytes);
     if (!ptr) throw new Error("faro_alloc returned null");
     const view = new Uint16Array(active.exports.memory.buffer, ptr, len);
     for (let i = 0; i < len; i++) view[i] = value.charCodeAt(i);
-    const tokens = active.exports.estimate_tokens_utf16(ptr, len, rustKind(value, kind));
-    return { tokens: tokens >>> 0, exact: false };
+    return active.exports.estimate_tokens_utf16(ptr, len, rk) >>> 0;
   } catch {
-    return fallbackEstimate(value, kind);
+    return null;
   } finally {
     if (ptr) active.exports.faro_dealloc(ptr, bytes);
   }

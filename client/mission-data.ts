@@ -29,7 +29,8 @@ const PR_MAX = 60;
  */
 export function useCardPrs(hostId: string, cwds: readonly string[]): Readonly<Record<string, CardPr | null>> {
   const read = useRpc(missionPrs);
-  const list = cwds.slice(0, PR_MAX);
+  // Sorted: the same folders in another order are the same query, not a new one.
+  const list = cwds.slice(0, PR_MAX).sort();
   const q = useQuery({
     queryKey: ["faro-card-prs", hostId, list.join("|")],
     enabled: list.length > 0,

@@ -217,9 +217,14 @@ test("the parity guard disables an op after its first three answers disagree", a
   // Right twice, then a wrong hash on the third call: the guard's N is three.
   await fakeSidecar({ FAKE_HEAD: full, FAKE_HEAD_BAD_AFTER: 2, FAKE_LOG: log });
 
-  for (let i = 0; i < 4; i++) assert.equal(await Git.gitHead(repo), head, `call ${i + 1} still answers`);
+  // 1.24: the comparison runs in the background, off the caller's path, so the third (wrong)
+  // answer is what that call sees; the op is off once the comparison has finished.
+  for (let i = 0; i < 2; i++) assert.equal(await Git.gitHead(repo), head, `call ${i + 1} answers`);
+  assert.equal(await Git.gitHead(repo), "f".repeat(12), "call 3 returns the sidecar's answer at once");
+  await Native.nativeSettled();
   const status = Native.nativeStatus();
   assert.deepEqual(status.disabledOps, ["head"]);
+  assert.equal(await Git.gitHead(repo), head, "call 4: the CLI answers from now on");
   const heads = (await logLines(log)).filter((line) => line.op === "head");
   assert.equal(heads.length, 3, "the fourth call never reached the sidecar");
 });
@@ -254,15 +259,24 @@ test("a status answer that carries only the promised entries is accepted", async
   assert.deepEqual(Native.nativeStatus().disabledOps, [], "the entries agree, so status stays on");
 });
 
-test("a status mismatch falls back for that call and turns status off", async () => {
+test("a mutable status is never compared with the CLI; an immutable head mismatch still turns head off", async () => {
   const repo = await makeRepo();
   await writeFile(join(repo, "dirty.txt"), "work\n");
   const full = git(repo, "rev-parse", "HEAD");
-  const head = full.slice(0, 12);
-  await fakeSidecar({ FAKE_HEAD: full, answers: { status: { head: { branch: "main", upstream: null, ahead: 0, behind: 0 }, entries: [], hasHead: true } } });
+  const wrong = "f".repeat(40);
+  // The sidecar says clean while the CLI sees dirty.txt: what a concurrent agent edit between the
+  // two reads looks like. Comparing would turn status off for good; 1.24 never compares it.
+  await fakeSidecar({ FAKE_HEAD: wrong, answers: { status: { head: { branch: "main", upstream: null, ahead: 0, behind: 0 }, entries: [], hasHead: true } } });
 
-  assert.deepEqual(await Git.dirtyPathsOrNull(repo), ["dirty.txt"], "the CLI answers when they disagree");
-  assert.deepEqual(Native.nativeStatus().disabledOps, ["status"]);
+  for (let i = 0; i < 4; i++) assert.deepEqual(await Git.dirtyPathsOrNull(repo), [], `status call ${i + 1} is the sidecar's answer`);
+  await Native.nativeSettled();
+  assert.deepEqual(Native.nativeStatus().disabledOps, [], "status stays on: it is never parity-checked");
+
+  // head is immutable under an agent's edits: a wrong answer is caught in the background.
+  assert.equal(await Git.gitHead(repo), wrong.slice(0, 12), "the first answer is not held up by the comparison");
+  await Native.nativeSettled();
+  assert.deepEqual(Native.nativeStatus().disabledOps, ["head"]);
+  assert.equal(await Git.gitHead(repo), full.slice(0, 12), "the CLI answers head from now on");
 });
 
 test("a summary that matches the CLI stays enabled", async () => {

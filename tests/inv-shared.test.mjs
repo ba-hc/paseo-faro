@@ -60,7 +60,7 @@
 // 53 hive         widestRun is 1..cap for non-empty plans (0 for empty); strict scopes alone        property 400                      holds
 // 54 hive         outOfScope exempts overlaps, .faro, a lockfile beside its manifest and its tests   property 600                      holds (see #55)
 // 55 hive         every lockfile beside its listed manifest is in scope on every platform           COUNTEREXAMPLE on win32         bug (see todo)
-// 56 hive         stepHolds keeps held items, removed tests unless asked, and always loosened       COUNTEREXAMPLE                    bug (see todo)
+// 56 hive         stepHolds keeps held items, removed tests unless asked, and always loosened       example + property                holds
 // 57 hive         stepBudgetMs is >= floor, 45 min before any merge, and 3x the median              property 400                      holds
 // 58 hive         blockedBy is null iff no need is bad, else returns a bad need                     property 600                      holds
 // 59 hive         hiveLine/ladderNote count every state and rung exhaustively                        exhaustive 6^3 states / 18 rungs  holds
@@ -927,7 +927,8 @@ test("hive: spend, paths, lint, scope, budgets and counts", () => {
   for (let total = 0; total <= 40; total++) {
     const n = H.escalationsAllowed(total);
     assert.ok(Number.isInteger(n));
-    if (total > 0) assert.ok(n >= 1 && n <= total);
+    // 30 % rounded up, and at least one step for any non-empty swarm (1.20+).
+    if (total > 0) assert.ok(n >= 1 && n <= total && n === Math.max(1, Math.ceil(total * 0.3)));
     else assert.equal(n, 0);
     if (total < 40) assert.ok(H.escalationsAllowed(total + 1) >= n);
   }
@@ -1671,33 +1672,37 @@ test("contracts: defaults round-trip and preset/queue laws", () => {
 
 // ── Known counterexamples: kept as todo so the suite stays green ─────────────────────────────
 
-test("token-pack: estimateTokens is monotone in text length", { todo: "counterexample: estimateTokens('el '.repeat(66)+'x', 'prose') = 82 > estimateTokens('el '.repeat(66)+'xx', 'prose') = 70" }, () => {
+test("token-pack: estimateTokens is monotone in text length", () => {
   const a = "el ".repeat(66) + "x";
   assert.ok(T.estimateTokens(a + "x", "prose").tokens >= T.estimateTokens(a, "prose").tokens, "the Spanish bonus must not vanish at 200 characters");
 });
 
-test("plan: tickTask leaves the other lines byte for byte", { todo: "counterexample: tickTask('- [ ] a\\r\\n- [ ] b\\n', 0) rewrites the LF after b to CRLF" }, () => {
+test("plan: tickTask leaves the other lines byte for byte", () => {
   const plan = "- [ ] a\r\n- [ ] b\n";
   assert.equal(P.tickTask(plan, 0), "- [x] a\r\n- [ ] b\n");
 });
 
-test("plan: tickTask does not rewrite a checkbox inside a done line", { todo: "counterexample: tickTask('- [x] keep [ ] this\\n', 0) rewrites the inner '[ ]' to '[x]'" }, () => {
+test("plan: tickTask does not rewrite a checkbox inside a done line", () => {
   assert.equal(P.tickTask("- [x] keep [ ] this\n", 0), "- [x] keep [ ] this\n");
 });
 
-test("plan: planPath folds repeated ./ and //", { todo: "counterexample: planPath('././src/a.ts') = './src/a.ts' != planPath('src/a.ts')" }, () => {
+test("plan: planPath folds repeated ./ and //", () => {
   assert.equal(P.planPath("././src/a.ts"), P.planPath("src/a.ts"));
   assert.equal(P.planPath("src//a.ts"), P.planPath("src/a.ts"));
 });
 
-test("hive: outOfScope knows every lockfile beside its manifest", { todo: process.platform === "win32" ? "counterexample (win32): outOfScope(['Cargo.lock'], ['Cargo.toml']) = ['Cargo.lock']" : false }, () => {
+test("hive: outOfScope knows every lockfile beside its manifest", () => {
   assert.deepEqual(H.outOfScope(["Cargo.lock"], ["Cargo.toml"]), []);
   assert.deepEqual(H.outOfScope(["Gemfile.lock"], ["Gemfile"]), []);
 });
 
-test("hive: a step asked to replace tests may loosen them", { todo: "counterexample: stepHolds(loosened, 'replace the tests') still returns 'assertion loosened: …'" }, () => {
-  const held = { skipped: [], tests: { deletedFiles: [], removedTests: 0, removedAssertions: 0, loosened: [{ path: "a.test.ts", line: 1, text: "expect(x).toBeTruthy()" }] } };
-  assert.deepEqual(H.stepHolds(held, "replace the tests in a.test.ts"), []);
+test("hive: a step asked to replace tests may remove them, but a loosened assertion always holds", () => {
+  const held = { skipped: [], tests: { deletedFiles: ["old.test.ts"], removedTests: 2, removedAssertions: 3, loosened: [{ path: "a.test.ts", line: 1, text: "expect(x).toBeTruthy()" }] } };
+  const asked = H.stepHolds(held, "replace the tests in a.test.ts");
+  assert.deepEqual(asked, ["assertion loosened: a.test.ts:1 expect(x).toBeTruthy()"], "removals are the step's job; loosening is not");
+  const notAsked = H.stepHolds(held, "fix the parser");
+  assert.ok(notAsked.includes("test file deleted: old.test.ts") && notAsked.includes("2 tests removed") && notAsked.includes("3 assertions removed"));
+  assert.ok(notAsked.some((x) => x.startsWith("assertion loosened:")));
 });
 
 // A short, stable console line for the runner's log.

@@ -143,6 +143,9 @@ export function IconButton({
       {...tipProps}
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled: !!off, busy: !!busy }}
+      aria-disabled={off ? true : undefined}
+      aria-busy={busy ? true : undefined}
       disabled={disabled}
       hitSlop={padTap}
       onPress={onPress}

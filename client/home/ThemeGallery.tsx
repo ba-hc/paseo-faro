@@ -1,5 +1,5 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Animated, Platform, Pressable, ScrollView, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { useT } from "../i18n";
 import { useTooltip } from "../motion";
@@ -77,6 +77,16 @@ function ThemeDot({
   const tip = useTooltip(c, t(family.name));
   const reduce = useReducedMotion();
   const node = useRef<unknown>(null);
+  // One ref callback for the dot's life: an inline one re-attached (null, then the node) on every
+  // render, and the magnify re-renders every dot each frame the pointer moves.
+  const tipRef = (tip as { ref?: (x: unknown) => void }).ref;
+  const setNode = useCallback(
+    (n: unknown) => {
+      tipRef?.(n);
+      node.current = n;
+    },
+    [tipRef],
+  );
   const k = neutral(isLight(c.surface0));
   const light = isLight(c.surface0);
   const ink = light ? HOME_GLASS.light.ink : HOME_GLASS.dark.ink;
@@ -91,10 +101,7 @@ function ThemeDot({
   return (
     <Pressable
       {...tip}
-      ref={(n) => {
-        (tip as { ref?: (x: unknown) => void }).ref?.(n);
-        node.current = n;
-      }}
+      ref={setNode as never}
       accessibilityRole="button"
       accessibilityLabel={t("{name} theme: {tagline}", { name: t(family.name), tagline: t(family.tagline) })}
       accessibilityState={{ selected: on }} aria-selected={on}
@@ -131,14 +138,19 @@ function BarButton({ c, icon, label, anchor, onPress }: { c: Colors; icon: strin
   const tip = useTooltip(c, label);
   const node = useRef<unknown>(null);
   const light = isLight(c.surface0);
+  const tipRef = (tip as { ref?: (x: unknown) => void }).ref;
+  const setNode = useCallback(
+    (n: unknown) => {
+      tipRef?.(n);
+      node.current = n;
+      if (anchor) anchor.current = n;
+    },
+    [tipRef, anchor],
+  );
   return (
     <Pressable
       {...tip}
-      ref={(n) => {
-        (tip as { ref?: (x: unknown) => void }).ref?.(n);
-        node.current = n;
-        if (anchor) anchor.current = n;
-      }}
+      ref={setNode as never}
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={() => onPress(centreOf(node.current))}
@@ -191,6 +203,17 @@ export function ThemeGallery({
   const [pointer, setPointer] = useState<number | null>(null);
   const rest = useRef(0);
   const frame = useRef<number | null>(null);
+  // A frame still queued when Home goes would set state on an unmounted bar.
+  useEffect(
+    () => () => {
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+      frame.current = null;
+    },
+    [],
+  );
+  const setBar = useCallback((n: unknown) => {
+    bar.current = n;
+  }, []);
   const magnifies = WEB && !reduce && !narrow;
   const onLayout = (e: LayoutChangeEvent) => {
     if (pointer === null) rest.current = e.nativeEvent.layout.width;
@@ -240,9 +263,7 @@ export function ThemeGallery({
   return (
     <>
       <Animated.View
-        ref={(n: unknown) => {
-          bar.current = n;
-        }}
+        ref={setBar as never}
         onLayout={onLayout}
         {...(pointerProps as object)}
         style={[

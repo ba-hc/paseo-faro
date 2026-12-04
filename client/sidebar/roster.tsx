@@ -196,7 +196,10 @@ export const RovingContext = createContext<Rove>({ stop: null, focused: () => un
 /** What a row or a header spreads on its Pressable to be a stop: web only (a phone has no Tab). */
 export function useStop(key: string): Record<string, unknown> {
   const rove = useContext(RovingContext);
-  const ref = useCallback((node: unknown) => rove.register(key, node), [rove, key]);
+  const { register } = rove;
+  // Hang on `register`, not the whole context value: the value changes with every stop move, and
+  // a fresh ref callback re-registers (null, then the node) on every row each time.
+  const ref = useCallback((node: unknown) => register(key, node), [register, key]);
   if (!WEB) return {};
   return { ref, tabIndex: rove.stop === key ? 0 : -1, onFocus: () => rove.focused(key) };
 }

@@ -1,7 +1,7 @@
 import type { PluginButtonIconProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { useAgents, useWorkspaces } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { openSide } from "./btw";
 import { DensityContent, useDensityFeed } from "./density";
@@ -35,17 +35,16 @@ export function setThreadBarHost(client: Host | null): () => void {
   };
 }
 
-const useHost = (): Host | null =>
-  useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => {
-        listeners.delete(fn);
-      };
-    },
-    () => host,
-    () => null,
-  );
+// Stable subscribe/read functions: inline arrows would resubscribe on every render.
+const subscribeHost = (fn: () => void): (() => void) => {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+};
+const readHost = (): Host | null => host;
+const readNoHost = (): Host | null => null;
+const useHost = (): Host | null => useSyncExternalStore(subscribeHost, readHost, readNoHost);
 
 const MAX = 60;
 const safeId = (id: string) => id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
@@ -69,17 +68,16 @@ function setBars(next: Map<string, Bar>): void {
   for (const [id, b] of next) bars.set(id, b);
   for (const l of Array.from(barListeners)) l();
 }
+const subscribeBars = (fn: () => void): (() => void) => {
+  barListeners.add(fn);
+  return () => {
+    barListeners.delete(fn);
+  };
+};
+const readNoBar = (): Bar => EMPTY;
 function useBar(id: string): Bar {
-  return useSyncExternalStore(
-    (fn) => {
-      barListeners.add(fn);
-      return () => {
-        barListeners.delete(fn);
-      };
-    },
-    () => bars.get(id) ?? EMPTY,
-    () => EMPTY,
-  );
+  const read = useCallback(() => bars.get(id) ?? EMPTY, [id]);
+  return useSyncExternalStore(subscribeBars, read, readNoBar);
 }
 
 const GREEN = "#4CC27A";
@@ -101,6 +99,8 @@ type Icons = {
   Diff: ComponentType<PluginButtonIconProps>;
 };
 const iconCache = new Map<string, Icons>();
+/** What each registration was last told, per button, so an unchanged patch isn't sent again. */
+const sentPatches = new WeakMap<object, Record<string, string>>();
 
 /** Stable icon components per workspace: a new identity would rebuild the button. */
 function iconsFor(id: string): Icons {
@@ -308,19 +308,34 @@ export function ThreadBarHost(): null {
       if (ids.includes(id)) continue;
       removeAll(set);
       all.delete(id);
+      // The workspace left: its icon components go too, or the cache grows with every one ever seen.
+      iconCache.delete(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, idKey]);
 
   // Visibility follows the state and the diff; titles follow the language. The icons redraw themselves.
   useEffect(() => {
+    // Each bar change notifies every workspace; only buttons whose title or visibility moved are
+    // sent to the host, so one thread's diff doesn't re-render every header.
     const sync = () => {
       for (const [id, set] of regs.current) {
         const bar = bars.get(id) ?? EMPTY;
-        set.state.update({ visible: !!bar.state, title: t("What the thread is doing") });
-        set.diff.update({ visible: bar.add + bar.del > 0, title: t("Review changes") });
-        set.tx.update({ title: t("Transcript") });
-        set.side.update({ title: t("Side chat") });
+        const want = {
+          state: { visible: !!bar.state, title: t("What the thread is doing") },
+          diff: { visible: bar.add + bar.del > 0, title: t("Review changes") },
+          tx: { title: t("Transcript") },
+          side: { title: t("Side chat") },
+        };
+        const prev = sentPatches.get(set) ?? {};
+        const next: Record<string, string> = {};
+        for (const key of ["state", "diff", "tx", "side"] as const) {
+          const patch = want[key];
+          const sig = JSON.stringify(patch);
+          next[key] = sig;
+          if (prev[key] !== sig) set[key].update(patch);
+        }
+        sentPatches.set(set, next);
       }
     };
     sync();
@@ -333,13 +348,19 @@ export function ThreadBarHost(): null {
   useEffect(() => {
     const all = regs.current;
     if (client) return;
-    for (const set of all.values()) removeAll(set);
+    for (const [id, set] of all) {
+      removeAll(set);
+      iconCache.delete(id);
+    }
     all.clear();
   }, [client]);
   useEffect(() => {
     const all = regs.current;
     return () => {
-      for (const set of all.values()) removeAll(set);
+      for (const [id, set] of all) {
+        removeAll(set);
+        iconCache.delete(id);
+      }
       all.clear();
     };
   }, []);

@@ -37,6 +37,8 @@ export function registerTurnAfterHook(
     if (!wires) throw new Error("Faro's feature wires are not ready.");
     // The queue's RPC holds off until this hook has read the turn and run the queue.
     if (!agent.background) markTurnEnding(agent.id);
+    // 1.24: when this session reopens, how long it sat idle picks its prompt-cache lifetime.
+    runtime.turnEnded(agent.id);
     const entriesP = outcome.kind === "completed" ? turnEntries(paseo, agent.id, turnId).catch(() => []) : null;
     // 1.23: a checks track the lead never collected stops with the lead's turn; a finished one is
     // handed to its lead if the lead still works and hasn't asked for it. A failed or cancelled
@@ -52,11 +54,17 @@ export function registerTurnAfterHook(
     // Only a review delegate has anything to hand over; every other finished turn would pay a
     // refresh RPC just to learn its kind.
     const isReview = agent.metadata?.[ROUTE_META.kind] === "review";
+    // What the hook already holds of the reviewer, so reviewHandover skips its own refresh RPC.
+    const reviewInfo = {
+      metadata: agent.metadata as Record<string, unknown> | null | undefined,
+      provider: agent.provider,
+      model: (agent as { model?: string }).model,
+    };
     const reviewNote = !isReview
       ? null
       : outcome.kind === "completed"
-        ? reviewHandover(paseo, agent.id)
-        : reviewHandover(paseo, agent.id, outcome.kind === "failed" ? outcome.error.message : outcome.reason);
+        ? reviewHandover(paseo, agent.id, undefined, reviewInfo)
+        : reviewHandover(paseo, agent.id, outcome.kind === "failed" ? outcome.error.message : outcome.reason, reviewInfo);
     if (reviewNote)
       void reviewNote
         .then((result) => (result ? steering.send(paseo, { agentId: result.leadId, text: result.text, mode: "steer", hold: false }, 0) : undefined))
@@ -157,7 +165,10 @@ export function registerTurnAfterHook(
         })
         .catch((error) => console.error("Faro: budget:", error));
     }
-    void ctx.valuesOrNull().then((current) => services.councils.onTurn(paseo, agent, turnId, outcome, current));
+    void ctx
+      .valuesOrNull()
+      .then((current) => services.councils.onTurn(paseo, agent, turnId, outcome, current))
+      .catch((error) => console.error("Faro: council:", error));
     // Cheap when nothing is pending: it only looks at an in-memory map and the agent's metadata.
     void services.restarts.onTurn(paseo, agent, outcome.kind === "completed").catch((error) => console.error("Faro: restart:", error));
     if (outcome.kind === "failed" && !agent.background && isLimitError(outcome.error.message)) {

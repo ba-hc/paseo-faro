@@ -4,6 +4,7 @@
  * so subagents end with a small JSON block and the daemon checks it against git and the check
  * before the parent reads it.
  */
+import { compressCheckOutput } from "./compress";
 
 export const WORKER_STATUSES = ["DONE", "DONE_WITH_CONCERNS", "NEEDS_CONTEXT", "BLOCKED"] as const;
 export type WorkerStatus = (typeof WORKER_STATUSES)[number];
@@ -63,6 +64,15 @@ export function parseWorkerResult(text: string | null | undefined): WorkerClaim 
 
 const WRITES = new Set(["build", "debug", "ui", "quick"]);
 
+/** A check excerpt longer than this is handed on as counts, failing tests and their assertions. */
+export const EXCERPT_MAX = 1600;
+
+/** The check's excerpt as the parent should read it: unchanged when short, structured when long. */
+export function handoverExcerpt(excerpt: string, max = EXCERPT_MAX): string {
+  if (excerpt.length <= max) return excerpt;
+  return compressCheckOutput(excerpt, { maxChars: max }).text;
+}
+
 /**
  * The status the parent should trust. `changed`: files git shows changed since the agent began
  * (dirty or committed). `check`: Faro's own run, when it ran one.
@@ -71,7 +81,7 @@ export function verifyClaim(claim: WorkerClaim | null, kind: string | null, chan
   const notes: string[] = [];
   if (!claim?.status) {
     notes.push("It ended without a status block.");
-    if (check && !check.ok) notes.push(`Faro ran the check: it fails.\n${check.excerpt}`);
+    if (check && !check.ok) notes.push(`Faro ran the check: it fails.\n${handoverExcerpt(check.excerpt)}`);
     return { status: "UNVERIFIED", notes };
   }
   let status: Verified["status"] = claim.status;
@@ -93,7 +103,7 @@ export function verifyClaim(claim: WorkerClaim | null, kind: string | null, chan
   if (check) {
     if (!check.ok) {
       if (status === "DONE") status = "DONE_WITH_CONCERNS";
-      notes.push(`Faro ran the check: it fails.${claim.checkPassed ? " (It said it passed.)" : ""}\n${check.excerpt}`);
+      notes.push(`Faro ran the check: it fails.${claim.checkPassed ? " (It said it passed.)" : ""}\n${handoverExcerpt(check.excerpt)}`);
     } else notes.push("Faro ran the check: it passes.");
   } else if (claim.status === "DONE" && claim.checkPassed !== true && kind && WRITES.has(kind)) notes.push("It doesn't say the check passed.");
   return { status, notes };

@@ -65,7 +65,7 @@ import { trackLane } from "../shared/track";
 import { readUsageTotals } from "../shared/turns";
 import { stageTask } from "./autorun";
 import { runCheck, runnableCheck } from "./check";
-import { currentBranch, mergeBranch } from "./contract-build";
+import { affectedFirst, checkRunsTests, currentBranch, mergeBranch, MICRO_REPAIR_EXCERPT } from "./contract-build";
 import { routeMeta, routeNow } from "./fleet";
 import { COMMIT_TIMEOUT_MS, git, parseNumstat } from "./git";
 import { readHardChecks } from "./hardchecks";
@@ -76,6 +76,7 @@ import { backoffDelay, isRateLimitFailure, microOutcome, microPlan, nextRateLimi
 import { SwarmBudget } from "./swarm/budget";
 import { LaneBroker, laneKey, type LanePermit, type SwarmLane } from "./swarm/lanes";
 import { HIVE_LEASE_KEY, LeaseBook, LEASE_TTL_MS, type StepLease } from "./swarm/leases";
+import { copyLeases, markLaneExhausted } from "./swarm/exhaust";
 
 const KEY = "hive";
 const PLANNER_WAIT_MS = 30 * 60_000;
@@ -119,7 +120,7 @@ const dirExists = (dir: string): Promise<boolean> => stat(dir).then((s) => s.isD
 const sinceStart = (h: Hive, now = Date.now()): number => Math.max(0, Math.round((now - Date.parse(h.startedAt)) / 1000));
 export type HiveNotice = { title: string; body: string; key: string; agentId: string | null };
 /** What Faro's own look said about a lane's work on a step: the router learns from it (1.21). */
-export type HiveLearn = { lane: string; signal: "verified" | "failed"; agentId: string };
+export type HiveLearn = { lane: string; signal: "verified" | "failed"; agentId: string; /** 1.24: how long the step had run when it was judged. */ durationMs?: number };
 
 /** The swarm runtime's knobs (1.23), nested to leave the older clock fields where they were. */
 export type SwarmClock = {
@@ -224,6 +225,12 @@ export class Hives {
   private readonly tallies = new Map<string, Promise<void>>();
   /** Swarms whose last turn has ended, so the tally that finishes last can clear the crew. */
   private readonly ended = new Set<string>();
+  /**
+   * Each swarm's models whose totals can no longer move (1.24): finished on two tallies in a row
+   * with the same totals, or archived. A tally reads only the others, so a swarm of N steps costs
+   * O(N) reads over its life instead of O(N²). Retry thaws the agents of the steps it runs again.
+   */
+  private readonly settled = new Map<string, Map<string, { totals: ReturnType<typeof readUsageTotals>; frozen: boolean }>>();
   /** The latest API seen, for a Retry call that names only its swarm. */
   private lastPaseo: PaseoApi | null = null;
   private readonly learn: ((outcome: HiveLearn) => void) | null;
@@ -237,7 +244,9 @@ export class Hives {
     this.laneBroker = new LaneBroker(clock.caps ?? clock.swarm?.caps ?? {}, this.nowMs);
     const store = {
       read: () => faroState.get<Record<string, StepLease>>(HIVE_LEASE_KEY) ?? {},
-      write: (all: Record<string, StepLease>) => faroState.set(HIVE_LEASE_KEY, JSON.parse(JSON.stringify(all)) as never),
+      // A shallow copy of each lease (flat records): a heartbeat every minute must not round-trip the
+      // whole map through JSON.
+      write: (all: Record<string, StepLease>) => faroState.set(HIVE_LEASE_KEY, copyLeases(all) as never),
     };
     this.leases = new LeaseBook({
       now: this.nowMs,
@@ -263,13 +272,36 @@ export class Hives {
       if (delayMs > 0) await this.nap(delayMs);
       const crew = [...(this.crew.get(id) ?? [])];
       if (!crew.length) return;
+      const seen = this.settled.get(id) ?? this.settled.set(id, new Map()).get(id)!;
+      const record = this.all()[id];
+      /** A step (or the planner) Faro is done with: its model gets no new turn unless Retry thaws it. */
+      const stepDone = (step: number | null): boolean => {
+        if (!record) return false;
+        if (step === null) return record.planner.state !== "run";
+        const state = record.steps[step]?.state;
+        return state === "ok" || state === "failed" || state === "skipped";
+      };
       const reads = await Promise.all(
-        crew.map(([agentId]) =>
-          Promise.resolve()
+        crew.map(([agentId, step]) => {
+          const kept = seen.get(agentId);
+          if (kept?.frozen) return Promise.resolve(kept.totals);
+          return Promise.resolve()
             .then(() => paseo.agents.ref(agentId).refresh())
-            .then((r) => readUsageTotals((r?.agent as { metadata?: Record<string, unknown> | null } | undefined)?.metadata))
-            .catch(() => null),
-        ),
+            .then((r) => {
+              const agent = r?.agent as { metadata?: Record<string, unknown> | null; status?: string; archivedAt?: string | null } | undefined;
+              const totals = readUsageTotals(agent?.metadata);
+              const idle = !!agent && agent.status !== "running" && agent.status !== "initializing";
+              const finished = !!agent?.archivedAt || (idle && stepDone(step));
+              if (!finished) seen.delete(agentId);
+              else {
+                // Frozen on the second finished read with unchanged totals: the turn-end write has landed.
+                const same = !!kept && (kept.totals?.tokens ?? 0) === (totals?.tokens ?? 0) && (kept.totals?.usd ?? null) === (totals?.usd ?? null);
+                seen.set(agentId, { totals, frozen: same });
+              }
+              return totals;
+            })
+            .catch(() => kept?.totals ?? null);
+        }),
       );
       const spend = hiveSpend(reads);
       if (!spend) return;
@@ -291,6 +323,7 @@ export class Hives {
         // A turn that ended just after the last tally queued one more read: it clears the crew instead.
         if (this.tallies.get(id) === marker.promise && this.ended.has(id)) {
           this.crew.delete(id);
+          this.settled.delete(id);
           this.tallies.delete(id);
           this.ended.delete(id);
         }
@@ -301,10 +334,11 @@ export class Hives {
   }
 
   /** What Faro's look said about a lane's turn on a step, for the router. Never once Stop was pressed. */
-  private judged(id: string, pick: Pick, agentId: string | null, ok: boolean): void {
+  private judged(id: string, pick: Pick, agentId: string | null, ok: boolean, since?: number): void {
     if (!this.learn || !agentId || this.halted(id)) return;
     try {
-      this.learn({ lane: trackLane(pick.lane.provider, pick.lane.model), signal: ok ? "verified" : "failed", agentId });
+      const durationMs = since !== undefined ? Math.max(0, this.nowMs() - since) : undefined;
+      this.learn({ lane: trackLane(pick.lane.provider, pick.lane.model), signal: ok ? "verified" : "failed", agentId, ...(durationMs !== undefined ? { durationMs } : {}) });
     } catch {
       // Learning is best effort.
     }
@@ -449,7 +483,7 @@ export class Hives {
       delete all[old];
       for (const key of this.stepSpaces.keys()) if (key.startsWith(`${old}:`)) this.stepSpaces.delete(key);
     }
-    faroState.set(KEY, JSON.parse(JSON.stringify(all)));
+    faroState.set(KEY, all as never);
   }
 
   private patch(id: string, change: Partial<Hive> | ((h: Hive) => Partial<Hive>)): Hive | null {
@@ -611,7 +645,9 @@ export class Hives {
       return { ok: false, retried: [], message: "The swarm is still running: let it finish or stop it first." };
     }
     if (h.state === "done") return { ok: false, retried: [], message: "Every step already merged: there is nothing to retry." };
-    const failed = h.steps.flatMap((s, i) => (s.state === "failed" ? [i] : []));
+    // A stopped swarm may also hold steps a restart queued again (their lease expired) or that
+    // never started: they resume with the failed ones, instead of staying "wait" forever.
+    const failed = h.steps.flatMap((s, i) => (s.state === "failed" || (h.state === "stopped" && s.state === "wait") ? [i] : []));
     if (!failed.length) return { ok: false, retried: [], message: "No step failed: there is nothing to retry." };
     let chosen = failed;
     if (steps) {
@@ -619,6 +655,9 @@ export class Hives {
       chosen = failed.filter((i) => asked.has(i));
       if (!chosen.length) return { ok: false, retried: [], message: "Only failed steps can be retried." };
     }
+    // The models of the steps run again may take new turns: their totals are live again.
+    const thawed = this.settled.get(id);
+    if (thawed) for (const [agentId, step] of this.crew.get(id) ?? []) if (step !== null && chosen.includes(step)) thawed.delete(agentId);
     const budget = this.budgetReason(id);
     if (budget) return { ok: false, retried: [], message: `The swarm's budget was reached: ${budget}.` };
     if (!paseo) return { ok: false, retried: [], message: "The swarm has no daemon to retry with." };
@@ -690,7 +729,19 @@ export class Hives {
         this.leases.releaseHive(k);
       }
     }
-    if (changed) faroState.set(KEY, JSON.parse(JSON.stringify(all)));
+    if (changed) faroState.set(KEY, all as never);
+  }
+
+  /**
+   * The plugin is unloading: cancel every wait for a subscription slot and wake every swarm's
+   * waits, so nothing in this instance keeps a promise or a permit queue alive.
+   */
+  dispose(): void {
+    // As a Stop would: a step whose slot wait is cancelled reads "Stopped", not "never got a slot".
+    for (const id of this.live) this.stops.add(id);
+    for (const entry of this.wakes.values()) entry.wake();
+    for (const aborter of this.aborters.values()) aborter.abort();
+    this.laneBroker.dispose();
   }
 
   /** Makes the swarm's worktree and starts the planner; the rest runs in the background. */
@@ -699,7 +750,7 @@ export class Hives {
     const size = Math.max(2, Math.min(8, Math.round(input.size)));
     const task = input.task.trim();
     const title = task.split("\n")[0]!.slice(0, 54);
-    const planPick = (await routeNow(paseo, values, { kind: "plan", cheap: true }, input.cwd)).picks[0];
+    const planPick = (await routeNow(paseo, values, { kind: "plan", cheap: true }, input.cwd, false, undefined, this.nowMs())).picks[0];
     if (!planPick || planPick.score <= -5) throw new Error("No model has quota to plan the swarm.");
     const check = await runnableCheck(input.cwd).catch(() => null);
     const ws = (await paseo.workspaces.create({ source: { kind: "worktree", cwd: input.cwd, projectId: input.projectId, action: "branch-off" }, title: `Swarm · ${title}` } as never)) as unknown as Created;
@@ -1032,7 +1083,7 @@ export class Hives {
    * for three vendors used to pull a mid-tier model in for a third of the steps.
    */
   private async cheapPicks(paseo: PaseoApi, values: FaroValues | null, cwd: string, n: number): Promise<Pick[]> {
-    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: Math.min(3, Math.max(1, n)) }, cwd);
+    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: Math.min(3, Math.max(1, n)) }, cwd, false, undefined, this.nowMs());
     const usable = r.picks.filter((p) => p.score > -5);
     const fast = usable.filter((p) => p.lane.tier === "fast");
     return fast.length ? fast : usable;
@@ -1054,7 +1105,7 @@ export class Hives {
    * this is the same-rung hop Hives takes after its own retries run out.
    */
   private async fallbackPick(paseo: PaseoApi, values: FaroValues | null, cwd: string, failed: Pick, tried: ReadonlySet<string>): Promise<Pick | null> {
-    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: 6 }, cwd, { fresh: true }).catch(() => null);
+    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: 6 }, cwd, { fresh: true }, undefined, this.nowMs()).catch(() => null);
     if (!r) return null;
     return (
       r.ranked.find(
@@ -1158,6 +1209,8 @@ export class Hives {
       // a pinned hive step may hop to another vendor at the same tier instead of stalling.
       if (isRateLimitFailure(r.end)) {
         if (limits >= tries) {
+          // The gateway is out, not only this step: siblings route around it from now on.
+          if (lane) markLaneExhausted(lane, r.end.error ?? null, this.nowMs());
           const next = this.clock.crossVendorFallback !== false && failover && lane ? await failover.hop(lane).catch(() => null) : null;
           if (next) {
             await active.archive().catch(() => undefined);
@@ -1199,7 +1252,7 @@ export class Hives {
    * removed or loosened test, a secret), then the check. Leaves the worktree staged when it passes,
    * unstaged when it doesn't, so the next model sees its changes in `git diff`.
    */
-  private async verdict(id: string, step: Step, dir: string, fork: string | null, check: string | null): Promise<Verdict> {
+  private async verdict(id: string, step: Step, dir: string, fork: string | null, check: string | null, opts: { affectedFirst?: boolean } = {}): Promise<Verdict> {
     this.leaseBeat(id, step.index);
     const { staged } = await stageTask(dir);
     if (!staged) return { ok: false, kind: "empty", failure: null, note: "It changed nothing." };
@@ -1222,6 +1275,14 @@ export class Hives {
     if (check) {
       this.step(id, step.index, { state: "check" });
       this.leaseBeat(id, step.index);
+      // 1.24, the affected-only inner loop: after a repair turn, the tests that reach the change run
+      // first; a failure there sends the step on without the full check. A pass is never enough:
+      // the full check below is always the gate.
+      if (opts.affectedFirst && checkRunsTests(check)) {
+        const fast = await affectedFirst(dir, fork);
+        this.leaseBeat(id, step.index);
+        if (fast && !fast.ok) return miss(microOutcome({ staged, changed, outside, holds, check: { ok: false, command: fast.command, failure: failureExcerpt(fast.output, MICRO_REPAIR_EXCERPT) } }));
+      }
       const run = await runCheck(dir);
       this.leaseBeat(id, step.index);
       result = microOutcome({
@@ -1529,27 +1590,29 @@ export class Hives {
         v = await this.verdict(id, step, dir, fork, h.check);
         if (v.ok) {
           await git(dir, ["commit", "-q", "-m", `Swarm step ${step.index + 1}: ${step.text}`.slice(0, 200)], { timeout: COMMIT_TIMEOUT_MS });
-          this.judged(id, lanePick, current, true);
+          this.judged(id, lanePick, current, true, started);
           this.step(id, step.index, { secs: secs(), note: "Checked and merged from its worktree with no new tokens." });
           return { ok: true, branch };
         }
-        this.judged(id, lanePick, current, false);
+        this.judged(id, lanePick, current, false, started);
       }
 
       // Rung 2: the same model once more, its context still warm, with what Faro saw.
       if (!v.ok && end.status === "idle" && !this.halted(id)) {
         this.step(id, step.index, { state: "run", rung: "repair", note: repairNote(v.kind, !!end.overran), rate: null });
-        end = await this.settle(id, handle, handle.run(repairPrompt(step, h.check, v.failure, v.kind, !!end.overran), { timeoutMs: 2 * 60 * 60_000 }), step.index, { pick: lanePick, hop });
+        // 1.24 micro-repair: a failed check is shown as a short excerpt (the cause, not the log).
+        const failure = v.kind === "check" && v.failure ? failureExcerpt(v.failure, MICRO_REPAIR_EXCERPT) : v.failure;
+        end = await this.settle(id, handle, handle.run(repairPrompt(step, h.check, failure, v.kind, !!end.overran), { timeoutMs: 2 * 60 * 60_000 }), step.index, { pick: lanePick, hop });
         if (end.status !== "idle") return ended(end);
-        v = await this.verdict(id, step, dir, fork, h.check);
+        v = await this.verdict(id, step, dir, fork, h.check, { affectedFirst: true });
       }
       // The cheap lane's record: it passed Faro's look on its own (once more counts), or it didn't.
-      if (end.status === "idle") this.judged(id, lanePick, current, v.ok);
+      if (end.status === "idle") this.judged(id, lanePick, current, v.ok, started);
 
       // Rung 3: a model one tier up takes over the same worktree, within the swarm's share.
       let up: Pick | null = null;
       if (!v.ok && !this.halted(id) && (this.escalated.get(id) ?? 0) < escalationsAllowed(h.steps.length)) {
-        const r = await routeNow(paseo, values, { kind: "build", cheap: true, escalate: true, count: 2 }, h.root).catch(() => null);
+        const r = await routeNow(paseo, values, { kind: "build", cheap: true, escalate: true, count: 2 }, h.root, false, undefined, this.nowMs()).catch(() => null);
         up = r?.picks.find((p) => p.score > -5 && p.lane.key !== lanePick.lane.key) ?? null;
         if (up && reserve && !reserve(up.lane)) up = null;
         if (up) {
@@ -1562,7 +1625,7 @@ export class Hives {
           end = await this.settle(id, handle, began.first, step.index, { pick: lanePick, hop });
           if (end.status !== "idle") return ended(end);
           v = await this.verdict(id, step, dir, fork, h.check);
-          this.judged(id, lanePick, current, v.ok);
+          this.judged(id, lanePick, current, v.ok, started);
         }
       }
 

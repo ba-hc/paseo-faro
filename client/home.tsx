@@ -402,8 +402,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   // The same count as the sidebar's "Needs you" and the tab title.
   const waiting = useNeedsYou().refs.length;
 
-  const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}) });
-  const projectsQuery = useQuery({ queryKey: ["faro-projects", host.id], queryFn: () => paseo.projects.list() });
+  const profiles = useQuery({ queryKey: ["faro-profiles", host.id], queryFn: () => fetchProfiles({}), staleTime: 30_000 });
+  const projectsQuery = useQuery({ queryKey: ["faro-projects", host.id], queryFn: () => paseo.projects.list(), staleTime: 30_000 });
   const list: FaroProfile[] = profiles.data?.profiles ?? [];
   const models = useModels(host.id);
   const autoDefault = settings.status === "ready" ? settings.values.autoRoute : true;
@@ -558,7 +558,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     return { ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}) };
   };
 
+  const submittingRef = useRef(false);
   async function submit() {
+    if (submittingRef.current) return;
     if (!canSubmit) {
       setTriedSubmit(true);
       return;
@@ -570,6 +572,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       toast.show(t("Queued until you've caught up on review."));
       return;
     }
+    // `busy` is state and lands a render late: a double Enter or click would start two threads.
+    submittingRef.current = true;
     setBusy(true);
     try {
       const text = prompt.trim() + (planFirst ? PLAN_FIRST : "");
@@ -728,6 +732,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
+      submittingRef.current = false;
     }
   }
 

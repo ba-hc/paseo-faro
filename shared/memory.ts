@@ -11,6 +11,7 @@
 import { redactSecrets, isSecretPath } from "./redact";
 import { normPath } from "./path";
 import { relPath } from "./hardchecks";
+import { STALE_TAG, cleanHashes, combinedHash } from "./memguard";
 
 // ── The record ────────────────────────────────────────────────────────────────────────────────
 
@@ -34,6 +35,12 @@ export type MemoryRecord = {
   next: string;
   files: string[];
   at: string;
+  /** MemGuard (1.24): each named file's content hash when the note was written. Older records have none. */
+  hashes?: Record<string, string>;
+  /** One fingerprint over `hashes`. */
+  hash?: string;
+  /** When `hashes` were taken (epoch ms). */
+  verifiedAt?: number;
 };
 
 /** The room each text gets. Longer text is cut at a word with an ellipsis. */
@@ -103,6 +110,13 @@ export function cleanRecord(input: Partial<MemoryRecord> & { kind: MemoryKind })
     at,
   };
   if (typeof input.root === "string" && input.root) record.root = input.root.slice(0, 500);
+  // Only hashes of files the record names survive; a record without them is as it always was.
+  const hashes = cleanHashes(input.hashes, record.files);
+  if (hashes) {
+    record.hashes = hashes;
+    record.hash = combinedHash(hashes);
+    if (typeof input.verifiedAt === "number" && Number.isFinite(input.verifiedAt) && input.verifiedAt > 0) record.verifiedAt = Math.floor(input.verifiedAt);
+  }
   record.id = typeof input.id === "string" && input.id ? input.id.slice(0, 80) : hashId(kind, record.agentId, record.at, record.ask, record.said);
   return record;
 }
@@ -309,6 +323,8 @@ export type Hit = {
   terms: string[];
   /** The best sentence, wherever it was said. */
   snippet: string;
+  /** MemGuard: a file the record names changed since it was written. */
+  stale?: boolean;
 };
 
 const DEFAULT_KINDS: readonly MemoryKind[] = ["turn", "note", "decision"];
@@ -395,9 +411,10 @@ export function recallLine(n: number, hit: Hit, opts: { everywhere?: boolean } =
   const where = opts.everywhere && r.root ? ` [${projectName(r.root)}]` : "";
   const files = r.files.length ? ` — files: ${r.files.slice(0, 6).join(", ")}` : "";
   const thread = `(thread ${shortThread(r.agentId)})`;
-  if (r.kind === "note") return `${n}. ${dateOf(r.at)} · note ${thread}${where}${part("found", r.said, 260)}${files}`;
-  if (r.kind === "decision") return `${n}. ${dateOf(r.at)} · decision «${r.title}» ${thread}${where}${part("asked", r.ask, 160)}${part("decided", r.said, 260)}${files}`;
-  return `${n}. ${dateOf(r.at)} · «${r.title}» ${thread}${where}${part("asked", r.ask, 160)}${part("found", r.said, 260)}${part("next", r.next, 120)}${files}`;
+  const stale = hit.stale ? `${STALE_TAG} ` : "";
+  if (r.kind === "note") return `${n}. ${stale}${dateOf(r.at)} · note ${thread}${where}${part("found", r.said, 260)}${files}`;
+  if (r.kind === "decision") return `${n}. ${stale}${dateOf(r.at)} · decision «${r.title}» ${thread}${where}${part("asked", r.ask, 160)}${part("decided", r.said, 260)}${files}`;
+  return `${n}. ${stale}${dateOf(r.at)} · «${r.title}» ${thread}${where}${part("asked", r.ask, 160)}${part("found", r.said, 260)}${part("next", r.next, 120)}${files}`;
 }
 
 /** The text `faro_recall` returns: the lines that fit in 2,500 characters. */

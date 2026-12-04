@@ -11,7 +11,7 @@ import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { useAgent, usePaseo, useRpc, useWorkspace, type AgentRef } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { createContext, useContext, useEffect, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { readRecap } from "../shared/recap";
 import { readFailed } from "../shared/waiting";
@@ -40,9 +40,12 @@ import { EtaLine } from "./eta";
 export type MissionCtxValue = {
   /** Null while "Look on hover" is off: cards then open nothing on rest. */
   peek: PeekApi | null;
-  /** The thread the keyboard is on, and the one the Captain's brief is pointing at. */
-  kbId: string | null;
-  hoverId: string | null;
+  /**
+   * The thread the keyboard is on and the one the Captain's brief points at, kept in a store of their
+   * own: the context value stays the same while they move, and only the card whose own highlight
+   * changed re-renders (`useFocusOf`).
+   */
+  focus: MissionFocusStore;
   /** A card says where it is, so Space and the brief can open its peek or scroll to it. */
   register: (id: string, target: PeekTarget | null) => void;
   /** The PR of each folder, by folder; the pairs sharing files; and whether those are marked on cards. */
@@ -60,10 +63,50 @@ export type MissionCtxValue = {
   hold: (on: boolean) => void;
 };
 
-const NONE: MissionCtxValue = { peek: null, kbId: null, hoverId: null, register: () => undefined, prs: {}, pairs: [], line: "live", onPairs: () => undefined, onLink: null, nameOf: (id) => id.slice(0, 7), hold: () => undefined };
+// ── The keyboard's card and the brief's pointer ───────────────────────────────────────────────
+
+export type MissionFocus = { kbId: string | null; hoverId: string | null };
+export type MissionFocusStore = { get(): MissionFocus; set(next: MissionFocus): void; subscribe(fn: () => void): () => void };
+
+export function createFocusStore(): MissionFocusStore {
+  let now: MissionFocus = { kbId: null, hoverId: null };
+  const listeners = new Set<() => void>();
+  return {
+    get: () => now,
+    set(next) {
+      if (next.kbId === now.kbId && next.hoverId === now.hoverId) return;
+      now = { kbId: next.kbId, hoverId: next.hoverId };
+      for (const fn of Array.from(listeners)) fn();
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
+/** How a thread is highlighted: the keyboard is on it, the brief points at it, or neither. */
+export type FocusMark = "kb" | "hover" | null;
+
+export function focusMarkOf(focus: MissionFocus, id: string): FocusMark {
+  return focus.kbId === id ? "kb" : focus.hoverId === id ? "hover" : null;
+}
+
+const NO_FOCUS = createFocusStore();
+
+const NONE: MissionCtxValue = { peek: null, focus: NO_FOCUS, register: () => undefined, prs: {}, pairs: [], line: "live", onPairs: () => undefined, onLink: null, nameOf: (id) => id.slice(0, 7), hold: () => undefined };
 
 export const MissionCtx = createContext<MissionCtxValue>(NONE);
 export const useMission = (): MissionCtxValue => useContext(MissionCtx);
+
+/** This thread's highlight; re-renders only when it changes, not when another card's does. */
+export function useFocusOf(id: string): FocusMark {
+  const { focus } = useContext(MissionCtx);
+  const read = useCallback(() => focusMarkOf(focus.get(), id), [focus, id]);
+  return useSyncExternalStore(focus.subscribe, read, read);
+}
 
 // ── The live steps ────────────────────────────────────────────────────────────────────────────
 

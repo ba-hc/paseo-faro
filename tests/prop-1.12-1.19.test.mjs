@@ -188,14 +188,17 @@ test("1.19 swarms: every worker role is a worker, never the Captain", () => {
   for (const role of [CT.ROLE_SWARM, CT.ROLE_HIVE, CT.ROLE_JUDGE, CT.ROLE_CRITIC, CT.ROLE_COUNCIL, CT.ROLE_COUNCIL_CHAIR]) assert.ok(CT.WORKER_ROLES.has(role));
 });
 
-test("1.19 swarms: at most 30 % of the steps go up a tier", { todo: "counterexample: 2 steps allow 1 escalation (50 %), shared/hive.ts:236-239" }, () => {
+test("1.19 swarms: at most 30 % of the steps go up a tier, and always at least one", () => {
   forAll(
     "escalation cap",
     g.nat(30),
     (total) => {
-      if (total < 2) return true;
       const allowed = HV.escalationsAllowed(total);
-      assert.ok(allowed <= total * 0.3, `${allowed} of ${total} may escalate, which is more than 30 %`);
+      if (total <= 0) return assert.equal(allowed, 0);
+      // 1.20+: 30 % rounded up, never below one (a small swarm still gets one stronger try).
+      const cap = Math.max(1, Math.ceil(total * 0.3));
+      assert.equal(allowed, cap);
+      assert.ok(allowed <= cap, `${allowed} of ${total} may escalate, more than the cap ${cap}`);
     },
     { runs: 60, seed: 0x191012 },
   );

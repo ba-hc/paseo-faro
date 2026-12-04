@@ -1,6 +1,6 @@
 import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Braille } from "../braille";
 import { useT } from "../i18n";
@@ -14,9 +14,11 @@ import { stickyHead } from "../web";
 import { BootIn, Monogram, RowButton } from "./boot";
 import { PROJECT_LIMIT, RosterContext, TIME_LIMIT, corner, errText, faint, outer, usePublishKeys, useStop, type Fills } from "./roster";
 import { MoreRow, WorkspaceRow } from "./rows";
-import { WINDOW_SIZE, nextWindowLimit, windowSlice } from "./window";
+import { WINDOW_SIZE, nextWindowLimit, shownSignature, windowSlice } from "./window";
 
 export type ListGroup = { key: string; title?: string | null; items: readonly WorkspaceRef[] };
+
+const keyOfRef = (r: WorkspaceRef): string => r.key;
 
 /**
  * Keeps sections with >50 rows chunked into 50-row windows so initial mounts stay bounded while
@@ -44,10 +46,16 @@ export function WindowedRows({
   useEffect(() => {
     if (items.length <= WINDOW_SIZE && limit !== WINDOW_SIZE) setLimit(WINDOW_SIZE);
   }, [items.length, limit]);
-  const { slice, remaining } = windowSlice(items, limit, (r) => r.key, activeKey);
+  const { slice, remaining } = useMemo(() => windowSlice(items, limit, keyOfRef, activeKey), [items, limit, activeKey]);
+  // Only publish when the shown keys really change: parents pass a fresh `items` array per render,
+  // and echoing every new identity back through `setVisibleRows` looped forever.
+  const published = useRef<string | null>(null);
+  const signature = shownSignature(slice, keyOfRef);
   useEffect(() => {
+    if (published.current === signature) return;
+    published.current = signature;
     onShownChange?.(slice);
-  }, [slice, onShownChange]);
+  }, [signature, slice, onShownChange]);
   return (
     <>
       {slice.map(renderRow)}

@@ -208,7 +208,9 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
                   void composer.focus().catch(() => undefined);
                 } else void act.copy(text);
               }}
-              onAskSend={act.send}
+              onAskSend={async (text, done) => {
+                await act.send(text, done);
+              }}
               onOpenAgent={(agentId) => navigation?.openAgent({ agentId, serverId: host.id })}
               onRewind={() => void act.guarded("rewind", act.rewind)}
               onToggleDiff={(path, from) => void act.toggleDiff(path, from)}
@@ -222,6 +224,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
               onRemoveNote={(n) => q.setNotes((cur) => cur.filter((x) => x !== n))}
               onEditNote={(n, next) => q.setNotes((cur) => cur.map((x) => (x === n ? next : x)))}
               onKeepHunk={act.keepHunk}
+              onUnkeepHunk={act.unkeepHunk}
               onUndoHunk={act.undoHunk}
               onRemoveNoteAt={(i) => q.setNotes((cur) => cur.filter((_, j) => j !== i))}
               onClearNotes={() => q.setNotes([])}
@@ -231,7 +234,9 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
                     act.toast.error(t("No main agent here"));
                     return;
                   }
-                  await act.send(reviewMessage(q.notes), t("Review sent ({n})", { n: q.notes.length }));
+                  const ok = await act.send(reviewMessage(q.notes), t("Review sent ({n})", { n: q.notes.length }));
+                  // A failed send keeps the notes and hunk decisions, so the review can go again.
+                  if (ok !== true) return;
                   if (q.cwd) noteHouse(q.cwd, q.lead.id, q.notes);
                   const queued = q.notes.map((n) => (n as { hk?: unknown }).hk).filter((x): x is string => typeof x === "string");
                   if (queued.length) q.setDecisions((cur) => afterSend(cur, queued));

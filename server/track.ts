@@ -11,12 +11,27 @@ import type { TurnEntry } from "./turns";
 import type { PaseoApi } from "./paseo";
 import { classify, type TaskKind } from "../shared/router";
 import { ROUTE_META } from "../shared/contracts";
-import { nudgesOf, readOutcome, scoreboard, signalOfVerdict, trackLane, trackTable, TRACK_KINDS, type LaneStat, type Outcome, type Signal } from "../shared/track";
+import { nudgesOf, readOutcome, scoreboard, signalOfVerdict, trackLane, trackTable, TRACK_KINDS, type LaneStat, type Outcome, type Signal, type SizeBucket } from "../shared/track";
 
 const MAX = 4000;
 const KEEP_DAYS = 180;
 const SAVE_DELAY_MS = 2000;
 const TABLE_TTL_MS = 60_000;
+
+/** 1.24: what a turn cost and how big its task was, recorded alongside its outcome when known. */
+export type TurnSignals = { sizeBucket?: SizeBucket; durationMs?: number; costUsd?: number; tokens?: number };
+
+/** Only the finite, non-negative signals: a missing or broken one is left out of the record. */
+function signalsOf(extra: TurnSignals | null | undefined): TurnSignals {
+  if (!extra) return {};
+  const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  return {
+    ...(extra.sizeBucket ? { sizeBucket: extra.sizeBucket } : {}),
+    ...(ok(extra.durationMs) ? { durationMs: Math.round(extra.durationMs) } : {}),
+    ...(ok(extra.costUsd) ? { costUsd: extra.costUsd } : {}),
+    ...(ok(extra.tokens) ? { tokens: Math.round(extra.tokens) } : {}),
+  };
+}
 
 type TrackAgent = { id: string; provider: string; cwd?: string | null; background?: boolean; metadata?: Readonly<Record<string, unknown>> | null };
 
@@ -76,7 +91,7 @@ export class Track {
    * (one small read), the kind from how Faro routed it or, for an agent you started by hand, from
    * the words you used.
    */
-  async turn(paseo: PaseoApi, agent: TrackAgent, entries: readonly TurnEntry[], now = new Date().toISOString()): Promise<Outcome | null> {
+  async turn(paseo: PaseoApi, agent: TrackAgent, entries: readonly TurnEntry[], now = new Date().toISOString(), extra?: TurnSignals | null): Promise<Outcome | null> {
     if (agent.background || !agent.cwd) return null;
     const evidence = evidenceOf(entries, now, { cwd: agent.cwd });
     const signal = signalOfVerdict(evidence?.verdict, evidence?.edited ?? 0);
@@ -85,7 +100,17 @@ export class Track {
     const model = snap?.model ?? null;
     if (!model) return null;
     const kind = kindOf(agent.metadata, entries);
-    const outcome: Outcome = { at: now, lane: trackLane(agent.provider, model), kind, signal, agentId: agent.id };
+    const outcome: Outcome = { at: now, lane: trackLane(agent.provider, model), kind, signal, agentId: agent.id, ...signalsOf(extra) };
+    this.add(outcome);
+    return outcome;
+  }
+
+  /**
+   * 1.24: an outcome with what it cost (a swarm step, a build step): the contextual bandit's input.
+   * The signals are optional; a record without them counts exactly as before.
+   */
+  record(lane: string, kind: TaskKind, signal: Signal, extra?: TurnSignals | null, agentId?: string | null, now = new Date().toISOString()): Outcome {
+    const outcome: Outcome = { at: now, lane, kind, signal, ...(agentId ? { agentId } : {}), ...signalsOf(extra) };
     this.add(outcome);
     return outcome;
   }

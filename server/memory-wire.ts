@@ -32,6 +32,7 @@ import { memoryDismissSuggestion, memoryForget, memoryForgetProject, memoryNote,
 import { faroState } from "./state";
 import { crewView } from "./crew";
 import { MemoryStore, memory, memoryTools, projectOf } from "./memory";
+import { suggestHouseRuleFromNotes, type HouseRuleCandidate } from "./house";
 
 export type MemoryDeps = {
   values: () => Promise<FaroValues | null>;
@@ -105,6 +106,18 @@ function view(hit: Hit) {
     terms,
     score: Math.round(hit.score * 1000) / 1000,
   };
+}
+
+/**
+ * Loop 3: the House Check that what memory learned asks for. Notes and rules (and turns that read as a failure or a
+ * review finding) of one project go to `suggestHouseRuleFromNotes`; null when no lesson repeats. No RPC changes:
+ * callers (the House screen, a tool) pass the records and the checks the project has.
+ */
+export function houseRuleFromMemory(records: readonly MemoryRecord[], existing: readonly { id?: string; pattern?: string }[] = [], project?: string): HouseRuleCandidate | null {
+  const notes = records
+    .filter((r) => (!project || r.project === project) && r.kind !== "decision")
+    .map((r) => ({ id: r.id, text: r.kind === "turn" ? [r.ask, r.said].filter(Boolean).join(" ") : r.said || r.ask, kind: r.kind === "turn" ? "turn" : r.kind, files: r.files }));
+  return suggestHouseRuleFromNotes(notes, existing);
 }
 
 export function registerMemory(server: PluginServerContext, deps: MemoryDeps): MemoryWire {

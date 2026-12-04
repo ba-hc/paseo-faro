@@ -204,6 +204,9 @@ export function StackCard({ c, cwd, hostId }: { c: Colors; cwd: string; hostId: 
     queryKey: ["faro-stack", hostId, cwd],
     queryFn: () => state({ cwd }),
     enabled: !!cwd,
+    // Fresh for 15 s: a card mounting again (a tab switch) reuses it; polling stops while the window is hidden.
+    staleTime: 15_000,
+    refetchIntervalInBackground: false,
     // While a check is under way, look every couple of seconds; otherwise a slow look is enough.
     refetchInterval: (query) => (query.state.data?.job ? 2000 : 30_000),
     retry: false,

@@ -577,7 +577,7 @@ test("P25 watches and needsRunFlag: watchers are spotted, bare vitest gets --run
 
 // LIVE BUG (kept as todo): `watches` treats `tsc --watch=false` as a watcher although its first
 // branch and the third branch both honour the explicit "off". Counterexample: "tsc --watch=false".
-test("P25b watches: --watch=false is never a watcher", { todo: "counterexample: tsc --watch=false" }, () => {
+test("P25b watches: --watch=false is never a watcher", () => {
   for (const script of ["tsc --watch=false", "tsc --watchAll=false", "tsc --watch=false --noEmit"]) {
     assert.equal(Check.watches(script), false, script);
   }

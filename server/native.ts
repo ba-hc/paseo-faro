@@ -6,8 +6,11 @@
  *
  * The binary is opened lazily. Before the first use its SHA-256 is checked against
  * `native/faro-native/manifest.json`; a mismatch or a missing entry leaves the sidecar off.
- * Requests time out, one crash is restarted, and every op compared with the CLI for its first
- * three answers is disabled for the rest of the process if the two ever disagree.
+ * Requests time out, one crash is restarted, and the immutable reads (`head`, `top`) are compared
+ * with the CLI in the background for their first three answers: an op that ever disagrees is
+ * disabled for the rest of the process. The comparison never sits on the caller's path, and a
+ * mutable read (`status`, `summary`, `ls_files`, `hash_files`) is never compared at all: another
+ * agent editing between the two reads would look like a disagreement and turn it off for good.
  *
  * `FARO_NATIVE=0` forces the CLI. `FARO_NATIVE_BIN` points at another build (a fake `node`
  * script in tests works: `.js`/`.mjs`/`.cjs` is run with the current Node), and
@@ -240,7 +243,13 @@ async function spawnProcess(): Promise<void> {
     if (!enabled) return;
     if (restarts < 1) {
       restarts++;
-      void spawnProcess().catch((error) => drop(`native sidecar restart failed: ${error.message}`));
+      // Through `starting`, so a request arriving meanwhile waits for the new process's ping
+      // instead of writing to a process that is not up yet.
+      const restart = spawnProcess().finally(() => {
+        if (starting === restart) starting = null;
+      });
+      starting = restart;
+      void restart.catch((error) => drop(`native sidecar restart failed: ${error.message}`));
       return;
     }
     drop(`native sidecar exited twice (${code ?? signal ?? "unknown"}${stderr ? `: ${stderr.trim()}` : ""})`);
@@ -279,12 +288,15 @@ async function spawnProcess(): Promise<void> {
 
 async function ensureProcess(): Promise<void> {
   if (!(await inspect())) throw new Error(reason ?? "native sidecar is off");
-  // Also wait out a spawn whose ping is still in flight: the first request must not race it.
-  if (proc && !starting) return;
-  starting ??= spawnProcess().finally(() => {
-    starting = null;
+  // Wait out a spawn (or a restart) whose ping is still in flight: a request must not race it.
+  if (starting) return starting;
+  if (proc) return;
+  if (!enabled) throw new Error(reason ?? "native sidecar is off");
+  const start = spawnProcess().finally(() => {
+    if (starting === start) starting = null;
   });
-  await starting;
+  starting = start;
+  await start;
 }
 
 function sendRaw<T>(op: string, cwd: string, args: string[], timeoutMs = TIMEOUT_MS): Promise<T> {
@@ -453,26 +465,42 @@ function sameStrings(a: string[], b: string[]): boolean {
 
 // ── The public surface ─────────────────────────────────────────────────────────────────────────
 
+/** Reads that don't change under a running agent, so a later CLI read can confirm them. */
+const PARITY_OPS: ReadonlySet<NativeOp> = new Set<NativeOp>(["head", "top"]);
+/** Background comparisons still running, for tests that want to wait on them. */
+const checking = new Set<Promise<void>>();
+
 /**
  * Ask the sidecar one question. Throws when it is off, times out, crashes twice, or an op was
- * disabled: callers fall back to the CLI on any throw. The first three answers of each op are
- * compared with the CLI; a permanent disagreement disables that op for this process.
+ * disabled: callers fall back to the CLI on any throw. The first three answers of `head` and
+ * `top` are compared with the CLI in the background (never on the caller's path); a disagreement
+ * disables that op for this process. Mutable reads are never compared.
  */
 export async function nativeCall<T = unknown>(op: NativeOp, cwd: string, args: string[] = []): Promise<T> {
   if (disabledOps.has(op)) throw new Error(`native ${op} is disabled after disagreeing with git`);
   await ensureProcess();
   const data = (await sendRaw(op, cwd, args)) as T;
+  // Every op answers with an object; a bare string, number or null is a protocol failure.
+  if (!data || typeof data !== "object") throw new Error(`native ${op} answered without an object`);
   const left = parity.get(op) ?? PARITY_CALLS;
-  if (left > 0) {
+  if (PARITY_OPS.has(op) && left > 0) {
     parity.set(op, left - 1);
+    const gen = generation;
     // If the comparison itself cannot run, leave the op on: only a real answer that differs counts.
-    const agree = await sameAsCli(op, cwd, args, data).catch(() => true);
-    if (!agree) {
-      disabledOps.add(op);
-      throw new Error(`native ${op} disagreed with git; the CLI answers from now on`);
-    }
+    const job: Promise<void> = sameAsCli(op, cwd, args, data)
+      .catch(() => true)
+      .then((agree) => {
+        if (!agree && gen === generation) disabledOps.add(op);
+      })
+      .finally(() => checking.delete(job));
+    checking.add(job);
   }
   return data;
+}
+
+/** Resolves once every background parity check started so far has finished. For tests. */
+export async function nativeSettled(): Promise<void> {
+  while (checking.size) await Promise.all([...checking]);
 }
 
 /** What the sidecar is doing, for `/doctor`-style surfaces and tests. Never spawns it. */
@@ -486,6 +514,25 @@ export function nativeStatus(): NativeStatus {
     disabledOps: [...disabledOps].sort(),
     reason: forcedOff() ? "FARO_NATIVE=0" : reason,
   };
+}
+
+/**
+ * Stops the process on plugin unload, so a reload never leaves a `faro-native` behind. Pending
+ * requests fail (their callers fall back to the CLI); the decisions made so far are kept.
+ */
+export function nativeDispose(): void {
+  generation++;
+  const child = proc?.child;
+  proc = null;
+  starting = null;
+  rejectAll(new Error("native sidecar disposed"));
+  if (!child) return;
+  try {
+    child.stdin?.end();
+  } catch {
+    // already closed
+  }
+  child.kill();
 }
 
 /** Stop the process and forget every decision. Tests use it; the daemon never needs to. */

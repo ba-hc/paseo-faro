@@ -28,12 +28,14 @@ export function nextTask(plan: string): PlanTask | null {
 
 /** The plan with that line ticked. Leaves the rest byte for byte (line endings included). */
 export function tickTask(plan: string, line: number): string {
-  const eol = plan.includes("\r\n") ? "\r\n" : "\n";
-  const lines = plan.split(/\r?\n/);
-  const raw = lines[line];
+  if (!Number.isInteger(line) || line < 0) return plan;
+  // Split keeping each line's own ending, so a mixed CRLF/LF plan comes back byte for byte.
+  const parts = plan.split(/(\r?\n)/);
+  const raw = parts[line * 2];
   if (raw === undefined || !TASK.test(raw)) return plan;
-  lines[line] = raw.replace(/\[ \]/, "[x]");
-  return lines.join(eol);
+  // Only the leading checkbox of an open task: an inner "[ ]" on a done line stays as written.
+  parts[line * 2] = raw.replace(/^(\s*[-*]\s+)\[ \]/, "$1[x]");
+  return parts.join("");
 }
 
 /** Done / total, for the panel. */
@@ -120,7 +122,16 @@ export function wavesOf(steps: ReadonlyArray<{ needs: readonly number[] }>): num
  * and lower case on Windows, where `src/Foo.ts` and `src/foo.ts` are one file. A plan is written
  * by hand, so both spellings of a separator are accepted before the comparison.
  */
-export const planPath = (p: string): string => normPath(p.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""));
+export const planPath = (p: string): string =>
+  normPath(
+    p
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/\/{2,}/g, "/")
+      .replace(/^(?:\.\/)+/, "")
+      .replace(/\/(?:\.\/)+/g, "/")
+      .replace(/\/+$/, ""),
+  );
 
 /** Two lists of paths share a file: the same path, or one inside the other's folder. */
 export const overlapPaths = (a: readonly string[], b: readonly string[]): boolean =>

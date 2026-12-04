@@ -56,12 +56,15 @@ export class Claims {
     return { granted, conflicts };
   }
 
+  /** Releases this agent's claims: all of them with no `paths`, only those listed otherwise (`[]` releases none). */
   release(agentId: string, cwd?: string, paths?: readonly string[]): number {
     let n = 0;
+    if (paths !== undefined && paths.length === 0) return 0;
+    const wanted = paths?.map(clean) ?? [];
     for (const [key, list] of this.byFolder) {
       if (cwd && key !== norm(cwd)) continue;
       const keep = list.filter((c) => {
-        const drop = c.agentId === agentId && (!paths?.length || paths.map(clean).includes(c.path));
+        const drop = c.agentId === agentId && (paths === undefined || wanted.includes(c.path));
         if (drop) n++;
         return !drop;
       });

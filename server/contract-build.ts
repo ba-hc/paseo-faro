@@ -19,6 +19,7 @@ import { planSteps, tickTask, type PlanStep } from "../shared/plan";
 import { buildDag, criticalWeights, nextReady, type Dag } from "../shared/dag";
 import { laneLabel, pickConfig, type Pick } from "../shared/router";
 import { stageTask } from "./autorun";
+import { changesIn, computeAffected, runLine } from "./affected";
 import { runCheck, runnableCheck } from "./check";
 import { routeMeta, routeNow } from "./fleet";
 import { PRSPLIT_KIND } from "../shared/contract-rpc";
@@ -26,6 +27,7 @@ import { COMMIT_TIMEOUT_MS, dirtyPaths, git } from "./git";
 import { isLimitError } from "./limits";
 import { openDraftPr } from "./pr";
 import { faroState } from "./state";
+import { markLaneExhausted } from "./swarm/exhaust";
 
 const KEY = "pbuild";
 const AGENT_WAIT_MS = 60 * 60_000;
@@ -145,6 +147,59 @@ export function buildPrompt(plan: string, step: PlanStep, check: string): string
     "",
     `Do only this step. Run the project check (\`${check}\`) before you finish and fix what fails. Commit nothing, don't edit the checklist, don't push. Faro commits for you.`,
   ].join("\n");
+}
+
+/** 1.24: the most of a failure a micro-repair turn is shown. Short on purpose: the cause, not the log. */
+export const MICRO_REPAIR_EXCERPT = 1200;
+
+/**
+ * 1.24: the micro-repair turn. The same cheap model, its context still warm, is shown only a short
+ * excerpt of what failed and asked for the smallest fix, before the step is given up.
+ */
+export function microRepairPrompt(step: { text: string; files: readonly string[] }, check: string, failure: string): string {
+  const scope = step.files.length ? ` Stay inside your step (${step.files.join(", ")}).` : " Stay inside your step.";
+  return [
+    `Faro ran the project check (\`${check}\`) on your step "${step.text}" and it failed. The part that matters:`,
+    "```",
+    failureExcerpt(failure, MICRO_REPAIR_EXCERPT),
+    "```",
+    `Make the smallest change that fixes it, then run the check again.${scope} Commit nothing.`,
+    "End with two lines: what you changed, and what you checked.",
+  ].join("\n");
+}
+
+/** A check command that runs tests, so an affected-only test run can speak for part of it. */
+export function checkRunsTests(check: string | null | undefined): boolean {
+  return !!check && /\b(?:test|tests|vitest|jest|mocha|ava|pytest|unittest|go\s+test|cargo\s+(?:test|nextest)|rspec|phpunit|dotnet\s+test)\b/i.test(check);
+}
+
+export type AffectedRun = { ok: boolean; output: string; command: string; ms: number };
+
+/**
+ * 1.24, the affected-only inner loop: after a repair turn, the tests that reach what changed since
+ * `base` (server/affected.ts), run in the worktree itself, before the whole check. A failure there
+ * sends the step back without spending the full check; a pass is never the last word: the full
+ * project check always runs after it. Null when it can't say (no base, nothing changed, a config
+ * change that reaches every test, a graph too big, no runner, a time-out). Never throws.
+ */
+export async function affectedFirst(dir: string, base: string | null, opts: { timeoutMs?: number; maxCommands?: number } = {}): Promise<AffectedRun | null> {
+  if (!base || !/^[0-9a-f]{40,64}$/i.test(base)) return null;
+  try {
+    const changes = await changesIn(dir, base);
+    if (!changes.length) return null;
+    const answer = await computeAffected(dir, changes);
+    if (answer.everything || answer.tooBig || !answer.commands.length || answer.commands.length > (opts.maxCommands ?? 3)) return null;
+    let ms = 0;
+    for (const c of answer.commands) {
+      const run = await runLine(c.dir ? join(dir, c.dir) : dir, c.text, { timeoutMs: opts.timeoutMs ?? 5 * 60_000 });
+      ms += run.ms;
+      if (run.timedOut || run.stopped) return null;
+      if (!run.ok) return { ok: false, output: run.output, command: c.text, ms };
+    }
+    return { ok: true, output: "", command: answer.commands.map((c) => c.text).join(" && "), ms };
+  } catch {
+    return null;
+  }
 }
 
 /** One stacked PR per wave: which steps it holds and where it is cut. Pure, for tests. */
@@ -281,7 +336,8 @@ export class Builds {
   private put(state: BuildState): void {
     const all = this.all();
     all[normPath(state.cwd)] = state;
-    faroState.set(KEY, JSON.parse(JSON.stringify(all)));
+    // `all` is a fresh map and each state is replaced, never edited in place: no JSON round-trip needed.
+    faroState.set(KEY, all as never);
   }
 
   private patch(cwd: string, change: Partial<BuildState> | ((s: BuildState) => Partial<BuildState>)): BuildState | null {
@@ -324,7 +380,16 @@ export class Builds {
         changed = true;
       }
     }
-    if (changed) faroState.set(KEY, JSON.parse(JSON.stringify(all)));
+    if (changed) faroState.set(KEY, all as never);
+  }
+
+  /**
+   * The plugin is unloading: wake every running build's waits as a Stop would, so no step of the
+   * old instance keeps waiting up to an hour on a model or a cooldown.
+   */
+  dispose(): void {
+    for (const key of this.live) this.stops.add(key);
+    for (const entry of this.wakes.values()) entry.wake();
   }
 
   /** Starts the build in the background; throws when it can't start. Needs `parallelBuild` on, and your tap. */
@@ -547,8 +612,15 @@ export class Builds {
       lanes.set(lane, (lanes.get(lane) ?? 0) + 1);
       const ws = await paseo.workspaces.create({ source: { kind: "worktree", cwd: intCwd, projectId, action: "branch-off" }, title: `Step ${step.index + 1} · ${step.text}`.slice(0, 70) } as never);
       const dir = (ws as { directory?: string | null }).directory;
-      if (!dir) return { state: "failed", note: "Its worktree has no folder." };
+      if (!dir) {
+        // A workspace with no folder is of no use to anyone: don't leave it behind in the sidebar.
+        const wsId = (ws as { id?: string | null }).id;
+        if (wsId) await Promise.resolve().then(() => paseo.workspaces.archive(wsId)).catch((error: unknown) => console.error("Faro: build cleanup:", error));
+        return { state: "failed", note: "Its worktree has no folder." };
+      }
       const branch = await currentBranch(dir);
+      // Where the step forked: the affected-only loop reads its changes from here.
+      const fork = (await git(dir, ["rev-parse", "HEAD"]).catch(() => "")).trim() || null;
       const startAgent = async (chosen: Pick) =>
         (ws as { agents: { create(o: unknown): Promise<{ id: string }> } }).agents.create({
           config: pickConfig(chosen),
@@ -589,6 +661,8 @@ export class Builds {
         // are gone, a pinned build step may hop to another vendor at the same tier.
         if (isLimitError(done.error) && done.status !== "permission" && done.status !== "stopped") {
           if (limits >= tries) {
+            // The gateway is out, not only this step: the other steps of the batch route around it now.
+            markLaneExhausted(pick, done.error ?? null);
             const next = this.clock.crossVendorFallback !== false ? await this.fallbackPick(paseo, values, cwd, pick, tried).catch(() => null) : null;
             if (next) {
               await handle.archive().catch(() => undefined);
@@ -599,6 +673,12 @@ export class Builds {
               pick = next;
               const hopped = await startAgent(pick);
               activeAgent = hopped.id;
+              // Stop landed while the new agent was being made: it goes with the rest.
+              if (this.stops.has(key)) {
+                await paseo.agents.ref(hopped.id).archive().catch(() => undefined);
+                done = { status: "stopped" };
+                break;
+              }
               this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === step.index ? { ...x, agentId: activeAgent, note: `Its provider is rate-limited: handed to ${laneLabel(pick)}.` } : x)) }));
               handle = paseo.agents.ref(hopped.id);
               limits = 0;
@@ -626,7 +706,24 @@ export class Builds {
       // An empty step is not a built step: stage first, so no check is spent on nothing.
       const { staged } = await stageTask(dir);
       if (!staged) return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: "It changed nothing." };
-      const run = await runCheck(dir);
+      let run: { ok: boolean; output: string } = await runCheck(dir);
+      // 1.24, micro-repair: a failed check gets one quick turn on the same model, shown only the
+      // failure's excerpt, before the step is given up. The tests that reach the change run first;
+      // the full check is always the gate that merges it.
+      const ran = run as { command?: string | null; timedOut?: boolean };
+      if (!run.ok && ran.command != null && !ran.timedOut && !this.stops.has(key)) {
+        this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === step.index ? { ...x, note: "The check failed: one quick fix on the same model." } : x)) }));
+        const fixed = await waitTurn(
+          handle.run(microRepairPrompt(step, check, run.output), { timeoutMs: AGENT_WAIT_MS }).catch((error: unknown): TurnEnd => ({ status: "error", error: error instanceof Error ? error.message : String(error) })),
+        );
+        if (fixed.status === "idle" && !this.stops.has(key)) {
+          await stageTask(dir);
+          const fast = checkRunsTests(check) ? await affectedFirst(dir, fork) : null;
+          run = fast && !fast.ok ? { ok: false, output: fast.output } : await runCheck(dir);
+          if (run.ok) this.patch(cwd, (s) => ({ steps: s.steps.map((x, k) => (k === step.index ? { ...x, note: "Fixed after Faro's check." } : x)) }));
+        }
+      }
+      if (this.stops.has(key)) return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: "Stopped." };
       if (!run.ok) return { state: "failed", agentId: activeAgent, branch, cwd: dir, note: `The check failed: ${failureExcerpt(run.output, 300).split("\n")[0] ?? ""}` };
       await git(dir, ["commit", "-q", "-m", `Step ${step.index + 1}: ${step.text}`.slice(0, 200)], { timeout: COMMIT_TIMEOUT_MS });
       return { state: "ok", agentId: activeAgent, branch, cwd: dir, note: null };

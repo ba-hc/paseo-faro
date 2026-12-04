@@ -38,3 +38,12 @@ export function nextWindowLimit(current: number, total: number, chunk: number = 
   const step = Math.max(1, Math.floor(chunk));
   return Math.min(total, Math.max(step, Math.floor(current)) + step);
 }
+
+/**
+ * A stable identity for a shown slice: the same keys in the same order give the same string, so a
+ * parent can skip re-publishing a slice that only changed by array identity (the render loop that
+ * a fresh `cutRows` array per render used to start).
+ */
+export function shownSignature<T>(slice: readonly T[], keyOf: (item: T) => string): string {
+  return `${slice.length}:${slice.map(keyOf).join("\n")}`;
+}

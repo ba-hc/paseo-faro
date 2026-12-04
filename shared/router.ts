@@ -4,7 +4,7 @@
  * provider/model/effort lane and explains the pick.
  */
 import { costClass, freeTwins, knownModel, spendAllows, type SpendPolicy } from "./prices";
-import { statKey, trackLane } from "./track";
+import { lookupNudge, trackLane, type SizeBucket } from "./track";
 
 // ── Shapes ────────────────────────────────────────────────────────────────────────────────────
 
@@ -134,6 +134,11 @@ export type RouteRequest = {
    * earned from your own verified and undone turns. Absent, routing is as before.
    */
   track?: ReadonlyMap<string, { nudge: number; reason: string | null }>;
+  /**
+   * 1.24: the size of the task, for the contextual track key ("provider/model|kind|size"); the plain
+   * "provider/model|kind" nudge is used when that size has no record of its own.
+   */
+  sizeBucket?: SizeBucket;
   /** Gateways or subscriptions out of quota right now ("opencode-go", "claude"): their paid lanes are skipped. */
   exhausted?: string[];
   /** A model that ran out: its free twin on another gateway is the first fallback (same model, $0). */
@@ -819,7 +824,7 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     if (req.twinOf && freeTwins(req.twinOf).includes((lane.model ?? "").toLowerCase())) add("twin", "Free twin", 8, "the same model, free, while the paid one is out");
     if (avoid.has(lane.vendor)) add("avoid", "Same vendor as author", -8, "same vendor as the author");
     else if (avoid.size) add("avoid", "Independent vendor", 1, "different vendor from the author");
-    const learned = req.track?.get(statKey(trackLane(lane.provider, lane.model), req.kind));
+    const learned = lookupNudge(req.track, trackLane(lane.provider, lane.model), req.kind, req.sizeBucket);
     if (learned && learned.nudge) {
       add("track", "Track history", Math.max(-2, Math.min(2, learned.nudge)), learned.reason ?? undefined);
     }
