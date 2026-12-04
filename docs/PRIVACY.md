@@ -1,36 +1,25 @@
 # Faro and your data
 
-What Faro keeps, where, and the few things that ever leave your machine. In short: no telemetry, no accounts, no model call unless a feature says so.
+No telemetry, no accounts, no model call unless a feature says so.
 
+## What can leave your machine
 
-- Recaps, choices, the unverified check, the project check and the digest run locally with no model call. So do levels, What it runs and the plain-words snooze times, and so do evidence under an answer, hard checks, the reading order of changes, the peek, the review load and the stall line.
-- Some features start a model on purpose, only from your tap or your setting, and say so where you start them: the **side chat** and **Is this right?** (the end of the thread, up to 7,000 characters, and the claim, to a read-only helper; Is this right? picks another vendor when one has quota), the **guided review** (the branch's diff, to a reviewer of another vendor), **Critic** and **Critic before Auto-Run** (the plan), a contract's **planner** and **checker** (the goal and the repo, and one milestone's diff). They go to your own providers, through Paseo, with secrets masked where Faro builds the text.
-- Your level and Always rules live in Faro's host settings. A rule never holds a secret: tokens and passwords are masked before the rule is shown or saved.
-- By default nothing leaves your machine because of Faro. If you set **Decision model** to Gemini Decision 1 (through OpenCode Go or Google), the start of an **unclear** task goes to it so it can name the task kind: at most ~800 characters of prose, with code blocks dropped and keys, tokens and credentials masked first. With **Allow Approve for me** on and the switch on for a thread, a command that its rules can't settle goes to the same model, as the command text with secrets masked, up to 600 characters, and nothing else.
-- Repo trust (`~/.paseo/faro-trust.json`), the digest's last send and recent commands for Always counts (`~/.paseo/faro-state.json`), and checkpoints (dangling git objects in your repo, the last ten per thread pinned under `refs/faro/`) stay local. So does the event log behind the Graph (`~/.paseo/faro-events.jsonl`: who told whom what, secrets masked, trimmed to its newest lines at 1 MB).
-- Notifications travel through Paseo's own relay and push service, like Paseo's built-in ones.
-- The decision model's key comes from `GEMINI_API_KEY` / `GOOGLE_API_KEY` or `OPENCODE_API_KEY`, or else from OpenCode's own login file (`opencode/auth.json` under your data folder). Faro only reads it, only when that model is picked, and sends it only to that provider.
-- The pull request, CI and issue features call the GitHub CLI (`gh`) on the host, with its own login. The webhook, when you set one, gets a short JSON note (event, title, a line of detail, folder) and nothing else, with keys and tokens masked.
-- Drafts, unsent review notes and when you last looked at each thread live in this device's local storage; screenshots go to the repo's `.faro/shots/`. Faro adds its scratch files (`.faro/progress-*`, `.faro/shots/`, the ledger) to the repo's `.git/info/exclude`, which is never committed, so they stay out of `git status` and commits.
-- **Dictation** on Home uses your browser's speech recognizer. In Chrome and Edge that sends the audio to the browser maker's speech service; Faro never sees the audio, only the text. The native app and Firefox have no dictation button.
-- On desktop and web, Faro's fonts load from Google Fonts (`fonts.googleapis.com`), which sees your IP address and browser like any web font request.
-- **What worked for you** (`~/.paseo/faro-track.json`) holds one line per turn that changed files: when, the provider and model, the kind of task and how it went. No text from the turn. The newest 4,000 from the last 180 days are kept.
-- **Project memory** (`~/.paseo/faro-memory.jsonl`) holds what each finished turn asked and found, the files it touched, notes agents left and council decisions, with secrets masked; the newest 5,000, up to 4 MB. No model reads it. Agents of the same project (or, when they ask for `everywhere`, of any project on the host) can search it. Settings → Project memory turns it off or forgets a project.
-- **Someday** (`~/.paseo/faro-someday.json`) keeps your tasks, their folders and their runs. With **Use quota that would expire** on (off by default), Faro starts a model by itself, on your own subscriptions, in a worktree, and never pushes.
-- **Provenance** (`~/.paseo/faro-provenance.jsonl`) holds one line per commit a thread made: its hash and patch-id, the thread, model, kind and the ask with secrets masked; the newest 20,000. **Write a git note** (off by default) adds a ref to your repository, `refs/notes/faro`, that Faro never pushes.
-- **Where the time went** (`~/.paseo/faro-profile.json`) keeps, per project, the last 200 turns' minutes per kind of work and their time sinks, with commands masked and shortened. No other text from the turns.
-- **How long** (`~/.paseo/faro-eta.json`) keeps the last 40 turn durations per project folder, kind of work and model. No text from the turns.
-- **Checked by Faro** goes into a pull request's description, so it leaves with the PR: file paths, branch names, the check's command and the reasons you gave for keeping a finding, secrets masked. Turn it off and Open PR sends the old prompt.
-- **The proof lab** makes its throwaway copies under your temp folder (`faro-lab-*`), removes each when it's done and sweeps leftovers when the daemon starts. Its run log (per folder: when, the check's exit, a fingerprint of the files) is in `~/.paseo/faro-state.json`.
-- **Lines no test ran** runs in the proof lab's kind of throwaway copy and keeps, per folder, only the last result (counts, file paths and line ranges) in Faro's state file. Nothing is sent anywhere.
-- **New problems** and **Does it start?** run in the proof lab's kind of throwaway copy and keep, per folder, only the last result (counts, paths, line numbers and messages or error lines, secrets masked) in Faro's state file. Does it start? asks for pages on this computer only; the app it starts may reach the network as it does when you run it.
-- **Tests for this change** keeps the import graph in memory and, per folder, the last Run these result (pass or fail, the files, the last lines, secrets masked) in Faro's state file.
-- **Build size** keeps, per folder, the last comparison (file names, sizes, the build's last lines with secrets masked) in Faro's state file.
-- **Faster or slower** keeps, per folder, the last comparison (benchmark names, timings, the command's last lines with secrets masked) in Faro's state file.
-- **Written twice** keeps its index of the code in memory only, per commit, gone when the daemon restarts; the snippets it shows you and gives agents have secrets masked.
-- **Settings the change needs** keeps nothing on disk. With **Look in your local .env for the names** on, it reads the names in your local `.env` files; each value is dropped as its line is read and is never kept, shown, logged or sent, and Checked by Faro says nothing about your `.env`.
-- **Split into a stack** keeps, per folder, the last piece-by-piece check (with the check's last lines, secrets masked) in Faro's state file. It writes to your repository only when you confirm **Make the branches**: new local branches, one unsigned commit each, with no hook run.
-- **House checks** keeps your review notes per repository (`~/.paseo/faro-house.jsonl`: the last 200 per repo and 4,000 in all, secrets masked) and the suggestions you answered. It writes `.faro/config.json` only on your tap.
-- **Handle with care** keeps, per repository, counts for the files that broke often (no author, no email) in Faro's state file.
-- **Check the registry**, only when you tap it on a new npm dependency, runs `npm view` and so sends that package name to npm's public registry. Nothing else in the safety checks uses the network.
-- No telemetry and no accounts. **Insights** are counters kept on your machine (`~/.paseo/faro-insights.json`) and never sent. Apart from the fonts and the optional decision model, Faro makes no network call of its own.
+Nothing leaves because of Faro except these, each from your tap or a setting you turned on:
+
+- **Models you start on purpose.** The side chat, Is this right?, the guided review, Critic, Cross-examine, a contract's planner and checker, councils, arenas and swarms go to your own providers through Paseo, with secrets masked where Faro builds the text.
+- **The decision model**, only if you pick one (Gemini Decision 1, through OpenCode Go or Google): the start of an **unclear** task, prose only, code dropped and secrets masked; and with **Approve for me** on for a thread, the text of a command its rules can't settle, secrets masked. Its key comes from `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `OPENCODE_API_KEY` or OpenCode's login file, is read only when that model is picked, and goes only to that provider.
+- **Someday**, with **Use quota that would expire** on (off by default), starts a model by itself on your own subscriptions, in a worktree, never pushing.
+- **Checked by Faro** goes into a pull request's description, so it leaves with the PR: paths, branch names, the check's command and the reasons you gave, secrets masked.
+- **GitHub** through the `gh` CLI on the host, with its own login, for pull requests, CI and issues.
+- **Your webhook**, if you set one: a short JSON note (event, title, a line of detail, folder), secrets masked.
+- **Check the registry**, on your tap for a new npm dependency, sends that package name to npm's public registry.
+- **Notifications** travel through Paseo's own relay and push service.
+- **Fonts** load from Google Fonts on desktop and web, which sees your IP address like any web font request.
+- **Dictation** uses your browser's speech recognizer; in Chrome and Edge that sends the audio to the browser maker. Faro only sees the text.
+
+## What stays on your machine
+
+- On the host, in `~/.paseo/faro-*.json` and `faro-*.jsonl`: repo trust, Faro's state, the event log, project memory, provenance, what worked for you, time per turn, Someday, house-check notes and insights. Each is capped and trimmed, and where they hold text, secrets are masked first. The routing record, the time profile and the turn durations keep no text from your turns. Settings → Project memory turns memory off or forgets a project.
+- In your repository: checkpoints as dangling git objects (the last ten per thread pinned under `refs/faro/`), screenshots in `.faro/shots/`, and scratch files Faro lists in `.git/info/exclude`, never committed. **Write a git note** (off by default) adds `refs/notes/faro`, which Faro never pushes. Faro writes `.faro/config.json` or new branches only on your tap.
+- The proof lab's throwaway copies live in your temp folder and are removed when done. Settings Faro reads from your local `.env` are names only: each value is dropped as its line is read.
+- On each device: drafts, unsent review notes and when you last looked at each thread.

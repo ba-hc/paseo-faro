@@ -140,8 +140,10 @@ const READ_ONLY = /^(?:ls|ll|cat|head|tail|less|more|wc|stat|file|du|df|pwd|whic
  * line and a lone `&` (run in the background) start a command too; `2>&1` and `&>` are redirects.
  */
 export function commandParts(command: string): string[] {
+  // The separators alone: every part is trimmed below, and `\s*` around them made a long run of
+  // spaces quadratic (each start rescanned the whole run).
   return command
-    .split(/\s*(?:&&|\|\||;|\||\r?\n|\r|(?<![<>&])&(?![&>]))\s*/)
+    .split(/&&|\|\||;|\||\r?\n|\r|(?<![<>&])&(?![&>])/)
     .map((p) => p.trim())
     .filter(Boolean);
 }
@@ -230,7 +232,8 @@ export function broadPattern(command: string): string | null {
   if (commandParts(command).length !== 1 || classifyCommand(command).risk === "destructive") return null;
   const p = rulePattern(command, true);
   const words = p.slice(0, -2).split(" ");
-  if (words.length < 2 || NO_BROAD.test(words[0]!) || /[$`(]/.test(p)) return null;
+  // An operator glued to a word ("npm run>out") would make a rule that `ruleCovers` never matches.
+  if (words.length < 2 || NO_BROAD.test(words[0]!) || /[$`(<>;&|]/.test(p)) return null;
   return p === rulePattern(command) ? null : p;
 }
 
@@ -243,7 +246,10 @@ export function ruleCovers(pattern: string, command: string): boolean {
   if (classifyCommand(command).risk === "destructive" || spansLines(command)) return false;
   const cmd = redactSecrets(command.trim().replace(/\s+/g, " "));
   if (!pattern.endsWith(" *")) return pattern === cmd;
-  if (commandParts(cmd).length !== 1 || /[`<>]|\$\(/.test(cmd)) return false;
+  // `commandParts` drops the empty part after a trailing operator, so "npm run x &" (sent to the
+  // background, out of the turn's sight) or "npm run x |" counted as one command: any control
+  // operator at all keeps a broad rule out.
+  if (commandParts(cmd).length !== 1 || /[`<>;&|]|\$\(/.test(cmd)) return false;
   const head = pattern.slice(0, -2);
   return cmd === head || cmd.startsWith(`${head} `);
 }
@@ -257,12 +263,29 @@ export const ruleMatches = (pattern: string, past: readonly string[]): number =>
  */
 export function ownFilesOnly(paths: readonly string[], created: ReadonlySet<string>): boolean {
   if (!paths.length) return false;
-  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
-  const mine = [...created].map(norm);
+  const mine = [...created].map(foldPath).filter((c): c is string => c !== null);
   return paths.every((p) => {
-    const n = norm(p);
-    return mine.some((c) => n === c || n.startsWith(`${c}/`));
+    const n = foldPath(p);
+    return n !== null && mine.some((c) => n === c || n.startsWith(`${c}/`));
   });
+}
+
+/**
+ * A path with `/`, no `.` segments and every `..` folded, or null when it climbs above its start.
+ * A permission can name a path nobody resolved: "<made>/../../src/a.ts" starts with a folder the
+ * thread made but is not inside it. Pure string work, so the client can share it.
+ */
+export function foldPath(path: string): string | null {
+  const slashed = path.replace(/\\/g, "/");
+  const lead = /^(?:[A-Za-z]:)?\//.exec(slashed)?.[0] ?? "";
+  const parts: string[] = [];
+  for (const part of slashed.slice(lead.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part !== "..") parts.push(part);
+    else if (!parts.length) return null;
+    else parts.pop();
+  }
+  return lead + parts.join("/");
 }
 
 // ── Snooze until something happens ────────────────────────────────────────────────────────────
@@ -281,7 +304,8 @@ const hhmm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 /** Reads "in 45 min", "2h", "tomorrow 9:00", "after CI", "when #212 merges", "when I'm back", in English or Spanish. */
 export function parseWake(text: string, now: Date, pr: number | null = null): Wake | null {
   const s = text.toLowerCase().trim();
-  if (!s) return null;
+  // An invalid clock would make toISOString throw below: no wake rather than a crash.
+  if (!s || !(now instanceof Date) || !Number.isFinite(now.getTime())) return null;
   let m: RegExpMatchArray | null;
   if ((m = s.match(/#\s?(\d+)/)) && /merg|land|fusion|se fusione|se mezcle/.test(s)) return { kind: "merge", pr: Number(m[1]) };
   if (/\bci\b|checks?|pipeline|tests? pass|pasen|chequeos?/.test(s)) {

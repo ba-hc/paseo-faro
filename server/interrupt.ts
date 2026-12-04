@@ -81,7 +81,9 @@ export const INSTEAD =
   "Don't delete it. Move what you were going to delete into an archive folder inside the project (for example .archive/), then tell me where it went.";
 
 const detailOf = (request: Pending): Detail => (request.detail && typeof request.detail === "object" ? (request.detail as Detail) : {});
-const abs = (path: string, cwd: string | null | undefined) => (isAbsolute(path) || !cwd ? path : resolve(cwd, path));
+// Absolute paths are resolved too: "/repo/tmp/x/../../src/a.ts" must not pass for a file under
+// "/repo/tmp/x" when Faro checks whether a request only touches files the thread made.
+const abs = (path: string, cwd: string | null | undefined) => (isAbsolute(path) ? resolve(path) : !cwd ? path : resolve(cwd, path));
 
 /** The shell line a request runs, if it runs one. */
 export function shellOf(request: Pending): { command: string; cwd: string | null } | null {

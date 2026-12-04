@@ -32,7 +32,7 @@ Most agent apps assume you sit in front of them and read every chat. In practice
 | **Safety** | Merges are held on [a leaked key or a made-up package](docs/FLOWS.md#safety-checks) and on [migrations that drop data](docs/FLOWS.md#data-at-risk). Faro also flags [API changes that break clients](docs/FLOWS.md#breaking-for-clients), [your team's house rules](docs/FLOWS.md#house-checks), [callers a change left behind](docs/FLOWS.md#callers-not-updated), [code written twice](docs/FLOWS.md#written-twice) and [settings a change needs](docs/FLOWS.md#settings-the-change-needs). A [collision radar](docs/FLOWS.md#collision-radar) warns before two branches clash. |
 | **Review and ship** | The [Overview panel](docs/FEATURES.md#overview-panel) shows a branch's changes, review, Verify, Commit and Open PR. A [guided review](docs/FLOWS.md#guided-review) comes from another vendor. You can [split a branch into a stack](docs/FLOWS.md#split-into-a-stack). The pull request carries [Checked by Faro](docs/FLOWS.md#checked-by-faro), and Faro can [look after it](docs/FLOWS.md#look-after-this-pr) until it merges. |
 | **Memory and history** | [Project memory](docs/FEATURES.md#project-memory) of what earlier threads found. [Which thread wrote each line](docs/FEATURES.md#why-is-this-line-here). [Where a turn's time went](docs/FEATURES.md#where-the-time-went). [The cost of each turn, with Rewind and Restore](docs/FEATURES.md#turns-cost-and-undo). |
-| **Look** | Sixteen painted [themes](docs/FEATURES.md#themes), each light and dark, behind frosted glass, with text that meets WCAG AA contrast. |
+| **Look** | Painted [themes](docs/FEATURES.md#themes), each light and dark, behind frosted glass, with text that meets WCAG AA contrast. |
 
 Everything above, area by area: **[Features](docs/FEATURES.md)**. How each piece runs, as diagrams: **[Flows](docs/FLOWS.md)**.
 
@@ -82,35 +82,7 @@ Every command and keyboard shortcut is listed in [Features → Commands and keys
 
 ## How it's built
 
-| Layer | Technology |
-|---|---|
-| Host | [Paseo](https://paseo.sh) 0.18 plugin API (`@getpaseo/plugin`): app and daemon contributions, lifecycle hooks, RPCs, agent tools over MCP |
-| App side (`client/`) | TypeScript, React 19 with React Native 0.81 primitives (one codebase for desktop, web, iOS and Android), TanStack Query |
-| Daemon side (`server/`) | TypeScript on Node, Paseo's client API, `git`, and the GitHub CLI for pull requests and CI |
-| Shared (`shared/`) | Pure TypeScript used by both sides: Zod contracts, the router, the recap parser, levels, plan and diff readers |
-| Build | esbuild 0.25 with Paseo's own settings produces two committed bundles; TypeScript 5.9 typechecks |
-| Bundled libraries | Shiki (diff colours, daemon side), uFuzzy (search, app side) |
-| Tests | 121 `node:test` suites against the TypeScript sources; CI on Ubuntu and Windows |
-| Agents | Claude Code, Codex and OpenCode (DeepSeek, Gemini and others through OpenCode); optional Gemini Decision 1 to name unclear tasks |
-
-About 129,000 lines of TypeScript (app 60K, daemon 34K, shared 35K) and 39,000 lines of tests.
-
-```
-paseo-faro/
-├─ index.client.tsx   app entry: re-exports client/faro.bundle.js
-├─ index.server.ts    daemon entry: re-exports server/faro.bundle.js
-├─ client/            screens, sidebar, panels, composer items, chat cards, themes
-│  ├─ home/           Home and its composer
-│  └─ i18n/           Spanish strings
-├─ server/            hooks, RPCs, agent tools, notifications, timers
-├─ shared/            contracts and pure logic both sides use
-├─ tests/             node:test suites
-├─ scripts/           build.mjs (the bundles), gen_themes.py (the theme table)
-├─ assets/            wallpapers
-└─ docs/              features, flows, reference, architecture, operations, privacy, development
-```
-
-It is one package on purpose. Paseo loads a plugin from one folder with one app entry and one daemon entry. `shared/` is already the common layer, so splitting into a monorepo would add a build per package and nothing for users. More in [Architecture](docs/ARCHITECTURE.md).
+A [Paseo](https://paseo.sh) 0.18 plugin in TypeScript: `client/` runs in every app (React Native primitives, so one codebase covers desktop, web, iOS and Android), `server/` runs in the daemon, and `shared/` is the pure logic both use. Two prebuilt bundles are committed, so installing needs no build. Why it is one package and why it ships prebuilt: [Architecture](docs/ARCHITECTURE.md).
 
 ## Running it 24/7
 
@@ -118,18 +90,18 @@ Faro runs inside the Paseo daemon, so it is up whenever the daemon is. The deskt
 
 ## Privacy
 
-There is no telemetry and no account. Faro makes no model call unless a feature says it does, and those calls go to your own providers through Paseo, with secrets masked. What Faro keeps stays on your own machines, mostly in `~/.paseo/` on the host. Details, file by file: [Faro and your data](docs/PRIVACY.md).
+There is no telemetry and no account. Faro makes no model call unless a feature says it does, and those calls go to your own providers through Paseo, with secrets masked. What Faro keeps stays on your own machines, mostly in `~/.paseo/` on the host. Details: [Faro and your data](docs/PRIVACY.md).
 
 ## Documentation
 
 | Document | What's in it |
 |---|---|
-| [Features](docs/FEATURES.md) | Everything Faro does, area by area, plus every command and shortcut |
-| [Flows](docs/FLOWS.md) | Every path Faro takes as the code runs it: the big picture and 85 flows in 14 groups |
-| [Reference](docs/REFERENCE.md) | Settings, per-repo `.faro/config.json`, agent tools, hooks, RPCs, metadata and files |
-| [Architecture](docs/ARCHITECTURE.md) | Where the code runs, which hook drives which flow, the file map, the build |
+| [Features](docs/FEATURES.md) | What Faro does, area by area, and the keys |
+| [Flows](docs/FLOWS.md) | Every path Faro takes, as diagrams: the big picture and the flows in 14 groups |
+| [Reference](docs/REFERENCE.md) | Where settings, `.faro/config.json`, agent tools, hooks and RPCs are defined |
+| [Architecture](docs/ARCHITECTURE.md) | Where the code runs, the rules the tests hold, the decisions behind the build |
 | [Running Faro](docs/OPERATIONS.md) | Install, update, running 24/7, health checks and known limits |
-| [Faro and your data](docs/PRIVACY.md) | What is kept, where, and what can leave the machine |
+| [Faro and your data](docs/PRIVACY.md) | What can leave the machine and what stays |
 | [Developing Faro](docs/DEVELOPMENT.md) | Build, test and release |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 

@@ -22,6 +22,8 @@ export function afterTurn(q: QueueState, outcome: "completed" | "failed" | "canc
 
 /** `items` with the one at `from` moved to `to`; out-of-range indexes leave it as it was. */
 export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
+  // NaN and 1.5 slip past the range checks and `splice` would read them as 0 and 1: not an index, no move.
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return [...items];
   if (from < 0 || from >= items.length || to < 0 || to >= items.length || from === to) return [...items];
   const next = [...items];
   const [it] = next.splice(from, 1);

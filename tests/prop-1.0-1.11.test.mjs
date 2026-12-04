@@ -1250,7 +1250,18 @@ test("P58 ownFilesOnly: every path must be under one the thread created", () => 
     const made = new Set(created);
     const home = created[0] ?? "/repo/out";
     const mine = paths.map((p) => `${home}/${p.replace(/^\//, "")}`);
-    const expected = made.size > 0 && mine.length > 0 && mine.every((p) => [...made].some((c) => p === c || p.startsWith(`${c}/`)));
+    // `.` and `..` are folded before comparing: "/repo/out/.." is /repo, the folder above, not inside /repo/out.
+    const fold = (p) => {
+      const parts = [];
+      for (const s of p.split("/").slice(1)) {
+        if (!s || s === ".") continue;
+        if (s !== "..") parts.push(s);
+        else if (!parts.length) return null;
+        else parts.pop();
+      }
+      return `/${parts.join("/")}`;
+    };
+    const expected = made.size > 0 && mine.length > 0 && mine.every((p) => { const f = fold(p); return f !== null && [...made].some((c) => f === c || f.startsWith(`${c}/`)); });
     assert.equal(I.ownFilesOnly(mine, made), expected, JSON.stringify({ created, mine }));
     const spoiled = outside ? [...mine, "/repo/src/app.ts"] : mine;
     assert.equal(I.ownFilesOnly(spoiled, made), expected && !outside);

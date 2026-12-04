@@ -825,7 +825,8 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     if (avoid.has(lane.vendor)) add("avoid", "Same vendor as author", -8, "same vendor as the author");
     else if (avoid.size) add("avoid", "Independent vendor", 1, "different vendor from the author");
     const learned = lookupNudge(req.track, trackLane(lane.provider, lane.model), req.kind, req.sizeBucket);
-    if (learned && learned.nudge) {
+    // A NaN nudge (a hand-edited or overflowed table) would make the score NaN and the ranking arbitrary.
+    if (learned && Number.isFinite(learned.nudge) && learned.nudge) {
       add("track", "Track history", Math.max(-2, Math.min(2, learned.nudge)), learned.reason ?? undefined);
     }
 
@@ -869,7 +870,8 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
   // Under a ceiling, the lanes at or below it, unless none of them has quota.
   const within = ceiling === null ? ranked : ranked.filter((p) => pinnedKeys.has(p.lane.key) || TIERS.indexOf(p.lane.tier) <= ceiling);
   const pool = within.some((p) => p.score > -5) ? within : ranked;
-  const count = Math.max(1, req.count ?? 1);
+  // A NaN count would never stop the loops below and hand back every lane: one pick instead.
+  const count = Math.max(1, Number.isNaN(req.count) ? 1 : (req.count ?? 1));
   const picks: Pick[] = [];
   const vendors = new Set<string>();
   for (const p of pool) {

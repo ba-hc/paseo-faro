@@ -196,8 +196,14 @@ export function markDiff(a: readonly string[], b: readonly string[]): [boolean[]
       db[j] = false;
       i++;
       j++;
-    } else if (table[i + 1]![j]! >= table[i]![j + 1]!) i++;
-    else j++;
+    } else {
+      const down = table[i + 1]![j]!;
+      const right = table[i]![j + 1]!;
+      // On a tie, skip the line that sorts first: a rule that depends on the two lines, not on which
+      // side came first, so markDiff(b, a) is markDiff(a, b) swapped and git's side order changes nothing.
+      if (down > right || (down === right && x[i]! < y[j]!)) i++;
+      else j++;
+    }
   }
   return [da, db];
 }

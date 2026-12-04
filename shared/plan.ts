@@ -106,7 +106,8 @@ export function wavesOf(steps: ReadonlyArray<{ needs: readonly number[] }>): num
     busy.add(i);
     let wave = 1;
     for (const d of steps[i]!.needs) {
-      if (d < 0 || d >= n || d === i || busy.has(d)) continue;
+      // A need that isn't a whole step number (0.5, NaN) points nowhere: ignored like one out of range.
+      if (!Number.isInteger(d) || d < 0 || d >= n || d === i || busy.has(d)) continue;
       wave = Math.max(wave, visit(d) + 1);
     }
     busy.delete(i);
@@ -122,16 +123,23 @@ export function wavesOf(steps: ReadonlyArray<{ needs: readonly number[] }>): num
  * and lower case on Windows, where `src/Foo.ts` and `src/foo.ts` are one file. A plan is written
  * by hand, so both spellings of a separator are accepted before the comparison.
  */
-export const planPath = (p: string): string =>
-  normPath(
-    p
+export const planPath = (p: string): string => {
+  // Repeated until nothing changes: taking off a trailing "/" can leave a space ("src/a.ts /"), and
+  // taking off a leading "./" can leave one too ("./ a.ts"), so one pass alone was not idempotent.
+  let out = p;
+  for (;;) {
+    const next = out
       .trim()
       .replace(/\\/g, "/")
       .replace(/\/{2,}/g, "/")
       .replace(/^(?:\.\/)+/, "")
       .replace(/\/(?:\.\/)+/g, "/")
-      .replace(/\/+$/, ""),
-  );
+      .replace(/\/+$/, "");
+    if (next === out) break;
+    out = next;
+  }
+  return normPath(out);
+};
 
 /** Two lists of paths share a file: the same path, or one inside the other's folder. */
 export const overlapPaths = (a: readonly string[], b: readonly string[]): boolean =>
@@ -162,7 +170,8 @@ export function stepsClash(a: { files: readonly string[] }, b: { files: readonly
 export function planBatches(steps: ReadonlyArray<{ needs: readonly number[]; files: readonly string[] }>, cap: number, opts: BatchOpts = {}): number[][] {
   const waves = wavesOf(steps);
   const top = Math.max(0, ...waves);
-  const width = Math.max(1, Math.floor(cap));
+  // NaN would make every batch empty and loop forever; Infinity still means no cap.
+  const width = Number.isNaN(cap) ? 1 : Math.max(1, Math.floor(cap));
   const out: number[][] = [];
   for (let w = 1; w <= top; w++) {
     let rest = waves.flatMap((x, i) => (x === w ? [i] : []));
@@ -194,7 +203,7 @@ export function needsCycle(steps: ReadonlyArray<{ needs: readonly number[] }>): 
     while (stack.length) {
       const d = stack.pop()!;
       if (d === to) return true;
-      if (d < 0 || d >= n || seen.has(d)) continue;
+      if (!Number.isInteger(d) || d < 0 || d >= n || seen.has(d)) continue;
       seen.add(d);
       stack.push(...steps[d]!.needs);
     }
@@ -251,7 +260,7 @@ export function doomedSteps(order: RollOrder, state: RollState): number[] {
  * Within those, a step no longer waits for the slowest of its batch. Pure, for tests.
  */
 export function rollingStarts(steps: ReadonlyArray<{ files: readonly string[] }>, cap: number, state: RollState, order: RollOrder): number[] {
-  const width = Math.max(1, Math.floor(cap));
+  const width = Number.isNaN(cap) ? 1 : Math.max(1, Math.floor(cap));
   const byRank = [...steps.keys()].sort((a, b) => order.rank[a]! - order.rank[b]!);
   const running = new Set(state.running);
   const chosen = new Set<number>();
@@ -273,6 +282,12 @@ export function rollingStarts(steps: ReadonlyArray<{ files: readonly string[] }>
   return out;
 }
 
+/** A step's duration for the simulators: a NaN one (it would never equal the clock, so a step never ends) counts as 0. */
+const durOf = (dur: readonly number[], i: number): number => {
+  const d = dur[i] ?? 0;
+  return Number.isNaN(d) ? 0 : Math.max(0, d);
+};
+
 export type Schedule = { start: Array<number | null>; end: Array<number | null>; makespan: number };
 
 /** The swarm's run as `rollingStarts` plays it, for steps that take `dur` (and fail in `fails`). Pure, for tests and estimates. */
@@ -292,7 +307,7 @@ export function rollingSchedule(steps: ReadonlyArray<{ needs: readonly number[];
       started.add(i);
       running.add(i);
       start[i] = t;
-      end[i] = t + Math.max(0, dur[i] ?? 0);
+      end[i] = t + durOf(dur, i);
     }
     if (!running.size) break;
     t = Math.min(...[...running].map((i) => end[i]!));
@@ -321,7 +336,7 @@ export function barrierSchedule(steps: ReadonlyArray<{ needs: readonly number[];
         continue;
       }
       start[i] = t;
-      end[i] = t + Math.max(0, dur[i] ?? 0);
+      end[i] = t + durOf(dur, i);
       last = Math.max(last, end[i]!);
       if (opts.fails?.has(i)) dead.add(i);
     }

@@ -111,7 +111,8 @@ export function dialectOf(path: string): Dialect | null {
 /** For a snippet that comes without a file name: braces and semicolons say C family; a `def` or a colon at the end of a line says Python. */
 export function guessDialect(code: string): Dialect {
   const c = (code.match(/[{};]/g) ?? []).length;
-  const p = (code.match(/^\s*(?:def |elif |else:|try:|except\b|class \w+.*:\s*$)|:\s*$/gm) ?? []).length;
+  // Horizontal space only: `\s` also took line breaks, so a run of blank lines was rescanned from every line start.
+  const p = (code.match(/^[^\S\r\n\u2028\u2029]*(?:def |elif |else:|try:|except\b|class \w+.*:[^\S\r\n\u2028\u2029]*$)|:[^\S\r\n\u2028\u2029]*$/gm) ?? []).length;
   if (p > 0 && p * 2 >= c) return DIALECTS.py!;
   return DIALECTS.js!;
 }

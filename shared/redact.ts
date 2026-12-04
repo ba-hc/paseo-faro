@@ -8,7 +8,8 @@ const PATTERNS: ReadonlyArray<[RegExp, string]> = [
   // PEM blocks.
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[private key]"],
   // URLs with credentials: postgres://user:pass@host, https://user:token@…
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, "$1[credentials]@"],
+  // The scheme is bounded: unbounded, a long dotted run ("a.b.c.…") was rescanned from every word start.
+  [/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/:@]+:[^\s/@]+@/gi, "$1[credentials]@"],
   // JWTs.
   [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}\b/g, "[jwt]"],
   // Well-known key shapes.
@@ -24,7 +25,9 @@ const PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b(authorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s"']+/gi, "$1[redacted]"],
   [/\bbearer\s+[A-Za-z0-9._~+/=-]{16,}/gi, "Bearer [redacted]"],
   // KEY=value and "key": "value" where the name says secret.
-  [/\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Z0-9_]*\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1[redacted]"],
+  // A quoted value takes what is glued to it too: the shell reads TOKEN="sk"live_x as one word, and
+  // leaving `live_x` behind both leaked it and made a second pass redact more than the first.
+  [/\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Z0-9_]*\s*[=:]\s*)("[^"]*"\S*|'[^']*'\S*|\S+)/gi, "$1[redacted]"],
   [/("(?:[a-z_]*?)(?:secret|token|password|api_?key|private_?key|access_?key)[a-z_]*"\s*:\s*)"[^"]*"/gi, '$1"[redacted]"'],
   // Long opaque strings (hex or base64-ish) on their own.
   [/\b[A-Fa-f0-9]{40,}\b/g, "[hex]"],

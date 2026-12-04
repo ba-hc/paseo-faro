@@ -54,6 +54,19 @@ const isKind = (v: unknown): v is MemoryKind => typeof v === "string" && (MEMORY
 /** One line, secrets masked, at most `max` characters (cut at a word). */
 export function clipText(text: unknown, max: number): string {
   if (typeof text !== "string") return "";
+  // A record is cleaned again every time it is read back, so this must be idempotent. One pass is
+  // not: a "…" after a secret-named value ("TOKEN: [redacted]…") is eaten by the next redaction, and
+  // a cut can leave exactly the 40 characters an AWS secret is. A few more passes settle it.
+  let out = clipOnce(text, max);
+  for (let i = 0; i < 4; i++) {
+    const again = clipOnce(out, max);
+    if (again === out) break;
+    out = again;
+  }
+  return out;
+}
+
+function clipOnce(text: string, max: number): string {
   const flat = redactSecrets(text).replace(/\s+/g, " ").trim();
   if (flat.length <= max) return flat;
   const cut = flat.slice(0, Math.max(1, max - 1));
@@ -82,7 +95,7 @@ function cleanFiles(files: unknown): string[] {
   for (const f of files) {
     if (typeof f !== "string") continue;
     // One line each: a path with a newline would otherwise add a line to what an agent reads back.
-    const path = f.trim().replace(/\\/g, "/").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, CAPS.file);
+    const path = f.trim().replace(/\\/g, "/").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, CAPS.file).trim();
     // A key or an env file's name says little, but there is no reason to keep it here.
     if (!path || isSecretPath(path) || isSecretPath(path.trim()) || out.includes(path)) continue;
     out.push(path);

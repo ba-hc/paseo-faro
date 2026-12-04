@@ -280,7 +280,8 @@ const LINE_FORMATS: ReadonlyArray<(line: string, opts: ParseOpts) => Problem | n
 
 /** The generic reader and every known one: JSON when it is ESLint's or pyright's, else line by line. For commands the config names. */
 export function parseAny(raw: string, opts: ParseOpts = {}): Problem[] {
-  if (/^\s*[[{]/m.test(raw)) {
+  // Horizontal space only (a later line start still matches): `\s*` rescanned a run of blank lines from every line start.
+  if (/^[^\S\r\n\u2028\u2029]*[[{]/m.test(raw)) {
     const eslint = parseEslint(raw, opts);
     if (eslint) return eslint;
     const pyright = parsePyright(raw, opts);

@@ -35,7 +35,8 @@ export function cleanHashes(hashes: unknown, files?: readonly string[]): Record<
   const out: Record<string, string> = {};
   let n = 0;
   for (const [file, hash] of Object.entries(hashes as Record<string, unknown>)) {
-    if (typeof hash !== "string" || !HEX.test(hash) || !file || file.length > 200) continue;
+    // "__proto__" can't be stored as a key of a plain object: counting it returned {} instead of undefined.
+    if (typeof hash !== "string" || !HEX.test(hash) || !file || file.length > 200 || file === "__proto__") continue;
     if (files && !files.includes(file)) continue;
     out[file] = hash.toLowerCase();
     if (++n >= MAX_FILES) break;

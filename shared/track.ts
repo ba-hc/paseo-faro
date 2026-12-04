@@ -118,7 +118,8 @@ export function lookupNudge<T>(table: ReadonlyMap<string, T> | undefined | null,
 }
 
 const DAY = 86_400_000;
-const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+/** NaN-safe: a NaN (an overflowed mean, a bad option) lands on 0 when 0 is in range, else on `lo`, never through. */
+const clamp = (n: number, lo: number, hi: number) => (Number.isNaN(n) ? (lo <= 0 && 0 <= hi ? 0 : lo) : Math.min(hi, Math.max(lo, n)));
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Beta(2, 2) smoothing: two good and two bad turns imagined, so three in a row say little. */
@@ -168,7 +169,9 @@ const mean = (xs: readonly number[]) => xs.reduce((s, x) => s + x, 0) / xs.lengt
  */
 export function trackTable(outcomes: readonly Outcome[], now = Date.now(), options: Partial<TrackOptions> = {}): Map<string, LaneStat> {
   const o = { ...TRACK_DEFAULTS, ...options };
-  const maxNudge = clamp(o.maxNudge, 0, MAX_NUDGE);
+  const maxNudge = clamp(Number.isNaN(o.maxNudge) ? MAX_NUDGE : o.maxNudge, 0, MAX_NUDGE);
+  // A half-life that is not a positive number would make every weight NaN (0/0) or 0: use the default.
+  const halfLife = o.halfLifeDays > 0 ? o.halfLifeDays : TRACK_DEFAULTS.halfLifeDays;
   const acc = new Map<string, Acc>();
   const fresh = (lane: string, kind: TaskKind, size: SizeBucket | undefined): Acc => ({
     lane,
@@ -195,7 +198,8 @@ export function trackTable(outcomes: readonly Outcome[], now = Date.now(), optio
     if (!r || !r.lane || !TRACK_KINDS.includes(r.kind)) continue;
     const at = Date.parse(r.at);
     if (!Number.isFinite(at)) continue;
-    const weight = 0.5 ** (Math.max(0, now - at) / DAY / o.halfLifeDays);
+    const weight = 0.5 ** (Math.max(0, now - at) / DAY / halfLife);
+    if (!Number.isFinite(weight)) continue;
     const size = r.sizeBucket && SIZE_BUCKETS.includes(r.sizeBucket) ? r.sizeBucket : undefined;
     const keys: Array<[string, SizeBucket | undefined]> = [[statKey(r.lane, r.kind), undefined]];
     if (size) keys.push([statKey(r.lane, r.kind, size), size]);
@@ -248,7 +252,8 @@ export function trackTable(outcomes: readonly Outcome[], now = Date.now(), optio
   const relative = (mine: number | null, all: readonly number[] | undefined): number | null => {
     if (mine === null || !all || all.length < 2) return null;
     const ref = mean(all);
-    if (!(ref > 0)) return null;
+    // An overflowed mean (durations near Number.MAX_VALUE) has no meaningful ratio: no speed signal.
+    if (!(ref > 0) || !Number.isFinite(ref) || !Number.isFinite(mine)) return null;
     return clamp(-Math.log2(Math.max(mine, ref / 1000) / ref) / 2, -1, 1);
   };
 

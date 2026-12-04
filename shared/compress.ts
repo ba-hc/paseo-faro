@@ -60,7 +60,8 @@ export function cleanLines(raw: string): string[] {
     .split("\n")
     .map((l) => {
       const parts = l.split("\r");
-      return (parts[parts.length - 1] ?? "").replace(/\s+$/, "");
+      // trimEnd strips the same characters as /\s+$/ without rescanning a long run of tabs from each start.
+      return (parts[parts.length - 1] ?? "").trimEnd();
     });
   const out: string[] = [];
   let last: string | null = null;

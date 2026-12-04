@@ -1,8 +1,6 @@
 # Faro flows
 
-Every path Faro takes, as the code runs it, in one place: the big picture, then 85 flows in 14 groups. Numbers are the defaults; the setting that changes one is named next to it. Nothing in these flows calls a model unless it says so.
-
-What each feature is for: [Features](FEATURES.md). Settings, hooks and RPCs: [Reference](REFERENCE.md).
+Every path Faro takes, in one place: the big picture, then the flows in 14 groups. The diagrams show the defaults; the code is the source of truth for numbers, settings and RPCs.
 
 **How to read them.** Every diagram uses the same five colours:
 
@@ -39,8 +37,6 @@ flowchart LR
 ---
 
 ## The big picture
-
-One task, from the moment you type it to the merged pull request. Every stage has its own flows below.
 
 ```mermaid
 flowchart TD
@@ -94,11 +90,7 @@ flowchart TD
 
 ## Starting work
 
-From a prompt on Home to a running agent with the right model and prompt.
-
 ### From Home to a running agent
-
-Runs in the app. The daemon takes over once the agent exists.
 
 ```mermaid
 flowchart TD
@@ -132,8 +124,6 @@ flowchart TD
 
 ### What every agent gets
 
-As an agent opens, Faro appends to its system prompt, always in this order and with nothing time-dependent, so the providers' prompt cache stays warm. The reads behind them (the check, the repo rules, the house checks, the workhorses) all start at once, and none waits on the daemon's usage read: an agent opens in about 100 ms.
-
 ```mermaid
 flowchart TD
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
@@ -155,8 +145,6 @@ flowchart TD
 ```
 
 ### Picking a model
-
-The same router serves Auto on Home, `faro_route`, `faro_delegate`, councils, arenas, the Captain, Escalate, Auto-Run and schedules.
 
 ```mermaid
 flowchart TD
@@ -184,41 +172,7 @@ flowchart TD
     OK -->|no| NONE["Nobody to delegate to"]:::quiet
 ```
 
-What moves a lane up or down:
-
-| Factor | Points |
-|---|---|
-| Pinned for this kind (Settings → Routing, or the repo's `route`) | +20 |
-| A model that bills extra credits (Fable, Astra), not pinned | −10 |
-| A workhorse, for build, explore and quick | +5 (other unpinned lanes −2, and vendor lead doesn't count) |
-| The vendor that leads for this kind, second, third | +3, +2, +1 |
-| Tier the kind wants (plan, debug, review, ui: strongest · build: standard · explore, quick: fast), one step off, further | +2.5, +1, −0.5 |
-| The provider's default model | +0.3 |
-| Each agent already running on that subscription | −1.2, down to −6 |
-| Each version behind the newest | −0.5, down to −1.5 |
-| Free, alpha, preview or beta, not pinned (a free OpenCode lane is scored by the price rows instead) | −3 |
-| Free OpenCode model with a track record (DeepSeek, GLM, Qwen…), for build, explore, quick and review · a stealth or alpha one | +1.5 · 0 |
-| Free OpenCode model, for plan, debug and UI · a stealth or alpha one | −1 · −3 |
-| Cheap OpenCode model (at most $0.20 in / $0.70 out per MTok) | +0.5 |
-| A paid lane on a gateway that ran out of quota (until its reset, 6 h when unknown) | −12 |
-| The free twin of the model that just hit its limit | +8 |
-| OpenCode Zen (per use), not pinned | −1.5 |
-| A vendor to avoid (a delegated review, Escalate, the arena judge) | −8, and +1 for every other vendor |
-| Quota: no usage report | +0.75 |
-| Quota: an account problem | −6 |
-| Quota: below the reserve (10 %, Minimum reserve) | −12 |
-| Quota: share left | +1.5 × share |
-| Quota: runs out within 6 h, before it resets | −1.5 |
-| A strongest-tier lane burning its week too fast | up to −2 |
-| A strongest-tier lane for build, ui, explore or quick, under 30 % of the week left | −1.5 |
-| The week resets within 24 h with over 40 % left | +0.8 |
-| Your record with this model for this kind of task (six turns or more) | up to ±2 |
-
-The strategy shifts the tier a kind wants: quality one up, saver one down, Escalate one up. Effort by kind: plan high, build medium, debug high, review high, ui high, explore low, quick low; saver puts low and medium first, quality high and xhigh.
-
 ### What worked for you
-
-Auto learns a little from your own turns. Nothing here calls a model: the signals are the evidence Faro already reads under an answer, and what you do with the turn.
 
 ```mermaid
 flowchart TD
@@ -241,13 +195,9 @@ flowchart TD
     M -->|yes| P["Up to ±2 points on that lane,<br/>with its reason in the picker"]:::faro
 ```
 
-The kind is the one Faro routed the agent as, or, for an agent you started on a model yourself, the kind its first words suggest. Background helpers and turns that changed nothing don't count. A swarm's workers are judged by Faro's own gates instead of their own word: each step gives the cheap model that built it a build outcome (verified when it passed, alone or after one more turn; failed when it didn't), and the model a tier up one of its own, so the swarm's router learns which cheap model passes in your repos. **Learn from outcomes** off keeps the record but stops the nudge; **Forget the record** clears it.
-
 ---
 
 ## In the composer
-
-Steering a running agent, asking on the side, running a command.
 
 ### Steer and the hold
 
@@ -275,8 +225,6 @@ sequenceDiagram
     end
 ```
 
-The hold is on the agent's metadata, so every device sees it, and the daemon is what sends it when the time is up: closing the window loses nothing. After a daemon restart a hold still on an agent counts down again; one older than 10 minutes is dropped. A send that fails comes back as "Not sent", waiting for you. A provider that can't take a steer stops the turn and starts a new one, and then the line says Interrupted. A message sent from Paseo's own composer doesn't pass through here, so it has no hold and no line.
-
 ### Side chat and Is this right?
 
 ```mermaid
@@ -299,8 +247,6 @@ flowchart TD
     AN --> CL["Esc at once, closing the panel after a minute,<br/>or 15 quiet minutes: the helpers are archived"]:::quiet
 ```
 
-The helper starts in the provider's ask mode, so it can read files in the folder but not write, and it gets 2 minutes to answer. Nothing runs until you ask, the agent you asked about is never written to, and a question costs one small turn on the helper's model. Where only the same vendor has quota, the check says so ("a weaker check").
-
 ### Run
 
 ```mermaid
@@ -321,13 +267,11 @@ flowchart TD
     S --> CP["The capsule lists the terminal, with Stop"]:::quiet
 ```
 
-A command comes from model text, so Faro never runs one by itself. A command over 600 characters, or with control characters, isn't offered. In a `console` block only lines after a `$ ` prompt count.
+A command comes from model text, so Faro never runs one by itself.
 
 ---
 
 ## Many agents
-
-Delegation, councils, arenas, swarms, the Captain, and what keeps parallel agents apart.
 
 ### Delegation
 
@@ -362,8 +306,6 @@ sequenceDiagram
 
 ### Checks from the start
 
-With `autoChecks` on, and for every lead started from Home's **Orchestrator** tab, Faro starts the checks track itself instead of waiting for the main agent to ask for it. A lead started as a **Single agent** never gets one.
-
 ```mermaid
 sequenceDiagram
     autonumber
@@ -391,11 +333,7 @@ sequenceDiagram
     Note over F: A's turn completes with the checks never collected: Faro stops C
 ```
 
-At most one track per lead, started on a build, debug or UI turn that begins within three minutes of the lead's creation. A spec of 1.7 KB or less gets none: on the DeepSeek bench every small spec lost time with a track (+17 % time, ×2.2 cost) and every spec of 1.9 KB or more won (−15 % time). The writer is briefed to finish in five minutes. If the lead asks for the checks after six minutes and it is still running, Faro archives it and tells the lead to write one suite itself. A track the lead never collected is stopped when the lead's turn completes, so no test file lands after the answer.
-
 ### Checked subagent results
-
-Only for agents started by `faro_delegate`, once they are idle, with **Check subagent results** on.
 
 ```mermaid
 flowchart TD
@@ -418,8 +356,6 @@ flowchart TD
     R -->|no| DC["DONE_WITH_CONCERNS"]:::push
 ```
 
-Changes are measured from a snapshot taken when the subagent started, so another agent's earlier edits don't count. Listed files git doesn't show, and changes it didn't list, are added as notes.
-
 ### File claims
 
 ```mermaid
@@ -436,11 +372,9 @@ sequenceDiagram
     Note over F: released when a subagent's turn ends, when an agent is archived, or 2 h after the last refresh
 ```
 
-A folder claim covers everything under it. Claims are advisory: they tell agents who is where, they don't lock files.
+Claims are advisory: they tell agents who is where, they don't lock files.
 
 ### Collision radar
-
-File claims and Same files catch two agents in one folder. Worktrees hide each other's work until merge time; the radar asks git now.
 
 ```mermaid
 flowchart TD
@@ -464,11 +398,7 @@ flowchart TD
     T --> N["One note to each lead agent: the files and the other side's diff<br/>(120 lines, secrets masked), queued behind a running turn.<br/>main is never told; a branch is told to fit main"]:::agent
 ```
 
-Who merges first: main never moves, so the branch adapts; between two branches, a finished one goes before one still working, then the one with fewer changed lines. What was told is kept on the lead agent for 12 hours, so a restart doesn't tell it twice. A tree that takes over 30 s to read is skipped for 15 minutes. The radar sees text conflicts; logic that breaks without one is what [Breaks together](#breaks-together) checks.
-
 ### Breaks together
-
-Two branches can each pass their check, merge without a conflict and fail together. The radar already knows which pairs merge cleanly; this runs the check on the merge itself.
 
 ```mermaid
 flowchart TD
@@ -490,8 +420,6 @@ flowchart TD
     B --> N{"Tell both: your tap"}:::you
     N --> A["One note to each lead agent: the other branch, a clean merge that fails,<br/>the failing lines (120 at most, masked), queued behind a turn"]:::agent
 ```
-
-A result belongs to that pair of states (the newest 20 are kept across a restart); once either side changes it reads "Checked before the last changes". The merge commit is an unreachable object that git's garbage collection removes; no branch, ref, index or file of yours changes. A pair takes at most about four runs of the check.
 
 ### Council rounds
 
@@ -532,8 +460,6 @@ stateDiagram-v2
     Decided --> [*]
 ```
 
-A seat that has stopped and stayed quiet for 15 minutes counts as silent; the check runs with the 10-minute timer. A rebuttal that fails falls back to that seat's first answer. **Implement** routes the decision as build work and starts an agent in the chair's workspace; **Save as ADR** writes `docs/adr/NNNN-title.md`.
-
 ### Arena, start to keep
 
 ```mermaid
@@ -563,8 +489,6 @@ flowchart TD
     P2 & P4 & P3 --> K["Keep, two taps within 5 s"]:::you
     K --> KA["The other candidates' agents are archived;<br/>their worktrees and branches stay"]
 ```
-
-Arena pushes are held at night. Arenas are rebuilt after a daemon restart, so a judge still starts, and **Judge anyway** still finds the candidates.
 
 ### Swarm, plan to land
 
@@ -618,8 +542,6 @@ flowchart TD
     ST["Stop"]:::you --> AR["The models at work and the planner are archived;<br/>the swarm ends Stopped"]:::faro
 ```
 
-Nothing touches your branch and nothing is pushed. **Stop** archives the models at work and ends the swarm at once; a daemon restart marks a running swarm Stopped.
-
 ### The Captain
 
 ```mermaid
@@ -644,8 +566,6 @@ flowchart TD
     P4 --> P5["faro_result: reviews each result against the spec,<br/>then a review delegate for quality"]
     P5 --> P6["Reviews the whole branch, runs the check"]
 ```
-
-`/captain <task>` fills the Captain's composer in Mission Control; you still press send. A line is an order only when it is short (up to eight words) and clearly one; anything else goes to the Captain as a task. The steps inside the Captain are its instructions, not code: Faro gives it the tools and the role prompt.
 
 ### Auto-Run
 
@@ -685,8 +605,6 @@ flowchart TD
     MORE -->|no| DN["Push: Auto-Run finished"]:::push
 ```
 
-**Stop** takes effect after the current task. A daemon restart stops the run.
-
 ### Linked tasks
 
 ```mermaid
@@ -707,8 +625,6 @@ flowchart TD
     S --> LG["The event log gets a line, the Graph draws the arrow"]:::quiet
 ```
 
-The link is yours: you wrote the task and chose the thread, and until it starts it only waits. A start that can't go (no model has quota) says so in one push and the link stays.
-
 ### CREW.md and trust
 
 ```mermaid
@@ -728,7 +644,7 @@ flowchart TD
     M -->|no| NO["Nothing from the file reaches it"]:::quiet
 ```
 
-CREW.md lives in the repo, so a pull or a stranger's commit can change it, and its lines go into agents' instructions. That is why a rule is read only while the file is what you last saved in Faro, the same stance as `.faro/config.json` in [Repo trust](#repo-trust). Plain chats and the read-only helpers (council seats and chairs, judges, critics, the side chat) don't get it. A thread reads it when it opens, so a change reaches a thread that starts or resumes afterwards.
+CREW.md lives in the repo, so a pull or a stranger's commit can change it, and its lines go into agents' instructions. That is why a rule is read only while the file is what you last saved in Faro, the same stance as `.faro/config.json` in [Repo trust](#repo-trust).
 
 ### Memory, kept and recalled
 
@@ -751,8 +667,6 @@ flowchart TD
     M -->|yes| RU["A rule record"]:::faro --> SM{"The same rule<br/>in two threads?"}
     SM -->|yes| SU["Said more than once: in Recall"]:::faro --> C["CREW.md sheet, filled in; you press Save"]:::you
 ```
-
-What comes back to an agent is marked as earlier threads' words, to check against the code. Search matches words, not meaning, with no stemming. A project is its git repository (worktrees included); a folder without git is its own project.
 
 ### Which thread made it
 
@@ -778,13 +692,9 @@ flowchart TD
     L -->|no| N["The commit, not made in a Faro thread"]:::quiet
 ```
 
-Two threads at work in one folder at once are both credited, and the answer says it can't tell which. A commit you make by hand while a turn runs is credited to that turn's thread; one made with the Overview's Commit button, outside any turn, isn't recorded. A squash merge makes a new patch, so it isn't found.
-
 ---
 
 ## Long work
-
-Contracts, critics and questions that don't stop the work.
 
 ### Contract and drift
 
@@ -794,7 +704,6 @@ flowchart TD
     classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef push fill:#fecaca,stroke:#b91c1c,color:#111
-    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
 
     G["/contract, the Command Center, Home's handshake or the Mission button"]:::you --> D["A read-only planner drafts it: milestones, done-when, limits<br/>or a plain skeleton when it can't"]:::faro
     D --> E["You edit it and press Confirm and start"]:::you
@@ -819,8 +728,6 @@ flowchart TD
     LS -->|yes| FIN["The evidence report: each done-when against what is on record<br/>push: Mission done"]:::push
 ```
 
-The lead is asked once per milestone to say where it stands if it hasn't. Everything the contract reads comes from the lead's own report, git, the timeline and its metadata, never from a model in the loop, except the checker, which is started per milestone and only when the contract says so. A checker that can't answer leaves the milestone as it was.
-
 ### Critic before Auto-Run
 
 ```mermaid
@@ -844,8 +751,6 @@ flowchart TD
     HD --> A3["Apply or Ignore each note, then start again"]:::you
 ```
 
-The plan card's **Critic** button runs the same reader by hand; it only reads. A note applies to the plan as it was when the critic read it, and is refused if the plan has changed since.
-
 ### Question defaults
 
 ```mermaid
@@ -868,13 +773,9 @@ flowchart TD
     S -->|no| DF["The defaults stand, and the agent is told<br/>a lettered question gets its recommended option"]:::agent
 ```
 
-You can reopen a closed set and change an answer: the agent is told which ones stand now. A taste call never goes ahead without you, and the agent's own pick on it stays hidden until you press What would you pick?, which is recorded as before or after.
-
 ---
 
 ## When a turn ends
-
-What Faro reads off every finished turn, and what it does about it.
 
 ### Turn start
 
@@ -905,7 +806,6 @@ flowchart TD
 flowchart TD
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef push fill:#fecaca,stroke:#b91c1c,color:#111
-    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
 
     E["agent.turn.after"] --> S0["Settle waits, clear the check cache,<br/>tell the snooze, sweep quiet threads every 30 min"]:::faro
     S0 --> O{"Outcome"}
@@ -936,8 +836,6 @@ flowchart TD
     GR -->|yes| GP["Push: All 3 threads done, one line each"]:::push
 ```
 
-The group push needs **Notify when threads finish**, and isn't sent at night or while a Faro window has you with Calm pushes on.
-
 ### The finish push
 
 ```mermaid
@@ -967,8 +865,6 @@ flowchart TD
     BUF --> PUSH2["One push for the burst"]:::push
 ```
 
-The push: title is the agent and its folder; a question makes it "… asks" with the question and its options; otherwise the gist, then the Next line (up to 100 characters), and "Not verified." when the claim wasn't checked. 220 characters in all.
-
 ### Calm pushes
 
 ```mermaid
@@ -990,8 +886,6 @@ sequenceDiagram
 ```
 
 ### Reading an answer
-
-The recap is plain parsing, in English and Spanish, with no model call.
 
 ```mermaid
 flowchart TD
@@ -1040,13 +934,12 @@ flowchart TD
     WP -->|no| Q["No push: the card and Failures show it"]:::quiet
 ```
 
-Council seats, chairs, judges and arena candidates are never handed off on their own: they stay pinned to their model. A hand-off onto a model that bills extra credits (Fable, Astra, a per-token lane) needs your tap on "This spends money" while **Paid credits** is Ask first, is refused whoever taps when it is Never, and happens on its own only when it is Allowed. The refusal is checked before anything is stopped, so a refused tap leaves the auto-resume armed. The limit push follows **Notify when needed**, then its level and [who gets pinged](#who-gets-pinged), like a failure. Night hours don't hold it.
+Council seats, chairs, judges and arena candidates are never handed off on their own: they stay pinned to their model. Paid credits are never spent without your tap unless you allowed them.
 
 ### A vendor that is down
 
 ```mermaid
 flowchart TD
-    classDef you fill:#fde68a,stroke:#b45309,color:#111
     classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef push fill:#fecaca,stroke:#b91c1c,color:#111
@@ -1063,8 +956,6 @@ flowchart TD
     OK -->|"no, six times"| DW["Vendor down, in Needs you<br/>Retry now · Continue on another model"]:::push
     T -.->|"you wrote something, or it is working"| SD["The retry stands down"]:::quiet
 ```
-
-Several agents on one vendor don't retry in the same second. A retry sends one "continue"; if the agent fails again, that is the next try. The new thread of a hand-off gets a line in its chat saying why it moved.
 
 ### Follow-up queue
 
@@ -1083,8 +974,6 @@ stateDiagram-v2
 ---
 
 ## Turns and cost
-
-Budgets, restore, hand-offs and time per turn.
 
 ### Mission budget
 
@@ -1107,8 +996,6 @@ flowchart TD
     X --> R["Add 50 % carries on from where it was"]:::you
 ```
 
-Only a lead with a contract that sets a budget is ever stopped. Nothing reports spend while a turn runs, so a long turn can pass the line before Faro sees it. A budget in dollars on a model that reports no price can't be checked, and the card says so once.
-
 ### Restore and Branch
 
 ```mermaid
@@ -1130,8 +1017,6 @@ flowchart TD
     W --> N["A new thread there, no turn started: it reads .faro/branch.md<br/>Branched from and Branched to lines in both chats"]:::agent
 ```
 
-A checkpoint holds no untracked files, so a restore leaves the files a turn created where they are. Rewind turn in the Changes tab is Restore for the last turn. A worktree that can't be given the tree is archived again, so a retry doesn't pile them up.
-
 ### Handoff sheet
 
 ```mermaid
@@ -1150,13 +1035,10 @@ sequenceDiagram
     Note over O: stays as it was, for reference
 ```
 
-The sheet refuses while the thread is working. Nothing runs before Hand off, and no helper starts.
-
 ### Time per turn
 
 ```mermaid
 flowchart TD
-    classDef you fill:#fde68a,stroke:#b45309,color:#111
     classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
@@ -1175,8 +1057,6 @@ flowchart TD
 ---
 
 ## Getting your attention
-
-Levels, holds, pushes, the digest and the status button.
 
 ### What needs you
 
@@ -1219,8 +1099,6 @@ flowchart LR
     AP --> QU --> FA --> TR --> CU
 ```
 
-Inside a group, the loudest card comes first, then the one that has waited longest. **Settle** and **Ignore until it changes** take a card off the list until its thread asks again, fails or starts something new.
-
 ### How loud a notice is
 
 ```mermaid
@@ -1239,8 +1117,6 @@ flowchart TD
 ```
 
 ### Who gets pinged
-
-The same rule runs in the app (the notice at the top) and on the daemon (the push to your phone).
 
 ```mermaid
 flowchart TD
@@ -1264,15 +1140,6 @@ flowchart TD
     AW -->|no| APP
 ```
 
-| | In the app | On the daemon |
-|---|---|---|
-| **Away** | the window is hidden, unfocused or untouched for 2 minutes | no window reported focus in the last 90 s, or Pretend I'm away, or Calm pushes off |
-| **Busy** | a key in a text field in the last 2.6 s, or Process mode open | a focused window said it was busy in the last 45 s |
-| **Held** | shown together at your next pause: "While you were busy: 2 need you" | not pushed: you're at a window, which shows it |
-| **Missed while unfocused** | "While you were away: 3 need you" when you come back | pushed, if Send to phone allows |
-
-Windows report focus when it changes and every 30 s while focused. Phones don't report, so a host with only a phone open counts as away.
-
 ### Hold while busy
 
 ```mermaid
@@ -1291,8 +1158,6 @@ sequenceDiagram
 
 ### Where a push goes
 
-Faro hands the push to Paseo. Paseo decides per device.
-
 ```mermaid
 sequenceDiagram
     participant F as Faro (daemon)
@@ -1309,8 +1174,6 @@ sequenceDiagram
     Note over P,D: Nothing is shown if that agent is open and focused
     D-->>F: tap opens the agent, workspace or Mission Control
 ```
-
-Limits Paseo enforces: one push per key per minute, bursts of 10 then one every 6 seconds, title 160 characters, body 500. Faro keeps bodies near 220. With Language set to Spanish, pushes are translated before they leave.
 
 ### The digest
 
@@ -1331,8 +1194,6 @@ flowchart LR
     S["/digest"]:::you --> P2["Sends now, even All clear"]:::push
 ```
 
-The last send survives a daemon restart (`~/.paseo/faro-state.json`).
-
 ### Peek
 
 ```mermaid
@@ -1350,8 +1211,6 @@ flowchart TD
     A & W & D --> H["It floats beside the list, and nothing in the list moves<br/>it hides 0.24 s after the pointer leaves, unless you are using it"]:::faro
 ```
 
-The peek's feed, `faro.peek`, sends one state when the card opens and another each time the thread moves (at most twice a second), read from a small slice of its timeline. A second feed, `faro.pulse`, tells every row what its thread is doing, for the glyphs and the stall line, and is sent whole when anything changes. Both only read, and secrets in a command or a path are masked before anything leaves the daemon. Mission's cards have the same look: rest on one, or press Space on the one the keyboard is on; the daemon reads it once every two seconds while it is open.
-
 ### The status button
 
 ```mermaid
@@ -1368,8 +1227,6 @@ flowchart TD
     Q --> B
     B --> P["Its panel: answer cards, what is working, what waits for review<br/>and, at a thread you come back to, Since you looked"]:::you
 ```
-
-The button's icon is the glyph of what leads: a question, a failure, work, or a quiet dot. Hovering or focusing it holds the event on show. When the button can't take an event (it is off, or no header is on screen) the toast speaks, so a notice is never lost.
 
 ### Review load
 
@@ -1392,13 +1249,9 @@ flowchart TD
     LW -->|yes| TS["One toast: You're caught up, 2 queued tasks wait in Home<br/>nothing starts by itself"]:::quiet
 ```
 
-Lines come from each workspace's own diff stat, so nothing here runs git. **Since you looked** works the same way: Faro keeps, per device, when you last had a thread open and its changed lines then. Coming back after 5 minutes or more, if the thread moved, three lines say how many lines changed, what waits on you and what comes next; nothing is shown when you weren't away long, hadn't looked at it before, or nothing moved.
-
 ---
 
 ## Answering
-
-Permissions, rules and snoozes.
 
 ### Answering a permission
 
@@ -1432,8 +1285,6 @@ sequenceDiagram
     end
 ```
 
-A new answer sends the previous one at once, and leaving the screen sends it too. Lettered options answer at once, with no undo window.
-
 ### The third leg
 
 ```mermaid
@@ -1457,16 +1308,6 @@ flowchart TD
     F -->|yes| C["Once per completion: may have leaked data,<br/>and a card with Review the turn and Reset tracking"]:::push
     F -->|no| Q["Nothing to say"]:::quiet
 ```
-
-What counts, read from the commands themselves (chains, pipes, `bash -c`, `cmd /c`, PowerShell and `wsl` included):
-
-| Leg | Examples |
-|---|---|
-| A stranger's words | WebFetch and WebSearch, browser tools, third-party MCP tools, `gh issue` and `gh pr` view, list and diff, `gh api` reads, `curl` or `wget` of a page |
-| A secret | reading a file Faro treats as secret (`.env`, keys, credentials), `env` and `printenv` with no name, `~/.aws/credentials`, `~/.ssh/`, `~/.netrc`, `gh auth token`, the keychain, a password manager's CLI (1Password, Bitwarden, LastPass) |
-| Sending out | `curl` or `wget` with data, a form, an upload or POST; `nc`, `scp`, `rsync` or `ssh` to a host; `git push`; `npm`, `cargo`, `twine` or `docker` publishing; `gh gist create`, `gh issue` or `pr create` and `comment`, `gh api` writes; a fetch with a long query string |
-
-Not counted: a loopback host, `--dry-run`, `curl -I`, `.env.example`, `printenv PATH`, and calls that failed or were cancelled.
 
 ### What it runs
 
@@ -1535,22 +1376,9 @@ stateDiagram-v2
     Back --> Waiting: pushed at its level, except When I'm back
 ```
 
-| Pick | When… understands | Wakes when |
-|---|---|---|
-| 30 min · 1 h · 3 h | "in 45 min", "en 2 horas" | that time comes |
-| Tomorrow 9:00 | "tomorrow 9:00", "mañana a las 10", "18:30" | that time comes |
-| When its next turn ends | "after its turn", "cuando acabe el turno" | its next turn completes (its finish push is skipped) |
-| When I'm back | "when I'm back", "cuando vuelva" | a desktop or web window gets focus after none had it |
-| After the checks on the PR | "after CI", "cuando pasen los tests" | no check is pending, whatever the result (looked at every ~2 min) |
-| When the PR merges | "when #212 merges", "cuando se fusione #212" | the PR is no longer open |
-
-Snoozes live on the agent and come back after a daemon restart.
-
 ---
 
 ## Trust and the project check
-
-What Faro may run in a repo, and the one command that says done.
 
 ### Repo trust
 
@@ -1568,12 +1396,6 @@ stateDiagram-v2
     Trusted --> Untrusted: any edit changes the hash
 ```
 
-- **Untrusted** means no check at all and no config: no rules, route, snippets, hooks, worktree setup or preview. A file over 64 KB is never trusted.
-- **Trusted** is a SHA-256 of both files, read once and parsed from the same bytes. It lives in `~/.paseo/faro-trust.json`, keyed by the folder's real path.
-- **Worktrees** share their repo's trust while their `.faro` files match the main checkout's, or they have none. A worktree with none shows the main checkout's files on its card, and Inspect files and Trust work on those.
-
-Who may run a check:
-
 ```mermaid
 flowchart TD
     classDef you fill:#fde68a,stroke:#b45309,color:#111
@@ -1590,8 +1412,6 @@ flowchart TD
 
 ### The project check
 
-First found wins.
-
 ```mermaid
 flowchart LR
     classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
@@ -1604,8 +1424,6 @@ flowchart LR
     C --> D["4 · Makefile, justfile:<br/>verify, check, test"]:::faro
     D --> E["5 · Cargo, go, Flutter, Dart, Gradle,<br/>Maven, Composer, .NET, pytest"]:::faro
 ```
-
-Placeholder and watch scripts are skipped, a bare `vitest` gets `--run`, and the package manager comes from `packageManager` or the lockfile. A run gets 5 minutes, `CI=1`, one at a time per folder, and keeps the last 6000 characters. The command must be one line under 400 characters, without backticks.
 
 ### Worktree setup
 
@@ -1630,8 +1448,6 @@ sequenceDiagram
     F->>W: teardown, 5 min
 ```
 
-Worktree cleanup in Faro's settings calls a worktree safe only with no changes, no commits ahead of the default branch, and no agent running or waiting; "can't tell" counts as not safe.
-
 ### Verify and Commit
 
 ```mermaid
@@ -1655,8 +1471,6 @@ flowchart TD
     Q --> G["Stages if nothing is, leaves out what doesn't belong,<br/>commits, never pushes"]
 ```
 
-**Critic** routes one reviewer as review work away from the lead's vendor and starts it as the lead's child with the branch, up to 40 files and the check; **Cross-examine** starts two, from different vendors when there are two. **Open PR** asks the lead to run the full check (when set), push and open the PR.
-
 ### Evidence under an answer
 
 ```mermaid
@@ -1677,13 +1491,9 @@ flowchart TD
     R --> CL["Under it: how sure in words, counted claims set against the diff,<br/>how many plan steps it followed, what it did not cover"]:::faro
 ```
 
-The card is written after the answer and kept on the agent, so Mission, the inbox and a push can say "Verified" or "No checks ran" without reading the chat again. A check that ran several times counts once, in the state it ended in. No model is called.
-
 ---
 
 ## Proving a change
-
-Throwaway copies that test the tests, the coverage, the build and the speed.
 
 ### Tests for this change
 
@@ -1692,7 +1502,6 @@ flowchart TD
     classDef you fill:#fde68a,stroke:#b45309,color:#111
     classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
-    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
 
     A["An agent changes code"]:::agent --> C["The repo's files from git, their imports read<br/>cached per commit, no model"]:::faro
     C --> D{"A config, lockfile or shared test helper changed?"}
@@ -1706,11 +1515,9 @@ flowchart TD
     T --> M["The list and the command, behind its turn"]:::agent
 ```
 
-A path built while a test runs, or code reached through another program, isn't seen; a repo with no runner Faro knows gets the list without a command. Over 20,000 files it says "Too big to map".
-
 ### Proof lab
 
-A test the agent wrote only proves something if it fails without the change. The lab runs the check where nothing of yours can be touched.
+A test the agent wrote only proves something if it fails without the change.
 
 ```mermaid
 flowchart TD
@@ -1737,13 +1544,9 @@ flowchart TD
     BR --> K
 ```
 
-**Which turn broke it** has the same shape over time: it runs the check on the state now (it must fail) and on the oldest state Faro kept (it must pass), then halves the range between them, running each state in a copy, and runs the two states that bound the answer once more. The card names the turn, with **Restore before turn N** (the same Restore as Last turns, with its Undo) and **Tell the agent**. Every check run, yours and the lab's, is logged per folder, so **Flaky here** can name files whose check passed and failed with nothing changed.
-
-The lab runs the check you see in the Checks tab when you tap; on its own (Prove the tests after a turn) only a check Faro may run by itself, from files you trusted. A newer turn drops an automatic proof. Your index, stash, branches and files stay as they were, and no copy is left behind.
-
 ### Do the tests bite?
 
-Passing tests prove little if they'd pass with the code broken too. On your tap, the lab breaks the change on purpose.
+Passing tests prove little if they'd pass with the code broken too.
 
 ```mermaid
 flowchart TD
@@ -1768,8 +1571,6 @@ flowchart TD
     TA --> AG["Add tests that fail on these changes,<br/>without changing the code they test"]:::agent
 ```
 
-"The tests bite" when every fault was caught, "Some slipped through" or "The tests don't bite" otherwise. Faults left when the time runs out are "Not tried". A fault that changes nothing a test could see (an equivalent change) also slips through; Tell the agent asks it to say so instead of writing a test for it. Settings → Agents & Alerts → Proof lab → **Changes to try when probing the tests** (3 to 12, 6 by default). It runs only on your tap: the whole check runs for each fault, so it costs about eight times the check.
-
 ### Lines no test ran
 
 ```mermaid
@@ -1791,8 +1592,6 @@ flowchart TD
     T --> A["Add tests that run these lines,<br/>without changing the code under test"]:::agent
 ```
 
-A line the report doesn't list is "not measured", which says nothing about the tests: most tools leave out files no test loads. A stale report already in the folder is never read, a report path that leaves the folder is refused, and **Stop** ends the run at once. It runs only on your tap and costs one run of the coverage command.
-
 ### New problems
 
 ```mermaid
@@ -1813,8 +1612,6 @@ flowchart TD
     TA --> A["Fix the new ones; the rest were there before"]:::agent
     M -.->|"a tool failed on one side"| U["Couldn't compare: that tool claims nothing"]:::quiet
 ```
-
-Both copies use your current dependency folders, so a dependency the branch upgraded can show up as new or fixed. ESLint reads only the changed files; `cargo check` builds from scratch in each copy.
 
 ### Does it start?
 
@@ -1842,8 +1639,6 @@ flowchart TD
     TA --> A["The error lines, and whether the change broke it"]:::agent
 ```
 
-The app runs as it does when you start it, so it may reach its database or the network; Faro itself sends nothing. A command that ignores `PORT` and prints no address needs `url` and `ready` in the config.
-
 ### Build size
 
 ```mermaid
@@ -1864,8 +1659,6 @@ flowchart TD
     V --> TA{"Tell the agent: your tap"}:::you
     TA --> A["Is the growth needed? A whole library for one function,<br/>a missing dynamic import, an inlined asset"]:::agent
 ```
-
-Both builds share your dependency folders, so build times are rough. A monorepo whose build writes elsewhere needs `size.dirs`.
 
 ### Faster or slower
 
@@ -1893,13 +1686,9 @@ flowchart TD
     TA --> A["Is the slowdown expected? Find what made it slower"]:::agent
 ```
 
-The timings come from your computer while other things run, so a busy machine says "Too noisy to say" more often than a quiet one. Stop ends the run and keeps the last result.
-
 ---
 
 ## Safety before merge
-
-Reads of the diff, with no model, before anything merges.
 
 ### Safety checks
 
@@ -1921,7 +1710,7 @@ flowchart TD
     H -->|yes| PR["The reason goes to the PR"]:::quiet
 ```
 
-Only a secret, hidden characters and a lookalike package hold; a dependency that is merely odd (not in the lockfile, an install script, a git source) is listed and never holds. The popular-package lists ship with Faro (npm, PyPI, crates), so the lookalike check needs no network.
+Only a secret, hidden characters and a lookalike package hold; a dependency that is merely odd is listed and never holds.
 
 ### Data at risk
 
@@ -1943,8 +1732,6 @@ flowchart TD
     H -->|yes| PR
 ```
 
-It reads what the branch writes; running a destructive command is [What it runs](#what-it-runs)'s job. `EXECUTE` strings inside database functions aren't read.
-
 ### Breaking for clients
 
 ```mermaid
@@ -1965,7 +1752,7 @@ flowchart TD
     V --> PR["Checked by Faro: the contract line"]:::faro
 ```
 
-A client breaks when a request value it sends is removed or a response value it must handle is added, so those two enum changes count, not the other way round. GraphQL and protobuf files are read together, so a type moved between files isn't reported removed. External `$ref`s are counted, not followed.
+A client breaks when a request value it sends is removed or a response value it must handle is added, so those two enum changes count, not the other way round.
 
 ### Callers not updated
 
@@ -1988,8 +1775,6 @@ flowchart TD
     G --> H["The list, queued behind its turn:<br/>update them or say why they're fine"]:::agent
 ```
 
-The search is by name, so a method of the same name elsewhere can show up; a compat alias (`export const old = renamed`) or a re-export keeps the old name off the list. Only top-level definitions are read, and a changed parameter type or order isn't seen.
-
 ### Handle with care
 
 ```mermaid
@@ -2010,8 +1795,6 @@ flowchart TD
     O -->|"not read yet"| BG["Nothing this time; read in the background"]:::quiet
     F --> PR["Checked by Faro: the fragile files the PR touches"]:::faro
 ```
-
-A fix is a commit whose subject says so (fix, bug, hotfix, regression, revert, crash, in English or Spanish; not `feat`, `docs`, `chore`, `refactor` or `test`). A file is fragile with at least four fixes making 30 % of its commits, or two fixes within a week of a change; it's one to watch with two fixes and a sign more. Authors are counted, never stored or shown.
 
 ### House checks
 
@@ -2036,8 +1819,6 @@ flowchart TD
     C --> I["Agents get one line naming the checks"]:::agent
 ```
 
-A pattern that could backtrack for ever is refused, lines are cut at 2,000 characters, and matching is per line. An untrusted or invalid config is never written.
-
 ### Written twice
 
 ```mermaid
@@ -2057,8 +1838,6 @@ flowchart TD
     TA --> A["Reuse the old code, or say why both are needed"]:::agent
     H["An agent about to write a helper"]:::agent --> S["faro_similar_code: up to 5 places"]:::faro
 ```
-
-The index is built in small steps that give the daemon back, and kept in memory for the commit. A repo over 15,000 files or 25 MB is read in part, and the card says so.
 
 ### Settings the change needs
 
@@ -2082,13 +1861,9 @@ flowchart TD
     TA --> AG["Add it to .env.example and the deploy config,<br/>say in the README what it is for"]:::agent
 ```
 
-Only the kinds of places a repo uses are listed: a repo with no compose file gets no compose row. Test files aren't counted, since tests set and read variables for their own sake.
-
 ---
 
 ## Review and pull requests
-
-From a reviewed branch to a pull request someone looks after.
 
 ### Guided review
 
@@ -2108,14 +1883,11 @@ sequenceDiagram
     Note over F: Not valid stays out of the next review of this branch
 ```
 
-It is read per branch head, so a review of an old head says "The branch changed since this review". Fix is queued for the end of the turn while the thread works. The helper is archived once it has answered.
-
 ### Approve for me
 
 ```mermaid
 flowchart TD
     classDef you fill:#fde68a,stroke:#b45309,color:#111
-    classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
     classDef push fill:#fecaca,stroke:#b91c1c,color:#111
 
@@ -2137,8 +1909,6 @@ flowchart TD
     P -->|yes| PA["Paused: from here it asks you, push<br/>Turn it back on from the panel"]:::push
 ```
 
-The judge is the same Gemini Decision 1 that can name a task's kind, not an agent: it sees the command's text with secrets masked and nothing else, and its note shows on the card when it leaves a request to you. What it answers for you shows in Mission's Resolved without you.
-
 ### Split into a stack
 
 ```mermaid
@@ -2146,7 +1916,6 @@ flowchart TD
     classDef you fill:#fde68a,stroke:#b45309,color:#111
     classDef agent fill:#bbf7d0,stroke:#15803d,color:#111
     classDef faro fill:#bfdbfe,stroke:#1d4ed8,color:#111
-    classDef quiet fill:#e5e7eb,stroke:#6b7280,color:#111
 
     A["A branch over 600 changed lines or 20 files"]:::agent --> P["Units: a rename, a manifest and its lockfile,<br/>a test and its code, an import cycle"]:::faro
     P --> O["Ordered so no piece uses a later one, packed to about 400 lines"]:::faro
@@ -2159,8 +1928,6 @@ flowchart TD
     MP --> MB["Local branches; your working tree, index and HEAD untouched"]:::faro
     MB --> Y["You push them and open the PRs in order"]:::you
 ```
-
-The pieces are made from commits: uncommitted files are left out, and the card says how many. Each piece is one new commit, so the branch's own messages and authors aren't carried over.
 
 ### Checked by Faro
 
@@ -2183,8 +1950,6 @@ flowchart TD
     E --> K
     K --> P["Open PR: the agent ends the description with it, unchanged<br/>a mission's draft: Faro puts it under the done-when list"]:::agent
 ```
-
-The lines: the check on these exact files, whether the tests are proven, whether they bite, how many new lines a test ran, the type checker's new problems, whether the app starts, the build size and the benchmarks (each only when run on these exact files), the hard checks and what was kept with a reason, the safety findings by file and line (never their values), data at risk, the API contract changes, the house checks, new code that repeats old code, the settings it starts reading (by name, never your `.env`), the fragile files it touches, conflicts with the other open branches, and which models worked on it. A line Faro can't vouch for is left out rather than guessed; a block with nothing to say isn't added. Pushes to an existing PR (its Fix actions) don't refresh it.
 
 ### Look after this PR
 
@@ -2215,10 +1980,6 @@ flowchart TD
     MG --> AR["Archive on merge: a minute later, with Undo"]:::quiet
 ```
 
-The timer only wakes the thread when a check has failed or a comment is open and nothing is running. While a PR is looked after, a thread that finished its turn says what it waits on, in the sidebar, Mission and the chat: checks, a review, you, or ready. A thread that disappears stops the care, with a push.
-
-**Merge**, by hand:
-
 ```mermaid
 flowchart TD
     classDef you fill:#fde68a,stroke:#b45309,color:#111
@@ -2231,8 +1992,6 @@ flowchart TD
     SK -->|no| SQ["gh pr merge --squash --match-head-commit"]
     HL -->|"Merge anyway"| SQ
 ```
-
-A reason you give for keeping a skipped test (or a secret, hidden characters or a package) goes on the PR as a comment, and a merge past a hold says so in the thread and on the PR.
 
 ### Pins
 
@@ -2259,13 +2018,9 @@ sequenceDiagram
     end
 ```
 
-A pin is a place on the picture, as a fraction of its width and height, so it means the same on a phone, a wide window and the PNG the agent receives. Faro reads and writes the PNG itself, with no image library; for a format it can't handle it sends the plain picture and describes the pins in words. Screenshots live in the repo's `.faro/shots/` (the newest 40, none older than two weeks).
-
 ---
 
 ## Recovery and automation
-
-Undo, a fresh start, and work that runs on its own.
 
 ### Turn guard and Rewind
 
@@ -2285,8 +2040,6 @@ flowchart TD
     R3 --> R4["Apply the checkpoint"]:::faro
     R4 --> R5["Tracked files as before the turn;<br/>untracked files untouched"]
 ```
-
-The same checkpoint backs Restore and Branch from here for any of the last ten turns: see [Restore and Branch](#restore-and-branch).
 
 ```mermaid
 flowchart LR
@@ -2344,8 +2097,6 @@ flowchart TD
     C --> DG["Listed in the next digest"]:::push
 ```
 
-A start that fails is tried again every 10 minutes. The folder must already be a Paseo project.
-
 ### Someday and spare quota
 
 ```mermaid
@@ -2371,8 +2122,6 @@ flowchart TD
     R -->|yes| K["Project check; the verdict on the agent<br/>and a line in the digest"]:::faro
 ```
 
-Run now skips the quota rules and the daily count; it is your tap. Every source of a pooled plan must qualify. After a daemon restart, a run whose agent vanished or failed is closed, and an idle one the turn hook missed is settled.
-
 ### Hand back
 
 ```mermaid
@@ -2393,8 +2142,6 @@ sequenceDiagram
 
 ## Look
 
-The painted backdrop and its effects.
-
 ### Effects on Auto
 
 ```mermaid
@@ -2409,4 +2156,3 @@ flowchart TD
     L -. calm for 30 s, or charging .-> F
 ```
 
-Settings → Appearance names the reason Auto chose Lite. Full and Lite, picked by hand, ignore all of this.

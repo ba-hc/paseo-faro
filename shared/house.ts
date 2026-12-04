@@ -972,7 +972,9 @@ export function dayOf(at: Date): string {
 export function cleanNote(raw: { path?: unknown; line?: unknown; note?: unknown; excerpt?: unknown }): NoteIn | null {
   const note = typeof raw.note === "string" ? redactSecrets(raw.note.replace(/\s+/g, " ").trim()).slice(0, MAX_NOTE) : "";
   if (!note) return null;
-  const path = typeof raw.path === "string" ? cleanPath(raw.path.trim()).slice(0, 300) : "";
+  // Cleaned again after the cut: a cut can end on "/" or ".", which `parseStore` would clean away on
+  // reading, so the note read back would name a different path than the one written.
+  const path = typeof raw.path === "string" ? cleanPath(cleanPath(raw.path.trim()).slice(0, 300)) : "";
   const excerpt = typeof raw.excerpt === "string" ? redactSecrets(raw.excerpt.replace(/\s+/g, " ").trim()).slice(0, MAX_EXCERPT) : "";
   const line = typeof raw.line === "number" && Number.isInteger(raw.line) && raw.line > 0 ? raw.line : null;
   return { path, line, note, excerpt };
