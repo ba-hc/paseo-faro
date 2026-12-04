@@ -4,7 +4,7 @@ Every markdown doc and agent-facing prompt source in the repository, what each s
 
 **Classes**
 
-- `RESTATES_CODE_DELETE`: restates code, types, settings, defaults, limits or RPCs. The code is the source of truth; the prose was deleted (or reduced to a pointer in [REFERENCE.md](REFERENCE.md)).
+- `RESTATES_CODE_DELETE`: restates code, types, settings, defaults, limits or RPCs. The code is the source of truth; the prose was deleted (or reduced to a pointer in `REFERENCE.md`, since deleted: see section 6).
 - `ENFORCE_MECHANICALLY_DELETE`: a rule that a test now checks. Converted to `tests/arch-lint.test.mjs` (or already held by `tests/architecture.test.mjs` / `tests/bundle.test.mjs`), then deleted.
 - `IRREDUCIBLE_JUDGMENT_KEEP`: a short judgment call or a user-facing essential (install, egress, a design reason) that no test or type can hold. Kept, and a candidate for blinded ablation.
 
@@ -422,3 +422,28 @@ Captain, Critic, arena candidate, swarm worker, Judge, council seat and chair: I
 ### `server/fleet.ts`
 
 `checksBrief`: IRREDUCIBLE_JUDGMENT_KEEP (the spec-only checks writer's whole brief; the `>>>` neutralizing and secret masking are code). Tool descriptions for `faro_route`, `faro_delegate`, `faro_result`, `faro_council`: IRREDUCIBLE_JUDGMENT_KEEP (the model reads them to pick a tool); limits inside them are interpolated from constants.
+
+## 6. After the ablation
+
+A blinded 9-replicate ablation ([ABLATION-SCORECARD.md](ABLATION-SCORECARD.md)) found the full prose 5.5 points
+worse (median 88.0 vs 93.5) and no run opening any `docs/*.md` or `README.md`. Under the pre-registered rule,
+the five docs opened in 0/9 runs and read by no test were deleted, and the rest were slimmed. LF bytes:
+
+| File | Before audit | After audit (section 2) | After ablation | Fate |
+|---|---:|---:|---:|---|
+| `README.md` | 12,893 | 11,079 | 6,332 | slimmed; keeps `**v1.23.0**` (`tests/version.test.mjs`) |
+| `OVERVIEW.md` | 9,010 | 2,745 | 421 | slimmed to the plugin summary |
+| `docs/README.md` | 821 | 868 | 520 | index of the docs that remain |
+| `docs/ARCHITECTURE.md` | 21,762 | 3,575 | 0 | deleted (rules live in `tests/arch-lint.test.mjs`) |
+| `docs/DEVELOPMENT.md` | 2,877 | 1,932 | 0 | deleted |
+| `docs/FEATURES.md` | 119,160 | 10,184 | 0 | deleted |
+| `docs/FLOWS.md` | 132,319 | 106,137 | 106,137 | kept unchanged (`tests/flowbench-*.test.mjs`) |
+| `docs/OPERATIONS.md` | 14,537 | 5,776 | 276 | stub; keeps `--ref v1.23.0` (`tests/version.test.mjs`) |
+| `docs/PRIVACY.md` | 8,082 | 3,023 | 0 | deleted |
+| `docs/REFERENCE.md` | 74,410 | 2,969 | 0 | deleted |
+| **Total** | **395,871** | **148,288** | **113,686** | **71 % cut overall; 23 % more than section 2** |
+| Total without `docs/FLOWS.md` | 263,552 | 42,151 | 7,549 | 97 % cut overall |
+
+Added since section 2, and not counted above: `docs/INVARIANTS.md` (13,780) and `docs/ABLATION-SCORECARD.md` (7,183).
+The ablation's recurring failure modes that apply to this repo became lints, not prose: AST `setInterval` unref
+tracking for `const`, `let` and assigned timers, and a ban on TypeScript parameter properties.

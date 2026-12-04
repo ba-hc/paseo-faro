@@ -8,7 +8,7 @@
 
 <sub>Screenshots come from a demo host with made-up projects, taken on Faro 1.11. Home, the sidebar and the panels look different now.</sub>
 
-[Why Faro](#why-faro) · [What it does](#what-it-does) · [Install](#install) · [First steps](#first-steps) · [Commands](#commands) · [How it's built](#how-its-built) · [Running it 24/7](#running-it-247) · [Privacy](#privacy) · [Documentation](#documentation) · [Development](#development)
+[Install](#install) · [First steps](#first-steps) · [Commands](#commands) · [Documentation](#documentation) · [Development](#development)
 
 ---
 
@@ -23,18 +23,13 @@ Most agent apps assume you sit in front of them and read every chat. In practice
 
 ## What it does
 
-| Area | What you get |
-|---|---|
-| **Your attention** | One [inbox](docs/FEATURES.md#inbox) for approvals, questions and failures. Every notice has a [level](docs/FEATURES.md#levels), from passive to critical. [Pushes](docs/FEATURES.md#notifications) carry the summary, the question or the next step, plus a quiet digest. A [sidebar](docs/FEATURES.md#sidebar) puts Needs you on top. [Mission Control](docs/FEATURES.md#mission-control) shows every agent at once. You can [answer in one tap](docs/FEATURES.md#one-tap-answers), and [Rule of Two](docs/FEATURES.md#rule-of-two) guards risky requests. |
-| **Models and routing** | [Auto](docs/FEATURES.md#routing-and-delegation) picks the provider, model and effort for each task from the quota each subscription has left, and learns which models work for you. The main agent hands build and search work to cheap models, and on OpenCode Faro [only uses free or cheap ones](docs/FEATURES.md#routing-and-delegation), falling back to a model's free twin when a gateway runs out. Home starts a [Single agent or an Orchestrator](docs/FEATURES.md#home). You can keep chosen vendors out of delegation, and Faro can start the spec checks itself. Quota limits and outages can move the work to [another account or vendor](docs/FEATURES.md#accounts-and-credits). |
-| **Many models, one task** | A [Council](docs/FEATURES.md#council) has 2–4 models debate a decision. An [Arena](docs/FEATURES.md#arena) gives several models the same task and lets the check pick the winner. A [Swarm](docs/FEATURES.md#swarm) splits a big task across cheap models, then checks and merges each step. The [Captain](docs/FEATURES.md#mission-control) and [mission contracts](docs/FEATURES.md#contracts-and-questions) keep long work on track. [Someday](docs/FEATURES.md#someday) spends quota that would otherwise expire. |
-| **Proof before merge** | [Evidence](docs/FLOWS.md#evidence-under-an-answer) under every answer. A [proof lab](docs/FLOWS.md#proof-lab) in a throwaway copy: [do the tests bite](docs/FLOWS.md#do-the-tests-bite), [lines no test ran](docs/FLOWS.md#lines-no-test-ran), [new type and lint errors](docs/FLOWS.md#new-problems), [does it still start](docs/FLOWS.md#does-it-start), [build size](docs/FLOWS.md#build-size), [faster or slower](docs/FLOWS.md#faster-or-slower). |
-| **Safety** | Merges are held on [a leaked key or a made-up package](docs/FLOWS.md#safety-checks) and on [migrations that drop data](docs/FLOWS.md#data-at-risk). Faro also flags [API changes that break clients](docs/FLOWS.md#breaking-for-clients), [your team's house rules](docs/FLOWS.md#house-checks), [callers a change left behind](docs/FLOWS.md#callers-not-updated), [code written twice](docs/FLOWS.md#written-twice) and [settings a change needs](docs/FLOWS.md#settings-the-change-needs). A [collision radar](docs/FLOWS.md#collision-radar) warns before two branches clash. |
-| **Review and ship** | The [Overview panel](docs/FEATURES.md#overview-panel) shows a branch's changes, review, Verify, Commit and Open PR. A [guided review](docs/FLOWS.md#guided-review) comes from another vendor. You can [split a branch into a stack](docs/FLOWS.md#split-into-a-stack). The pull request carries [Checked by Faro](docs/FLOWS.md#checked-by-faro), and Faro can [look after it](docs/FLOWS.md#look-after-this-pr) until it merges. |
-| **Memory and history** | [Project memory](docs/FEATURES.md#project-memory) of what earlier threads found. [Which thread wrote each line](docs/FEATURES.md#why-is-this-line-here). [Where a turn's time went](docs/FEATURES.md#where-the-time-went). [The cost of each turn, with Rewind and Restore](docs/FEATURES.md#turns-cost-and-undo). |
-| **Look** | Painted [themes](docs/FEATURES.md#themes), each light and dark, behind frosted glass, with text that meets WCAG AA contrast. |
+- **Your attention:** one inbox for approvals, questions and failures, levelled notices, pushes with the summary or the question, Mission Control, one-tap answers and Rule of Two.
+- **Models and routing:** Auto picks provider, model and effort per task from remaining quota; cheap workhorses build and search; on OpenCode only free or cheap models.
+- **Many models, one task:** Council, Arena and Swarm.
+- **Proof before merge:** evidence under every answer, a [proof lab](docs/FLOWS.md#proof-lab) and [safety checks](docs/FLOWS.md#safety-checks).
+- **Review and ship:** the Overview panel, a [guided review](docs/FLOWS.md#guided-review) from another vendor, Verify, Commit and Open PR.
 
-Everything above, area by area: **[Features](docs/FEATURES.md)**. How each piece runs, as diagrams: **[Flows](docs/FLOWS.md)**.
+How each piece runs, as diagrams: **[Flows](docs/FLOWS.md)**.
 
 ## Install
 
@@ -50,7 +45,7 @@ There is nothing to build and nothing to install with npm: the repository carrie
 2. **Settings → Appearance** to pick a Faro theme.
 3. **Settings → Notifications**: keep plugin notifications on.
 
-To update, install the new tag and run `paseo plugin reload faro`. Requirements, a checkout install and updates are covered in [Running Faro](docs/OPERATIONS.md#install).
+To update, install the new tag and run `paseo plugin reload faro`.
 
 ## First steps
 
@@ -78,32 +73,21 @@ To update, install the new tag and run `paseo plugin reload faro`. Requirements,
 | `/someday <task>` | Keep a task for when there's spare quota. |
 | `/doctor` | Check the setup: CLIs, quotas, keys, paintings, the project check. |
 
-Every command and keyboard shortcut is listed in [Features → Commands and keys](docs/FEATURES.md#commands-and-keys).
-
 ## How it's built
 
-A [Paseo](https://paseo.sh) 0.18 plugin in TypeScript: `client/` runs in every app (React Native primitives, so one codebase covers desktop, web, iOS and Android), `server/` runs in the daemon, and `shared/` is the pure logic both use. Two prebuilt bundles are committed, so installing needs no build. Why it is one package and why it ships prebuilt: [Architecture](docs/ARCHITECTURE.md).
+A [Paseo](https://paseo.sh) 0.18 plugin in TypeScript: `client/` runs in every app (React Native primitives, so one codebase covers desktop, web, iOS and Android), `server/` runs in the daemon, and `shared/` is the pure logic both use. Two prebuilt bundles are committed, so installing needs no build.
 
 ## Running it 24/7
 
-Faro runs inside the Paseo daemon, so it is up whenever the daemon is. The desktop app's daemon stops with the app. For agents that work overnight, run a standalone daemon as a service that starts at boot and restarts on its own (on Linux, a systemd user unit with linger), and connect every device to it. Faro keeps its state on disk and picks it up after a restart, and its timers (schedules, the PR watch, the digest, Someday) start on their own, with no app connected. [Running Faro](docs/OPERATIONS.md#running-it-247) has a unit file and what survives a restart.
+Faro runs inside the Paseo daemon. For overnight work, run a standalone daemon as a boot service (on Linux, a systemd user unit with linger) and connect every device to it. Faro's state and timers survive a restart.
 
 ## Privacy
 
-There is no telemetry and no account. Faro makes no model call unless a feature says it does, and those calls go to your own providers through Paseo, with secrets masked. What Faro keeps stays on your own machines, mostly in `~/.paseo/` on the host. Details: [Faro and your data](docs/PRIVACY.md).
+There is no telemetry and no account. Faro makes no model call unless a feature says it does, and those calls go to your own providers through Paseo, with secrets masked. What Faro keeps stays on your own machines, mostly in `~/.paseo/` on the host.
 
 ## Documentation
 
-| Document | What's in it |
-|---|---|
-| [Features](docs/FEATURES.md) | What Faro does, area by area, and the keys |
-| [Flows](docs/FLOWS.md) | Every path Faro takes, as diagrams: the big picture and the flows in 14 groups |
-| [Reference](docs/REFERENCE.md) | Where settings, `.faro/config.json`, agent tools, hooks and RPCs are defined |
-| [Architecture](docs/ARCHITECTURE.md) | Where the code runs, the rules the tests hold, the decisions behind the build |
-| [Running Faro](docs/OPERATIONS.md) | Install, update, running 24/7, health checks and known limits |
-| [Faro and your data](docs/PRIVACY.md) | What can leave the machine and what stays |
-| [Developing Faro](docs/DEVELOPMENT.md) | Build, test and release |
-| [Changelog](CHANGELOG.md) | What changed in each version |
+[Docs index](docs/README.md) · [Flows](docs/FLOWS.md) · [Running Faro](docs/OPERATIONS.md) · [Changelog](CHANGELOG.md)
 
 ## Development
 
@@ -114,7 +98,7 @@ npm run typecheck
 npm test
 ```
 
-Run `npm run build` before committing: a test fails when a committed bundle doesn't match the source. See [Developing Faro](docs/DEVELOPMENT.md).
+Run `npm run build` before committing: a test fails when a committed bundle doesn't match the source.
 
 ## Credits
 

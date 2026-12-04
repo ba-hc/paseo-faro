@@ -102,7 +102,9 @@ export function afterSend(decisions: Readonly<Record<string, HunkDecision | unde
   const next: Record<string, HunkDecision> = {};
   for (const [k, v] of Object.entries(decisions)) if (v) next[k] = v;
   for (const k of queuedKeys) next[k] = "sent";
+  // A non-finite cap (NaN, ±Infinity) falls back to the default; a cap of 0 or less keeps nothing.
+  const limit = Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : 200;
   const keys = Object.keys(next);
-  for (const old of keys.slice(0, Math.max(0, keys.length - cap))) delete next[old];
+  for (const old of keys.slice(0, keys.length - limit)) delete next[old];
   return next;
 }

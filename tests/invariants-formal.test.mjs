@@ -1020,6 +1020,17 @@ test(
 
 // ── Open counterexample outside shared/* ownership (todo: docs/INVARIANTS.md, "Open") ──────────
 
+test("Regression (O5): afterSend with a NaN, infinite or non-positive cap stays bounded", () => {
+  const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, "keep"]));
+  for (const cap of [NaN, Infinity, -Infinity]) {
+    const out = Hunks.afterSend(many, ["new"], cap);
+    assert.equal(Object.keys(out).length, 200, `cap ${cap} falls back to the default 200`);
+    assert.equal(out.new, "sent", "the newest key survives");
+  }
+  for (const cap of [0, -1, -0.5]) assert.deepEqual(Hunks.afterSend(many, ["new"], cap), {}, `cap ${cap} keeps nothing`);
+  assert.equal(Object.keys(Hunks.afterSend(many, ["new"], 2.9)).length, 2, "a fractional cap floors");
+});
+
 test("Regression (O1): ownFilesOnly took `<made>/../..` for the thread's own file; absolute paths were never resolved", () => {
   {
     assert.equal(Interrupt.ownFilesOnly(["/repo/tmp/x/../../src/a.ts"], new Set(["/repo/tmp/x"])), false);

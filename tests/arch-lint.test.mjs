@@ -1,6 +1,6 @@
-// Architecture lint: rules that used to live as prose in docs/ARCHITECTURE.md, DEVELOPMENT.md and the
-// contributor notes, now checked on every `npm test` instead of read and forgotten. Static only: the
-// TypeScript AST and the files on disk, no build, no bundle. Every exception is named here with its reason.
+// Architecture lint: rules that used to live as prose in the contributor docs (deleted after the blinded
+// ablation, see docs/ABLATION-SCORECARD.md), now checked on every `npm test` instead of read and forgotten.
+// Static only: the TypeScript AST and the files on disk, no build, no bundle. Every exception is named here with its reason.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
@@ -115,24 +115,60 @@ test("static prompt files never read the clock", async () => {
 /** setInterval calls in server/ that are allowed without `.unref?.()`, with the reason. Empty today. */
 const INTERVAL_EXCEPTIONS = new Map();
 
-/** setInterval calls whose timer is never unref'd, as file:line. */
+/** Strip `( … )`, `x as T`, `x!` and `<T>x` wrappers. */
+function bare(n) {
+  while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n) || (ts.isSatisfiesExpression && ts.isSatisfiesExpression(n)))) n = n.expression;
+  return n;
+}
+
+/** The innermost block, function body or file around a node: where its binding must be unref'd. */
+function scopeOf(node) {
+  for (let n = node.parent; n; n = n.parent) if (ts.isBlock(n) || ts.isSourceFile(n) || ts.isModuleBlock(n) || ts.isFunctionLike(n)) return n;
+  return node.getSourceFile();
+}
+
+/** True when `name.unref` (through any cast or parentheses) appears inside `scope`. */
+function unrefsIn(scope, name) {
+  let found = false;
+  each(scope, (n) => {
+    if (found || !ts.isPropertyAccessExpression(n) || n.name.text !== "unref") return;
+    const target = bare(n.expression);
+    if (target && ts.isIdentifier(target) && target.text === name) found = true;
+  });
+  return found;
+}
+
+/** setInterval calls whose timer is never unref'd, as file:line. AST only: the bound name must be unref'd in its own scope. */
 function intervalViolations(source) {
   const bad = [];
-  const text = source.getFullText();
   each(source, (n) => {
     if (!(ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "setInterval")) return;
     const at = where(source, n);
     if (INTERVAL_EXCEPTIONS.has(at)) return;
+    // Climb through casts and parentheses to what receives the timer.
+    let up = n;
+    while (up.parent && (ts.isParenthesizedExpression(up.parent) || ts.isAsExpression(up.parent) || ts.isNonNullExpression(up.parent) || ts.isTypeAssertionExpression(up.parent))) up = up.parent;
+    const parent = up.parent;
     // setInterval(...).unref?.() directly
-    const parent = n.parent;
-    if (ts.isPropertyAccessExpression(parent) && parent.name.text === "unref") return;
-    // const t = setInterval(...); … (t as …).unref?.()  /  t.unref()
-    let decl = parent;
-    while (decl && (ts.isAsExpression(decl) || ts.isParenthesizedExpression(decl))) decl = decl.parent;
-    if (decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
-      if (new RegExp(`\\b${decl.name.text}\\b[^\\n]*\\.unref\\b`).test(text)) return;
+    if (parent && ts.isPropertyAccessExpression(parent) && parent.expression === up && parent.name.text === "unref") return;
+    // const t = setInterval(...) / let t = setInterval(...): t.unref in the declaration's scope
+    if (parent && ts.isVariableDeclaration(parent) && parent.initializer === up && ts.isIdentifier(parent.name)) {
+      if (unrefsIn(scopeOf(parent), parent.name.text)) return;
+    }
+    // t = setInterval(...) on an existing binding: t.unref in the scope of the assignment
+    if (parent && ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === up && ts.isIdentifier(bare(parent.left))) {
+      if (unrefsIn(scopeOf(parent), bare(parent.left).text)) return;
     }
     bad.push(at);
+  });
+  return bad;
+}
+
+/** Constructor parameter properties (`constructor(private x: T)`): Node's type stripping (tests/register.mjs) can't run them. */
+function parameterPropertyViolations(source) {
+  const bad = [];
+  each(source, (n) => {
+    if (ts.isParameter(n) && ts.isParameterPropertyDeclaration(n, n.parent)) bad.push(`${where(source, n)} ${n.name.getText(source)}`);
   });
   return bad;
 }
@@ -141,6 +177,12 @@ test("every setInterval in server/ is unref'd", async () => {
   const bad = [];
   for (const file of await walk(join(root, "server"))) bad.push(...intervalViolations(await parse(file)));
   assert.deepEqual(bad, [], "an interval that isn't unref'd keeps the daemon alive on shutdown");
+});
+
+test("no TypeScript parameter properties in shared/, server/ or client/", async () => {
+  const bad = [];
+  for (const dir of ["shared", "server", "client"]) for (const file of await walk(join(root, dir))) bad.push(...parameterPropertyViolations(await parse(file)));
+  assert.deepEqual(bad, [], "constructor(private|public|protected|readonly x) needs a TS transform; Node's type stripping rejects it. Assign the field in the body");
 });
 
 test("no JSON.parse(JSON.stringify(...)) deep copies in the hive and contract builders", async () => {
@@ -346,6 +388,20 @@ test("the detectors catch what they claim to", () => {
   assert.equal(intervalViolations(src("setInterval(() => {}, 1000);")).length, 1, "an anonymous interval");
   assert.equal(intervalViolations(src("const t = setInterval(() => {}, 1000);", "(t as { unref?: () => void }).unref?.();")).length, 0);
   assert.equal(intervalViolations(src("setInterval(() => {}, 1000).unref();")).length, 0);
+  assert.equal(intervalViolations(src("const t = setInterval(() => {}, 1000);", "t.unref?.();")).length, 0, "const, unref'd");
+  assert.equal(intervalViolations(src("let t = setInterval(() => {}, 1000);", "(t as { unref?: () => void }).unref?.();")).length, 0, "let, unref'd");
+  assert.equal(intervalViolations(src("let t = setInterval(() => {}, 1000);", "clearInterval(t);")).length, 1, "let, never unref'd");
+  assert.equal(intervalViolations(src("let t: unknown;", "function start() { t = setInterval(() => {}, 1000); }")).length, 1, "assigned, never unref'd");
+  assert.equal(intervalViolations(src("let t: any;", "function start() { t = setInterval(() => {}, 1000); t.unref(); }")).length, 0, "assigned, unref'd");
+  assert.equal(intervalViolations(src("function a() { const t = setInterval(() => {}, 1000); }", "function b() { const t = { unref() {} }; t.unref(); }")).length, 1, "an unref on a same-named binding elsewhere doesn't count");
+  assert.equal(intervalViolations(src("const t = setInterval(() => {}, 1000); // t.unref() later")).length, 1, "a comment is not a call");
+
+  const params = (text) => parameterPropertyViolations(src(text)).length;
+  assert.equal(params("class A { constructor(private x: number) {} }"), 1, "private");
+  assert.equal(params("class A { constructor(public x: number, protected y: string) {} }"), 2, "public, protected");
+  assert.equal(params("class A { constructor(readonly x: number) {} }"), 1, "readonly");
+  assert.equal(params("class A { x: number; constructor(x: number) { this.x = x; } }"), 0, "an assigned field");
+  assert.equal(params("function f(x: number) { return x; }"), 0);
 
   const tool = (input) => toolViolations(src("const opts = { q: z.string().min(1) };", `const t = defineAgentTool({ name: "faro_x", input: ${input} });`)).bad.length;
   assert.equal(tool("z.object({ q: z.string().min(1).max(9) })"), 0);
