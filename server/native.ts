@@ -20,8 +20,9 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, readFile, stat } from "node:fs/promises";
+import type { Socket } from "node:net";
 import { homedir } from "node:os";
-import { createInterface } from "node:readline";
+import { createInterface, type Interface } from "node:readline";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -87,6 +88,8 @@ type Entry = { path: string; code: string };
 type Proc = {
   child: ChildProcess;
   generation: number;
+  /** The reader on the child's stdout, closed with the process. */
+  lines?: Interface;
 };
 
 type Pending = {
@@ -202,12 +205,59 @@ async function look(): Promise<boolean> {
   return true;
 }
 
+// ── Keeping the event loop free ────────────────────────────────────────────────────────────────
+//
+// The sidecar stays warm for the daemon's whole life, but it must never be what keeps a host
+// alive: a CLI script or a test that made one git read would otherwise wait forever on the child
+// and its pipes. So the process and its three pipes are unreferenced whenever no request is in
+// flight, and referenced again while one is (Node must not exit mid-request).
+
+// Spawned with "pipe", each stdio stream is a net.Socket under its Writable/Readable type.
+const streams = (child: ChildProcess): (Partial<Pick<Socket, "ref" | "unref">> | null)[] =>
+  [child.stdin, child.stdout, child.stderr] as (Socket | null)[];
+
+function refSidecar(child: ChildProcess): void {
+  child.ref?.();
+  for (const stream of streams(child)) stream?.ref?.();
+}
+
+function unrefSidecar(child: ChildProcess): void {
+  child.unref?.();
+  for (const stream of streams(child)) stream?.unref?.();
+}
+
+/** Lets the running process go once nothing waits on it. */
+function idle(): void {
+  if (pending.size === 0 && proc) unrefSidecar(proc.child);
+}
+
+let exitHooked = false;
+/** A host that exits on its own takes the sidecar with it, so no `faro-native` is left behind. */
+function hookExit(): void {
+  if (exitHooked) return;
+  exitHooked = true;
+  process.on("exit", () => nativeDispose());
+}
+
 function rejectAll(error: Error): void {
   for (const [, item] of pending) {
     clearTimeout(item.timer);
     item.reject(error);
   }
   pending.clear();
+  idle();
+}
+
+/** Stops a process this module no longer tracks: its reader, its stdin, then the process. */
+function stop(old: Proc | null): void {
+  if (!old) return;
+  old.lines?.close();
+  try {
+    old.child.stdin?.end();
+  } catch {
+    // already closed
+  }
+  old.child.kill();
 }
 
 function drop(reasonText: string): void {
@@ -215,9 +265,9 @@ function drop(reasonText: string): void {
   reason = reasonText;
   rejectAll(new Error(reasonText));
   generation++;
-  const child = proc?.child;
+  const old = proc;
   proc = null;
-  child?.kill();
+  stop(old);
 }
 
 async function spawnProcess(): Promise<void> {
@@ -231,7 +281,10 @@ async function spawnProcess(): Promise<void> {
   const child = isScript(bin)
     ? spawn(process.execPath, [bin], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: process.env })
     : spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: process.env });
-  proc = { child, generation: gen };
+  const current: Proc = { child, generation: gen };
+  proc = current;
+  hookExit();
+  unrefSidecar(child);
 
   child.stderr?.on("data", (chunk: Buffer) => {
     if (proc?.generation !== gen) return;
@@ -243,6 +296,7 @@ async function spawnProcess(): Promise<void> {
   });
   child.on("exit", (code, signal) => {
     if (proc?.generation !== gen) return;
+    proc.lines?.close();
     proc = null;
     rejectAll(new Error(`native sidecar exited (${code ?? signal ?? "unknown"})`));
     if (!enabled) return;
@@ -262,6 +316,7 @@ async function spawnProcess(): Promise<void> {
 
   if (child.stdout) {
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    current.lines = lines;
     lines.on("line", (line) => {
       if (proc?.generation !== gen || !line.trim()) return;
       let message: any;
@@ -275,6 +330,7 @@ async function spawnProcess(): Promise<void> {
       if (id === null || !item) return;
       pending.delete(id);
       clearTimeout(item.timer);
+      idle();
       if (message.ok) item.resolve(message.data);
       else item.reject(new Error(typeof message.error === "string" ? message.error : "native sidecar said no"));
     });
@@ -285,6 +341,7 @@ async function spawnProcess(): Promise<void> {
     const pong = await sendRaw<{ version?: string }>("ping", pluginRoot() ?? process.cwd(), [], PING_MS);
     if (typeof pong?.version !== "string") throw new Error("ping answered without a version");
     version = pong.version;
+    idle();
   } catch (error) {
     drop(`native sidecar did not answer ping: ${(error as Error).message}`);
     throw error;
@@ -311,16 +368,19 @@ function sendRaw<T>(op: string, cwd: string, args: string[], timeoutMs = TIMEOUT
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
+      idle();
       reject(new Error(`native ${op} timed out after ${timeoutMs} ms`));
       // A stuck process would also wedge every later request; the exit handler restarts it once.
       child.kill();
     }, timeoutMs);
     timer.unref?.();
     pending.set(id, { resolve: resolve as (data: unknown) => void, reject, timer });
+    refSidecar(child);
     child.stdin!.write(`${JSON.stringify({ id, op, cwd, args })}\n`, (error) => {
       if (!error) return;
       pending.delete(id);
       clearTimeout(timer);
+      idle();
       reject(error);
     });
   });
@@ -527,26 +587,20 @@ export function nativeStatus(): NativeStatus {
  */
 export function nativeDispose(): void {
   generation++;
-  const child = proc?.child;
+  const old = proc;
   proc = null;
   starting = null;
   rejectAll(new Error("native sidecar disposed"));
-  if (!child) return;
-  try {
-    child.stdin?.end();
-  } catch {
-    // already closed
-  }
-  child.kill();
+  stop(old);
 }
 
 /** Stop the process and forget every decision. Tests use it; the daemon never needs to. */
 export function nativeReset(): void {
   generation++;
-  const child = proc?.child;
+  const old = proc;
   proc = null;
   rejectAll(new Error("native sidecar reset"));
-  child?.kill();
+  stop(old);
   inspected = false;
   inspecting = null;
   enabled = false;
