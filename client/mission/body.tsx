@@ -40,7 +40,7 @@ export function MissionBody() {
             </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: m.math.NEED_GAP }}>
               {needs.map((ref, i) => (
-                <NeedCell key={ref.key} agentRef={ref} c={c} cell={m.cell} minWidth={m.math.NEED_MIN} delay={Math.min(i, 6) * 30} touch={m.touch} compact={m.layout.compact} onOpen={m.actions.open} first={i === 0} />
+                <NeedCell key={ref.key} agentRef={ref} c={c} cell={m.cell} minWidth={m.math.NEED_MIN} delay={Math.min(i, 6) * 30} touch={m.touch} compact={m.layout.compact} onOpen={m.openNeed} first={i === 0} />
               ))}
             </View>
             {needsWindow.remaining > 0 ? <ShowMore remaining={needsWindow.remaining} onPress={needsWindow.showMore} color={accentInk(c)} /> : null}

@@ -7,6 +7,7 @@ import type { MissionMath } from "./math";
 import { MissionModelContext } from "./model";
 import { useMissionModel } from "./use-mission-model";
 import { MissionOverlays } from "./overlays";
+import { FaroFeeds } from "../inbox";
 
 export function MissionScreenView(props: PluginScreenProps & { math: MissionMath }) {
   const model = useMissionModel(props);
@@ -14,6 +15,7 @@ export function MissionScreenView(props: PluginScreenProps & { math: MissionMath
     <MissionModelContext.Provider value={model}>
       <MissionCtx.Provider value={model.missionCtx}>
         <View ref={model.rootRef} testID="faro-mission" style={{ flex: 1, backgroundColor: "transparent" }}>
+          <FaroFeeds />
           <MissionHeader />
           <MissionBody />
           <MissionOverlays />

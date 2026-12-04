@@ -15,7 +15,7 @@
 import { normPath } from "../shared/path";
 import { parseMergeTree } from "../shared/radar";
 import type { RadarView } from "../shared/radar-contracts";
-import { redactSecrets } from "../shared/redact";
+import { redactSecrets, firstErrorLine as firstLine } from "../shared/redact";
 import {
   KEEP_RESULTS,
   failingTail,
@@ -36,7 +36,6 @@ import { LabGate, RUN_TIMEOUT_MS, createSandbox, recordRun, repoTop, runsOf, tre
 import { FIXED, gitReady, gitx, wireSide, type CleanPair } from "./radar";
 
 /** The first line of an error, masked and short: what a card says when a copy couldn't be made. */
-const firstLine = (e: unknown): string => redactSecrets((e instanceof Error ? e.message : String(e)).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);
 
 // ── The merge, as a commit nothing points at ───────────────────────────────────────────────────
 

@@ -39,11 +39,12 @@ import {
   type EnvsView,
 } from "../shared/envs";
 import { normPath } from "../shared/path";
-import { redactSecrets } from "../shared/redact";
+import { redactSecrets, firstErrorLine as firstLine } from "../shared/redact";
 import { git, parseStatus } from "./git";
 import { baseRef } from "./hardchecks";
 import { repoTop } from "./lab";
 import { fixDepsOf } from "./review-wire";
+import { isAgentBusy as busy, toSlash as slash } from "../shared/util";
 
 type Run = typeof git;
 
@@ -64,8 +65,6 @@ const TOLD_META = "faro.envs.told";
 
 /** Other people's code and build output: their reads aren't this repository's settings. */
 const EXCLUDES: readonly string[] = ["**/node_modules/**", "**/vendor/**", "**/dist/**", "**/*.min.js"].map((p) => `:(exclude,glob)${p}`);
-
-const slash = (p: string): string => p.replace(/\\/g, "/");
 
 /** The real path of each repository top, so a symlinked checkout (`/tmp` on macOS) compares equal. */
 const realRoots = new Map<string, string>();
@@ -372,9 +371,6 @@ export async function envsEvidence(cwd: string, opts: { run?: Run } = {}): Promi
 }
 
 // ── Wired to the daemon ────────────────────────────────────────────────────────────────────────
-
-const busy = (status: unknown): boolean => status === "running" || status === "initializing";
-const firstLine = (error: unknown): string => redactSecrets(String(error instanceof Error ? error.message : error).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);
 
 export type EnvsDeps = {
   /** Faro's settings, or null when they can't be read. */

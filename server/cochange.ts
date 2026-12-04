@@ -5,7 +5,7 @@
  */
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { git } from "./git";
+import { git, HotTree } from "./git";
 import { SEP, buildIndex, parseLog, type CoIndex } from "../shared/cochange";
 
 export type CoHistory = {
@@ -17,6 +17,8 @@ export type CoHistory = {
 
 const LRU_MAX = 20;
 const cache = new Map<string, Promise<CoHistory | null>>();
+/** 1.25: the HEAD each folder was at a moment ago (bounded, dropped after a turn): skips the rev-parse in a burst. */
+const hot = new HotTree<string>();
 
 /**
  * The history behind HEAD. Cached per commit (about 20 kept), so two folders at the same commit
@@ -24,6 +26,9 @@ const cache = new Map<string, Promise<CoHistory | null>>();
  * fails: callers treat that as "no history", never as an error.
  */
 export async function readCoHistory(cwd: string, run: typeof git = git): Promise<CoHistory | null> {
+  const warmHead = hot.get(cwd);
+  const warm = warmHead !== undefined ? cache.get(warmHead) : undefined;
+  if (warm) return warm;
   let head: string;
   try {
     head = (await run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"])).trim();
@@ -36,6 +41,7 @@ export async function readCoHistory(cwd: string, run: typeof git = git): Promise
     // Most recently used goes last.
     cache.delete(head);
     cache.set(head, hit);
+    hot.set(cwd, head);
     return hit;
   }
   const pending = load(cwd, head, run);
@@ -44,6 +50,7 @@ export async function readCoHistory(cwd: string, run: typeof git = git): Promise
   const value = await pending;
   // A failure isn't worth remembering: the next read tries again.
   if (!value) cache.delete(head);
+  else hot.set(cwd, head);
   return value;
 }
 
@@ -85,4 +92,5 @@ export async function stillThere(cwd: string, paths: readonly string[]): Promise
 /** Tests. */
 export function resetCoHistory(): void {
   cache.clear();
+  hot.clear();
 }

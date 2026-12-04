@@ -16,6 +16,8 @@ import { ago } from "./tokens";
 import { Enter, IconButton, Loading, Segmented, Tag } from "./ui";
 import { reviewMessage } from "./workbench";
 import { useHouseNoteSender } from "./house";
+import { FaroFeeds } from "./inbox";
+import { ShipBar } from "./panel/widgets";
 
 const WEB = Platform.OS === "web";
 
@@ -77,8 +79,12 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
   const canConfigure = !!data?.isRepo && !data.untrusted && !!q.repo.data && !q.repo.data.hasConfig && q.repo.data.trusted;
   const ship = shipStep({ isRepo: !!data?.isRepo, files: data?.files.length ?? 0, ahead: data?.ahead ?? 0, lead: !!q.lead, commitWithLead: q.commitWith === "lead" });
 
+  // On a narrow panel (a phone) the next ship step docks in a sticky bar under the scroll.
+  const dockShip = layout.compact && !!ship;
+
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
+      <FaroFeeds />
       <View style={{ height: 50, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 10 }}>
         <Segmented
           c={c}
@@ -142,6 +148,7 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
               onSetInspectBool={q.setInspect}
               repo={q.repo as never}
               ship={ship}
+              shipDocked={dockShip}
               trust={trust as never}
               checkRun={q.checkRun}
               driftNote={driftNote}
@@ -269,6 +276,25 @@ export function OverviewPanel({ theme, workspaceId, navigation, host, layout }: 
           )}
         </Enter>
       </ScrollView>
+      {dockShip && ship ? (
+        <ShipBar
+          c={c}
+          icon={ship.kind === "commit" ? "GitCommitHorizontal" : "GitPullRequest"}
+          title={ship.kind === "commit" ? (ship.files === 1 ? t("Commit 1 file") : t("Commit {n} files", { n: ship.files })) : t("Open a pull request")}
+          sub={
+            ship.kind === "commit"
+              ? t("Then open a pull request")
+              : data?.fullCheck
+                ? t("Runs {command} first, then pushes", { command: data.fullCheck })
+                : ship.ahead === 1
+                  ? t("Pushes 1 commit")
+                  : t("Pushes {n} commits", { n: ship.ahead })
+          }
+          busy={q.busyAction === (ship.kind === "commit" ? "commit" : "pr")}
+          disabled={!!q.busyAction}
+          onPress={ship.kind === "commit" ? () => void act.guarded("commit", act.commit) : act.openPr}
+        />
+      ) : null}
     </View>
   );
 }

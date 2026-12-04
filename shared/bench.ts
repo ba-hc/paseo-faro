@@ -20,6 +20,7 @@
  * And a noise gate: with fewer than 3 runs on a side, or runs that differ from each other by more than a
  * third of the median, there is no claim at all.
  */
+import { isRecord as isObject, packageManagerOf as managerOf } from "./util";
 
 // ── What a run prints ──────────────────────────────────────────────────────────────────────────
 
@@ -44,7 +45,6 @@ export const MIN_SAMPLES = 3;
 export const NOISE_SPREAD = 0.35;
 export const RESAMPLES = 2000;
 
-const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const finite = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
@@ -727,14 +727,6 @@ const objectOf = (v: unknown): Record<string, unknown> => (isObject(v) ? v : {})
 
 const placeholder = (script: string): boolean => /no (?:test|bench(?:mark)?s?) specified/i.test(script) || /^\s*(?:echo\b[^&|;]*)?\s*$/.test(script) || /^\s*exit\s+\d+\s*$/.test(script);
 
-function managerOf(pkg: Record<string, unknown>, lockfiles: readonly string[]): string {
-  const declared = typeof pkg.packageManager === "string" ? pkg.packageManager.split("@")[0]?.trim() : "";
-  if (declared && ["pnpm", "yarn", "bun", "npm"].includes(declared)) return declared;
-  if (lockfiles.includes("pnpm-lock.yaml")) return "pnpm";
-  if (lockfiles.includes("yarn.lock")) return "yarn";
-  if (lockfiles.includes("bun.lock") || lockfiles.includes("bun.lockb")) return "bun";
-  return "npm";
-}
 
 /** Go's, with the pattern in quotes: `^$` is a caret that cmd.exe eats and a dollar that sh may expand when it isn't. */
 export const GO_COMMAND = 'go test -run="^$" -bench=. -benchmem -count=1 ./...';

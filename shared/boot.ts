@@ -14,6 +14,7 @@
  */
 import { stripAnsi } from "./clean";
 import { redactSecrets } from "./redact";
+import { packageManagerOf as managerOf } from "./util";
 
 // ── The address a dev server prints ────────────────────────────────────────────────────────────
 
@@ -367,15 +368,6 @@ export type BootDetect = {
   python?: string;
 };
 
-/** The package manager a project uses: what package.json declares, else the lockfile, else npm. */
-function managerOf(pkg: Record<string, unknown>, lockfiles: readonly string[]): string {
-  const declared = typeof pkg.packageManager === "string" ? pkg.packageManager.split("@")[0]?.trim() : "";
-  if (declared && ["pnpm", "yarn", "bun", "npm"].includes(declared)) return declared;
-  if (lockfiles.includes("pnpm-lock.yaml")) return "pnpm";
-  if (lockfiles.includes("yarn.lock")) return "yarn";
-  if (lockfiles.includes("bun.lock") || lockfiles.includes("bun.lockb")) return "bun";
-  return "npm";
-}
 
 /** A script that only fails or prints something: npm's placeholder and an empty one. */
 const placeholder = (script: string): boolean => {

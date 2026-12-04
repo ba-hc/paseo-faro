@@ -12,6 +12,7 @@
  */
 import type { FileDiff } from "./hardchecks";
 import { redactSecrets } from "./redact";
+import { stripAccents as unaccented } from "./util";
 
 export const MAX_CHECKS = 20;
 export const MAX_NAME = 60;
@@ -1236,8 +1237,6 @@ function representative(members: readonly number[], toks: readonly Tok[], texts:
 /** Words before a code span that say "this is what not to do". */
 const AVOID =
   /(?:instead of|rather than|\bnot|\bnever|\bavoid|\bdon'?t\s+(?:use|call|import|write|add)|\bdo not\s+(?:use|call|import|write|add)|\bstop using|\bremove|\breplace|\bno more|en vez de|en lugar de|\bno\s+(?:uses|llames|importes|escribas|anadas)|\bevit[ae]r?|\bnunca|\bquita|\bsin usar)\s+(?:the\s+|a\s+|an\s+|el\s+|la\s+|los\s+|las\s+|un\s+|una\s+)?$/i;
-
-const unaccented = (s: string): string => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 /** Whether the note says, just before this code, that it is what to avoid. */
 function avoidsBefore(note: string, span: string): boolean {

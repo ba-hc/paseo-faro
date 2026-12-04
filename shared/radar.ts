@@ -7,6 +7,7 @@
  * (`updateText`); `shared/conflicts.ts` reads those regions out of the merged files.
  */
 import { regionText, type FileHunks } from "./conflicts";
+import { pairKey } from "./util";
 
 // ── What git says: `git merge-tree --write-tree` ──────────────────────────────────────────────
 
@@ -150,7 +151,7 @@ export function recentFirst<T extends { id: string; activityAt: number }>(list: 
 }
 
 /** One key for two sides, whichever way round. */
-export const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+export { pairKey };
 
 export type Part = { key: string; repo: string; sha: string | null };
 

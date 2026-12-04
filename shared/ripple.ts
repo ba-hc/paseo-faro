@@ -16,6 +16,7 @@
  */
 import { isTestFile, type DiffLine, type FileDiff } from "./hardchecks";
 import { redactSecrets } from "./redact";
+import { plural, squash as norm, escapeRe as esc } from "./util";
 
 export type Lang = "ts" | "py" | "go" | "rs";
 
@@ -38,9 +39,6 @@ const SEARCH: Record<Lang, readonly string[]> = {
 };
 /** The pathspecs `git grep` is limited to for a symbol of this language. */
 export const searchSpec = (lang: Lang): readonly string[] => SEARCH[lang];
-
-const norm = (text: string): string => text.replace(/\s+/g, " ").trim();
-const esc = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // ── Reading a parameter list ───────────────────────────────────────────────────────────────────
 
@@ -723,8 +721,6 @@ export type RippleView = {
 };
 
 export const symbolLabel = (s: Pick<RippleSymbolView, "name" | "owner">): string => (s.owner ? `${s.owner}.${s.name}` : s.name);
-
-const plural = (n: number, one: string, many: string): string => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 
 /** Whether any symbol still has uses written for the old shape: what the card is shown for. */
 export const hasStale = (v: Pick<RippleView, "symbols">): boolean => v.symbols.some((s) => (s.uses?.total ?? 0) > 0);

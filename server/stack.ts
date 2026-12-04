@@ -32,7 +32,7 @@ import { MAX_FILE_BYTES, buildGraph, extractImports, isNamedTest, langOf, readsC
 import type { FaroValues } from "../shared/contracts";
 import { failureTail } from "../shared/lab";
 import { normPath } from "../shared/path";
-import { redactSecrets } from "../shared/redact";
+import { redactSecrets, firstErrorLine as firstLine } from "../shared/redact";
 import {
   MAX_COMMITS,
   MAX_FILES,
@@ -578,8 +578,6 @@ export type StackDeps = {
 };
 
 export type StackWire = { dispose(): void };
-
-const firstLine = (e: unknown): string => redactSecrets((e instanceof Error ? e.message : String(e)).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);
 
 /** What Check each piece would run here, and why there is nothing when there isn't. */
 export async function checkInfo(cwd: string): Promise<{ command: string | null; source: string | null; why: string | null }> {

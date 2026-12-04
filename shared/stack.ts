@@ -22,6 +22,7 @@
  * A branch whose own commits already form clean groups (each file in one commit only, nothing uses a later commit,
  * no commit too big) is offered as it is: "Your commits already split it".
  */
+import { toSlash as slash, posixDir as dirOf, posixBase as baseOf, posixJoin as join } from "./util";
 
 // ── Limits ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -59,14 +60,6 @@ export type PlanInput = {
   commits?: readonly CommitGroup[] | null;
   target?: number;
 };
-
-const slash = (p: string): string => p.replace(/\\/g, "/");
-const dirOf = (path: string): string => {
-  const i = path.lastIndexOf("/");
-  return i < 0 ? "" : path.slice(0, i);
-};
-const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
-const join = (dir: string, name: string): string => (dir ? `${dir}/${name}` : name);
 
 /**
  * `git diff --name-status -z -M` and `git diff --numstat -z -M` of the same two commits, as changes, in path order.

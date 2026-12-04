@@ -15,7 +15,6 @@ export const visualPin = z.object({
   h: z.number().min(0).max(1).optional(),
   text: z.string().max(NOTE_MAX),
 });
-export type VisualPin = z.output<typeof visualPin>;
 /** A pin with the number it carries in the message and on the marked frame. */
 export const numberedPin = visualPin.extend({ n: z.number().int().min(1).max(99) });
 

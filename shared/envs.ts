@@ -9,12 +9,12 @@
  * declaration file either.
  */
 import { isTestFile } from "./hardchecks";
+import { plural } from "./util";
 
 // ── Names ──────────────────────────────────────────────────────────────────────────────────────
 
 /** A setting's name: upper case, digits and underscores, starting with a letter. Anything else (a dynamic name, a lower case key) isn't one. */
 const NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
-export const isEnvName = (name: string): boolean => NAME.test(name);
 
 /**
  * Names the system, a shell, a runtime, a package manager or a CI or hosting platform sets itself. Code reads them all the time and
@@ -698,7 +698,6 @@ export function kindLabel(kind: Kind, example: string | null): string {
   }
 }
 
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const list = (items: readonly string[]): string => (items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
 
 /** The numbers behind the card's title: how many are new, how many are missing from where, how many are left over. */

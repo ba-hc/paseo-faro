@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { git, parseStatus } from "./git";
+import { git, HotTree, parseStatus } from "./git";
 import { baseRef } from "./hardchecks";
 import { repoTop } from "./lab";
 import { fixDepsOf } from "./review-wire";
@@ -531,6 +531,11 @@ async function compute(top: string, target: string, opts: { wait: boolean; fresh
 
 const views = new Map<string, Promise<TwiceView>>();
 const running = new Map<string, Promise<TwiceView>>();
+/**
+ * 1.25: the view key each folder had a moment ago (bounded, dropped when a turn ends or an edit is
+ * allowed): a burst of asks skips the four git reads and the stats of the fingerprint.
+ */
+const hot = new HotTree<string>();
 
 /**
  * A fingerprint of the folder's state as far as new code goes: the commit, the branches the base is taken from, and the
@@ -578,6 +583,14 @@ export async function readTwice(cwd: string, opts: { fresh?: boolean; wait?: boo
   const nothing = emptyView(new Date(now).toISOString());
   if (!isAbsolute(cwd)) return nothing;
   try {
+    if (!opts.fresh) {
+      const warmKey = hot.get(cwd);
+      const warm = warmKey !== undefined ? views.get(warmKey) : undefined;
+      if (warm) {
+        const v = await warm;
+        if (v.ready || opts.wait === false) return v;
+      }
+    }
     const at = await repoTop(cwd);
     if (!at) return nothing;
     const target = await targetOf(at.top);
@@ -591,6 +604,7 @@ export async function readTwice(cwd: string, opts: { fresh?: boolean; wait?: boo
       if (v.ready || opts.wait === false) {
         views.delete(key);
         views.set(key, cached);
+        if (v.ready) hot.set(cwd, key);
         return v;
       }
     }
@@ -614,7 +628,9 @@ export async function readTwice(cwd: string, opts: { fresh?: boolean; wait?: boo
         );
       }
     }
-    return await pending;
+    const view = await pending;
+    if (key && view.ready && views.get(key) === pending) hot.set(cwd, key);
+    return view;
   } catch {
     return nothing;
   }
@@ -806,6 +822,7 @@ export function registerTwice(server: PluginServerContext, deps: TwiceDeps): Twi
 
 /** Tests. */
 export function resetTwice(): void {
+  hot.clear();
   corpora.clear();
   views.clear();
   running.clear();

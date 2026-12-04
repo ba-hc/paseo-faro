@@ -51,5 +51,4 @@ export const rippleTell = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string(), queued: z.boolean() }),
 });
 
-export type RippleOut = z.output<typeof rippleRead.output>;
 export type RippleSymbolOut = z.output<typeof rippleSymbol>;

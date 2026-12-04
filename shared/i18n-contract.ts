@@ -6,8 +6,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export type I18nLang = "en" | "es";
-
 export type I18nPack = {
   lang: "es";
   version: string;

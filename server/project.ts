@@ -28,6 +28,7 @@ import { readBoot, type BootConfig } from "../shared/boot";
 import { readChecks, type HouseCheck } from "../shared/house";
 import { readSize, type SizeConfig } from "../shared/size";
 import { readBench, type BenchConfig } from "../shared/bench";
+import { DEFAULT_REPORT as DEFAULT_COVERAGE_REPORT } from "../shared/coverage";
 import { safeCommand, trustState } from "./trust";
 
 export type ProjectSnippet = { label: string; text: string; steer: boolean };
@@ -84,7 +85,6 @@ function url(v: unknown): string | null {
 
 export const CONFIG_FILE = ".faro/config.json";
 /** Where a coverage command's report is when the config names none: where vitest, jest and c8 put theirs. */
-const DEFAULT_COVERAGE_REPORT = "coverage/lcov.info";
 const MAX_BYTES = 64 * 1024;
 const cache = new Map<string, { mtimeMs: number; size: number; value: ProjectConfig | null }>();
 

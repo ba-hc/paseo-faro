@@ -38,7 +38,7 @@ import { coverageRecord, coverageRun, coverageState, coverageStop, coverageTell,
 import { parseDiff } from "../shared/hardchecks";
 import { failureTail, overlayOf, type Change } from "../shared/lab";
 import { normPath } from "../shared/path";
-import { redactSecrets } from "../shared/redact";
+import { redactSecrets, firstErrorLine as firstLine } from "../shared/redact";
 import { readRing, type RingEntry } from "../shared/turns";
 import { checkCommand } from "./check";
 import { git } from "./git";
@@ -50,6 +50,7 @@ import { insideRepo, projectConfig } from "./project";
 import { fixDepsOf } from "./review-wire";
 import { faroState } from "./state";
 import { trustState } from "./trust";
+import { isAgentBusy as busy } from "../shared/util";
 
 export type CoverageRecord = CoverageResult;
 
@@ -330,9 +331,6 @@ export type CoverageDeps = {
 };
 
 export type CoverageWire = { dispose(): void };
-
-const firstLine = (e: unknown): string => redactSecrets((e instanceof Error ? e.message : String(e)).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);
-const busy = (status: unknown): boolean => status === "running" || status === "initializing";
 
 export function registerCoverage(server: PluginServerContext, deps: CoverageDeps = {}): CoverageWire {
   const gate = deps.gate ?? new LabGate(1);

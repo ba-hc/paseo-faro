@@ -48,6 +48,8 @@ import { shapePrompt, type Shape } from "./composer";
 import { useT } from "./i18n";
 import { useDraft } from "./draft";
 import { ReviewBrake, useReviewBrake } from "./load";
+import { FaroFeeds } from "./inbox";
+import { focusGlow, specularTop } from "./ui/depth";
 import { ELEMENT_TAG, elementPrompt, parseElement, speechRecognizer, structureDictation } from "./bridge";
 
 const WEB = Platform.OS === "web";
@@ -192,6 +194,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const modeOf = (value: string | undefined): Mode | null => (["chat", "solo", "project", "new", "swarm", "hive", "council"] as const).find((m) => m === value) ?? null;
   const [mode, setModeState] = useState<Mode>(modeOf(params.mode) ?? "project");
   const [name, setName] = useState(params.name ?? "");
+  /** While the prompt has focus, the composer wears the Liquid Glass 2.0 focus glow. */
+  const [composerFocus, setComposerFocus] = useState(false);
+  const composerEase = useEase("box-shadow", 220);
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
   const [prompt, setPromptRaw] = useDraft("home", params.prompt ?? "");
   // When you already owe a lot of review, a gentle offer to queue the next task (load.tsx).
@@ -749,8 +754,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         paddingBottom: 10,
         paddingLeft: 16,
         gap: 10,
-        ...edge(k.shadowHome),
+        // A crisp 1px specular line on top of the deep shadow: the sheet reads as lit glass.
+        ...edge(`${specularTop(light)}, ${k.shadowHome}`),
       } as ViewStyle,
+      composerFocused: edge(`${specularTop(light)}, ${focusGlow(c.accent, light)}, ${k.shadowHome}`),
       input: {
         color: c.foreground,
         fontSize: 14.5,
@@ -766,7 +773,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         fontFamily: SANS,
       },
     }),
-    [c, k],
+    [c, k, light],
   );
 
   const placeholder = t(PLACEHOLDERS[mode], { project: project?.projectDisplayName ?? t("the project") });
@@ -828,6 +835,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
   return (
     <View testID="faro-home" style={{ flex: 1, backgroundColor: "transparent" }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      <FaroFeeds />
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{ flexGrow: 1, alignItems: "center", paddingHorizontal: narrow ? 16 : 32, paddingTop: homeTop(win.height, narrow), paddingBottom: 110 }}
@@ -840,7 +848,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
 
           {/* Composer */}
           <Animated.View style={riseComposer}>
-            <View ref={beam} style={s.composer}>
+            <View ref={beam} testID="faro-home-composer" style={[s.composer, composerFocus ? s.composerFocused : null, composerEase]}>
               {mode === "new" ? (
                 <TextInput
                   value={name}
@@ -874,6 +882,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
                   placeholderTextColor={c.foregroundMuted}
                   accessibilityLabel={t("Task")}
                   style={s.input}
+                  onFocus={() => setComposerFocus(true)}
+                  onBlur={() => setComposerFocus(false)}
                   selection={selection}
                   onSelectionChange={() => {
                     if (selection) setSelection(undefined);

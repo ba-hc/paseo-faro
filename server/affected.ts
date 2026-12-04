@@ -43,7 +43,7 @@ import { cleanOutput } from "../shared/clean";
 import { isTestFile } from "../shared/hardchecks";
 import { overlayOf, safeRel, tailLines, type Change } from "../shared/lab";
 import { normPath } from "../shared/path";
-import { git, parseStatus } from "./git";
+import { git, HotTree, parseStatus } from "./git";
 import { baseRef } from "./hardchecks";
 import { RUN_TIMEOUT_MS, createSandbox, repoTop } from "./lab";
 import { Stopped, changesSince } from "./lab-run";
@@ -76,6 +76,12 @@ type Entry = {
 
 const cache = new Map<string, Entry>();
 const inflight = new Map<string, Promise<Entry>>();
+/**
+ * 1.25: the state key each folder's graph was last checked against, for a couple of seconds (bounded,
+ * dropped when a turn ends or an edit is allowed): a burst of asks (the open hook's three `wants`, a
+ * tool call right after) reuses the graph without another `git status` and a stat per dirty file.
+ */
+const hot = new HotTree<string>();
 
 /** Runs `job` over `items`, at most `n` at once. */
 async function pool<T>(items: readonly T[], n: number, job: (item: T) => Promise<void>): Promise<void> {
@@ -261,9 +267,14 @@ async function patch(cwd: string, old: Entry, state: State, run: typeof git): Pr
 /** The folder's graph, the test runners found in it, or why it can't be mapped. Never throws; null outside a repository. */
 export async function folderGraph(cwd: string, opts: { run?: typeof git; fresh?: boolean } = {}): Promise<Pick<Entry, "graph" | "runners" | "tooBig" | "files"> | null> {
   const run = opts.run ?? git;
+  const id = normPath(cwd);
+  if (!opts.fresh) {
+    const key = hot.get(cwd);
+    const warm = key !== undefined ? cache.get(id) : undefined;
+    if (warm && warm.key === key) return warm;
+  }
   const top = await repoTop(cwd);
   if (!top) return null;
-  const id = normPath(cwd);
   let state: State;
   try {
     state = await stateOf(cwd, top, run);
@@ -274,6 +285,7 @@ export async function folderGraph(cwd: string, opts: { run?: typeof git; fresh?:
   if (hit && !opts.fresh && hit.key === state.key) {
     cache.delete(id);
     cache.set(id, hit);
+    hot.set(cwd, hit.key);
     return hit;
   }
   const same = `${id}\u0000${state.key}`;
@@ -290,7 +302,9 @@ export async function folderGraph(cwd: string, opts: { run?: typeof git; fresh?:
     inflight.set(same, pending);
   }
   try {
-    return await pending;
+    const entry = await pending;
+    hot.set(cwd, entry.key);
+    return entry;
   } catch {
     return { graph: null, runners: [], tooBig: { key: tooBigWhy.list, n: 0 }, files: new Set() };
   }
@@ -390,6 +404,7 @@ export async function computeAffected(cwd: string, changes: readonly Change[], o
 export function resetAffected(): void {
   cache.clear();
   inflight.clear();
+  hot.clear();
 }
 
 // ── One run in a throwaway copy ────────────────────────────────────────────────────────────────

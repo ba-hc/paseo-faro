@@ -56,6 +56,5 @@ export const envsTell = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string(), queued: z.boolean() }),
 });
 
-export type EnvsOut = z.output<typeof envsRead.output>;
 export type EnvAddedOut = z.output<typeof envAdded>;
 export type EnvGoneOut = z.output<typeof envGone>;

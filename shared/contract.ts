@@ -9,6 +9,7 @@
  *
  * Nothing here calls a model, a shell or git; the daemon's `server/contract.ts` does, with these.
  */
+import { toSlash as slash } from "./util";
 
 export const CONTRACT_META = "faro.contract";
 export const MISSION_META = "faro.mission";
@@ -321,7 +322,6 @@ export function parseMission(md: string, base?: Pick<Contract, "id" | "checkerLa
 export type LimitRequest = { shell?: { command: string; cwd: string | null } | null; file?: string | null; tool?: string | null };
 export type LimitHit = { index: number; limit: Limit; /** "edited src/billing/x.ts" */ did: string; /** Why, in one line. */ reason: string; /** What "Allow X for this mission" would add. */ allow: string | null };
 
-const slash = (p: string) => p.replace(/\\/g, "/");
 const trimSlash = (p: string) => slash(p).replace(/\/+$/, "");
 
 /** `path` relative to `root`, forward slashes; null when it is outside. */
@@ -843,8 +843,3 @@ export function vendorFromLabel(label: string): string | null {
 
 /** What a thread says in Needs you while it waits on a drift. */
 export const DRIFT_LABEL = "Off the plan";
-
-/** "Off the plan: ran git push origin main", for a row's second line and a push. */
-export function driftLine(d: Drift): string {
-  return `${DRIFT_LABEL}: ${d.did}`;
-}

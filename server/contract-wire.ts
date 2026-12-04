@@ -17,13 +17,13 @@ import { vendorOf } from "../shared/router";
 import { LITE_KINDS } from "./roles";
 import type { AutoRun } from "./autorun";
 import { Builds } from "./contract-build";
-import { Hives } from "./hive";
+import { Hives, type HiveLearn } from "./hive";
 import { hiveRead, hiveRetry, hiveStart, hiveStepDiff, hiveStop } from "../shared/hive";
 import { ASK_NOTE, Asks, CAPTAIN_TASTE_NOTE, QUESTION_NOTE, askTools } from "./contract-ask";
 import { Contracts, missionTools, type MissionAlert } from "./contract";
 import { Critics } from "./critic";
 import { faroState } from "./state";
-import { track } from "./track";
+import { track, type Track } from "./track";
 
 export type ContractWireDeps = {
   values: () => Promise<FaroValues | null>;
@@ -39,6 +39,20 @@ export type ContractWireDeps = {
   /** "Checked by Faro" for a mission's draft PR (1.14 D). */
   evidence?: (paseo: PaseoApi, cwd: string, agentId: string) => Promise<string>;
 };
+
+/**
+ * What a swarm step teaches the router (1.21), with how long it ran (1.25): the contextual bandit
+ * learns real latencies, not only verified or failed. Off with "Learn from my results" off.
+ */
+export function hiveLearner(values: () => Promise<FaroValues | null>, sink: Pick<Track, "record"> = track): (o: HiveLearn) => Promise<void> {
+  return (o) =>
+    values()
+      .then((v) => {
+        if (v?.learnRouting === false) return;
+        sink.record(o.lane, "build", o.signal, typeof o.durationMs === "number" ? { durationMs: o.durationMs } : null, o.agentId);
+      })
+      .catch(() => undefined);
+}
 
 export type ContractWire = {
   dispose(): void;
@@ -58,14 +72,7 @@ export function registerContract(server: PluginServerContext, deps: ContractWire
   const builds = new Builds(async (n) => deps.push(n.title, n.body, n.key, null));
   void faroState.loaded.then(() => builds.recover());
   // The router learns from Faro's own look at each step (1.21), not from the worker's word on its turn.
-  const hives = new Hives(async (n) => deps.push(n.title, n.body, n.key, n.agentId), {}, (o) => {
-    void deps
-      .values()
-      .then((v) => {
-        if (v?.learnRouting !== false) track.add({ at: new Date().toISOString(), lane: o.lane, kind: "build", signal: o.signal, agentId: o.agentId });
-      })
-      .catch(() => undefined);
-  });
+  const hives = new Hives(async (n) => deps.push(n.title, n.body, n.key, n.agentId), {}, hiveLearner(deps.values));
   void faroState.loaded.then(() => hives.recover());
 
   /** Who wrote the plan: the vendors of the agents working in that folder, so the critic is someone else. */

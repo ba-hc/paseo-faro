@@ -72,7 +72,6 @@ export type PeekStep = z.output<typeof peekStep>;
 
 /** What it is doing, as a verb the app translates and the thing it acts on ("run", "npm test"). */
 export const NOW_KINDS = ["run", "read", "edit", "search", "fetch", "agent", "think", "write", "plan", "compact", "start", "work"] as const;
-export type NowKind = (typeof NOW_KINDS)[number];
 export const peekNow = z.object({ kind: z.enum(NOW_KINDS), text: z.string() });
 export type PeekNow = z.output<typeof peekNow>;
 

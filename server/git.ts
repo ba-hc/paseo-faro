@@ -184,6 +184,23 @@ async function hasHead(cwd: string): Promise<boolean> {
   }
 }
 
+/**
+ * 1.25: how many commits HEAD has, at most `max` (`git rev-list --max-count=<max> --count HEAD`). The
+ * faro-native sidecar answers it without a git process (`rev_count`); when the sidecar is off, lacks
+ * the op or answers oddly, the CLI does. 0 outside a repository, before the first commit, or on any error.
+ */
+export async function gitRevCount(cwd: string, max = 2, opts: { timeout?: number; run?: typeof git } = {}): Promise<number> {
+  if (!cwd || !isAbsolute(cwd)) return 0;
+  const limit = Math.max(0, Math.floor(Number.isFinite(max) ? max : 2));
+  const native = await nativeCall<{ count?: unknown }>("rev_count", cwd, [`--max-count=${limit}`]).catch(() => null);
+  if (native && typeof native.count === "number" && Number.isFinite(native.count) && native.count >= 0) return Math.min(limit, Math.floor(native.count));
+  const run = opts.run ?? git;
+  return run(cwd, ["rev-list", `--max-count=${limit}`, "--count", "HEAD"], { timeout: opts.timeout ?? 5_000 }).then(
+    (out) => Number(out.trim()) || 0,
+    () => 0,
+  );
+}
+
 /** The current commit, or null in a repo with none yet or outside a repo. */
 export async function gitHead(cwd: string): Promise<string | null> {
   if (!isAbsolute(cwd)) return null;
@@ -411,6 +428,8 @@ export async function gitSummary(cwd: string) {
 
 type Summary = Awaited<ReturnType<typeof gitSummary>>;
 const SHARED_MS = 2000;
+/** 1.25: at most this many folders in the 2 s summary cache (a 24/7 daemon sees many). */
+const SHARED_MAX = 32;
 const shared = new Map<string, { value: Promise<Summary>; doneAt: number | null }>();
 
 /**
@@ -424,7 +443,7 @@ export function sharedGitSummary(cwd: string): Promise<Summary> {
   if (hit && (hit.doneAt === null || Date.now() - hit.doneAt < SHARED_MS)) return hit.value;
   const entry: { value: Promise<Summary>; doneAt: number | null } = { value: gitSummary(cwd), doneAt: null };
   shared.set(key, entry);
-  if (shared.size > 100) shared.delete(shared.keys().next().value as string);
+  while (shared.size > SHARED_MAX) shared.delete(shared.keys().next().value as string);
   entry.value.then(
     () => {
       entry.doneAt = Date.now();
@@ -434,6 +453,106 @@ export function sharedGitSummary(cwd: string): Promise<Summary> {
     },
   );
   return entry.value;
+}
+
+// ── 1.25: hot tree caches ──────────────────────────────────────────────────────────────────────
+
+/** How long a hot entry answers without asking git again. Turn ends and allowed edits drop it sooner. */
+export const HOT_MS = 2000;
+/** Folders kept per hot cache. */
+export const HOT_MAX = 32;
+
+let hotOn = false;
+const hotTrees = new Set<HotTree<unknown>>();
+
+/**
+ * Turns the hot layers of affected, twice and cochange on (the live daemon) or off (the default, and
+ * what the unit tests of those modules expect: every read re-checks the tree). `sharedGitSummary`'s
+ * 2 s cache is always on, as before.
+ */
+export function setHotCaches(on: boolean): void {
+  hotOn = on;
+  if (!on) for (const tree of hotTrees) tree.clear();
+}
+
+export function hotCachesOn(): boolean {
+  return hotOn;
+}
+
+/** Whether `a` and `b` are the same folder or one holds the other (both normalized). */
+function related(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/**
+ * A small LRU keyed by folder: an answer that was checked against the tree in the last `ttlMs`
+ * is served without asking git again. Bounded (`max` folders), dropped by `invalidateGitCache`.
+ */
+export class HotTree<V> {
+  private readonly map = new Map<string, { at: number; value: V }>();
+  readonly max: number;
+  readonly ttlMs: number;
+  private readonly now: () => number;
+
+  constructor(max = HOT_MAX, ttlMs = HOT_MS, now: () => number = Date.now) {
+    this.max = Math.max(1, Math.floor(max));
+    this.ttlMs = ttlMs;
+    this.now = now;
+    hotTrees.add(this as HotTree<unknown>);
+  }
+
+  get(cwd: string): V | undefined {
+    if (!hotOn) return undefined;
+    const key = normPath(cwd);
+    const hit = this.map.get(key);
+    if (!hit) return undefined;
+    if (this.now() - hit.at >= this.ttlMs) {
+      this.map.delete(key);
+      return undefined;
+    }
+    this.map.delete(key);
+    this.map.set(key, hit);
+    return hit.value;
+  }
+
+  set(cwd: string, value: V): void {
+    if (!hotOn) return;
+    const key = normPath(cwd);
+    this.map.delete(key);
+    this.map.set(key, { at: this.now(), value });
+    while (this.map.size > this.max) this.map.delete(this.map.keys().next().value as string);
+  }
+
+  /** Drops the folder, any folder inside it and any folder holding it; every folder without one. */
+  invalidate(cwd?: string | null): void {
+    if (!cwd) {
+      this.map.clear();
+      return;
+    }
+    const key = normPath(cwd);
+    for (const k of [...this.map.keys()]) if (related(k, key)) this.map.delete(k);
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+}
+
+/**
+ * The tree under `cwd` may have changed (a turn ended, an edit was allowed): the 2 s summary and
+ * every hot layer forget that folder, so the next read asks git. Without `cwd`, every folder.
+ */
+export function invalidateGitCache(cwd?: string | null): void {
+  if (!cwd) shared.clear();
+  else {
+    const key = normPath(cwd);
+    for (const k of [...shared.keys()]) if (related(k, key)) shared.delete(k);
+  }
+  for (const tree of hotTrees) tree.invalidate(cwd);
 }
 
 /** Faro's own scratch, at any depth: screenshots, Restart fresh notes, a captain's ledger. */

@@ -12,19 +12,14 @@ import { z } from "zod";
 import { breakingRead, breakingTell } from "../shared/breaking-contracts";
 import { breakingText, onlyPaths, signatureOf, tellText } from "../shared/breaking";
 import { READ_ONLY_ROLES, type FaroValues } from "../shared/contracts";
-import { redactSecrets } from "../shared/redact";
+import { redactSecrets, firstErrorLine as firstLine } from "../shared/redact";
 import { gitTopOf } from "./git";
 import { readBreaking } from "./breaking";
 import { fixDepsOf } from "./review-wire";
-
-/** The one static line added to an agent's instructions while the tool is on. */
-export const BREAKING_NOTE = "- `faro_contract_changes` lists the changes to this repository's API contract (OpenAPI, GraphQL, protobuf) that break clients built for the old one: call it before you finish a change to such a file.";
+import { isAgentBusy as busy } from "../shared/util";
 
 /** The key on the agent that remembers which list it was last told, so the same list isn't sent twice. */
 const TOLD_META = "faro.breaking.told";
-
-const busy = (status: unknown): boolean => status === "running" || status === "initializing";
-const firstLine = (error: unknown): string => redactSecrets(String(error instanceof Error ? error.message : error).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);
 
 export type BreakingToolDeps = {
   /** Whether the setting is still on: an agent opened before it was turned off keeps its tool until it reopens. */

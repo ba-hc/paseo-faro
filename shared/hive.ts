@@ -25,7 +25,6 @@ export const HIVE_DEFAULT_SIZE = 4;
 export const HIVE_MAX_STEPS = 16;
 
 export type HiveStepState = "wait" | "run" | "check" | "ok" | "failed" | "skipped";
-export type HiveState = "planning" | "building" | "checking" | "done" | "partial" | "failed" | "stopped";
 
 /**
  * What Faro's own gates said about a swarm before it spent anything (1.20): the plan's lint, the

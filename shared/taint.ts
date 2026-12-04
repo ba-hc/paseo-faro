@@ -10,6 +10,7 @@
  * side of what is plainly there: a script it can't see into (`python send.py`) adds nothing.
  */
 import { isSecretPath, redactSecrets } from "./redact";
+import { asObject as obj, asString as str, programName as program } from "./util";
 
 export type Leg = "untrusted" | "secrets" | "egress";
 export const LEGS: readonly Leg[] = ["untrusted", "secrets", "egress"];
@@ -54,8 +55,6 @@ export type ToolLike = { name?: unknown; detail?: unknown; input?: unknown };
 export type Ctx = { cwd?: string | null; home?: string | null };
 
 const hit = (leg: Leg, did: string, will = did): Hit => ({ leg, did, will });
-const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** One line, secrets masked, short enough for a chip. */
 function cap(text: string, max = 150): string {
@@ -273,7 +272,6 @@ function unwrapGroup(segment: string): string {
 const rejoin = (ws: readonly string[]): string => ws.map((w) => (/\s/.test(w) ? `"${w.replace(/"/g, '\\"')}"` : w)).join(" ");
 
 /** The program a word names: no folder, no `.exe`, lower case. */
-const program = (word: string): string => (word.split(/[\\/]/).pop() ?? word).replace(/\.(?:exe|cmd|bat|ps1)$/i, "").toLowerCase();
 
 type Opt = { name: string; value: string | null };
 type Scanned = { opts: Opt[]; pos: string[] };

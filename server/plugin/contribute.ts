@@ -18,6 +18,7 @@ import { registerFleetRpc } from "../rpc/fleet";
 import { registerI18nRpc } from "../rpc/i18n";
 import { registerWorkspaceRpc } from "../rpc/workspace";
 import { insights } from "../insights";
+import { invalidateGitCache, setHotCaches } from "../git";
 import { nativeDispose } from "../native";
 import { faroState } from "../state";
 import { initWasm } from "../wasm";
@@ -46,6 +47,9 @@ export default function contribute(host: PluginServerContext): () => Promise<voi
   void Promise.resolve()
     .then(() => initWasm())
     .catch((e) => console.error("Faro: wasm:", e));
+  // 1.25: the hot tree caches (affected, twice, cochange) serve bursts for 2 s; turn ends and allowed
+  // edits drop a folder's entries sooner.
+  setHotCaches(true);
   const ctx = createContext(host);
   const services = createServices(ctx);
   const maintenance = createMaintenance(ctx, services);
@@ -88,7 +92,11 @@ export default function contribute(host: PluginServerContext): () => Promise<voi
     for (const remove of removers) remove();
     // No faro-native process outlives the plugin, and the last second of state reaches the disk.
     nativeDispose();
+    setHotCaches(false);
+    invalidateGitCache();
     await Promise.all([
+      // 1.25: no standby worktree of the pool outlives the plugin.
+      services.worktreePool.dispose().catch((error) => console.error("Faro: worktree pool:", error)),
       faroState.dispose().catch((error) => console.error("Faro: state:", error)),
       flushInsights().catch((error) => console.error("Faro: insights:", error)),
     ]);

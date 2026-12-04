@@ -68,7 +68,7 @@ test("a corrupt pack throws cleanly, and the source fallback still colours a dif
   assert.ok(out.palette.length > 0, "the answer has a palette");
 });
 
-test("the server bundle carries the gz define, no raw Shiki grammar modules, and stays under 2.26 MB", async () => {
+test("the server bundle carries the gz define, no raw Shiki grammar modules, and stays under 2.285 MB", async () => {
   const built = await reports();
   // The optional faro-core.wasm rides in the same bundle as base64 when it is built; it gets its own allowance.
   const wasm = join(root, "server", "faro-core.wasm");
@@ -79,7 +79,8 @@ test("the server bundle carries the gz define, no raw Shiki grammar modules, and
   // 1.24: about 132 KB more of real server code (inspect tool, capsules, compress, memguard, flight,
   // worktree pool, swarm exhaust, the diff-hunk mutation and UI audit gates, the house promoter);
   // still no raw Shiki module, and well under bundle-budget's 3 MB ceiling.
-  const budget = 2_260_000 + wasmB64 + esB64;
+  // 1.25: the 24/7 runtime wiring and hot-path LRU caches (affected, twice, cochange, git, fleet) add a few KB more.
+  const budget = 2_285_000 + wasmB64 + esB64;
   assert.ok(built.server.bytes <= budget, `server bundle is ${built.server.bytes} bytes (budget ${budget}, wasm ${wasmB64}, es ${esB64})`);
   const define = bundleDefines("server");
   assert.ok(define && define.__FARO_SHIKI_GZ_B64__, "the server build defines the gz pack");

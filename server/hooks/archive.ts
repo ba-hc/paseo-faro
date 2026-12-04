@@ -1,6 +1,6 @@
 /** Agent archive cleanup: every per-agent map and pending PR/checks state forgets it. */
 
-import { checksTracks, collectedReviews } from "../fleet";
+import { checksTracks, collectedReviews, criticFindings, forgetFleetAgent } from "../fleet";
 import { forgetQueue } from "../queue";
 import { faroState } from "../state";
 import type { FaroContext } from "../plugin/context";
@@ -45,6 +45,13 @@ export function registerArchiveHook(ctx: FaroContext, services: FaroServices, ru
     // 1.24: titles, last-turn times, checks decisions and closed questions go with the agent.
     runtime.forgetAgent(agent.id);
     collectedReviews.delete(agent.id);
+    // 1.25: the fleet's other per-agent ids, and what this lead's critics said, go with it too.
+    forgetFleetAgent(agent.id);
+    try {
+      criticFindings.forget(agent.id);
+    } catch (error) {
+      console.error("Faro: critic findings:", error);
+    }
     // A checks track dies with its lead or its writer: no entry, no deadline timer left behind.
     // An expired or failed writer keeps its outcome so faro_result "checks" can still say why it
     // stopped; the lead's own archive drops that last entry.

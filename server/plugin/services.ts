@@ -10,7 +10,7 @@ import { Bootstrap } from "../bootstrap";
 import { Claims, claimTools } from "../claims";
 import { Councils } from "../council";
 import { Digests } from "../digest";
-import { routeMeta, routeNow, routingTools } from "../fleet";
+import { criticFindings, routeMeta, routeNow, routingTools } from "../fleet";
 import { Calm } from "../guard";
 import { Guards } from "../guards";
 import { insights } from "../insights";
@@ -26,6 +26,7 @@ import { Taint } from "../taint";
 import { enableTrust } from "../trust";
 import { Visual } from "../visual";
 import { Waits } from "../waiting";
+import { WorktreePool } from "../worktree-pool";
 import type { FaroContext } from "./context";
 
 export function createServices(ctx: FaroContext) {
@@ -106,6 +107,8 @@ export function createServices(ctx: FaroContext) {
   const visual = new Visual();
   const spend = new Spend();
   const arenas = new Arenas();
+  // 1.25: one pool of pre-warmed worktrees for the daemon; its standby folders are removed on unload.
+  const worktreePool = new WorktreePool();
 
   const tools = routingTools(ctx.valuesOrNull, async (paseo, input) => councils.start(paseo, await ctx.valuesOrNull(), input));
 
@@ -143,6 +146,8 @@ export function createServices(ctx: FaroContext) {
     arenas,
     tools,
     taint,
+    worktreePool,
+    criticFindings,
   };
 }
 

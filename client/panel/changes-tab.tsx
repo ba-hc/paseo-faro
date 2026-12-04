@@ -226,7 +226,7 @@ export function PanelChangesTab(p: PanelChangesTabProps) {
           c={c}
           small
           count={turnView ? turnCount : sinceView ? p.sinceData?.files.length : data?.files.length}
-          trailing={data && scope === "branch" ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} /> : sinceView && p.sinceData ? <DiffStat c={c} add={p.sinceData.additions} del={p.sinceData.deletions} size={11} /> : undefined}
+          trailing={data && scope === "branch" ? <DiffStat c={c} add={data.additions} del={data.deletions} size={11} pills /> : sinceView && p.sinceData ? <DiffStat c={c} add={p.sinceData.additions} del={p.sinceData.deletions} size={11} pills /> : undefined}
         >
           {t("Changes")}
         </Label>

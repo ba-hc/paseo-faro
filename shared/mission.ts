@@ -7,6 +7,7 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 import { parseWake, wakeLabel, type AlertType, type Label, type Wake } from "./interrupt";
+import { pairKey } from "./util";
 
 // ── Settings (per device) ─────────────────────────────────────────────────────────────────────
 
@@ -608,7 +609,7 @@ export function titleFrom(prompt: string, max = 60): string {
 
 export type Pair = { a: string; b: string; files: string[]; at: string; /** You asked them to coordinate. */ co: boolean };
 
-export const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+export { pairKey };
 
 /** Adds what an overlap found to the pairs: the same two threads share one entry, with every file they met on. */
 export function notePair(pairs: readonly Pair[], hit: { a: string; b: string; files: readonly string[] }, at: string): Pair[] {

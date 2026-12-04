@@ -38,6 +38,9 @@ import { latestExchange } from "./timeline";
 import { steering } from "./steer";
 import { insights } from "./insights";
 import { projectConfig, type ProjectConfig } from "./project";
+import { capThinkingOption, classifyFlight, type Flight } from "../shared/flight";
+import { sizeBucketOf, type SizeBucket } from "../shared/track";
+import { CriticFindings, parseStructuredReview, type CriticSummary } from "./reviewer";
 
 export { DELEGATED_BY };
 
@@ -486,8 +489,8 @@ async function spawnDelegate(
   paseo: PaseoApi,
   current: FaroValues | null,
   caller: Caller,
-  req: { task: string; title?: string; kind: TaskKind; prefer?: string; avoid: string[]; escalate: boolean; ignoreLoad?: boolean },
-): Promise<{ result: RouteResult; pick: Pick | null; childId: string | null }> {
+  req: { task: string; title?: string; kind: TaskKind; prefer?: string; avoid: string[]; escalate: boolean; ignoreLoad?: boolean; attempt?: number },
+): Promise<{ result: RouteResult; pick: Pick | null; childId: string | null; flight?: Flight; sizeBucket?: SizeBucket }> {
   // A review goes to a vendor other than the checks writer when one can take it: in r11b both
   // helpers stacked on Codex while every OpenCode lane stayed idle. If Codex is the only lane,
   // the avoid penalty is small enough that the router still picks it.
@@ -501,6 +504,11 @@ async function spawnDelegate(
   const avoid = checksVendor && !req.avoid.includes(checksVendor) ? [...req.avoid, checksVendor] : req.avoid;
   // Read once: the route and the workhorse count below both need it.
   const config = await projectConfig(caller.cwd).catch(() => null);
+  // 1.25: how the task should fly (shared/flight.ts) caps its thinking, and its size keys what the
+  // router learned ("lane|kind|size") and what the turn records when it ends.
+  const specBytes = Buffer.byteLength(req.task, "utf8");
+  const flight = classifyFlight({ specBytes, kind: req.kind, attempt: req.attempt ?? 1 });
+  const sizeBucket = sizeBucketOf(specBytes);
   const result = await routeNow(
     paseo,
     current,
@@ -509,21 +517,23 @@ async function spawnDelegate(
       avoidVendors: avoid,
       escalate: req.escalate,
       prefer: req.prefer,
+      sizeBucket,
       ...(req.ignoreLoad ? { ignoreLoad: true } : {}),
     },
     caller.cwd,
     false,
     config,
   );
-  const pick = result.picks[0];
-  if (!pick || pick.score <= -5) return { result, pick: null, childId: null };
+  const routed = result.picks[0];
+  if (!routed || routed.score <= -5) return { result, pick: null, childId: null, flight, sizeBucket };
+  const pick = flownPick(routed, flight);
   const title = (req.title ?? req.task.split("\n")[0] ?? "Thread").slice(0, 70);
   const options = {
     config: pickConfig(pick),
     prompt: req.task,
     title,
     parent: caller.id,
-    metadata: { ...routeMeta(pick, req.kind), [DELEGATED_BY]: caller.id },
+    metadata: { ...routeMeta(pick, req.kind), [DELEGATED_BY]: caller.id, [FLIGHT_META.size]: sizeBucket, [FLIGHT_META.mode]: flight.mode, [FLIGHT_META.ceiling]: flight.thinkingCeiling },
   };
   const child = caller.workspaceId
     ? await paseo.workspaces.ref(caller.workspaceId).agents.create(options)
@@ -531,7 +541,32 @@ async function spawnDelegate(
   insights.record("delegations");
   markDelegated(child.id);
   if (isWorkhorse(pick.lane, config?.route.workhorses ?? prefsOf(current).workhorses)) insights.record("workhorse");
-  return { result, pick, childId: child.id };
+  return { result, pick, childId: child.id, flight, sizeBucket };
+}
+
+/** 1.25: what a delegated agent carries about its flight; the turn-after hook reads the size back for the track. */
+export const FLIGHT_META = { size: "faro.route.size", mode: "faro.flight.mode", ceiling: "faro.flight.ceiling" } as const;
+
+/** Efforts from least to most, to tell whether a pick's thinking sits above its flight's ceiling. */
+const FLIGHT_EFFORT: Readonly<Record<string, number>> = { none: 0, off: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+
+/**
+ * The pick with its thinking held at or under the flight's ceiling. Only lowers: a pick at or under
+ * the ceiling, an effort the scale doesn't know, or a lane with nothing at or under the ceiling keeps
+ * what the router chose.
+ */
+export function flownPick(pick: Pick, flight: { thinkingCeiling: Flight["thinkingCeiling"] }): Pick {
+  const now = pick.thinking ? FLIGHT_EFFORT[pick.thinking.trim().toLowerCase()] : undefined;
+  const cap = FLIGHT_EFFORT[flight.thinkingCeiling];
+  if (now === undefined || cap === undefined || now <= cap) return pick;
+  const capped = capThinkingOption(pick.lane.thinkingOptions ?? [], flight.thinkingCeiling);
+  return capped && capped !== pick.thinking ? { ...pick, thinking: capped } : pick;
+}
+
+/** The size a delegated agent was routed at (FLIGHT_META.size), for the track's contextual key. */
+export function sizeBucketOfAgent(metadata: Readonly<Record<string, unknown>> | null | undefined): SizeBucket | undefined {
+  const v = metadata?.[FLIGHT_META.size];
+  return v === "small" || v === "medium" || v === "large" ? v : undefined;
 }
 
 /**
@@ -736,6 +771,18 @@ export function checksBrief(request: string): string {
  * Review delegates that were already collected or handed over, so a finished review isn't delivered twice.
  */
 export const collectedReviews = new Set<string>();
+/** 1.25: the most checks tracks kept at once; past it the oldest goes, its deadline timer with it. */
+export const CHECKS_TRACKS_MAX = 500;
+/** Every per-agent id Faro's fleet keeps, for the archive hook (24/7: nothing outlives its agent). */
+export function forgetFleetAgent(agentId: string): void {
+  collectedReviews.delete(agentId);
+  checksSkipped.delete(agentId);
+  delegatedThreads.delete(agentId);
+}
+/** Sizes of the fleet's per-agent sets and maps, for tests and diagnostics. */
+export function fleetSizes(): { checksTracks: number; checksSkipped: number; collectedReviews: number; delegatedThreads: number; collecting: number; exhausted: number } {
+  return { checksTracks: checksTracks.size, checksSkipped: checksSkipped.size, collectedReviews: collectedReviews.size, delegatedThreads: delegatedThreads.size, collecting: collecting.size, exhausted: exhaustedUntil.size };
+}
 function markReviewCollected(childId: string): void {
   if (collectedReviews.size >= 500) collectedReviews.delete(collectedReviews.values().next().value as string);
   collectedReviews.add(childId);
@@ -752,7 +799,7 @@ export async function reviewHandover(
   failure?: string | null,
   /** What the caller already holds of the child (the turn-after hook has it), saving a refresh. */
   info?: { metadata?: Record<string, unknown> | null; provider?: string; model?: string | null },
-): Promise<{ leadId: string; text: string } | null> {
+): Promise<{ leadId: string; text: string; critic?: CriticSummary } | null> {
   // A faro_delegate/faro_result call is already reading this answer: don't steer a second copy.
   if (collecting.has(childId) || collectedReviews.has(childId) || checksLeadOf(childId)) return null;
   const child = (
@@ -782,10 +829,34 @@ export async function reviewHandover(
   if (!raw?.trim()) return null;
   markReviewCollected(childId);
   const answer = handoverAnswer(raw);
-  return {
-    leadId,
-    text: [`Faro: your delegated review${lane ? ` (${lane})` : ""} finished. Its findings:`, "", answer, "", "Fix the findings that are right, skip the rest, run the check once, and stop."].join("\n"),
-  };
+  // 1.25: a review that answered with JSON findings is kept per lead (CriticFindings), so a later
+  // review settles this one and a finding raised again is called out. Prose reviews change nothing.
+  const critic = recordCriticFindings(leadId, raw);
+  const lines = [`Faro: your delegated review${lane ? ` (${lane})` : ""} finished. Its findings:`, "", answer, "", "Fix the findings that are right, skip the rest, run the check once, and stop."];
+  if (critic && critic.ignored > 0) {
+    const one = critic.ignored === 1;
+    lines.push("", `${critic.ignored} of these ${one ? "was" : "were"} raised by an earlier review too and ${one ? "is" : "are"} still open: fix ${one ? "it" : "them"} or say why not.`);
+  }
+  return { leadId, text: lines.join("\n"), ...(critic ? { critic } : {}) };
+}
+
+/**
+ * 1.25: what each lead's critics said, across reviews (server/reviewer.ts). Kept with Faro's state,
+ * bounded there (200 threads, 100 findings each) and dropped when the lead is archived.
+ */
+export const criticFindings = new CriticFindings();
+
+/** Records a review's structured findings for `leadId`; null when the review had none (plain prose). */
+export function recordCriticFindings(leadId: string, review: string | null | undefined, store: CriticFindings = criticFindings): CriticSummary | null {
+  const findings = parseStructuredReview(review);
+  if (!findings.length) return null;
+  try {
+    store.record(leadId, findings);
+    return store.summary(leadId);
+  } catch (error) {
+    console.error("Faro: critic findings:", error);
+    return null;
+  }
 }
 
 /**
@@ -798,6 +869,11 @@ export async function startChecksTrack(paseo: PaseoApi, current: FaroValues | nu
   // one that yields in `decideKind` must not let the other spawn a second writer.
   const claim: ChecksTrack = { agentId: "", at: Date.now(), lane: "" };
   checksTracks.set(lead.id, claim);
+  while (checksTracks.size > CHECKS_TRACKS_MAX) {
+    const [oldest, old] = checksTracks.entries().next().value as [string, ChecksTrack];
+    if (old.timer) clearTimeout(old.timer);
+    checksTracks.delete(oldest);
+  }
   try {
     const kind = (await decideKind(request, current)).kind;
     if (!CHECKS_KINDS.has(kind)) {
@@ -962,6 +1038,7 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
           escalate: escalate === true || (attempt ?? 1) >= 3,
           // 1.23: a review is the lead's last wait: the best other-vendor reviewer, not the least busy lane.
           ignoreLoad: kind === "review",
+          attempt: attempt ?? 1,
         });
         if (!pick || !childId) return { isError: true, text: `Nobody to delegate to.\n${describe(result)}` };
         const head = `Subagent ${childId} started on ${laneLabel(pick)} (${KIND_LABEL[kind].toLowerCase()}). Why: ${pick.reasons.slice(0, 3).join("; ") || "top score"}.`;

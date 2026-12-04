@@ -6,6 +6,7 @@ import { edge, ring } from "./glass";
 import { PixelLoader, StatusSquare } from "./glyphs";
 import { pillLook, soft, type PillKind } from "./looks";
 import { useEase } from "./motion-store";
+import { diffPill } from "./depth";
 
 /** Section label in sentence case, plus an optional mark before it, a count and a trailing slot. */
 export function Label({ c, children, count, lead, trailing, small }: { c: Colors; children: string; count?: number; lead?: ReactNode; trailing?: ReactNode; small?: boolean }) {
@@ -62,7 +63,7 @@ export function StatusPill({ c, kind, label, icon }: { c: Colors; kind: PillKind
 }
 
 /** The changes at a glance in a 26 px outlined pill: +add −del, and a tap to see them. */
-export function DiffPill({ c, add, del, label, onPress, accessibilityLabel }: { c: Colors; add: number; del: number; label?: string; onPress?: () => void; accessibilityLabel?: string }) {
+export function DiffCount({ c, add, del, label, onPress, accessibilityLabel }: { c: Colors; add: number; del: number; label?: string; onPress?: () => void; accessibilityLabel?: string }) {
   const k = neutral(isLight(c.surface0));
   const ease = useEase("background-color", 150);
   const body = (hovered: boolean) => (
@@ -100,12 +101,30 @@ export function diffShare(total: number): number {
   return Math.min(1, Math.max(0.12, Math.log10(total + 1) / 3));
 }
 
-/** +additions −deletions in mono, with an optional 24 × 4 bar after them. */
-export function DiffStat({ c, add, del, size = 12, bar }: { c: Colors; add: number; del: number; size?: number; bar?: boolean }) {
+/** One crisp +n / −n count pill: an opaque tint and ink that reads at AA on it (ui/depth.ts diffPill). */
+function DiffTonePill({ c, tone, text, size }: { c: Colors; tone: string; text: string; size: number }) {
+  const look = diffPill(tone, c.surface1 ?? c.surface0, c.foreground);
+  return (
+    <View style={{ paddingHorizontal: 5, minHeight: Math.round(size * 1.5), borderRadius: 5, justifyContent: "center", backgroundColor: look.fill }}>
+      <Text style={{ color: look.ink, fontSize: size, fontWeight: "600", fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{text}</Text>
+    </View>
+  );
+}
+
+/** +additions −deletions in mono (as pills with `pills`), with an optional 24 × 4 bar after them. */
+export function DiffStat({ c, add, del, size = 12, bar, pills }: { c: Colors; add: number; del: number; size?: number; bar?: boolean; pills?: boolean }) {
   if (!add && !del) return null;
-  const showBar = bar ?? size >= 11.5;
+  const showBar = bar ?? (!pills && size >= 11.5);
   const filled = Math.round(24 * diffShare(add + del));
   const green = Math.round((filled * add) / (add + del));
+  if (pills) {
+    return (
+      <View accessibilityLabel={`+${add} −${del}`} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <DiffTonePill c={c} tone={c.statusSuccess} text={`+${add}`} size={size} />
+        <DiffTonePill c={c} tone={c.statusDanger} text={`−${del}`} size={size} />
+      </View>
+    );
+  }
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
       <Text style={{ color: c.statusSuccess, fontSize: size, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>+{add}</Text>

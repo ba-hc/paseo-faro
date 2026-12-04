@@ -33,6 +33,7 @@ import { openAgentRef } from "./nav";
 import { SANS, T, agentBucket, alpha, byActivity, isCaptain, isListed, type Colors, type Hover, accentInk } from "./tokens";
 import { readSnooze } from "../shared/waiting";
 import { offerUndo } from "./undo";
+import { createFeed } from "./ui/shared-feed";
 
 // ── The load ──────────────────────────────────────────────────────────────────────────────────
 
@@ -48,9 +49,10 @@ const NONE: ReviewLoad = { lines: 0, threads: [], refs: new Map(), stats: new Ma
 /**
  * The review queue: finished or waiting threads with changes you haven't marked reviewed. Two
  * queries read it (workspaces' diff stats, and each lead's title, time and reviewed mark, packed
- * into a key as the inbox does), so a change anywhere recomputes it once, not per row.
+ * into a key as the inbox does), so a change anywhere recomputes it once, not per row. The live
+ * query behind the shared feed; readers go through useReviewLoad.
  */
-export function useReviewLoad(): ReviewLoad {
+function useReviewLoadSource(): ReviewLoad {
   const stats = useWorkspaces({
     where: (ws) => !ws.background && !!ws.diffStat && ws.diffStat.additions + ws.diffStat.deletions > 0,
     groupBy: (ws) => JSON.stringify([ws.ref.key, ws.diffStat!.additions, ws.diffStat!.deletions]),
@@ -99,6 +101,12 @@ export function useReviewLoad(): ReviewLoad {
     return { ...loadOf(threads), refs, stats: diff, workspaceIds: wsIds };
   }, [stats, leads]);
 }
+
+/** The one review-load query every surface shares; its slot is in FaroFeeds (inbox.tsx). */
+export const reviewLoadFeed = createFeed("reviewLoad", useReviewLoadSource, NONE);
+
+/** The review queue, read from the shared feed: one live query however many surfaces show it. */
+export const useReviewLoad: () => ReviewLoad = reviewLoadFeed.use;
 
 /** "~3 h" / "~25 min" as a translated line. */
 export function useReviewTime(): (lines: number) => string {

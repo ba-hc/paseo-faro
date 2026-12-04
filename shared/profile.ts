@@ -17,6 +17,7 @@ import { ETA_MAX_MS, ETA_SHOW_MIN_MS } from "./eta";
 import { checkPart, shortCommand } from "./evidence";
 import { redactSecrets } from "./redact";
 import { splitCommands } from "./taint";
+import { asObject as obj, asString as str, asNumber as num, toSlash as slashed, programName as program } from "./util";
 
 /** Agent metadata, plain JSON: the summary of the last turn that had one. */
 export const PROFILE_META = "faro.profile";
@@ -78,9 +79,6 @@ export type ProfileOptions = {
 };
 
 type Item = { type?: unknown; status?: unknown; name?: unknown; callId?: unknown; detail?: unknown; input?: unknown };
-const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 const timeOf = (v: unknown): number => (typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) : NaN);
 
@@ -103,7 +101,6 @@ function rowsOf(entries: readonly ProfileEntry[]): Row[] {
 // ── Reading a shell line ───────────────────────────────────────────────────────────────────────
 
 /** The program a word names: no folder, no `.exe`, lower case. */
-const program = (word: string): string => (word.split(/[\\/]/).pop() ?? word).replace(/\.(?:exe|cmd|bat|ps1)$/i, "").toLowerCase();
 
 /** Programs that only show something: a command made of them is reading. */
 const READERS = new Set([
@@ -227,7 +224,6 @@ const EDIT_TOOL = /^(?:edit|write|multiedit|notebookedit|apply_patch|str_replace
 const READ_TOOL = /^(?:read|grep|glob|ls|view|notebookread|search|find|list_dir|lsp|faro_recall|faro_context|faro_why|faro_board)$/i;
 
 /** A path with forward slashes: one file is one key whichever way a provider spelled it. */
-const slashed = (path: string): string => path.replace(/\\/g, "/");
 
 /** Which kind of work one tool call is, from what the provider says it did and, failing that, its name. */
 function kindOf(item: Item, own: readonly string[]): Kind {

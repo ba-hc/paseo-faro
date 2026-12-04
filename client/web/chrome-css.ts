@@ -1,6 +1,7 @@
 import type { Colors } from "../tokens";
 import { EASE_FLUID, EASE_OUT, MONO, R, SANS, alpha, isLight, isStepped, neutral } from "../tokens";
 import { ASLEEP_ATTR, LOOK_MARK, PANE, SIDE_MARK } from "./types";
+import { depthCss } from "../ui/depth";
 
 export const ASLEEP_CSS = `:root[${ASLEEP_ATTR}] :is([data-faro-pulse], [data-faro-logo], [data-faro-px], [data-faro-flow], [data-faro-glyph], [data-faro-ping], [data-faro-wave], [data-faro-lane], [data-faro-sk], [data-faro-shimmer], [data-testid="turn-working-indicator"] div[dir="auto"]),
 :root[${ASLEEP_ATTR}] :is([data-testid="message-input-root"], [data-faro-beam])::after { animation-play-state: paused !important; }`;
@@ -22,6 +23,7 @@ export function buildChromeCss(c: Colors, glassy: boolean, lite: boolean, gap: s
 
   return `${LOOK_MARK}
 :root { --faro-bubble-glass: ${k.bubble}; }
+${depthCss(c.surface0, c.accent)}
 html, body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;

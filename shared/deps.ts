@@ -313,9 +313,6 @@ export function newDeps(before: readonly ManifestDep[], after: readonly Manifest
   return out;
 }
 
-/** The name a lookalike check should use: an npm alias installs another package under this name. */
-export const realName = (d: Pick<ManifestDep, "name" | "real">): string => d.real ?? d.name;
-
 // ── Lockfiles and install scripts ──────────────────────────────────────────────────────────────
 
 export type LockKind = "package-lock" | "yarn" | "pnpm" | "bun";
@@ -444,6 +441,3 @@ export function describeDep(dep: DepAdd, manifest: string): Omit<DepFinding, "no
     key: depKey(dep.eco, dep.name),
   };
 }
-
-/** A finding is worth showing up top when anything about it is odd. */
-export const isOdd = (d: Pick<DepFinding, "lookalike" | "notInLock" | "installScript" | "unpinned">): boolean => !!d.lookalike || d.notInLock || d.installScript || !!d.unpinned;

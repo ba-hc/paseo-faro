@@ -20,6 +20,7 @@
 import { stripAnsi } from "./clean";
 import type { Change } from "./lab";
 import { redactSecrets } from "./redact";
+import { isRecord as isObject, asString as str, asNumber as num, toSlash as slashes, escapeRe } from "./util";
 
 // ── A problem ──────────────────────────────────────────────────────────────────────────────────
 
@@ -43,7 +44,6 @@ const MESSAGE_MAX = 400;
 
 // ── Paths and messages ─────────────────────────────────────────────────────────────────────────
 
-const slashes = (p: string): string => p.replace(/\\/g, "/");
 const absolute = (p: string): boolean => p.startsWith("/") || /^[A-Za-z]:\//.test(p);
 const drive = (p: string): boolean => /^[A-Za-z]:\//.test(p);
 /** The folder every Faro copy lives in, whatever the system's temp folder is called. */
@@ -80,8 +80,6 @@ export function repoPathOf(raw: string, opts: ParseOpts = {}): string {
   const prefix = slashes(opts.prefix ?? "").replace(/^\/+|\/+$/g, "");
   return collapse(prefix ? `${prefix}/${p}` : p);
 }
-
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Message text with the copy's folder (and the repository's) taken out, so the old copy and the new one say the same thing. */
 export function scrubMessage(text: string, opts: ParseOpts = {}): string {
@@ -236,10 +234,6 @@ function jsonIn(text: string, open: "[" | "{"): unknown {
   }
   return undefined;
 }
-
-const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 /**
  * ESLint `-f json`. Null when `text` isn't ESLint's JSON (so a failed run isn't taken for a clean

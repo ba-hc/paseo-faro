@@ -22,7 +22,7 @@ import { AttentionWatcher } from "../notice";
 import { setCardsEnabled, setThisHost } from "../nav";
 import { activeFaroTheme, applyAtmosphere, applyChrome, applyScenery, rememberIntro, rememberedIntro, setAppQueryClient, setTitleBadge, syncLook, watchBusy, watchPresence } from "../web";
 import { FaroIntro } from "../intro";
-import { useInbox } from "../inbox";
+import { FaroFeeds, useInbox } from "../inbox";
 import { levelRank } from "../../shared/interrupt";
 import { usePendingArchives } from "../pending";
 import { FaroLogo } from "../art";
@@ -242,6 +242,7 @@ export function HomeItem({ currentScreen, openScreen, theme, host }: PluginSideb
   // Home's row is always mounted, so it also carries the chime, the in-app notices and the intro.
   return (
     <>
+      <FaroFeeds />
       <ChimeWatcher />
       <AttentionWatcher />
       <FaroIntro c={theme.colors} enabled={introOn} />

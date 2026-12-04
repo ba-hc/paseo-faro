@@ -2,6 +2,7 @@
 
 import { LEAK_TITLE, sentenceOf } from "../../shared/taint";
 import { redactSecrets } from "../../shared/redact";
+import { invalidateGitCache } from "../git";
 import { alertTypeOf, shellOf } from "../interrupt";
 import type { FaroContext } from "../plugin/context";
 import type { FaroServices } from "../plugin/services";
@@ -64,6 +65,8 @@ export function registerPermissionHooks(ctx: FaroContext, services: FaroServices
       if (agent.background) return;
       // An allowed write or mkdir makes those files the thread's own.
       services.interrupts.settled(agent.id, requestId, resolution?.behavior === "allow");
+      // 1.25: an allowed edit or command may change the tree: the hot tree caches read it again.
+      if (resolution?.behavior === "allow" && agent.cwd) invalidateGitCache(agent.cwd);
       void services.waits.resolve(paseo, agent.id, requestId).catch((error) => console.error("Faro: waiting mark:", error));
     }),
   );

@@ -567,8 +567,6 @@ export function boilerplate(r: Raw): Uint8Array {
 /** Tokens as typed arrays: the hash of each one's text, its kind, and its line. */
 export type Stream = { n: number; raw: Uint32Array; kind: Uint8Array; line: Uint32Array };
 
-export const EMPTY_STREAM: Stream = { n: 0, raw: new Uint32Array(0), kind: new Uint8Array(0), line: new Uint32Array(0) };
-
 /** One placeholder for every name and one for every literal; a keyword, an operator and a mark stand for themselves. */
 const ID_HASH = 0x9e3779b1;
 const LIT_HASH = 0x85ebca6b;

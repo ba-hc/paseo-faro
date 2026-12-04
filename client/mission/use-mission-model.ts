@@ -1,5 +1,6 @@
+import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useOrderEnv, useOrders } from "../brief";
 import { useT } from "../i18n";
 import { markAgentsRead } from "../nav";
@@ -46,6 +47,12 @@ export function useMissionModel({ theme, layout, navigation, params, host, math 
     pairBusy: state.pairBusy,
     setPairBusy: state.setPairBusy,
   });
+
+  // NeedCell is memoised; `actions` is rebuilt whenever any of its many inputs moves (profiles, toast,
+  // the undoable archive…), so the cells get one open callback that never changes and calls the latest.
+  const openRef = useRef(actions.open);
+  openRef.current = actions.open;
+  const openNeed = useCallback((agent: PluginAgentSnapshot) => openRef.current(agent), []);
 
   const markAllRead = () => {
     markAgentsRead(data.unreadGroups.flatMap((g) => g.items.map((r) => ({ id: r.id, lastActivityAt: String(g.key) }))));
@@ -101,6 +108,7 @@ export function useMissionModel({ theme, layout, navigation, params, host, math 
     env,
     orders,
     actions,
+    openNeed,
     submit,
     openContract,
     startLink,

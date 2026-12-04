@@ -80,13 +80,6 @@ export function freeTwins(model: string): string[] {
   return [`opencode-go/${bare}-free`, `opencode/${bare}-free`];
 }
 
-/** A rough USD cost for a turn's tokens on a priced lane; 0 for free and subscription lanes. */
-export function turnCost(provider: string, model: string | null, tokensIn: number, tokensOut: number): number {
-  if (costClass(provider, model) !== "cheap" && costClass(provider, model) !== "paid") return 0;
-  const price = OPENCODE_PRICES[(model ?? "").toLowerCase()];
-  return price ? (tokensIn * price[0] + tokensOut * price[1]) / 1_000_000 : 0;
-}
-
 /** Model families with a track record; a free model outside them is a stealth or alpha model of unknown quality. */
 const KNOWN = /^(deepseek|glm|minimax|mimo|hy\d|qwen|kimi|longcat|gpt|claude|gemini|grok|step)\b/i;
 

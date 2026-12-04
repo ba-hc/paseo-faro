@@ -101,6 +101,9 @@ export function bindLook(state: WebState) {
     }, Math.max(0, SYNC_MIN_MS - (Date.now() - state.lastChat)));
   }
 
+  /** Nodes known to sit inside an assistant answer, which never moves out of it while attached. */
+  let streaming = new WeakSet<FaroElement>();
+
   function onMutations(records?: ArrayLike<FaroMutation>): void {
     let outside = !records;
     let structural = false;
@@ -113,6 +116,9 @@ export function bindLook(state: WebState) {
         }
         if (outside || r.target === last) continue;
         last = r.target;
+        // Token streaming lands hundreds of records a second on the same few nodes inside an
+        // answer: once a node is known to sit in one, skip it without walking up the tree again.
+        if (streaming.has(r.target)) continue;
         if (!r.target.closest?.(CHAT_SCROLL)) {
           outside = true;
           continue;
@@ -122,7 +128,10 @@ export function bindLook(state: WebState) {
           structural = true;
           continue;
         }
-        if (r.target.closest?.(ASSISTANT_MESSAGE)) continue;
+        if (r.target.closest?.(ASSISTANT_MESSAGE)) {
+          streaming.add(r.target);
+          continue;
+        }
         structural = true;
         for (const node of [...Array.from(r.addedNodes ?? []), ...Array.from(r.removedNodes ?? [])]) {
           if (hasUserBubble(node)) {
@@ -159,6 +168,7 @@ export function bindLook(state: WebState) {
     const active = !!state.chromeState || !!state.sceneryState;
     if (active && doc) {
       if (!state.observer && Obs) {
+        streaming = new WeakSet();
         state.observer = new Obs(onMutations);
         state.observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
         state.headObserver = new Obs(onHeadMutations);

@@ -78,6 +78,4 @@ export const breakingTell = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string(), queued: z.boolean() }),
 });
 
-export type BreakingOut = z.output<typeof breakingRead.output>;
 export type BreakingFindingOut = z.output<typeof breakingFinding>;
-export type BreakingFileOut = z.output<typeof breakingFile>;

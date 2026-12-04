@@ -53,6 +53,8 @@ export type PanelOverviewTabProps = {
   onSetInspectBool: (v: boolean) => void;
   repo: { isLoading: boolean; data?: { hash?: string | null; check?: string | null; files: Array<{ path: string; text: string; cut?: boolean }> } | undefined; refetch: () => Promise<unknown> };
   ship: PanelShipStep;
+  /** The ship step is docked in the panel's sticky bar (narrow panels), so the card here steps aside. */
+  shipDocked?: boolean;
   trust: { kind: TrustKind | "unproven"; source?: "turn" | "panel" | "host"; command?: string | null; at?: string | null; notCovered?: string | null; verdict?: string; ran?: number };
   checkRun: { ok: boolean; command: string | null; output: string; ms: number; timedOut: boolean; at: string } | null;
   driftNote: string;
@@ -381,7 +383,7 @@ export function PanelOverviewTab(p: PanelOverviewTabProps) {
       {lead ? <TurnProfileCard c={c} agent={lead as never} /> : null}
       {lead ? <MissionSection c={c} agentId={lead.id} /> : null}
 
-      {ship?.kind === "commit" ? (
+      {p.shipDocked ? null : ship?.kind === "commit" ? (
         <ShipCard
           c={c}
           icon="GitCommitHorizontal"

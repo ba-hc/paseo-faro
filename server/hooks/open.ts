@@ -9,7 +9,7 @@ import { contextTool } from "../context-tool";
 import { INSPECT_TOOL_NAMES, inspectOps, inspectTool, toolNamed, type InspectTools } from "../inspect-tool";
 import { memory, projectOf } from "../memory";
 import { DELEGATED_BY } from "../fleet";
-import { git } from "../git";
+import { gitRevCount } from "../git";
 import { projectConfig, rulesNote } from "../project";
 import { DISCIPLINE, DISCIPLINE_LITE, FASTLANE_KINDS, FASTLANE_NOTE, LITE_KINDS, ROLE_PROMPTS } from "../roles";
 import { claudeEnv, claudeProviders } from "../turns";
@@ -92,9 +92,7 @@ export function registerOpenHook(ctx: FaroContext, services: FaroServices, runti
     const heavyTools = !!current && (current.provenance || current.rippleTool || current.affectedTool || current.breakingTool || current.twiceTool);
     const historyP =
       heavyTools && inProject && !!request.cwd && isAbsolute(request.cwd) && kind !== "quick" && kind !== "explore"
-        ? runtime.commitCount(request.cwd, () =>
-            git(request.cwd, ["rev-list", "--max-count=2", "--count", "HEAD"], { timeout: 5_000 }).then((out) => Number(out.trim()) || 0, () => 0),
-          )
+        ? runtime.commitCount(request.cwd, () => gitRevCount(request.cwd, 2, { timeout: 5_000 }))
         : Promise.resolve(0);
     if (current?.discipline) extra.push(fastlane ? FASTLANE_NOTE : lite || solo ? DISCIPLINE_LITE : DISCIPLINE);
     if (rolePrompt) extra.push(rolePrompt);

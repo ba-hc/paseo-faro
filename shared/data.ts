@@ -18,6 +18,7 @@
 import { isTestFile, type FileDiff, type Kept } from "./hardchecks";
 import { redactSecrets } from "./redact";
 import { fnv } from "./safety";
+import { toSlash as slashed, squash as norm } from "./util";
 
 // ── What a finding is ──────────────────────────────────────────────────────────────────────────
 
@@ -86,7 +87,6 @@ export const dataWords = (kind: DataKind, target: string): string => DATA_WORDS[
 /** Line breaks, control and bidirectional characters out: what is shown is one plain line. */
 const NOISE = /[\u0000-\u001f\u007f\u0085\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u2028\u2029]+/g;
 const flat = (text: string): string => text.replace(NOISE, " ").replace(/\s+/g, " ").trim();
-const norm = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 /** A statement as shown: redacted first, so a cut can't leave half of a key unmasked, then cut. */
 function shown(text: string, max = 160): string {
@@ -100,7 +100,6 @@ const MAX_CHARS = 300_000;
 const MAX_FINDINGS = 40;
 const MAX_PER_FILE = 15;
 
-const slashed = (path: string): string => path.replace(/\\/g, "/");
 const MIGRATION_DIR = /(?:^|\/)(?:migrations?|migrate|alembic\/versions|flyway|liquibase|drizzle)\//i;
 const FLYWAY_NAME = /(?:^|\/)(?:V\d[\w.]*|R)__[^/]*\.sql$/i;
 const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|specs?|e2e|cypress|playwright)\//i;

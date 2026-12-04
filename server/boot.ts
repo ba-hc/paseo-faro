@@ -52,7 +52,7 @@ import {
 import { bootRecord, bootRun, bootState, bootStop, bootTell, type BootResult } from "../shared/boot-contracts";
 import { overlayOf } from "../shared/lab";
 import { normPath } from "../shared/path";
-import { redactSecrets } from "../shared/redact";
+import { redactSecrets, firstErrorLine as firstLine } from "../shared/redact";
 import { git } from "./git";
 import { baseRef } from "./hardchecks";
 import { LabGate, createSandbox, repoTop, treeOfCommit } from "./lab";
@@ -62,6 +62,7 @@ import { fixDepsOf } from "./review-wire";
 import { runShell, type ShellRun } from "./shell";
 import { faroState } from "./state";
 import { trustState } from "./trust";
+import { isAgentBusy as busy } from "../shared/util";
 
 export type BootRecord = BootResult;
 
@@ -622,9 +623,6 @@ export type BootDeps = {
 };
 
 export type BootWire = { dispose(): void };
-
-const firstLine = (e: unknown): string => redactSecrets((e instanceof Error ? e.message : String(e)).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);
-const busy = (status: unknown): boolean => status === "running" || status === "initializing";
 
 export function registerBoot(server: PluginServerContext, deps: BootDeps = {}): BootWire {
   const gate = deps.gate ?? new LabGate(1);

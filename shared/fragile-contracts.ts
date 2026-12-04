@@ -53,5 +53,4 @@ export const fragileTell = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string(), queued: z.boolean() }),
 });
 
-export type FragileOut = z.output<typeof fragileRead.output>;
 export type FragileFileOut = z.output<typeof fragileFile>;

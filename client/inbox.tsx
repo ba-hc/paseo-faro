@@ -6,14 +6,14 @@
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { useAgent, useAgents, usePaseo, useRpc, useSettings, useWorkspaces, type AgentRef, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Animated, Easing, PanResponder, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { faroDevice, faroSettings, snoozeAgent } from "../shared/contracts";
 import { INBOX_GROUP_LABEL, levelRank, wakeLabel, type InboxGroup } from "../shared/interrupt";
 import { AnswerCard } from "./answer";
 import { GROUP_ORDER, SETTLED_META, nextIndex, settledValue, toItems, unpack, pack, type InboxItem, type Packed, type Project } from "./attention";
 import { useT } from "./i18n";
-import { DoneReviewing, useDigits, useReviewLoad, useReviewTime, type ReviewLoad } from "./load";
+import { DoneReviewing, reviewLoadFeed, useDigits, useReviewLoad, useReviewTime, type ReviewLoad } from "./load";
 import { isMarkedRead, markAgentsRead, openFaroSettings, shareNavigation, useCoarsePointer, useReadMarks } from "./nav";
 import { usePendingArchives } from "./pending";
 import { useHostPatch, useRules } from "./rules";
@@ -22,11 +22,12 @@ import { R, SANS, T, ago, agentBucket, alpha, folderName, hairline, isCaptain, i
 import { Button, Enter, Kbd, Label, Progress, Sheen, liquid, raised, useReducedMotion } from "./ui";
 import { UndoToast, offerUndo, useAnswered } from "./undo";
 import { installKeys, setReviewing } from "./web";
+import { createFeed } from "./ui/shared-feed";
 
 const WEB = Platform.OS === "web";
 
-/** Each workspace's project (by workspace key), which level rules are kept per. */
-export function useProjects(): ReadonlyMap<string, Project> {
+/** Each workspace's project (by workspace key), which level rules are kept per. The live query behind the shared feed. */
+function useProjectsSource(): ReadonlyMap<string, Project> {
   const wsGroups = useWorkspaces({ groupBy: (ws) => JSON.stringify([ws.projectId, ws.projectDisplayName]) });
   return useMemo(() => {
     const map = new Map<string, Project>();
@@ -42,8 +43,18 @@ export function useProjects(): ReadonlyMap<string, Project> {
   }, [wsGroups]);
 }
 
-/** Everything the inbox lists, from one query: open items in order, and the snoozed ones. */
-export function useInbox(): { open: InboxItem[]; snoozed: InboxItem[]; refs: ReadonlyMap<string, AgentRef> } {
+export type InboxFeed = { open: InboxItem[]; snoozed: InboxItem[]; refs: ReadonlyMap<string, AgentRef> };
+
+const NO_PROJECTS: ReadonlyMap<string, Project> = new Map();
+const EMPTY_INBOX: InboxFeed = { open: [], snoozed: [], refs: new Map() };
+
+const projectsFeed = createFeed("projects", useProjectsSource, NO_PROJECTS);
+
+/** Each workspace's project (by workspace key), from the one shared query (see FaroFeeds). */
+export const useProjects: () => ReadonlyMap<string, Project> = projectsFeed.use;
+
+/** Everything the inbox lists, from one query: open items in order, and the snoozed ones. The live query behind the shared feed. */
+function useInboxSource(): InboxFeed {
   const hidden = usePendingArchives();
   const groups = useAgents({ where: (a) => isListed(a) && !isCaptain(a) && agentBucket(a) === "needs", groupBy: (a) => pack(a, a.workspace.key) });
   const rules = useRules();
@@ -62,6 +73,23 @@ export function useInbox(): { open: InboxItem[]; snoozed: InboxItem[]; refs: Rea
     return { open, snoozed, refs };
   }, [groups, projects, rules.levelRules, rules.levelDefaults, hidden]);
 }
+
+const inboxFeed = createFeed("inbox", useInboxSource, EMPTY_INBOX);
+
+/** Everything the inbox lists, read from the one shared query every surface uses (see FaroFeeds). */
+export const useInbox: () => InboxFeed = inboxFeed.use;
+
+/**
+ * The slots behind useInbox, useProjects and useReviewLoad. Mount it wherever a reader may be on
+ * screen without Home's sidebar row (which always carries one); only the first slot of each feed
+ * runs its query, so extra copies cost a registration, not a subscription.
+ */
+export function FaroFeeds(): ReactElement {
+  return createElement(Fragment, null, createElement(projectsFeed.Slot), createElement(inboxFeed.Slot), createElement(reviewLoadFeed.Slot));
+}
+
+/** For tests: how many slots wait on each feed and how often each published. */
+export const feedStats = () => ({ inbox: inboxFeed.peek(), projects: projectsFeed.peek(), reviewLoad: reviewLoadFeed.peek() });
 
 function CaughtUp({ c, working, onDone }: { c: Colors; working: number; onDone?: () => void }) {
   const t = useT();
@@ -393,6 +421,7 @@ export function InboxScreen({ theme, layout, navigation, params, host }: PluginS
 
   return (
     <View testID="faro-inbox" style={{ flex: 1, backgroundColor: "transparent", alignItems: "center", paddingHorizontal: sheet ? 28 : 0, paddingTop: sheet ? 52 : 0, paddingBottom: sheet ? 40 : 0 }}>
+      <FaroFeeds />
       <Enter
         style={{
           width: "100%",

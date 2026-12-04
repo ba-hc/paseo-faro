@@ -65,8 +65,8 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
       }
       // 1.24: the track is decided on the lead's opening turn only; turns 2..N don't refresh the agent again.
       if (runtime.checksEvaluated.has(agent.id)) return;
+      // Capped on the runtime (BoundedSet) and pruned on archive.
       runtime.checksEvaluated.add(agent.id);
-      if (runtime.checksEvaluated.size > 5_000) runtime.checksEvaluated.delete(runtime.checksEvaluated.values().next().value as string);
       void (async () => {
         const current = await ctx.valuesOrNull();
         if (!current || !agent.cwd || inChatsFolder(agent.cwd, current)) return;

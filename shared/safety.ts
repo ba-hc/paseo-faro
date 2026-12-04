@@ -7,8 +7,7 @@
  */
 import { isTestFile, type FileDiff, type DiffLine } from "./hardchecks";
 import { redactSecrets } from "./redact";
-
-const norm = (text: string): string => text.replace(/\s+/g, " ").trim();
+import { squash as norm } from "./util";
 
 /** A short stable hash (32-bit FNV-1a), for keys that must tell two values apart without keeping either. */
 export function fnv(text: string): string {

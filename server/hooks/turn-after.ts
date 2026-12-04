@@ -7,7 +7,8 @@ import { asksUser } from "../../shared/recap";
 import { redactSecrets } from "../../shared/redact";
 import { FAILED_META } from "../../shared/waiting";
 import { doneNote, failNote, finishPushOn, quietFinish } from "../done";
-import { checksHandover, reviewHandover, settleChecksTrack } from "../fleet";
+import { checksHandover, reviewHandover, settleChecksTrack, sizeBucketOfAgent } from "../fleet";
+import { invalidateGitCache } from "../git";
 import { recordTurnEnd } from "../handback";
 import { invalidateCheck } from "../check";
 import { isLimitError } from "../limits";
@@ -23,6 +24,12 @@ import type { FaroServices } from "../plugin/services";
 import type { Wires } from "../plugin/wires";
 import type { FaroArena } from "./arena";
 import type { LateWires } from "./open";
+
+/** 1.25: the size a delegated agent was routed at, for the track's contextual key; none for others. */
+function trackSignals(metadata: Readonly<Record<string, unknown>> | null | undefined): { sizeBucket: NonNullable<ReturnType<typeof sizeBucketOfAgent>> } | undefined {
+  const sizeBucket = sizeBucketOfAgent(metadata);
+  return sizeBucket ? { sizeBucket } : undefined;
+}
 
 export function registerTurnAfterHook(
   ctx: FaroContext,
@@ -73,6 +80,8 @@ export function registerTurnAfterHook(
     void services.waits.settle(paseo, agent.id, agent.metadata).catch((error) => console.error("Faro: waiting mark:", error));
     // The turn may have changed package.json or .faro/check; the next read re-detects.
     if (agent.cwd) invalidateCheck(agent.cwd);
+    // 1.25: and the hot tree caches (git summary, affected, twice, cochange) read it again.
+    if (agent.cwd) invalidateGitCache(agent.cwd);
     runtime.stampCwd(paseo, agent);
     // A snooze "until its next turn ends" wakes now, and that notice stands in for the finish's.
     const snoozedBefore = services.interrupts.isSnoozed(agent.id);
@@ -100,7 +109,7 @@ export function registerTurnAfterHook(
           // 1.13 turn: features that read a finished turn (entries and recap are already read).
           // A swarm worker's record comes from Faro's own look at its step (server/hive.ts), so it isn't counted twice.
           const hiveWorker = (agent.metadata?.[HIVE_META] as { role?: unknown } | undefined)?.role === "worker";
-          if (current?.learnRouting !== false && !hiveWorker) void track.turn(paseo, agent, entries).catch((error) => console.error("Faro: track:", error));
+          if (current?.learnRouting !== false && !hiveWorker) void track.turn(paseo, agent, entries, undefined, trackSignals(agent.metadata)).catch((error) => console.error("Faro: track:", error));
           // 1.13 R: the workspace whose agent just finished is read again for collisions (about 20 s later).
           wires.radar.afterTurn(paseo, agent, current);
           // 1.13 P: with "Prove after turns" on, a turn that changed tests and code is proven in the background.

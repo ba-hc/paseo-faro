@@ -4,6 +4,7 @@ import { AccessibilityInfo, Animated, Easing, Platform, View, type ViewStyle } f
 import { holdsStill } from "../glyph-state";
 import { getMotionSetting, subscribeMotionSetting } from "../motion-mode";
 import { SPRING_CSS, springCss } from "../tokens";
+import { STILL_ATTR } from "./depth";
 import { ensureMotionCss, flipList, liteEffects, strainVersion, subscribeStrain, viewMorph, type EffectsSetting } from "../web";
 
 export const NATIVE_DRIVER = Platform.OS !== "web";
@@ -55,6 +56,18 @@ export function dataMark(name: string, on: boolean, value = "") {
   };
 }
 
+/** Mirrors "holding still" onto <html> so CSS (the depth tokens' spring) stops with the app. */
+function markStill(on: boolean): void {
+  if (!WEB) return;
+  try {
+    const root = (globalThis as { document?: { documentElement?: { setAttribute?(k: string, v: string): void; removeAttribute?(k: string): void } } }).document?.documentElement;
+    if (on) root?.setAttribute?.(STILL_ATTR, "");
+    else root?.removeAttribute?.(STILL_ATTR);
+  } catch {
+    // No page to mark.
+  }
+}
+
 const motion = (() => {
   let system = false;
   let still = false;
@@ -65,6 +78,7 @@ const motion = (() => {
     const next = holdsStill(getMotionSetting(), system);
     if (next === still) return;
     still = next;
+    markStill(still);
     for (const l of Array.from(listeners)) l();
   };
   const set = (value: boolean) => {

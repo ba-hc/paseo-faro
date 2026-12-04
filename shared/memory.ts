@@ -12,6 +12,7 @@ import { redactSecrets, isSecretPath } from "./redact";
 import { normPath } from "./path";
 import { relPath } from "./hardchecks";
 import { STALE_TAG, cleanHashes, combinedHash } from "./memguard";
+import { stripAccents } from "./util";
 
 // ── The record ────────────────────────────────────────────────────────────────────────────────
 
@@ -202,8 +203,6 @@ const STOP_ES =
   "a al algo algun alguna algunas alguno algunos ante antes aqui asi aun bueno cada como con contra cosa cosas cual cuando de del desde donde dos durante e el ella ellas ellos en entre era eran eras eres es esa esas ese eso esos esta estaba estaban estado estan estar estas este esto estos estoy favor fue fueron fui gracias ha habia han has hasta hay hola la las le les lo los mas me mi mis mucho muchos muy nada ni no nos nosotros nuestra nuestras nuestro nuestros o os otra otras otro otros para pero poco por porque pues que quien quienes se sea ser si sido sin sobre sois solo somos son soy su sus tambien tan tanto te tenemos tengo tiene tienen todo todos tu tus un una uno unos vale vosotros y ya yo";
 
 const STOP: ReadonlySet<string> = new Set([...STOP_EN.split(" "), ...STOP_ES.split(" ")]);
-
-const stripAccents = (s: string): string => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 /**
  * The words of a text for search: accents off, camelCase, snake_case, kebab-case, dotted names and

@@ -201,4 +201,171 @@ const mod = (rel) => import(pathToFileURL(`${root}/${rel}`).href);
   }
 }
 
+// ── 7. 1.25 shared feeds: one live query per feed, however many surfaces read it ──────────────
+{
+  const { createFeedCore } = await mod("client/ui/shared-feed.ts");
+  const core = createFeedCore("empty");
+  const a = Symbol("home-row");
+  const b = Symbol("inbox-screen");
+  const c = Symbol("panel");
+  let slotPings = 0;
+  const stopSlots = core.subscribeSlots(() => slotPings++);
+  core.claim(a);
+  core.claim(b);
+  core.claim(c);
+  core.claim(a); // a re-run effect claims again: still one entry
+  assert.equal(core.stats().slots, 3, "three slots wait, none twice");
+  assert.ok(core.isLeader(a) && !core.isLeader(b) && !core.isLeader(c), "only the first slot runs the query");
+  assert.equal(slotPings, 1, "electing the first slot pings once");
+  core.release(b);
+  assert.equal(slotPings, 1, "a standby leaving changes nothing for the live one");
+  core.release(a);
+  assert.ok(core.isLeader(c), "the next in line takes over when the live slot goes");
+  assert.equal(slotPings, 2);
+  core.release(c);
+  assert.equal(core.stats().live, false);
+  stopSlots();
+
+  let heard = 0;
+  const stop1 = core.subscribe(() => heard++);
+  const stop2 = core.subscribe(() => heard++);
+  const v = { open: [1] };
+  core.publish(v);
+  assert.equal(heard, 2, "one publish reaches every reader");
+  core.publish(v);
+  assert.equal(heard, 2, "the same value notifies nobody");
+  assert.equal(core.read(), v);
+  assert.equal(core.stats().publishes, 1);
+  stop1();
+  stop2();
+  assert.equal(core.stats().readers, 0);
+
+  // The readers go through the feed; the query hooks live only in the one source each.
+  const inbox = src("client/inbox.tsx");
+  const load = src("client/load.tsx");
+  assert.match(inbox, /export const useInbox: \(\) => InboxFeed = inboxFeed\.use;/, "useInbox reads the shared feed");
+  assert.match(inbox, /export const useProjects: \(\) => ReadonlyMap<string, Project> = projectsFeed\.use;/, "useProjects reads the shared feed");
+  assert.match(load, /export const useReviewLoad: \(\) => ReviewLoad = reviewLoadFeed\.use;/, "useReviewLoad reads the shared feed");
+  assert.match(inbox, /function useInboxSource\(\)/);
+  assert.match(inbox, /function useProjectsSource\(\)/);
+  assert.match(load, /function useReviewLoadSource\(\)/);
+  assert.doesNotMatch(inbox, /export function use(Inbox|Projects)\(/, "no hook that runs its own query is exported");
+  assert.doesNotMatch(load, /export function useReviewLoad\(/);
+  assert.equal((inbox.match(/groupBy: \(ws\) => JSON\.stringify\(\[ws\.projectId/g) ?? []).length, 1, "one projects query in the source");
+  assert.match(inbox, /export function FaroFeeds\(\)[\s\S]{0,200}projectsFeed\.Slot[\s\S]{0,80}inboxFeed\.Slot[\s\S]{0,80}reviewLoadFeed\.Slot/);
+  // The always-mounted Home row carries the slots, ahead of the chime and the watchers that read them.
+  assert.match(src("client/sidebar/items.tsx"), /<FaroFeeds \/>\s*<ChimeWatcher \/>\s*<AttentionWatcher \/>/);
+  for (const file of ["client/inbox.tsx", "client/home.tsx", "client/panel.tsx", "client/mission/screen.tsx"]) {
+    assert.match(src(file), /<FaroFeeds \/>/, `${file} mounts a standby slot`);
+  }
+  // The readers named in the brief all read through the shared hooks.
+  assert.match(src("client/chime.ts"), /const \{ open \} = useInbox\(\);/);
+  assert.match(src("client/notice.tsx"), /const \{ open \} = useInbox\(\);/);
+  assert.match(src("client/island.tsx"), /const load = useReviewLoad\(\);/);
+  assert.match(src("client/sidebar/items.tsx"), /const \{ open \} = useInbox\(\);/);
+}
+
+// ── 8. Mission: NeedCell's onOpen never changes, so memo(NeedCell) skips ──────────────────────
+{
+  const model = src("client/mission/use-mission-model.ts");
+  assert.match(model, /const openRef = useRef\(actions\.open\);\s*openRef\.current = actions\.open;/);
+  assert.match(model, /const openNeed = useCallback\(\(agent: PluginAgentSnapshot\) => openRef\.current\(agent\), \[\]\);/, "one callback for the model's life");
+  assert.match(model, /\n\s+openNeed,\n/, "the model hands it out");
+  const body = src("client/mission/body.tsx");
+  assert.match(body, /<NeedCell [^>]*onOpen=\{m\.openNeed\}/, "cells get the stable callback");
+  assert.doesNotMatch(body, /<NeedCell [^>]*onOpen=\{m\.actions\.open\}/);
+}
+
+// ── 9. Liquid Glass 2.0: depth tokens, the spring, reduced motion, AA diff pills ──────────────
+{
+  const D = await mod("client/ui/depth.ts");
+  const { contrastRatio } = await mod("client/tokens.ts");
+  assert.equal(D.SPRING_EASE, "cubic-bezier(0.22, 1, 0.36, 1)");
+  assert.deepEqual([...D.DEPTH_LEVELS], ["surface", "elevated", "floating", "focus"]);
+  for (const surface of ["#FFFFFF", "#F7F2EE", "#181B1A", "#101010"]) {
+    const d = D.depthTokens(surface, "#C53426");
+    for (const level of D.DEPTH_LEVELS) {
+      assert.match(d[level].specular, /^inset 0 1px 0 0 rgba\(255, 255, 255, [\d.]+\)$/, `${surface} ${level}: a crisp 1px top highlight`);
+      assert.ok(d[level].shadow.startsWith(d[level].specular), `${level}: the shadow starts with the highlight`);
+    }
+    const blur = (lv) => Math.max(...[...d[lv].shadow.matchAll(/0 (\d+)px (\d+)px/g)].map((m) => Number(m[2])));
+    assert.ok(blur("surface") < blur("elevated") && blur("elevated") < blur("floating"), `${surface}: deeper levels cast wider shadows`);
+    assert.match(d.focus.shadow, /0 0 0 1px #C53426/, "focus wears an accent halo");
+  }
+  assert.equal(D.springTransition(["transform"], 220, true), "none", "reduced motion: no transition at all");
+  assert.equal(D.springTransition(["transform", "box-shadow"], 220, false), "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1)");
+  const css = D.depthCss("#181B1A", "#20744A");
+  assert.match(css, /--faro-spring: cubic-bezier\(0\.22, 1, 0\.36, 1\)/);
+  assert.match(css, /--faro-depth-floating: /);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*:root \{ --faro-spring: linear; \}\s*\[data-faro-depth\] \{ transition: none !important; \}/, "system reduce-motion stops the spring");
+  assert.match(css, new RegExp(`:root\\[${D.STILL_ATTR}\\] \\[data-faro-depth\\] \\{ transition: none !important; \\}`), "Faro's own Motion: Reduced stops it too");
+  assert.match(src("client/ui/motion-store.tsx"), /markStill\(still\);/, "the reduced-motion store mirrors itself onto <html>");
+  assert.match(src("client/web/chrome-css.ts"), /\$\{depthCss\(c\.surface0, c\.accent\)\}/, "the chrome CSS carries the tokens");
+  assert.match(D.focusGlow("#C53426", true), /^0 0 0 1px rgba\(/, "the focus glow is plain rgba for the native shadow parser");
+
+  // +add / −del pills read at WCAG AA on their tint and beside it, light and dark, any status tone.
+  const surfaces = [
+    ["#FFFFFF", "#1C1C1E"],
+    ["#F7F2EE", "#292629"],
+    ["#1F2322", "#F4F4F5"],
+    ["#101010", "#ECEBEE"],
+  ];
+  const tones = ["#16A34A", "#22C55E", "#20744A", "#DC2626", "#EF4444", "#F87171", "#FBBF24", "#0EA5E9"];
+  for (const [surface, fg] of surfaces) {
+    for (const tone of tones) {
+      const look = D.diffPill(tone, surface, fg);
+      assert.ok(contrastRatio(look.ink, look.fill) >= 4.5, `${tone} on ${surface}: ink ${look.ink} on ${look.fill}`);
+      assert.ok(contrastRatio(look.ink, surface) >= 4.5, `${tone} beside ${surface}`);
+    }
+  }
+  assert.match(src("client/sidebar/rows.tsx"), /diffPill\(c\.statusSuccess,[\s\S]*diffPill\(c\.statusDanger,/, "sidebar rows draw the AA pills");
+  assert.match(src("client/panel/changes-tab.tsx"), /<DiffStat [^>]*pills \/>/, "the Changes tab uses the pills");
+
+  // Home: the composer is lit glass with a focus glow; the chosen mode is raised.
+  const home = src("client/home.tsx");
+  assert.match(home, /composerFocused: edge\(`\$\{specularTop\(light\)\}, \$\{focusGlow\(c\.accent, light\)\}/);
+  assert.match(home, /onFocus=\{\(\) => setComposerFocus\(true\)\}\s*onBlur=\{\(\) => setComposerFocus\(false\)\}/);
+  assert.match(src("client/home/Hero.tsx"), /homeGlass\(light, 1, 20, 1\.6, `\$\{specularTop\(light\)\}, \$\{ACTIVE_PILL_LIFT\}`\)/);
+
+  // Overview: the next ship step docks in a sticky bar on a narrow panel, and the card steps aside.
+  const panel = src("client/panel.tsx");
+  assert.match(panel, /const dockShip = layout\.compact && !!ship;/);
+  assert.match(panel, /<\/ScrollView>\s*\{dockShip && ship \? \(\s*<ShipBar/, "the bar sits outside the scroll");
+  assert.match(src("client/panel/overview-tab.tsx"), /\{p\.shipDocked \? null : ship\?\.kind === "commit"/);
+}
+
+// ── 10. Mission "Torre de Control" telemetry ribbon ───────────────────────────────────────────
+{
+  const T = await mod("client/mission/telemetry.ts");
+  const cells = T.telemetryCells({ needs: 2, working: 3, done: 5, fleet: 10, reducedMotion: false });
+  assert.deepEqual(cells.map((x) => x.key), ["needs", "working", "done", "fleet"], "Needs you · Working · Done · Fleet");
+  assert.deepEqual(cells.map((x) => x.n), [2, 3, 5, 10]);
+  assert.deepEqual(cells.map((x) => x.pulse), [false, true, false, false], "only Working pulses");
+  assert.equal(cells[0].strong, true, "non-zero Needs you stands out");
+  assert.equal(cells[0].tone, "warning");
+  const still = T.telemetryCells({ needs: 0, working: 3, done: 0, fleet: 3, reducedMotion: true });
+  assert.ok(still.every((x) => !x.pulse), "reduced motion: no pulse");
+  assert.equal(still[0].tone, "muted");
+  assert.equal(T.telemetryCells({ needs: 0, working: 0, done: 0, fleet: 0, reducedMotion: false })[1].pulse, false, "nothing working, nothing pulses");
+  assert.equal(T.telemetryCells({ needs: -1, working: NaN, done: 1.7, fleet: 4, reducedMotion: false }).map((x) => x.n).join(), "0,0,1,4", "odd counts clamp");
+  assert.equal(T.TELEMETRY_COLLAPSE_W, 560);
+  assert.equal(T.telemetryCollapsed(375), true, "a phone folds to 2×2");
+  assert.equal(T.telemetryCollapsed(559), true);
+  assert.equal(T.telemetryCollapsed(560), false);
+  assert.equal(T.telemetryCollapsed(0), false, "unmeasured stays one row");
+  assert.equal(T.telemetrySummary(cells), "Needs you 2 · Working 3 · Done 5 · Fleet 10");
+  const header = src("client/mission/header.tsx");
+  assert.match(header, /<TelemetryRibbon/);
+  assert.match(header, /reducedMotion: reduce/, "the ribbon hears the reduced-motion store");
+  assert.match(header, /testID="faro-mission-telemetry"/);
+}
+
+// ── 11. The look's DOM observer skips streaming answers without walking the tree ──────────────
+{
+  const look = src("client/web/look.ts");
+  assert.match(look, /if \(streaming\.has\(r\.target\)\) continue;/);
+  assert.match(look, /if \(r\.target\.closest\?\.\(ASSISTANT_MESSAGE\)\) \{\s*streaming\.add\(r\.target\);\s*continue;/);
+  assert.match(look, /streaming = new WeakSet\(\);\s*state\.observer = new Obs\(onMutations\);/, "a new observer starts a fresh cache");
+}
+
 console.log("v124-client: ok");

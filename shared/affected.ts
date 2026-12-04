@@ -29,6 +29,7 @@
  */
 import { isTestFile } from "./hardchecks";
 import type { Change } from "./lab";
+import { posixDir as dirOf, posixBase as baseOf, posixJoin as cat } from "./util";
 
 /** Work stops here: a folder with more source files than this is "too big to map". */
 export const MAX_FILES = 20_000;
@@ -505,13 +506,6 @@ export function extractImports(path: string, text: string): Imp[] {
 }
 
 // ── Resolving an import to a file ──────────────────────────────────────────────────────────────
-
-const dirOf = (path: string): string => {
-  const i = path.lastIndexOf("/");
-  return i < 0 ? "" : path.slice(0, i);
-};
-const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
-const cat = (dir: string, name: string): string => (dir ? `${dir}/${name}` : name);
 
 /** `dir` and `rel` joined with `.` and `..` folded, or null when it climbs out of the folder. A Windows separator is taken as `/`. */
 function joinNorm(dir: string, rel: string): string | null {

@@ -13,12 +13,11 @@ import { runShell, type ShellRun } from "./shell";
 import { LOCKFILES, describeDep, hasInstallScript, lockMentions, manifestEco, newDeps, parseManifest, parseNpmView, validNpmName, type DepFinding, type RegistryAnswer } from "../shared/deps";
 import { agentFilesOf, isAgentFile, scanAgentText, type AgentFile, type AgentNote } from "../shared/safety";
 import type { FileDiff } from "../shared/hardchecks";
+import { toSlash as posix } from "../shared/util";
 
 const MAX_BYTES = 400 * 1024;
 const MAX_MANIFESTS = 10;
 const MAX_DEPS = 60;
-
-const posix = (path: string): string => path.replace(/\\/g, "/");
 
 /** `path` inside `root`, or null for one that climbs out with `..` or names another drive. */
 function under(root: string, path: string): string | null {

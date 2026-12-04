@@ -568,8 +568,6 @@ export function fixAllPrompt(pr: { number: number; url: string }, checks: Readon
   return out.join("\n");
 }
 
-/** The thing a Fix names: a check by its name, or a review comment by its thread (its id, else where it sits). */
-export type FixItem = { kind: "check"; name: string } | { kind: "thread"; key: string };
 export const threadKey = (t: ReviewThread): string => t.id ?? `${t.path}:${t.line ?? 0}`;
 
 export { PRFIX_META, combineFix, mergeFix, queuedFixKeys, readPendingFix, type FixPart, type PendingFix };

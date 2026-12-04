@@ -62,7 +62,12 @@ const TIMEOUT_MS = 8000;
 const PING_MS = 3000;
 const MAX_STDERR = 4096;
 
-export type NativeOp = "ping" | "head" | "top" | "status" | "ls_files" | "hash_files" | "summary";
+/**
+ * 1.25: `rev_count` (rev-list --count HEAD), `diff_numstat` (diff --numstat HEAD), `log_touches` (how
+ * often each path changed in the last N commits) and `merkle_root` (one hash for the worktree). An
+ * older sidecar that lacks one answers with an error, and every caller falls back to the CLI.
+ */
+export type NativeOp = "ping" | "head" | "top" | "status" | "ls_files" | "hash_files" | "summary" | "rev_count" | "diff_numstat" | "log_touches" | "merkle_root";
 
 export type NativeStatus = {
   /** The binary passed its manifest check and has not been disabled since. */

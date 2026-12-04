@@ -50,7 +50,7 @@ import {
 import { benchRecord, benchRun, benchState, benchStop, benchTell as benchTellRpc, type BenchResult } from "../shared/bench-contracts";
 import { failureTail, overlayOf, safeRel, type Change } from "../shared/lab";
 import { normPath } from "../shared/path";
-import { redactSecrets } from "../shared/redact";
+import { redactSecrets, firstErrorLine as firstLine } from "../shared/redact";
 import { readRing, type RingEntry } from "../shared/turns";
 import { git } from "./git";
 import { checkpointAlive } from "./guard";
@@ -62,6 +62,7 @@ import { fixDepsOf } from "./review-wire";
 import { runShell } from "./shell";
 import { faroState } from "./state";
 import { trustState } from "./trust";
+import { isAgentBusy as busy } from "../shared/util";
 
 export type BenchRecord = BenchResult;
 
@@ -486,9 +487,6 @@ export type BenchDeps = {
 };
 
 export type BenchWire = { dispose(): void };
-
-const firstLine = (e: unknown): string => redactSecrets((e instanceof Error ? e.message : String(e)).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);
-const busy = (status: unknown): boolean => status === "running" || status === "initializing";
 
 export function registerBench(server: PluginServerContext, deps: BenchDeps = {}): BenchWire {
   const gate = deps.gate ?? new LabGate(1);

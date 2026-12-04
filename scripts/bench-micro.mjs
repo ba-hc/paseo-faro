@@ -799,6 +799,7 @@ await measure("native", "Native speed", async () => {
   for (const [label, args] of [
     ["git rev-parse HEAD", ["rev-parse", "HEAD"]],
     ["git status --porcelain", ["status", "--porcelain"]],
+    ["git rev-list --count HEAD", ["rev-list", "--max-count=1000", "--count", "HEAD"]],
   ]) {
     try {
       for (let warm = 0; warm < 2; warm++) {
@@ -830,43 +831,48 @@ await measure("native", "Native speed", async () => {
     if (!native.ok || typeof native.module.nativeCall !== "function" || typeof native.module.nativeStatus !== "function") {
       notes.push(`native n/a: ${native.error ?? "nativeCall or nativeStatus is missing"}`);
     } else {
+      const { nativeCall, nativeStatus } = native.module;
+      // The first call verifies the manifest, spawns the sidecar and pings it: when this platform has
+      // no usable binary it throws here, and nativeStatus() (read after) says why.
+      let up = false;
       try {
-        // Warm-ups: the first call also verifies the manifest, spawns the sidecar and pings it, and
-        // the first three of each op are compared with the CLI, so three warm-ups keep both costs
-        // out of the timed runs.
-        for (let warm = 0; warm < 3; warm++) {
-          await native.module.nativeCall("head", root);
-          await native.module.nativeCall("status", root);
-        }
-        const measure = async (op) => {
-          const times = [];
-          for (let run = 0; run < 20; run++) {
-            const started = performance.now();
-            await native.module.nativeCall(op, root);
-            times.push(performance.now() - started);
-          }
-          return times;
-        };
-        const headTimes = await measure("head");
-        const statusTimes = await measure("status");
-        const headMethod = "server/native.ts nativeCall('head', repo root) x20 after 3 warm-ups; one pipe round-trip to the faro-native sidecar, no git child process";
-        const statusMethod = "server/native.ts nativeCall('status', repo root) x20 after 3 warm-ups; one pipe round-trip to the faro-native sidecar, no git child process";
-        add("native git rev-parse HEAD p50", percentile(headTimes, 0.5), "ms", headMethod);
-        add("native git rev-parse HEAD p95", percentile(headTimes, 0.95), "ms", headMethod);
-        add("native git status --porcelain p50", percentile(statusTimes, 0.5), "ms", statusMethod);
-        add("native git status --porcelain p95", percentile(statusTimes, 0.95), "ms", statusMethod);
-        for (const [label, times] of [
-          ["git rev-parse HEAD", headTimes],
-          ["git status --porcelain", statusTimes],
-        ]) {
-          const cli = cliTimes.get(label);
-          if (!cli) continue;
-          add(`${label} native speedup p50`, percentile(cli, 0.5) / percentile(times, 0.5), "x", `CLI p50 / native p50 for the same request (${label}); above 1 means the sidecar is faster`);
-          add(`${label} native speedup p95`, percentile(cli, 0.95) / percentile(times, 0.95), "x", `CLI p95 / native p95 for the same request (${label}); above 1 means the sidecar is faster`);
-        }
-        notes.push(`native sidecar: ${native.module.nativeStatus().version ?? "unknown version"}, enabled on this platform.`);
+        await nativeCall("ping", root);
+        up = true;
       } catch (error) {
-        notes.push(`native n/a: ${native.module.nativeStatus()?.reason ?? reasonOf(error)}`);
+        notes.push(`native n/a: ${nativeStatus()?.reason ?? reasonOf(error)}`);
+      }
+      if (up) {
+        // Each op is measured on its own: an op the sidecar lacks (an older build without `rev_count`)
+        // or one disabled after disagreeing with git is one note, never the whole section.
+        const ops = [
+          { op: "head", args: [], label: "git rev-parse HEAD", metric: "native git rev-parse HEAD" },
+          { op: "status", args: [], label: "git status --porcelain", metric: "native git status --porcelain" },
+          { op: "rev_count", args: ["--max-count=1000"], label: "git rev-list --count HEAD", metric: "native git rev-list --count HEAD" },
+        ];
+        for (const { op, args, label, metric } of ops) {
+          try {
+            // Three warm-ups: the first three answers of head and top are compared with the CLI in the
+            // background, so that cost stays out of the timed runs.
+            for (let warm = 0; warm < 3; warm++) await nativeCall(op, root, args);
+            const times = [];
+            for (let run = 0; run < 20; run++) {
+              const started = performance.now();
+              await nativeCall(op, root, args);
+              times.push(performance.now() - started);
+            }
+            const method = `server/native.ts nativeCall('${op}', repo root${args.length ? `, ${JSON.stringify(args)}` : ""}) x20 after 3 warm-ups; one pipe round-trip to the faro-native sidecar, no git child process`;
+            add(`${metric} p50`, percentile(times, 0.5), "ms", method);
+            add(`${metric} p95`, percentile(times, 0.95), "ms", method);
+            const cli = cliTimes.get(label);
+            if (cli) {
+              add(`${label} native speedup p50`, percentile(cli, 0.5) / percentile(times, 0.5), "x", `CLI p50 / native p50 for the same request (${label}); above 1 means the sidecar is faster`);
+              add(`${label} native speedup p95`, percentile(cli, 0.95) / percentile(times, 0.95), "x", `CLI p95 / native p95 for the same request (${label}); above 1 means the sidecar is faster`);
+            }
+          } catch (error) {
+            notes.push(`native ${op} n/a: ${reasonOf(error)}`);
+          }
+        }
+        notes.push(`native sidecar: ${nativeStatus().version ?? "unknown version"}, enabled on this platform.`);
       }
     }
   }

@@ -15,6 +15,7 @@ import type { MotionLook } from "../glyph-state";
 import { StateGlyph, glyphFor } from "../glyphs";
 import { useT, type Translate } from "../i18n";
 import { quickStart } from "../launch";
+import { diffPill } from "../ui/depth";
 import { rowBucket, rowGlyph, rowLines, rowMeta, rowPreview, rowSince, rowTitle, shortAge, type Age, type RowGlyph, type RowMeta } from "../logic";
 import { Collapse } from "../motion";
 import { outageText } from "../outage";
@@ -22,7 +23,7 @@ import { useNudge, type PeekTarget } from "../peek";
 import { peekKind } from "../peek-state";
 import { usePulse } from "../pulse";
 import { mmss, stallOf } from "../stall";
-import { MONO, SANS, alpha, isLight, legible, workspaceUnread, type Colors, type Hover } from "../tokens";
+import { MONO, SANS, alpha, isLight, workspaceUnread, type Colors, type Hover } from "../tokens";
 import { morphMark, useArm, useEase, useNow } from "../ui";
 import { BootIn, RowButton } from "./boot";
 import { NO_LEAD, RosterContext, corner, errText, faint, outer, sameLead, useStop, type Fills, type Lead } from "./roster";
@@ -119,15 +120,23 @@ function MetaLine({ meta, gap, c, glide }: { meta: RowMeta; gap: number; c: Colo
         </View>
       ) : null}
       {meta.diff ? (
-        <Text
-          numberOfLines={1}
+        <View
+          accessible
           accessibilityLabel={t("{add} lines added, {del} removed", { add: meta.diff.add, del: meta.diff.del })}
-          style={{ flexShrink: 0, marginLeft: 6, fontSize: 11, lineHeight: 16, fontFamily: MONO }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0, marginLeft: 6 }}
         >
-          <Text style={{ color: legible(c.statusSuccess, c) }}>+{meta.diff.add}</Text>
-          <Text style={{ color: ink }}> </Text>
-          <Text style={{ color: legible(c.statusDanger, c) }}>−{meta.diff.del}</Text>
-        </Text>
+          {/* Crisp +add / −del pills: an opaque tint with ink that reads at AA on it (ui/depth.ts diffPill). */}
+          {[
+            { key: "add", text: `+${meta.diff.add}`, look: diffPill(c.statusSuccess, c.surface1 ?? c.surface0, c.foreground) },
+            { key: "del", text: `−${meta.diff.del}`, look: diffPill(c.statusDanger, c.surface1 ?? c.surface0, c.foreground) },
+          ].map((p) => (
+            <View key={p.key} style={{ paddingHorizontal: 4, borderRadius: 4, backgroundColor: p.look.fill }}>
+              <Text numberOfLines={1} style={{ color: p.look.ink, fontSize: 10.5, lineHeight: 15, fontWeight: "600", fontFamily: MONO, fontVariant: ["tabular-nums"] }}>
+                {p.text}
+              </Text>
+            </View>
+          ))}
+        </View>
       ) : null}
     </View>
   );

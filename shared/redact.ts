@@ -59,3 +59,7 @@ export function classifierText(text: string, max = 800): string {
   const clean = redactSecrets(prose);
   return clean.length > max ? clean.slice(0, max) : clean;
 }
+
+/** The first non-blank line of an error's message, redacted and capped, for a one-line status. */
+export const firstErrorLine = (error: unknown): string =>
+  redactSecrets((error instanceof Error ? error.message : String(error)).split(/\r?\n/).find((l) => l.trim()) ?? "").slice(0, 300);

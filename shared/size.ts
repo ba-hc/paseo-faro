@@ -18,6 +18,7 @@
  * `.next/server` or `.next/cache`) are never counted. A size says "KB" for 1,000 bytes, the way Vite,
  * Next and the browser's own tools do.
  */
+import { toSlash as slashes, packageManagerOf as managerOf } from "./util";
 
 // ── Kinds ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -52,8 +53,6 @@ const KIND_OF_EXT = new Map<string, SizeKind>([
 
 /** What a browser is sent without a second compression: images and fonts that are compressed already, and archives. */
 const COMPRESSED = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "woff", "woff2", "mp3", "mp4", "webm", "ogg", "zip", "gz", "br", "zst"]);
-
-const slashes = (p: string): string => p.replace(/\\/g, "/");
 
 /** The extension of the last part of a path, lower case, or "". A leading dot (`.htaccess`) is a name, not an extension. */
 function extOf(path: string): string {
@@ -599,15 +598,6 @@ const FRAMEWORKS: ReadonlyArray<{ label: string; deps: readonly string[]; files?
 /** A script that only fails or prints something: npm's placeholder and an empty one. */
 const placeholder = (script: string): boolean => /no test specified/i.test(script) || /^\s*(?:echo\b[^&|;]*)?\s*$/.test(script) || /^\s*exit\s+\d+\s*$/.test(script);
 
-/** The package manager a project uses: what package.json declares, else the lockfile, else npm. */
-function managerOf(pkg: Record<string, unknown>, lockfiles: readonly string[]): string {
-  const declared = typeof pkg.packageManager === "string" ? pkg.packageManager.split("@")[0]?.trim() : "";
-  if (declared && ["pnpm", "yarn", "bun", "npm"].includes(declared)) return declared;
-  if (lockfiles.includes("pnpm-lock.yaml")) return "pnpm";
-  if (lockfiles.includes("yarn.lock")) return "yarn";
-  if (lockfiles.includes("bun.lock") || lockfiles.includes("bun.lockb")) return "bun";
-  return "npm";
-}
 
 const objectOf = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 

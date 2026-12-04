@@ -32,6 +32,7 @@ import {
   type Format,
   type Skipped,
 } from "../shared/breaking";
+import { toSlash as slash } from "../shared/util";
 
 /** NUL, written as an escape so this file stays text. */
 const NUL = "\u0000";
@@ -54,8 +55,6 @@ const cache = new Map<string, Promise<BreakingView>>();
 const running = new Map<string, Promise<BreakingView>>();
 /** The last view read for each folder, for the places that must not wait for git. */
 const lastRead = new Map<string, { view: BreakingView; state: string }>();
-
-const slash = (p: string): string => p.replace(/\\/g, "/");
 
 /** The repository a folder is in: its top, and the folder's path under it (empty at the top). Null outside a repository. */
 async function repoTop(cwd: string, run: typeof git): Promise<{ top: string; prefix: string } | null> {

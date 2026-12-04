@@ -7,7 +7,8 @@ import { useT } from "../i18n";
 import { DoneReviewing, useReviewLoad } from "../load";
 import { useFlash } from "../motion";
 import { MONO, R, SANS, T, agentBucket, ago, alpha, bucketTone, inkOn, isLight, modelLabel, neutral, type Colors, type Hover } from "../tokens";
-import { Dot, Mark, PixelLoader, dataAttr, ring, soft, useEase } from "../ui";
+import { Dot, Mark, PixelLoader, dataAttr, edge, ring, soft, useEase } from "../ui";
+import { depthTokens } from "../ui/depth";
 import type { TrustKind } from "./types";
 
 const WEB = Platform.OS === "web";
@@ -256,6 +257,57 @@ export function Fact({ c, label, children }: { c: Colors; label: string; childre
     <View style={{ flexDirection: "row", alignItems: "center", minHeight: 30, gap: 8 }}>
       <Text style={{ width: 76, color: c.foregroundMuted, fontSize: 12.5, fontFamily: SANS }}>{label}</Text>
       <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 7 }}>{children}</View>
+    </View>
+  );
+}
+
+/**
+ * The panel's sticky primary action (1.25): on a narrow panel (a 375 px phone) the next ship step,
+ * Commit or Open a pull request, docks under the scroll on elevated glass, reachable without
+ * scrolling past every card. One primary button, 44 px tall for a thumb.
+ */
+export function ShipBar({ c, icon, title, sub, busy, disabled, onPress }: { c: Colors; icon: string; title: string; sub: string; busy: boolean; disabled: boolean; onPress: () => void }) {
+  const light = isLight(c.surface0);
+  const k = neutral(light);
+  const off = busy || disabled;
+  return (
+    <View
+      testID="faro-panel-shipbar"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        paddingHorizontal: 12,
+        paddingTop: 10,
+        paddingBottom: 12,
+        backgroundColor: k.raised,
+        borderTopWidth: 1,
+        borderTopColor: k.line2,
+        ...edge(depthTokens(c.surface0, c.accent).floating.specular),
+      } as ViewStyle}
+    >
+      <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: T.small, lineHeight: 16, fontFamily: SANS }}>{sub}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${title}. ${sub}`}
+        accessibilityState={{ disabled: off, busy }} aria-disabled={off} aria-busy={busy}
+        disabled={off}
+        onPress={onPress}
+        style={(st) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          minHeight: 44,
+          paddingHorizontal: 14,
+          borderRadius: 12,
+          backgroundColor: c.accent,
+          opacity: off ? 0.55 : 1,
+          transform: [{ scale: !off && (st as Hover).pressed ? 0.98 : 1 }],
+        })}
+      >
+        {busy ? <PixelLoader color={inkOn(c.accent)} /> : <Icon name={icon} size={16} color={inkOn(c.accent)} />}
+        <Text numberOfLines={1} style={{ color: inkOn(c.accent), fontSize: 13, fontWeight: "600", fontFamily: SANS }}>{title}</Text>
+      </Pressable>
     </View>
   );
 }

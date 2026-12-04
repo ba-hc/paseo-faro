@@ -15,6 +15,7 @@ import type { AgentFile, HiddenFinding, SecretFinding } from "./safety";
 import type { DepFinding } from "./deps";
 import type { CoNote } from "./cochange";
 import type { DataFinding } from "./data";
+import { plural as count, squash as norm } from "./util";
 
 export const HARD_META = "faro.hardfacts";
 
@@ -99,7 +100,6 @@ const TEST_FILE =
   /(?:^|\/)(?:tests?|__tests__|specs?|e2e|cypress|playwright)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rb|exs?)$|(?:Test|Tests|Spec|IT)\.(?:java|kt|cs|swift|scala)$/i;
 export const isTestFile = (path: string): boolean => TEST_FILE.test(path.replace(/\\/g, "/"));
 
-const norm = (text: string): string => text.replace(/\s+/g, " ").trim();
 const comment = (text: string): boolean => {
   const t = text.trim();
   return t.startsWith("//") || t.startsWith("/*") || t.startsWith("* ") || t === "*" || (t.startsWith("#") && !t.startsWith("#["));
@@ -386,8 +386,6 @@ export function heldItems(h: HeldInput): string[] {
     ...h.skipped.filter((s) => !s.kept).map((s) => `${s.path}:${s.line}`),
   ];
 }
-
-const count = (n: number, one: string, many: string): string => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 
 /** "1 secret · 1 skipped test": what holds, without the "Held:" in front. */
 export function heldPhrase(c: Partial<HeldCounts>): string {

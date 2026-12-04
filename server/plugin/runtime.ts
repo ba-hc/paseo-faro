@@ -13,28 +13,64 @@ export type ThreadState = "running" | "done" | "failed";
 
 export type FaroRuntime = ReturnType<typeof createRuntime>;
 
+/** 1.25: per-agent entries the runtime keeps at most; archive prunes them sooner. */
+export const RUNTIME_AGENTS_MAX = 5_000;
+
+/**
+ * A Map that never holds more than `max` keys: a set moves its key to the end, and past the cap the
+ * oldest goes first. Same API as Map, so hooks that `get`/`set`/`delete` it are unchanged (24/7: a
+ * daemon that sees thousands of agents keeps a fixed footprint even if an archive hook is missed).
+ */
+export class BoundedMap<K, V> extends Map<K, V> {
+  readonly max: number;
+  constructor(max: number) {
+    super();
+    this.max = Math.max(1, Math.floor(max));
+  }
+  set(key: K, value: V): this {
+    if (this.max !== undefined && super.has(key)) super.delete(key);
+    super.set(key, value);
+    if (this.max !== undefined) while (this.size > this.max) super.delete(this.keys().next().value as K);
+    return this;
+  }
+}
+
+/** A Set with the same cap: an add moves the value to the end, the oldest goes past `max`. */
+export class BoundedSet<V> extends Set<V> {
+  readonly max: number;
+  constructor(max: number) {
+    super();
+    this.max = Math.max(1, Math.floor(max));
+  }
+  add(value: V): this {
+    if (this.max !== undefined && super.has(value)) super.delete(value);
+    super.add(value);
+    if (this.max !== undefined) while (this.size > this.max) super.delete(this.values().next().value as V);
+    return this;
+  }
+}
+
 export function createRuntime(ctx: FaroContext, services: FaroServices) {
   // ── Threads: a card in the parent's chat, and a push when the whole swarm is done ──
-  const threads = new Map<string, Map<string, ThreadState>>();
-  const parentOf = new Map<string, string>();
-  const titles = new Map<string, string>();
+  // 1.25: every per-agent map is capped (BoundedMap/BoundedSet) and pruned on archive.
+  const threads = new BoundedMap<string, Map<string, ThreadState>>(RUNTIME_AGENTS_MAX);
+  const parentOf = new BoundedMap<string, string>(RUNTIME_AGENTS_MAX);
+  const titles = new BoundedMap<string, string>(RUNTIME_AGENTS_MAX);
   // 1.24: when each agent's last turn ended, so a session reopened within five minutes keeps the
   // 5-minute prompt cache (claudeEnv's idleMinutes). Pruned on archive.
-  const lastTurnAt = new Map<string, number>();
+  const lastTurnAt = new BoundedMap<string, number>(RUNTIME_AGENTS_MAX);
   // 1.24: leads whose checks track was already decided: turns 2..N never refresh the agent again.
-  const checksEvaluated = new Set<string>();
+  const checksEvaluated = new BoundedSet<string>(RUNTIME_AGENTS_MAX);
   // A question is closed once per turn id, even if the hook fires twice for the same turn.
-  const closedQuestionFor = new Map<string, string | null>();
+  const closedQuestionFor = new BoundedMap<string, string | null>(RUNTIME_AGENTS_MAX);
   // 1.24: `git rev-list --count` per folder. Once a repo has two commits it always will, so it is
   // never asked again; a younger one is asked again after a minute. Bounded.
-  const commitCounts = new Map<string, { count: number; at: number }>();
+  const commitCounts = new BoundedMap<string, { count: number; at: number }>(500);
   const COMMIT_COUNTS_MAX = 500;
 
   /** Notes that an agent's turn just ended (bounded: the oldest entry goes first). */
   function turnEnded(agentId: string, at = Date.now()): void {
-    lastTurnAt.delete(agentId);
     lastTurnAt.set(agentId, at);
-    if (lastTurnAt.size > 5_000) lastTurnAt.delete(lastTurnAt.keys().next().value as string);
   }
 
   /** Minutes since this agent's last turn ended: 0 for a new session, undefined when Faro never saw one. */
@@ -61,6 +97,22 @@ export function createRuntime(ctx: FaroContext, services: FaroServices) {
     lastTurnAt.delete(agentId);
     checksEvaluated.delete(agentId);
     closedQuestionFor.delete(agentId);
+    parentOf.delete(agentId);
+    threads.delete(agentId);
+    for (const siblings of threads.values()) siblings.delete(agentId);
+  }
+
+  /** Sizes of every per-agent map, for tests and diagnostics. */
+  function sizes(): Record<"threads" | "parentOf" | "titles" | "lastTurnAt" | "checksEvaluated" | "closedQuestionFor" | "commitCounts", number> {
+    return {
+      threads: threads.size,
+      parentOf: parentOf.size,
+      titles: titles.size,
+      lastTurnAt: lastTurnAt.size,
+      checksEvaluated: checksEvaluated.size,
+      closedQuestionFor: closedQuestionFor.size,
+      commitCounts: commitCounts.size,
+    };
   }
 
   /** The composer has no cwd; the folder on the agent's metadata lets Tools find its repo. */
@@ -130,6 +182,7 @@ export function createRuntime(ctx: FaroContext, services: FaroServices) {
     idleMinutes,
     commitCount,
     forgetAgent,
+    sizes,
     stampCwd,
     workhorseNames,
     recoverOrphanBtw,

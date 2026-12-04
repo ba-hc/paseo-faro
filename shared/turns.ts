@@ -90,11 +90,6 @@ export function tokenText(n: number): string {
   return String(Math.round(n));
 }
 
-/** An agent's totals as two short texts for a Mission card: "12.4M" and "$3.40" (null when no price was reported). */
-export function totalsParts(totals: UsageTotals): { tokens: string; usd: string | null } {
-  return { tokens: tokenText(totals.tokens), usd: totals.usd !== null ? usdText(totals.usd) : null };
-}
-
 /** "$0.08", "$1.24", "$0.004". */
 export function usdText(n: number): string {
   if (n === 0) return "$0";

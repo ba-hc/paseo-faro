@@ -10,6 +10,7 @@
  */
 import { noteWords, type FileResult, type Finding, type Format, type Note } from "./breaking-words";
 import { redactSecrets } from "./redact";
+import { plural } from "./util";
 
 export * from "./breaking-words";
 export { parseJson, parseYaml, plainScalar, readDoc } from "./breaking-yaml";
@@ -105,8 +106,6 @@ export function redactView(view: BreakingView): BreakingView {
 export const emptyView = (at: string): BreakingView => ({ files: [], breaking: 0, safe: 0, changed: 0, skipped: [], base: null, at });
 
 // ── Words ──────────────────────────────────────────────────────────────────────────────────────
-
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 /** What happened, in a few words after the pointer: for a one-line summary. */
 const TAIL: Readonly<Record<string, string>> = {

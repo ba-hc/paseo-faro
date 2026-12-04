@@ -4,6 +4,8 @@ export const ES_MISSION: Readonly<Record<string, string>> = {
   "Needs you": "Te necesita",
   Working: "Trabajando",
   Done: "Listo",
+  Fleet: "Flota",
+  "Mission telemetry": "Telemetría de la misión",
   Failed: "Falló",
   "Plan approval": "Aprobar plan",
   Question: "Pregunta",

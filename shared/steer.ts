@@ -78,6 +78,5 @@ export const MARK_TEXT: Record<SendMode, { title: string; detail: string }> = {
 };
 
 export const markData = z.object({ mode: z.enum(["steer", "interrupt"]) });
-export type MarkData = z.output<typeof markData>;
 
 export const newSteerId = (): string => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

@@ -64,5 +64,4 @@ export const twiceTell = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string(), queued: z.boolean() }),
 });
 
-export type TwiceOut = z.output<typeof twiceRead.output>;
 export type TwiceMatchOut = z.output<typeof twiceMatch>;

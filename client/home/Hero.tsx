@@ -6,10 +6,14 @@ import { useT } from "../i18n";
 import { SPRING } from "../motion";
 import { EASE, EASE_FLUID, SANS, type Colors, type Hover } from "../tokens";
 import { edge, useReducedMotion } from "../ui";
+import { specularTop } from "../ui/depth";
 import { HOME_GLASS, MODES, heroInk, tabOf, type Mode } from "./constants";
 import { SCRAMBLE_MS, narrowSize, riseOf, scrambleFrame } from "./fx";
 
 const WEB = Platform.OS === "web";
+
+/** The active mode pill's lift: a tight contact shadow and a soft ambient one, so it reads as raised. */
+export const ACTIVE_PILL_LIFT = "0 1px 2px rgba(0, 0, 0, 0.12), 0 6px 16px -6px rgba(0, 0, 0, 0.28)";
 
 // ── Glass ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -240,7 +244,8 @@ export function ModeCapsule({ c, light, mode, narrow, onPick, rise }: { c: Color
             height: 30,
             borderRadius: 999,
             opacity: placed ? 1 : 0,
-            ...homeGlass(light, 1, 20, 1.6, "0 2px 10px -4px rgba(0, 0, 0, 0.2)"),
+            // Liquid Glass 2.0: the chosen mode sits clearly above the track, lit along its top edge.
+            ...homeGlass(light, 1, 20, 1.6, `${specularTop(light)}, ${ACTIVE_PILL_LIFT}`),
           } as ViewStyle,
           { width: w, transform: [{ translateX: x }] },
         ]}
@@ -274,7 +279,7 @@ export function ModeCapsule({ c, light, mode, narrow, onPick, rise }: { c: Color
           >
             <Icon name={m.icon} size={14} color={ink} />
             {/* Five tabs don't fit a phone: there the others keep their icon and the chosen one its name. */}
-            {narrow && !on ? null : <Text style={{ color: ink, fontSize: 13, fontWeight: on ? "500" : "400", letterSpacing: -0.08, fontFamily: SANS }}>{t(m.label)}</Text>}
+            {narrow && !on ? null : <Text style={{ color: ink, fontSize: 13, fontWeight: on ? "600" : "400", letterSpacing: -0.08, fontFamily: SANS }}>{t(m.label)}</Text>}
           </Pressable>
         );
       })}
