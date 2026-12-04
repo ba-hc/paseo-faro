@@ -6,7 +6,7 @@ import { openFaro } from "../nav";
 import { SANS, accentInk, alpha, isLight, neutral, type Colors } from "../tokens";
 import { Button, Dot, Enter, IconButton, Kbd, Segmented, edge, useReducedMotion } from "../ui";
 import { useT } from "../i18n";
-import { depthTokens } from "../ui/depth";
+import { depthTokens, specularTop } from "../ui/depth";
 import { telemetryCells, telemetryCollapsed, type TelemetryCell } from "./telemetry";
 import { MAX_W } from "./helpers";
 import { useMissionModel } from "./model";
@@ -149,7 +149,8 @@ export function TelemetryRibbon({ c, cells, width }: { c: Colors; cells: readonl
         borderRadius: 12,
         backgroundColor: k.raised,
         overflow: "hidden",
-        ...edge(depthTokens(c.surface0, c.accent).surface.shadow),
+        // Liquid Glass 2.0: a crisp specular line along the top edge over the resting surface shadow.
+        ...edge(`${specularTop(light)}, ${depthTokens(c.surface0, c.accent).surface.shadow}`),
       }}
     >
       {cells.map((cell, i) => {
@@ -175,11 +176,14 @@ export function TelemetryRibbon({ c, cells, width }: { c: Colors; cells: readonl
             } as ViewStyle}
           >
             <Dot color={tone} live={cell.pulse} size={7} />
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, fontWeight: "500", letterSpacing: 0.1, fontFamily: SANS }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: 12, fontWeight: "500", letterSpacing: 0.1, fontFamily: SANS, fontVariant: ["tabular-nums"] }}>
               {t(cell.label)}
             </Text>
             <View style={{ flex: 1 }} />
-            <RollLine text={SLOT} n={cell.n} size={15} color={c.foreground} numberColor={cell.strong ? (cell.tone === "accent" ? accentInk(c) : c.foreground) : c.foreground} numberWeight={cell.strong ? "700" : "600"} />
+            {/* Counts sit right-aligned in a fixed slot, so the columns line up as the numbers roll. */}
+            <View style={{ minWidth: 20, alignItems: "flex-end" }}>
+              <RollLine text={SLOT} n={cell.n} size={15} color={c.foreground} numberColor={cell.strong ? (cell.tone === "accent" ? accentInk(c) : c.foreground) : c.foreground} numberWeight={cell.strong ? "700" : "600"} />
+            </View>
           </View>
         );
       })}

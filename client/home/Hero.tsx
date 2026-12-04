@@ -137,14 +137,31 @@ export type DisplayFace = { family: string; italic?: boolean; weight: string; si
  * busy backdrop (a painting, dots, an image) `glow` lays a soft, borderless pool of the theme's
  * paper behind it on web, so the words never land on a loud patch.
  */
-export function Headline({ text, display, light, narrow, rise, glow }: { text: string; display: DisplayFace; light: boolean; narrow: boolean; rise: object; glow?: string | null }) {
+export function Headline({
+  text,
+  subtitle,
+  display,
+  light,
+  narrow,
+  rise,
+  glow,
+}: {
+  text: string;
+  /** A quiet secondary line under the headline: what this mode does, in one breath. */
+  subtitle?: string;
+  display: DisplayFace;
+  light: boolean;
+  narrow: boolean;
+  rise: object;
+  glow?: string | null;
+}) {
   const reduce = useReducedMotion();
   const shown = useScramble(text, reduce);
   const size = narrow ? narrowSize(display.size) : display.size;
   const ink = heroInk(light);
   const line = Math.round(size * 1.08);
   return (
-    <Animated.View style={[{ alignItems: "center", marginBottom: narrow ? 16 : 22, minHeight: line, paddingHorizontal: narrow ? 4 : 12 }, rise]}>
+    <Animated.View style={[{ alignItems: "center", marginBottom: subtitle ? (narrow ? 12 : 16) : narrow ? 16 : 22, minHeight: line, paddingHorizontal: narrow ? 4 : 12 }, rise]}>
       {glow && WEB ? (
         <View
           pointerEvents="none"
@@ -179,6 +196,24 @@ export function Headline({ text, display, light, narrow, rise, glow }: { text: s
       >
         {shown}
       </Text>
+      {subtitle ? (
+        <Text
+          numberOfLines={2}
+          style={{
+            marginTop: narrow ? 6 : 8,
+            maxWidth: 480,
+            color: ink.color,
+            opacity: 0.7,
+            fontSize: 13,
+            lineHeight: 18,
+            letterSpacing: -0.08,
+            textAlign: "center",
+            fontFamily: SANS,
+          }}
+        >
+          {subtitle}
+        </Text>
+      ) : null}
     </Animated.View>
   );
 }

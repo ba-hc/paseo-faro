@@ -102,6 +102,10 @@ fn is_punct_code(code: u32) -> bool {
   if code >= 0x3001 && code <= 0x303f {
     return true;
   }
+  if (0xd800..=0xdfff).contains(&code) {
+    // a surrogate, paired or lone
+    return true;
+  }
   if (code >= 0xff01 && code <= 0xff0f)
     || (code >= 0xff1a && code <= 0xff20)
     || (code >= 0xff3b && code <= 0xff40)
@@ -214,20 +218,21 @@ fn scan(codes: &[u16], kind: EstimateKind, spanish: bool) -> Scan {
   let mut i = 0usize;
   while i < codes.len() {
     let mut code = codes[i] as u32;
-    // A surrogate pair is one symbol: count it as punctuation rather than as two word letters.
-    if code >= 0xd800 && code <= 0xdbff && i + 1 < codes.len() {
-      let next = codes[i + 1] as u32;
-      if next >= 0xdc00 && next <= 0xdfff {
-        state.end_word(kind, spanish);
-        state.in_space = false;
-        if !state.in_punct {
-          state.punct_runs += 1;
-        }
-        state.in_punct = true;
-        state.non_ascii += 1;
-        i += 2;
-        continue;
+    // A surrogate pair is one symbol: count it as punctuation rather than as two word letters. A lone
+    // surrogate counts the same, so completing it later never lowers the count (invariant O2).
+    if (0xd800..=0xdfff).contains(&code) {
+      state.end_word(kind, spanish);
+      state.in_space = false;
+      if !state.in_punct {
+        state.punct_runs += 1;
       }
+      state.in_punct = true;
+      state.non_ascii += 1;
+      let paired = code <= 0xdbff
+        && i + 1 < codes.len()
+        && (0xdc00..=0xdfff).contains(&(codes[i + 1] as u32));
+      i += if paired { 2 } else { 1 };
+      continue;
     }
     if is_space_code(code) {
       state.end_word(kind, spanish);
@@ -521,6 +526,28 @@ mod tests {
       15
     );
     assert_eq!(tokens_of(&utf16("a\r\nb\r\n😀"), 0), 3);
+  }
+
+  #[test]
+  fn lone_surrogates_count_as_punctuation_and_completion_never_drops() {
+    assert!(is_punct_code(0xd83d));
+    assert!(is_punct_code(0xde00));
+    assert!(!is_word_code(0xd83d));
+    assert!(!is_word_code(0xde00));
+    for kind in 0..=3u32 {
+      let high = tokens_of(&[0xd83d], kind);
+      let low = tokens_of(&[0xde00], kind);
+      let pair = tokens_of(&[0xd83d, 0xde00], kind);
+      assert_eq!(high, 1, "lone high surrogate, kind {kind}");
+      assert_eq!(low, 1, "lone low surrogate, kind {kind}");
+      assert_eq!(pair, high, "a completed pair is the same one symbol, kind {kind}");
+      let open = tokens_of(&[0x5b, 0xd800], kind);
+      let done = tokens_of(&[0x5b, 0xd800, 0xdc00], kind);
+      assert!(done >= open, "completing a lone high surrogate dropped: {open} -> {done}, kind {kind}");
+      let word = tokens_of(&[0x61, 0xd83d], kind);
+      let word_done = tokens_of(&[0x61, 0xd83d, 0xde00], kind);
+      assert!(word_done >= word, "kind {kind}");
+    }
   }
 
   #[test]

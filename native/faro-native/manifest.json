@@ -2,7 +2,7 @@
   "version": 1,
   "binaries": {
     "linux-arm64": {
-      "sha256": "e9e20ba35d44dfcf7c2f44971b8f18cccb154f9af279d4979d76b0fbba789b21",
+      "sha256": "4466d7c71c66bd60c5068fcbbb55637181b85b13f8128ee1d3c86be45dabe238",
       "version": "0.1.0"
     }
   }

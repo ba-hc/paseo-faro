@@ -1,12 +1,27 @@
 import { useMemo, useState } from "react";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import type { FaroValues } from "../shared/contracts";
 import { ROUTE_PRESETS, prefsFromValues, type RoutePresetId } from "../shared/route-presets";
-import { diffRouteMatrices, routeSimulate, simulateMatrix } from "../shared/route-sim";
+import { cascadeLadder, diffRouteMatrices, routeSimulate, simulateMatrix } from "../shared/route-sim";
 import { KIND_LABEL, TASK_KINDS, type TaskKind } from "../shared/router";
 import { useFleet, vendorColor } from "./fleet";
 import { useT } from "./i18n";
 import { MONO, R, SANS, alpha, hairline, isLight, type Colors, type Hover, accentInk } from "./tokens";
+
+/** A candidate's blended price as a pill: `$0 Free`, `$0.49/1M`, or `Plan` for a flat subscription. */
+export function costLabel(usdPerM: number | null | undefined, free = "Free", plan = "Plan"): string {
+  if (usdPerM == null || !Number.isFinite(usdPerM)) return plan;
+  if (usdPerM <= 0) return `$0 ${free}`;
+  return `$${usdPerM.toFixed(2)}/1M`;
+}
+
+/** The cascade's three rungs, cheapest first. */
+export const CASCADE_RUNGS = [
+  { key: "fast", label: "Fast" },
+  { key: "balanced", label: "Balanced" },
+  { key: "frontier", label: "Frontier" },
+] as const;
 
 export function RoutingSimulator({
   values,
@@ -42,7 +57,8 @@ export function RoutingSimulator({
     const after = activePreset ? simulateMatrix(providers, quotas, draftPrefs) : before;
     const matrix = diffRouteMatrices(before, after);
     const detail = routeSimulate(providers, quotas, draftPrefs, selectedKind);
-    return { matrix, detail, changedCount: matrix.filter((m) => m.changed).length };
+    const ladder = cascadeLadder(providers, quotas, draftPrefs, selectedKind);
+    return { matrix, detail, ladder, changedCount: matrix.filter((m) => m.changed).length };
   }, [fleet.data, livePrefs, draftPrefs, activePreset, selectedKind]);
 
   if (fleet.isLoading) {
@@ -179,6 +195,41 @@ export function RoutingSimulator({
       </View>
 
       <View style={{ borderRadius: R.control, borderWidth: 1, borderColor: border, padding: 10, gap: 8 }}>
+        <View testID="faro-route-cascade" accessibilityLabel={t("Quality cascade")} style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", letterSpacing: 0.3, fontFamily: SANS }}>{t("Quality cascade")}</Text>
+            {sim.ladder.estimatedSavingsPct != null && sim.ladder.estimatedSavingsPct > 0 ? (
+              <View
+                accessibilityLabel={t("Estimated savings: {pct}%", { pct: sim.ladder.estimatedSavingsPct })}
+                style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: alpha(c.accent, light ? 0.12 : 0.2) }}
+              >
+                <Text style={{ color: accentInk(c), fontSize: 11, fontWeight: "600", fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{`-${sim.ladder.estimatedSavingsPct}%`}</Text>
+              </View>
+            ) : null}
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+            {CASCADE_RUNGS.map((rung, ri) => {
+              const pick = sim.ladder[rung.key];
+              return (
+                <View key={rung.key} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexGrow: 1, flexBasis: 120, minWidth: 0 }}>
+                  {ri > 0 ? <Icon name="ChevronRight" size={12} color={c.foregroundMuted} /> : null}
+                  <View
+                    testID={`faro-route-rung-${rung.key}`}
+                    style={{ flex: 1, minWidth: 0, paddingHorizontal: 8, paddingVertical: 5, borderRadius: R.control, backgroundColor: alpha(c.foreground, light ? 0.04 : 0.06), gap: 1 }}
+                  >
+                    <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "600", fontFamily: SANS }}>{t(rung.label)}</Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0 }}>
+                      {pick ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: vendorColor(pick.lane.vendor) }} /> : null}
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: pick ? c.foreground : c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>
+                        {pick ? (pick.lane.modelLabel ?? pick.lane.model ?? pick.lane.providerLabel) : t("None")}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        </View>
         <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", fontFamily: SANS }}>
           {t("Top candidates for {kind}", { kind: t(KIND_LABEL[selectedKind]) })}
         </Text>
@@ -191,9 +242,14 @@ export function RoutingSimulator({
                   {`${idx + 1}. ${cand.label}${cand.thinking ? ` · ${cand.thinking}` : ""}`}
                 </Text>
               </View>
-              <Text style={{ color: idx === 0 ? c.accent : c.foregroundMuted, fontSize: 12, fontWeight: "600", fontFamily: MONO, fontVariant: ["tabular-nums"] }}>
-                {`${cand.score >= 0 ? "+" : ""}${cand.score.toFixed(2)}`}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <View testID={`faro-route-cost-${idx}`} style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, borderWidth: 1, borderColor: border }}>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontFamily: MONO, fontVariant: ["tabular-nums"] }}>{costLabel(cand.blendedUsdPerM, t("Free"), t("Plan"))}</Text>
+                </View>
+                <Text style={{ color: idx === 0 ? c.accent : c.foregroundMuted, fontSize: 12, fontWeight: "600", fontFamily: MONO, fontVariant: ["tabular-nums"] }}>
+                  {`${cand.score >= 0 ? "+" : ""}${cand.score.toFixed(2)}`}
+                </Text>
+              </View>
             </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
               {cand.parts.map((part, pi) => {

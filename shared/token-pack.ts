@@ -417,6 +417,7 @@ function isPunctCode(code: number): boolean {
   if (code >= 0x2000 && code <= 0x206f && !isSpaceCode(code)) return true;
   if (code >= 0x2e00 && code <= 0x2e7f) return true;
   if (code >= 0x3001 && code <= 0x303f) return true;
+  if (code >= 0xd800 && code <= 0xdfff) return true; // a surrogate, paired or lone
   if ((code >= 0xff01 && code <= 0xff0f) || (code >= 0xff1a && code <= 0xff20) || (code >= 0xff3b && code <= 0xff40) || (code >= 0xff5b && code <= 0xff65)) return true;
   return code >= 0x1f000;
 }
@@ -480,18 +481,19 @@ function scan(text: string, kind: EstimateKind, spanish: boolean): Scan {
 
   for (let i = 0; i < text.length; i++) {
     let code = text.charCodeAt(i);
-    // A surrogate pair is one symbol: count it as punctuation rather than as two word letters.
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i++;
-        endWord();
-        inSpace = false;
-        if (!inPunct) punctRuns++;
-        inPunct = true;
-        nonAscii++;
-        continue;
+    // A surrogate pair is one symbol: count it as punctuation rather than as two word letters. A lone
+    // surrogate counts the same, so completing it later never lowers the count (invariant O2).
+    if (code >= 0xd800 && code <= 0xdfff) {
+      endWord();
+      inSpace = false;
+      if (!inPunct) punctRuns++;
+      inPunct = true;
+      nonAscii++;
+      if (code <= 0xdbff && i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) i++;
       }
+      continue;
     }
     if (isSpaceCode(code)) {
       endWord();

@@ -36,6 +36,7 @@ import { CouncilSetup } from "./home/CouncilSetup";
 import { MAX_PRESETS, PresetMenu } from "./home/PresetBar";
 import { ThemeGallery } from "./home/ThemeGallery";
 import { ComposerIcon } from "./home/Chips";
+import { CapabilityDock, type CapabilityAction } from "./home/Capabilities";
 import { Headline, ModeCapsule, WhyLine, homeGlass, useFirstHome, useRise, withBold, type Why, type WhyPart } from "./home/Hero";
 import { HiveHow, HiveSize } from "./hive";
 import { SomedayButton } from "./someday";
@@ -196,6 +197,8 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [name, setName] = useState(params.name ?? "");
   /** While the prompt has focus, the composer wears the Liquid Glass 2.0 focus glow. */
   const [composerFocus, setComposerFocus] = useState(false);
+  /** The capability dock's Bento sheet: closed until asked for, so Home stays quiet. */
+  const [capsOpen, setCapsOpen] = useState(false);
   const composerEase = useEase("box-shadow", 220);
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
   const [prompt, setPromptRaw] = useDraft("home", params.prompt ?? "");
@@ -754,8 +757,10 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         paddingBottom: 10,
         paddingLeft: 16,
         gap: 10,
-        // A crisp 1px specular line on top of the deep shadow: the sheet reads as lit glass.
-        ...edge(`${specularTop(light)}, ${k.shadowHome}`),
+        // Liquid Glass 2.0 at rest: a crisp 1px specular line along the top and a hairline of light
+        // round the edge, over the deep shadow, so the sheet reads as lit, elevated glass. Focus
+        // swaps the hairline for the accent glow in the same slot, so the shadow eases across.
+        ...edge(`${specularTop(light)}, inset 0 0 0 0.5px ${(light ? HOME_GLASS.light : HOME_GLASS.dark).edge}, ${k.shadowHome}`),
       } as ViewStyle,
       composerFocused: edge(`${specularTop(light)}, ${focusGlow(c.accent, light)}, ${k.shadowHome}`),
       input: {
@@ -828,6 +833,17 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
     return null;
   })();
 
+  /** A capability Home handles in place: switch to its mode (or turn the contract on) and focus the composer. */
+  const runCapability = (action: CapabilityAction) => {
+    if (action === "contract") {
+      if (!inProjectMode(mode)) setMode("project");
+      setContractPick(true);
+    } else if (action === "solo" || action === "project" || action === "hive" || action === "swarm" || action === "council") {
+      setMode(action);
+    } else return;
+    setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
   const showRecent = recent.length > 0 && win.height >= RECENT_MIN_HEIGHT;
   const recentSummary = [waiting > 0 ? t("{count} need you", { count: waiting }) : null, working > 0 ? t("{count} working", { count: working }) : null].filter(Boolean).join(" · ") || t("Recent");
   const currentLabel = mode === "new" ? t("New project") : t(MODES.find((m) => m.key === mode)?.label ?? "Project");
@@ -842,7 +858,7 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         keyboardShouldPersistTaps="handled"
       >
         <View style={{ width: "100%", maxWidth: 690 }}>
-          <Headline text={t(HEADLINES[mode].title)} display={display} light={light} narrow={narrow} rise={riseHeadline} glow={glow} />
+          <Headline text={t(HEADLINES[mode].title)} subtitle={t(HEADLINES[mode].subtitle)} display={display} light={light} narrow={narrow} rise={riseHeadline} glow={glow} />
 
           <ModeCapsule c={c} light={light} mode={mode} narrow={narrow} onPick={setMode} rise={riseModes} />
 
@@ -1231,6 +1247,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
           {/* What will happen: who Auto picks and why, who you picked, how an arena or council runs. */}
           <WhyLine c={c} light={light} why={why} appearDelay={whyDelay} />
           {hive ? <HiveHow c={c} light={light} open={hiveHelp} size={hiveSize} /> : null}
+
+          {/* Every Faro capability, one tap away; the Bento sheet folds open under the dock. */}
+          <CapabilityDock c={c} light={light} narrow={narrow} needsCount={waiting} open={capsOpen} onToggle={setCapsOpen} onAction={runCapability} />
 
           {/* Recent */}
           {showRecent ? (

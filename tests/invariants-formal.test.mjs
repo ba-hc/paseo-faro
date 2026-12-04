@@ -340,7 +340,7 @@ test("F2.4 house notes round-trip: cleanNote → noteLine → parseStore gives t
 // ── F3 Monotonicity & bounds ───────────────────────────────────────────────────────────────────
 
 test("F3.1 estimateTokens: non-negative integer, monotone in uniform repeats and in appended well-formed text (fixed kind)", () => {
-  // Well-formed UTF-16 only: completing a lone surrogate can lower the count (see the Open test at the end).
+  // Well-formed UTF-16 here; ill-formed text (lone surrogates) has its own test, "Regression (O2)", at the end.
   const WF = g.map(FUZZ, (s) => s.replace(/[\ud800-\udfff]/g, "x"));
   for (const kind of ["prose", "code", "json"]) {
     forAll(
@@ -1061,15 +1061,36 @@ test("Regression: moveItem moved on a NaN or fractional index; cleanHashes count
   assert.equal(House.parseStore(House.noteLine({ repo: "r", thread: "t", day: "2026-12-04", at: "x", ...n })).notes[0].path, n.path);
 });
 
-test(
-  "Open: estimateTokens drops when a lone high surrogate is completed (JS and native scanners agree, so both need the change)",
-  { todo: "shared/token-pack.ts scan() and native/faro-core/src/lib.rs scan() must treat a lone surrogate as punctuation together; see docs/INVARIANTS.md" },
-  () => {
-    for (const kind of ["prose", "code", "json"]) assert.ok(Token.estimateTokens("[\ud800\udc00", kind).tokens >= Token.estimateTokens("[\ud800", kind).tokens, kind);
-  },
-);
+test("F3.1 / Regression (O2): completing a lone high surrogate never drops estimateTokens", () => {
+  // The JS scanner: no native accelerator is registered here (setTokenWasm(null) makes sure).
+  // server/faro-core.wasm carries the same change from native/faro-core/src/lib.rs; once it is
+  // rebuilt, tests/wasm-parity.test.mjs checks both agree on lone surrogates too.
+  Token.setTokenWasm(null);
+  for (const kind of ["prose", "code", "json"]) {
+    for (const [open, done] of [
+      ["[\ud800", "[\ud800\udc00"],
+      ["\ud83d", "\ud83d\ude00"],
+      ["a\ud83d", "a\ud83d\ude00"],
+      ["word \ud83d", "word \ud83d\ude00 more"],
+    ]) {
+      const before = Token.estimateTokens(open, kind).tokens;
+      const after = Token.estimateTokens(done, kind).tokens;
+      assert.ok(after >= before, `${kind} ${JSON.stringify(open)}: ${before} -> ${after}`);
+    }
+    // A lone surrogate, high or low, is one symbol like the pair it belongs to, never a word letter.
+    assert.equal(Token.estimateTokens("\ud83d", kind).tokens, Token.estimateTokens("\ud83d\ude00", kind).tokens, kind);
+    assert.equal(Token.estimateTokens("\ude00", kind).tokens, 1, kind);
+    // F3.1's append fuzzer on raw, possibly ill-formed UTF-16: appending never lowers the count.
+    forAll(
+      `append-monotone raw ${kind}`,
+      g.tuple(FUZZ, g.oneOf("", "\ud800", "\udc00", "\ud800\udc00", "x\udc00", "\ud83d\ude00!")),
+      ([a, b]) => assert.ok(Token.estimateTokens(a + b, kind).tokens >= Token.estimateTokens(a, kind).tokens),
+      { runs: 400, seed: 0xf02 + kind.length },
+    );
+  }
+});
 
-// ── Open counterexample outside shared/* ownership (todo: docs/INVARIANTS.md, "Open") ──────────
+// ── Counterexamples fixed outside shared/* (docs/INVARIANTS.md, O1–O5) ────────────────────────────
 
 test("Regression (O5): afterSend with a NaN, infinite or non-positive cap stays bounded", () => {
   const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, "keep"]));

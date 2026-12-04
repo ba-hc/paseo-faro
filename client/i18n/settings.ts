@@ -385,4 +385,10 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   "Save weekly quota": "Reservar cuota semanal",
   "Weekly resets soon": "Cuota semanal se reinicia pronto",
   "Above tier ceiling": "Por encima del techo",
+
+  // ── Routing simulator cascade (route-sim.tsx) ──
+  "Quality cascade": "Cascada de calidad",
+  "Estimated savings: {pct}%": "Ahorro estimado: {pct}%",
+  "Fast": "Rápido",
+  "Frontier": "Frontera",
 };

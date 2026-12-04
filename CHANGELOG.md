@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.24.0 — 2026-12-04
+
+Faro routes on quality per dollar and paces itself against the 5-hour session, spends far fewer tokens before the first answer, and is hardened for 24/7 use, with formal invariants behind it.
+
+### UI/UX: Liquid Glass 2.0 and an Apple-minimalist Home
+- Layered depth tokens and spring transitions.
+- A `TelemetryRibbon` in the mission header, and a sticky `ShipBar` that holds at 375 px.
+- Diff pills at WCAG AA contrast.
+- Home has a capability dock and a Bento sheet.
+- The Routing Simulator shows the 3-rung cascade and a blended price view.
+
+### Quality/price routing and turn-1 efficiency
+- `faro_inspect` and a zero-exploration context capsule.
+- `classifyFlight` and `capThinkingOption`; small tasks get less effort.
+- `valueEfficiencyBonus` in the router, and a 5-hour session burn guard (`sessionPace`, `sessionRemaining`).
+- `cascadeLadder`: fast → balanced → frontier.
+- The turn-1 token tax of a lead is 38.9 % lower (1,976 → 1,208 tokens).
+- `compressCheckOutput` cuts check-log tokens by 92.7 % (`scripts/bench-ab.mjs`).
+
+### 24/7 hardening, speed and formal verification
+- `WorktreePool`; tree-keyed LRU caches for `affected`, `twice`, `cochange` and git; the UI's shared feeds are deduplicated.
+- `Track.flush()`, with `costUsd` filled in automatically; native v2 git operations.
+- A 2,000-cycle soak script (`scripts/soak-247.mjs`) and an offline A/B benchmark (`scripts/bench-ab.mjs`).
+- 33 property-test families from the bug history (`tests/prop-bugs-history.test.mjs`).
+- Formal invariants of `shared/*` (`docs/INVARIANTS.md`), with all 5 counterexamples found (O1–O5) fixed. The last, O2: a lone UTF-16 surrogate now counts as one punctuation symbol in both the JS and the native token scanners, so completing it never lowers `estimateTokens`.
+- An AST `arch-lint` suite.
+- Docs pruned after a blinded 3×3 ablation: 71 % less prose overall, 97 % less excluding `docs/FLOWS.md`.
+
 ## 1.23.0 — 2026-12-04
 
 Faro now keeps OpenCode to free and cheap models, and falls back to a model's free twin when a gateway runs out. Home gains Single agent and Orchestrator modes. Swarms survive rate limits and restarts, and the app is lighter and readable at AA contrast.
