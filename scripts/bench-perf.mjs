@@ -51,24 +51,47 @@ export function mockHost() {
   };
 }
 
-/** Synchronous contribute(host) over `runs` activations, each disposed before the next. */
+/** Lets a disposed activation's I/O callbacks, timers of 0 ms and immediates run before the next timed call. */
+async function settle() {
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setImmediate(r));
+}
+
+/** Warm activations run (and disposed) before the timed ones: JIT tiers and zod's first-use caches. */
+const WARMUP_RUNS = 3;
+
+/**
+ * Synchronous contribute(host) over `runs` activations. Only the synchronous call is timed: the
+ * dispose, and a settle of the event loop after it (so its pending writes and the GC they cause
+ * land outside the next timed window), are not.
+ */
 export async function benchActivation(runs = 20) {
   const home = await mkdtemp(join(tmpdir(), "faro-perf-"));
   const before = process.env.PASEO_HOME;
   process.env.PASEO_HOME = home;
+  const gc = typeof globalThis.gc === "function" ? globalThis.gc : null;
   try {
     const { default: contribute } = await mod("server/plugin/contribute.ts");
     // The first activation pays module JIT and the first file reads: reported, not in the stats.
     let t = performance.now();
-    await contribute(mockHost())();
+    const first = contribute(mockHost());
     const coldMs = performance.now() - t;
+    await first();
+    await settle();
+    for (let i = 0; i < WARMUP_RUNS; i++) {
+      await contribute(mockHost())();
+      await settle();
+    }
     const samples = [];
     for (let i = 0; i < runs; i++) {
       const host = mockHost();
+      gc?.();
       t = performance.now();
       const dispose = contribute(host);
       samples.push(performance.now() - t);
       await dispose();
+      await settle();
     }
     // Disposed straight away: the deferred wasm + RAM guard start must not leave an Immediate behind.
     const immediates = () => process.getActiveResourcesInfo().filter((r) => r === "Immediate").length;
@@ -78,7 +101,7 @@ export async function benchActivation(runs = 20) {
     await dispose();
     await new Promise((r) => setImmediate(r));
     const leaked = immediates() - base;
-    return { coldMs: round(coldMs), ...stats(samples), deferredInits: pending, leakedImmediates: Math.max(0, leaked) };
+    return { coldMs: round(coldMs), warmupRuns: WARMUP_RUNS, ...stats(samples), deferredInits: pending, leakedImmediates: Math.max(0, leaked) };
   } finally {
     if (before === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = before;

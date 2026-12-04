@@ -3,7 +3,8 @@
 // Why: Paseo compiles a plugin from source every time the daemon starts or reloads it, and it checks
 // every import of every file through esbuild and TypeScript on the way. With Faro's ~600 files that took
 // 27 s on Windows (9 s in 1.11). A prebuilt bundle per side is one file with a handful of imports, so the
-// same check takes about a second. It also carries Shiki and uFuzzy, so an install needs no npm at all.
+// same check takes about a second. It also carries uFuzzy, so an install needs no npm at all. Since 1.27
+// syntax colours are faro-core.wasm's scanner (server/syntax.ts), so no Shiki grammar pack rides along.
 //
 //   npm run build           build both bundles
 //   npm run build -- --watch  rebuild on every change (then `paseo plugin reload faro`)
@@ -14,7 +15,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compressShikiBuffer } from "./compress-shiki.mjs";
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -22,13 +22,9 @@ const require = createRequire(import.meta.url);
 /** What the host gives a plugin; never bundled. Paseo keeps the same list external. */
 const SDK = ["@getpaseo/plugin", "@getpaseo/plugin/*"];
 
-/** The raw loader's one export becomes a stub in the bundle, so no `@shikijs/langs/*` or themes are carried. */
-const RAW_STUB = 'export function loadRawGrammars() { throw new Error("raw shiki omitted from bundle"); }';
-
 /** The map merge is only for a daemon run from source; the bundle has the same table gzipped and base64'd. */
 const ES_MAPS_STUB = 'export function sourceStrings() { throw new Error("Spanish maps omitted from bundle: the i18n pack define is missing"); }';
 
-let packedShiki;
 let packedEs;
 
 /**
@@ -60,28 +56,15 @@ export function compressEsPack() {
   return (packedEs = { gzBytes: buffer.length, base64: buffer.toString("base64") });
 }
 
-/** Shared by build.mjs and bundle-report.mjs: the gzipped grammars as a define, plus the core wasm when present. */
+/** Shared by build.mjs and bundle-report.mjs: the Spanish pack as a define, plus the core wasm when present. */
 export function bundleDefines(target) {
   if (target !== "server") return undefined;
-  const pack = (packedShiki ??= compressShikiBuffer());
   const define = {
-    __FARO_SHIKI_GZ_B64__: JSON.stringify(pack.base64),
     __FARO_ES_PACK_B64__: JSON.stringify(compressEsPack().base64),
   };
   const wasm = join(root, "server", "faro-core.wasm");
   if (existsSync(wasm)) define.__FARO_CORE_WASM_B64__ = JSON.stringify(readFileSync(wasm).toString("base64"));
   return define;
-}
-
-/** Shared by build.mjs and bundle-report.mjs: swap `./syntax-raw` for the throwing stub in a server bundle. */
-export function syntaxRawStub() {
-  return {
-    name: "faro-syntax-raw-stub",
-    setup(b) {
-      b.onResolve({ filter: /^\.\/syntax-raw$/ }, () => ({ path: "syntax-raw", namespace: "faro-syntax-raw-stub" }));
-      b.onLoad({ filter: /.*/, namespace: "faro-syntax-raw-stub" }, () => ({ contents: RAW_STUB, loader: "js" }));
-    },
-  };
 }
 
 /** Shared by build.mjs and bundle-report.mjs: only the gz pack enters a server bundle, not the maps too. */
@@ -120,7 +103,7 @@ export function options(target) {
     charset: "ascii",
     banner: { js: "// Built by scripts/build.mjs from " + (client ? "client/main.tsx" : "server/main.ts") + ". Don't edit: run `npm run build`." },
     logLevel: "warning",
-    ...(client ? {} : { define: bundleDefines("server"), plugins: [syntaxRawStub(), i18nMapsStub()] }),
+    ...(client ? {} : { define: bundleDefines("server"), plugins: [i18nMapsStub()] }),
   };
 }
 

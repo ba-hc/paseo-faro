@@ -18,13 +18,11 @@ import { registerFleetRpc } from "../rpc/fleet";
 import { registerI18nRpc } from "../rpc/i18n";
 import { registerWorkspaceRpc } from "../rpc/workspace";
 import { insights } from "../insights";
-import { invalidateGitCache, setHotCaches } from "../git";
-import { resetBlastRadius } from "../blast-radius";
-import { resetInterrogate } from "../interrogate";
+import { invalidateGitCache, pruneGitCache, setHotCaches } from "../git";
 import { nativeDispose } from "../native";
 import { RamGuard } from "../ram-guard";
 import { faroState } from "../state";
-import { trimSyntaxCache } from "../syntax";
+import { SYNTAX_IDLE_MS, trimSyntaxCache } from "../syntax";
 import { track } from "../track";
 import { initWasm } from "../wasm";
 import { createContext } from "./context";
@@ -46,7 +44,7 @@ async function flushInsights(): Promise<void> {
   }
 }
 
-/** How often the RAM guard samples memory once the plugin is up. */
+/** How often the RAM telemetry samples memory and prunes idle caches once the plugin is up. */
 const RAM_CHECK_MS = 30_000;
 
 export default function contribute(host: PluginServerContext): () => Promise<void> {
@@ -62,7 +60,7 @@ export default function contribute(host: PluginServerContext): () => Promise<voi
     void Promise.resolve()
       .then(() => (disposed ? false : initWasm()))
       .catch((e) => console.error("Faro: wasm:", e));
-    guard = startRamGuard(services);
+    guard = startRamGuard();
   });
   // 1.25: the hot tree caches (affected, twice, cochange) serve bursts for 2 s; turn ends and allowed
   // edits drop a folder's entries sooner.
@@ -125,18 +123,27 @@ export default function contribute(host: PluginServerContext): () => Promise<voi
 }
 
 /**
- * 1.26: the RAM guard and its evictors. Soft (over 160 MB): caches that refill on demand. Hard (over
- * 200 MB): the Shiki highlighter even when busy, and the standby worktree pool (later spawns make
- * a fresh worktree, as with the pool off).
+ * 1.27: the RAM telemetry and its idle cleaners. Nothing here limits Faro: no ceiling, no throttle on
+ * subagents, and the standby worktree pool is never disposed here (only by the unload above). Each
+ * cleaner drops only what has gone stale: git entries past their TTL, a highlighter (and the coloured
+ * pieces) no diff asked for in SYNTAX_IDLE_MS, pending track saves written out. Parallel worktrees stay
+ * cheap because affected, cochange and twice share one index per `${commonDir}@${head}`.
  */
-function startRamGuard(services: ReturnType<typeof createServices>): RamGuard {
+function startRamGuard(): RamGuard {
   const guard = new RamGuard();
-  guard.registerEvictor("git-cache", () => invalidateGitCache());
-  guard.registerEvictor("interrogate", () => resetInterrogate());
-  guard.registerEvictor("blast-radius", () => resetBlastRadius());
-  guard.registerEvictor("syntax", () => trimSyntaxCache(false));
-  guard.registerEvictor("track-flush", () => track.flush?.());
-  guard.registerEvictor("syntax-highlighter", () => trimSyntaxCache(true), "hard");
-  guard.registerEvictor("worktree-pool", () => services.worktreePool.dispose(), "hard");
+  guard.registerEvictor("git-stale", () => pruneGitCache(), "idle");
+  let lastSyntaxTrim = Date.now();
+  guard.registerEvictor(
+    "syntax-idle",
+    () => {
+      // Every SYNTAX_IDLE_MS at most: a diff in use keeps its colours; an idle highlighter goes.
+      const now = Date.now();
+      if (now - lastSyntaxTrim < SYNTAX_IDLE_MS) return 0;
+      lastSyntaxTrim = now;
+      return trimSyntaxCache(false, now);
+    },
+    "idle",
+  );
+  guard.registerEvictor("track-flush", () => track.flush?.(), "idle");
   return guard.start(RAM_CHECK_MS);
 }

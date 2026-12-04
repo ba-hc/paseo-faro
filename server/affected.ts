@@ -43,7 +43,7 @@ import { cleanOutput } from "../shared/clean";
 import { isTestFile } from "../shared/hardchecks";
 import { overlayOf, safeRel, tailLines, type Change } from "../shared/lab";
 import { normPath } from "../shared/path";
-import { git, HotTree, parseStatus } from "./git";
+import { git, gitCommonDir, HotTree, parseStatus } from "./git";
 import { baseRef } from "./hardchecks";
 import { RUN_TIMEOUT_MS, createSandbox, repoTop } from "./lab";
 import { Stopped, changesSince } from "./lab-run";
@@ -56,9 +56,17 @@ const CONFIG_MAX_BYTES = 256 * 1024;
 const FACT_MAX_BYTES = 512 * 1024;
 /** More paths than this changed between two commits and the graph is built again instead of patched. */
 const PATCH_MAX = 400;
-const CACHE_MAX = 6;
+/** 1.27: repositories (`${commonDir}@${head}` and folder) whose base graph is kept, shared by all their worktrees. */
+const BASE_MAX = 6;
+/** Folders remembered: most only point at a shared base and cost nothing of their own. */
+const VIEW_MAX = 64;
+/** Folders whose graph is their own (uncommitted changes laid over the base), at most. */
+const OWN_MAX = 6;
 
-type Spec = { sig: string; imports: Imp[]; literals: string[] };
+/** What the graph needs of a source file: its imports and, for a test, the paths it names. No source text is kept. */
+type Spec = { imports: Imp[]; literals: string[] };
+const NO_IMPORTS: Imp[] = [];
+const NO_LITERALS: string[] = [];
 
 type Entry = {
   /** The commit and the changed files with their sizes and times, hashed. */
@@ -66,15 +74,24 @@ type Entry = {
   head: string;
   /** What git said was changed when this was built: path to size and time. */
   dirty: Map<string, string>;
+  /** The folder's files; the graph's own set when there is a graph (one Set, not two). */
   files: Set<string>;
   specs: Map<string, Spec>;
-  texts: Map<string, string>;
+  /** Only the few config files `readsConfig` names (package.json, tsconfig...), each under 256 KB: never source text. */
+  configs: Map<string, string>;
   graph: Graph | null;
   runners: Runner[];
   tooBig: TooBig | null;
 };
 
-const cache = new Map<string, Entry>();
+/**
+ * 1.27: the immutable graph of a commit, keyed by `${commonDir}@${head}` and the folder inside the repository, so
+ * 20 linked worktrees of one repository at one commit share ONE graph (a clean worktree's view IS the base object).
+ * A worktree with uncommitted changes gets its own entry: the base with only its changed files read again.
+ */
+const bases = new Map<string, Entry>();
+/** Each folder's current entry: usually a base shared with other worktrees, else one of its own. */
+const views = new Map<string, Entry>();
 const inflight = new Map<string, Promise<Entry>>();
 /**
  * 1.25: the state key each folder's graph was last checked against, for a couple of seconds (bounded,
@@ -93,28 +110,29 @@ async function pool<T>(items: readonly T[], n: number, job: (item: T) => Promise
   );
 }
 
-type Loaded = { sig: string; imports: Imp[]; literals: string[]; text: string | null };
+type Loaded = { imports: Imp[]; literals: string[]; text: string | null };
 
 /** One file: its imports, and its text when it is a config. Null when it is gone. A link or a folder is a file with nothing read from it. */
 async function loadFile(cwd: string, path: string): Promise<Loaded | null> {
   const full = join(cwd, path);
   const info = await lstat(full).catch(() => null);
   if (!info) return null;
-  const sig = `${info.size}:${info.mtimeMs}`;
-  if (!info.isFile()) return { sig, imports: [], literals: [], text: null };
+  if (!info.isFile()) return { imports: NO_IMPORTS, literals: NO_LITERALS, text: null };
   const config = readsConfig(path);
-  if (info.size > MAX_FILE_BYTES || (config && info.size > CONFIG_MAX_BYTES)) return { sig, imports: [], literals: [], text: null };
+  if (info.size > MAX_FILE_BYTES || (config && info.size > CONFIG_MAX_BYTES)) return { imports: NO_IMPORTS, literals: NO_LITERALS, text: null };
   let text: string;
   try {
     text = await readFile(full, "utf8");
   } catch {
-    return { sig, imports: [], literals: [], text: null };
+    return { imports: NO_IMPORTS, literals: NO_LITERALS, text: null };
   }
   // A test that names a file by its path depends on it too: only test files are read for that.
-  const imports = langOf(path) ? extractImports(path, text) : [];
+  const found = langOf(path) ? extractImports(path, text) : NO_IMPORTS;
+  const imports = found.length ? found : NO_IMPORTS;
   const named = new Set(imports.map((i) => i.spec));
-  const literals = langOf(path) === "js" && (isTestFile(path) || isNamedTest(path)) ? pathLiterals(text).filter((l) => !named.has(l)) : [];
-  return { sig, imports, literals, text: config ? text : null };
+  const paths = langOf(path) === "js" && (isTestFile(path) || isNamedTest(path)) ? pathLiterals(text).filter((l) => !named.has(l)) : NO_LITERALS;
+  // The source text goes out of scope here: only a config's text is handed back.
+  return { imports, literals: paths.length ? paths : NO_LITERALS, text: config ? text : null };
 }
 
 /** A path from git (relative to the repository's top) as the folder knows it, or null when it is outside the folder. */
@@ -146,7 +164,7 @@ async function stateOf(cwd: string, top: { top: string; prefix: string }, run: t
 }
 
 /** The files that tell which test runner a folder uses: a few config files, read only when they exist. */
-async function readFacts(cwd: string, files: ReadonlySet<string>, texts: ReadonlyMap<string, string>): Promise<{ packageJson: string | null; python: Array<{ name: string; text: string }> }> {
+async function readFacts(cwd: string, files: ReadonlySet<string>, configs: ReadonlyMap<string, string>): Promise<{ packageJson: string | null; python: Array<{ name: string; text: string }> }> {
   const names = ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "Pipfile"];
   for (const f of files) if (/^(?:requirements[\w.-]*\.txt|requirements\/[\w.-]+\.(?:txt|in))$/.test(f) && names.length < 20) names.push(f);
   const python = (
@@ -160,23 +178,25 @@ async function readFacts(cwd: string, files: ReadonlySet<string>, texts: Readonl
       }),
     )
   ).filter((p): p is { name: string; text: string } => p !== null);
-  return { packageJson: texts.get("package.json") ?? null, python };
+  return { packageJson: configs.get("package.json") ?? null, python };
 }
 
-async function assemble(cwd: string, state: State, files: Set<string>, specs: Map<string, Spec>, texts: Map<string, string>): Promise<Entry> {
+async function assemble(cwd: string, state: State, files: Set<string>, specs: Map<string, Spec>, configs: Map<string, string>): Promise<Entry> {
   const imports = new Map<string, Imp[]>();
   const literals = new Map<string, string[]>();
   for (const [path, spec] of specs) {
     imports.set(path, spec.imports);
     if (spec.literals.length) literals.set(path, spec.literals);
   }
-  const graph = buildGraph({ files: [...files], imports, configs: texts, literals });
-  const facts = await readFacts(cwd, files, texts);
+  const graph = buildGraph({ files: [...files], imports, configs, literals });
+  const facts = await readFacts(cwd, files, configs);
   const runners = detectRunners({ ...facts, paths: [...files] });
-  return { key: state.key, head: state.head, dirty: state.dirty, files, specs, texts, graph, runners, tooBig: null };
+  // The graph made its own Set of the same paths: the entry keeps that one instead of a second copy.
+  const own = graph.files instanceof Set && graph.files.size === files.size ? (graph.files as Set<string>) : files;
+  return { key: state.key, head: state.head, dirty: state.dirty, files: own, specs, configs, graph, runners, tooBig: null };
 }
 
-const tooBig = (state: State, key: string, n = 0): Entry => ({ key: state.key, head: state.head, dirty: state.dirty, files: new Set(), specs: new Map(), texts: new Map(), graph: null, runners: [], tooBig: { key, n } });
+const tooBig = (state: State, key: string, n = 0): Entry => ({ key: state.key, head: state.head, dirty: state.dirty, files: new Set(), specs: new Map(), configs: new Map(), graph: null, runners: [], tooBig: { key, n } });
 
 /** Reads the whole folder: every source file once, a few at a time. */
 async function build(cwd: string, state: State, run: typeof git): Promise<Entry> {
@@ -201,7 +221,7 @@ async function build(cwd: string, state: State, run: typeof git): Promise<Entry>
   if (sources.length > MAX_FILES) return tooBig(state, tooBigWhy.files, MAX_FILES);
 
   const specs = new Map<string, Spec>();
-  const texts = new Map<string, string>();
+  const configs = new Map<string, string>();
   let slow = false;
   await pool([...sources, ...[...files].filter((p) => readsConfig(p) && langOf(p) === null)], 24, async (path) => {
     if (slow || Date.now() > deadline) {
@@ -213,11 +233,11 @@ async function build(cwd: string, state: State, run: typeof git): Promise<Entry>
       files.delete(path);
       return;
     }
-    if (langOf(path)) specs.set(path, { sig: loaded.sig, imports: loaded.imports, literals: loaded.literals });
-    if (loaded.text !== null) texts.set(path, loaded.text);
+    if (langOf(path)) specs.set(path, { imports: loaded.imports, literals: loaded.literals });
+    if (loaded.text !== null) configs.set(path, loaded.text);
   });
   if (slow) return tooBig(state, tooBigWhy.slow);
-  return assemble(cwd, state, files, specs, texts);
+  return assemble(cwd, state, files, specs, configs);
 }
 
 /** The cached entry brought up to date by reading only the files that changed, or null when a full read is needed. */
@@ -243,25 +263,52 @@ async function patch(cwd: string, old: Entry, state: State, run: typeof git): Pr
   if (paths.size > PATCH_MAX) return null;
   // What git lists depends on .gitignore: a change to one is a new listing.
   for (const p of paths) if (p === ".gitignore" || p.endsWith("/.gitignore")) return null;
+  // Nothing differs (another worktree's base, the same files): that graph as is, under this folder's key.
+  if (!paths.size && old.head === state.head) return { ...old, key: state.key, dirty: state.dirty };
   const files = new Set(old.files);
   const specs = new Map(old.specs);
-  const texts = new Map(old.texts);
+  const configs = new Map(old.configs);
   for (const path of paths) {
     const loaded = await loadFile(cwd, path);
     if (!loaded) {
       files.delete(path);
       specs.delete(path);
-      texts.delete(path);
+      configs.delete(path);
       continue;
     }
     files.add(path);
-    if (langOf(path)) specs.set(path, { sig: loaded.sig, imports: loaded.imports, literals: loaded.literals });
+    if (langOf(path)) specs.set(path, { imports: loaded.imports, literals: loaded.literals });
     if (readsConfig(path)) {
-      if (loaded.text !== null) texts.set(path, loaded.text);
-      else texts.delete(path);
+      if (loaded.text !== null) configs.set(path, loaded.text);
+      else configs.delete(path);
     }
   }
-  return assemble(cwd, state, files, specs, texts);
+  return assemble(cwd, state, files, specs, configs);
+}
+
+/** Remembers `entry` as the folder's view: bounded, and at most `OWN_MAX` views that aren't a shared base. */
+function remember(id: string, entry: Entry): void {
+  views.delete(id);
+  views.set(id, entry);
+  while (views.size > VIEW_MAX) views.delete(views.keys().next().value as string);
+  const shared = new Set(bases.values());
+  let own = 0;
+  for (const v of views.values()) if (!shared.has(v)) own++;
+  for (const [k, v] of [...views]) {
+    if (own <= OWN_MAX) break;
+    if (shared.has(v) || k === id) continue;
+    views.delete(k);
+    own--;
+  }
+}
+
+/** Keeps `entry` as the base of `baseKey` when there is none, when asked fresh, or when it is clean and the one there isn't. */
+function offerBase(baseKey: string, entry: Entry, fresh: boolean): void {
+  const there = bases.get(baseKey);
+  const keep = there && there !== entry && !fresh && !(entry.dirty.size === 0 && there.dirty.size > 0);
+  bases.delete(baseKey);
+  bases.set(baseKey, keep ? there : entry);
+  while (bases.size > BASE_MAX) bases.delete(bases.keys().next().value as string);
 }
 
 /** The folder's graph, the test runners found in it, or why it can't be mapped. Never throws; null outside a repository. */
@@ -270,7 +317,7 @@ export async function folderGraph(cwd: string, opts: { run?: typeof git; fresh?:
   const id = normPath(cwd);
   if (!opts.fresh) {
     const key = hot.get(cwd);
-    const warm = key !== undefined ? cache.get(id) : undefined;
+    const warm = key !== undefined ? views.get(id) : undefined;
     if (warm && warm.key === key) return warm;
   }
   const top = await repoTop(cwd);
@@ -281,22 +328,33 @@ export async function folderGraph(cwd: string, opts: { run?: typeof git; fresh?:
   } catch {
     return { graph: null, runners: [], tooBig: { key: tooBigWhy.list, n: 0 }, files: new Set() };
   }
-  const hit = cache.get(id);
+  const hit = views.get(id);
   if (hit && !opts.fresh && hit.key === state.key) {
-    cache.delete(id);
-    cache.set(id, hit);
+    remember(id, hit);
     hot.set(cwd, hit.key);
     return hit;
   }
+  // One key per repository, whichever of its worktrees asks: the main checkout and every linked one agree.
+  const common = (await gitCommonDir(cwd).catch(() => null)) ?? `top:${normPath(top.top)}`;
+  const baseKey = `${common}@${state.head}\u0000${top.prefix}`;
   const same = `${id}\u0000${state.key}`;
   let pending = inflight.get(same);
   if (!pending) {
     pending = (async () => {
-      const old = opts.fresh ? null : cache.get(id);
-      const entry = (old && (await patch(cwd, old, state, run))) || (await build(cwd, state, run));
-      cache.delete(id);
-      cache.set(id, entry);
-      while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
+      let entry: Entry | null = null;
+      if (!opts.fresh) {
+        const base = bases.get(baseKey);
+        // A worktree in the very state the base was built in (every clean checkout of the commit) shares it as is.
+        if (base && base.key === state.key) entry = base;
+        else if (base) entry = await patch(cwd, base, state, run);
+        if (!entry) {
+          const old = views.get(id);
+          if (old) entry = await patch(cwd, old, state, run);
+        }
+      }
+      entry ??= await build(cwd, state, run);
+      offerBase(baseKey, entry, opts.fresh === true);
+      remember(id, entry);
       return entry;
     })().finally(() => inflight.delete(same));
     inflight.set(same, pending);
@@ -308,6 +366,14 @@ export async function folderGraph(cwd: string, opts: { run?: typeof git; fresh?:
   } catch {
     return { graph: null, runners: [], tooBig: { key: tooBigWhy.list, n: 0 }, files: new Set() };
   }
+}
+
+/** 1.27: what the cache holds, for the swarm bench and tests: shared bases, folders, and folders with a graph of their own. */
+export function affectedCacheStats(): { bases: number; views: number; own: number } {
+  const shared = new Set(bases.values());
+  let own = 0;
+  for (const v of views.values()) if (!shared.has(v)) own++;
+  return { bases: bases.size, views: views.size, own };
 }
 
 // ── What changed ───────────────────────────────────────────────────────────────────────────────
@@ -402,7 +468,8 @@ export async function computeAffected(cwd: string, changes: readonly Change[], o
 
 /** Tests. */
 export function resetAffected(): void {
-  cache.clear();
+  bases.clear();
+  views.clear();
   inflight.clear();
   hot.clear();
 }

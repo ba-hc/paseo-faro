@@ -957,7 +957,40 @@ fn ping_lists_the_new_ops() {
     .iter()
     .map(|op| op.as_str().unwrap())
     .collect();
-  for op in ["head", "status", "rev_count", "diff_numstat", "log_touches", "merkle_root"] {
+  for op in ["head", "status", "rev_count", "diff_numstat", "log_touches", "merkle_root", "common_dir"] {
     assert!(ops.contains(&op), "{op} in {ops:?}");
   }
+}
+
+/// `git rev-parse --git-common-dir` made absolute against the folder it ran in (git prints `.git`
+/// relative from the main checkout's root and an absolute path from a linked worktree).
+fn cli_common_dir(cwd: &Path) -> String {
+  let out = git(cwd, &["rev-parse", "--git-common-dir"]);
+  let raw = Path::new(out.trim());
+  let full = if raw.is_absolute() { raw.to_path_buf() } else { cwd.join(raw) };
+  canon(&full.to_string_lossy())
+}
+
+#[test]
+fn common_dir_is_shared_by_the_main_checkout_and_its_linked_worktrees() {
+  let dir = repo();
+  let wt = TempDir::new("linked");
+  let linked = wt.path().join("wt");
+  git(dir.path(), &["worktree", "add", "-q", "-b", "side", &linked.to_string_lossy()]);
+  let mut faro = Sidecar::new();
+
+  let main = faro.call("common_dir", dir.path(), &[]);
+  let main_dir = main["common_dir"].as_str().expect("common_dir").to_string();
+  assert!(!main_dir.contains('\\'), "forward slashes: {main_dir}");
+  assert!(!main_dir.starts_with("//?/"), "no verbatim prefix: {main_dir}");
+  assert_eq!(canon(&main_dir), cli_common_dir(dir.path()));
+
+  let sub = faro.call("common_dir", &dir.path().join("src"), &[]);
+  assert_eq!(sub["common_dir"].as_str().expect("common_dir"), main_dir, "a subfolder answers the same");
+
+  let other = faro.call("common_dir", &linked, &[]);
+  let other_dir = other["common_dir"].as_str().expect("common_dir").to_string();
+  assert_eq!(canon(&other_dir), cli_common_dir(&linked));
+  assert_eq!(other_dir, main_dir, "the linked worktree shares the main checkout's git folder");
+  assert_eq!(cli_common_dir(&linked), cli_common_dir(dir.path()));
 }

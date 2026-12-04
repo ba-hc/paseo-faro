@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { git, HotTree, parseStatus } from "./git";
+import { git, gitCommonDir, HotTree, parseStatus } from "./git";
 import { baseRef } from "./hardchecks";
 import { repoTop } from "./lab";
 import { fixDepsOf } from "./review-wire";
@@ -245,10 +245,14 @@ async function buildCorpus(top: string, sha: string, budgetMs: number): Promise<
 
 const corpora = new Map<string, { promise: Promise<Built>; built: Built | null }>();
 
-/** The index for a commit: kept, or being built (asks that arrive meanwhile share it), or started now. */
-function corpusFor(top: string, sha: string, fresh = false): { key: string; promise: Promise<Built>; built: Built | null } {
-  // A commit's files are the same wherever it is checked out: worktrees of one repository share the index.
-  const key = sha;
+/**
+ * The index for a commit: kept, or being built (asks that arrive meanwhile share it), or started now. 1.27: keyed
+ * `${commonDir}@${sha}`: a commit's files are the same wherever it is checked out, so the main checkout and every
+ * linked worktree of one repository share ONE immutable base index; each worktree's own changes are only its view's
+ * small per-branch corpus, built per look and never kept in the index.
+ */
+function corpusFor(top: string, sha: string, common: string, fresh = false): { key: string; promise: Promise<Built>; built: Built | null } {
+  const key = `${common}@${sha}`;
   let hit = corpora.get(key);
   // The old code at a commit never changes: only one that ran out of time is read again, when asked to.
   if (hit && fresh && hit.built?.partial) hit = undefined;
@@ -271,6 +275,18 @@ function corpusFor(top: string, sha: string, fresh = false): { key: string; prom
   );
   while (corpora.size > CORPUS_KEEP) corpora.delete(corpora.keys().next().value as string);
   return { key, ...entry };
+}
+
+/** The repository's shared git folder, or "" when it can't be read (the commit alone is then the key, as before 1.27). */
+async function commonOf(top: string): Promise<string> {
+  return (await gitCommonDir(top).catch(() => null)) ?? "";
+}
+
+/** 1.27: how many base indexes are kept and the bytes their typed arrays hold (the swarm bench). */
+export function twiceCorpusStats(): { corpora: number; bytes: number } {
+  let bytes = 0;
+  for (const e of corpora.values()) bytes += e.built?.corpus.bytes ?? 0;
+  return { corpora: corpora.size, bytes };
 }
 
 // ── The code that is new ───────────────────────────────────────────────────────────────────────
@@ -419,7 +435,7 @@ async function compute(top: string, target: string, opts: { wait: boolean; fresh
   const base = target.slice(0, 12);
   const news = await readNews(top, target);
   if (!news.blocks.length) return { ...emptyView(at), base, partial: news.partial };
-  const entry = corpusFor(top, target, opts.fresh);
+  const entry = corpusFor(top, target, await commonOf(top), opts.fresh);
   if (!opts.wait && !entry.built) {
     // The first look at a commit takes a while: it goes on in the background and the card asks again soon.
     entry.promise.catch(() => undefined);
@@ -701,7 +717,7 @@ export async function similarTo(cwd: string, input: SimilarInput): Promise<Simil
     if (typeof asked === "string") return none(asked);
     const { query } = asked;
     if (query.norm.length < 30) return none("Too little to compare: send about six lines or more.");
-    const entry = corpusFor(at.top, target);
+    const entry = corpusFor(at.top, target, await commonOf(at.top));
     const built = await entry.promise;
     const news = await readNews(at.top, target, 3);
     const olds = byOldName(news.changes);

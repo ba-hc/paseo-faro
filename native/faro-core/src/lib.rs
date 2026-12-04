@@ -23,6 +23,9 @@
 //!   hashes and winnows in one pass, the work `Corpus.addStream` used to do in three arrays.
 //! * `mutate_lex_views_utf16(ptr, len, lang, out_views, out_bad) -> lines` returns one code view
 //!   per line plus a bad-line flag, the output of `shared/mutate.ts:lexLines`.
+//! * `tokenize_syntax_utf8(lang, ptr, len, out_ptr, out_cap) -> u32s` colours UTF-8 code for a diff
+//!   (syntax.rs): `(byte_start, byte_end, class)` triplets covering the input, written up to
+//!   `out_cap` `u32`s. It replaces Shiki on the daemon (1.27).
 //!
 //! Every function is total: null or zero-length inputs are handled without panicking, malformed
 //! calls return 0 (or, for the explicit-outcome helpers, an out-of-range count the wrapper turns
@@ -35,6 +38,7 @@ use std::alloc::{alloc, dealloc, Layout};
 mod fingerprint;
 mod mutate;
 mod stream;
+mod syntax;
 
 /// Work buffers are aligned for both `u16` strings and `u32` fingerprints.
 const ALLOC_ALIGN: usize = 16;
@@ -483,6 +487,20 @@ pub extern "C" fn winnow_u32(ptr: *const u32, len: usize, w: u32, out_ptr: *mut 
   let hashes = unsafe { std::slice::from_raw_parts(ptr, len) };
   let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, len) };
   winnow_into(hashes, w, out)
+}
+
+/// Syntax colours for UTF-8 code in language `lang_id` (shared/syntax-contracts.ts order).
+/// Writes at most `out_cap / 3` spans of `(byte_start, byte_end, class)` and returns how many
+/// `u32`s it wrote (a multiple of 3). Room for `3 * len` always suffices; with less, the last span
+/// ends before `len`, which the host reads as "no answer". Null or empty input writes nothing.
+#[no_mangle]
+pub extern "C" fn tokenize_syntax_utf8(lang_id: u32, ptr: *const u8, len: usize, out_ptr: *mut u32, out_cap: usize) -> usize {
+  if ptr.is_null() || out_ptr.is_null() || len == 0 || out_cap < 3 {
+    return 0;
+  }
+  let src = unsafe { std::slice::from_raw_parts(ptr, len) };
+  let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_cap - out_cap % 3) };
+  syntax::tokenize_into(lang_id, src, out)
 }
 
 // ── Unit tests: the JavaScript reference vectors ─────────────────────────────────────────────

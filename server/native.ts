@@ -67,8 +67,9 @@ const MAX_STDERR = 4096;
  * 1.25: `rev_count` (rev-list --count HEAD), `diff_numstat` (diff --numstat HEAD), `log_touches` (how
  * often each path changed in the last N commits) and `merkle_root` (one hash for the worktree). An
  * older sidecar that lacks one answers with an error, and every caller falls back to the CLI.
+ * 1.27: `common_dir` (the repository's shared git folder, the same for every linked worktree).
  */
-export type NativeOp = "ping" | "head" | "top" | "status" | "ls_files" | "hash_files" | "summary" | "rev_count" | "diff_numstat" | "log_touches" | "merkle_root";
+export type NativeOp = "ping" | "head" | "top" | "status" | "ls_files" | "hash_files" | "summary" | "rev_count" | "diff_numstat" | "log_touches" | "merkle_root" | "common_dir";
 
 export type NativeStatus = {
   /** The binary passed its manifest check and has not been disabled since. */

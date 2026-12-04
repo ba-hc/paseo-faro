@@ -47,6 +47,8 @@ type WasmExports = {
     outTok: number,
   ) => number;
   mutate_lex_views_utf16: (ptr: number, len: number, lang: number, outViews: number, outBad: number) => number;
+  /** 1.27, optional: a module built before the syntax scanner lacks it and syntax stays on TypeScript. */
+  tokenize_syntax_utf8: ((lang: number, ptr: number, len: number, outPtr: number, outCap: number) => number) | null;
 };
 
 type WasmInstanceLike = { exports: Record<string, unknown> };
@@ -144,6 +146,8 @@ function coreFrom(bytes: Uint8Array, source: "bundle" | "disk"): Core {
       stream_utf16: exportFunction(raw, "stream_utf16") as unknown as WasmExports["stream_utf16"],
       corpus_fingerprints_u32: exportFunction(raw, "corpus_fingerprints_u32") as unknown as WasmExports["corpus_fingerprints_u32"],
       mutate_lex_views_utf16: exportFunction(raw, "mutate_lex_views_utf16") as unknown as WasmExports["mutate_lex_views_utf16"],
+      tokenize_syntax_utf8:
+        typeof raw.tokenize_syntax_utf8 === "function" ? (raw.tokenize_syntax_utf8 as NonNullable<WasmExports["tokenize_syntax_utf8"]>) : null,
     },
     source,
     bytes: bytes.byteLength,
@@ -161,6 +165,7 @@ function accelerator(): NonNullable<Parameters<typeof setTwiceWasm>[0]> {
 
 function fail(reason: string, enabled = process.env.FARO_WASM !== OFF): false {
   core = null;
+  scratch = null;
   setTwiceWasm(null);
   setMutateWasm(null);
   setTokenWasm(null);
@@ -500,4 +505,82 @@ export function wasmLexLines(src: string, lang: number): { views: Uint16Array; b
     if (viewPtr) active.exports.faro_dealloc(viewPtr, viewBytes);
     if (badPtr) active.exports.faro_dealloc(badPtr, lines);
   }
+}
+
+// ── Syntax colours ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * Reused input and output buffers in linear memory for `tokenize_syntax_utf8`, so a diff's many
+ * pieces don't allocate per call. Kept only while small; a big piece frees its buffers after use.
+ */
+type Scratch = { owner: Core; inPtr: number; inCap: number; outPtr: number; outCap: number };
+let scratch: Scratch | null = null;
+const SCRATCH_KEEP_BYTES = 256 * 1024;
+
+function freeScratch(): void {
+  const s = scratch;
+  scratch = null;
+  if (!s) return;
+  try {
+    if (s.inPtr) s.owner.exports.faro_dealloc(s.inPtr, s.inCap);
+    if (s.outPtr) s.owner.exports.faro_dealloc(s.outPtr, s.outCap * 4);
+  } catch {
+    // A module that can't free is let go with its memory.
+  }
+}
+
+/** Whether the loaded module has the syntax scanner (an older `faro-core.wasm` doesn't). */
+export function wasmHasSyntax(): boolean {
+  return Boolean(core?.exports.tokenize_syntax_utf8);
+}
+
+/**
+ * Syntax spans for UTF-8 code in `langId` (SYNTAX_LANGS order): flat `(byte_start, byte_end, class)`
+ * triplets, copied out of linear memory. Null when `FARO_WASM=0`, the module isn't loaded, it predates
+ * the scanner, or the call fails; `server/syntax.ts` then uses its TypeScript twin.
+ */
+export function wasmTokenizeSyntax(langId: number, utf8Bytes: Uint8Array): Uint32Array | null {
+  const active = core;
+  const fn = active?.exports.tokenize_syntax_utf8;
+  if (!active || !fn || process.env.FARO_WASM === OFF) return null;
+  if (!(utf8Bytes instanceof Uint8Array) || !Number.isInteger(langId) || langId < 0) return null;
+  const len = utf8Bytes.length;
+  if (len === 0) return new Uint32Array(0);
+  // One span per byte at most, so 3 x len u32s always suffice.
+  const need = 3 * len;
+  try {
+    if (scratch && scratch.owner !== active) scratch = null;
+    if (!scratch || scratch.inCap < len || scratch.outCap < need) {
+      freeScratch();
+      const inCap = Math.max(len, 4096);
+      const outCap = Math.max(need, 3 * 4096);
+      const inPtr = active.exports.faro_alloc(inCap);
+      const outPtr = inPtr ? active.exports.faro_alloc(outCap * 4) : 0;
+      if (!inPtr || !outPtr) {
+        if (inPtr) active.exports.faro_dealloc(inPtr, inCap);
+        return null;
+      }
+      scratch = { owner: active, inPtr, inCap, outPtr, outCap };
+    }
+    const s = scratch;
+    new Uint8Array(active.exports.memory.buffer, s.inPtr, len).set(utf8Bytes);
+    const written = fn(langId, s.inPtr, len, s.outPtr, s.outCap) >>> 0;
+    if (written % 3 !== 0 || written > s.outCap) return null;
+    return new Uint32Array(active.exports.memory.buffer, s.outPtr, written).slice();
+  } catch {
+    freeScratch();
+    return null;
+  } finally {
+    if (scratch && scratch.inCap + scratch.outCap * 4 > SCRATCH_KEEP_BYTES) freeScratch();
+  }
+}
+
+/** Bytes of the module's linear memory now; 0 when not loaded (tests: scratch reuse doesn't grow it). */
+export function wasmMemoryBytes(): number {
+  return core ? core.exports.memory.buffer.byteLength : 0;
+}
+
+/** Frees the syntax scratch buffers (the RAM guard, through `trimSyntaxCache`). */
+export function wasmReleaseSyntaxScratch(): void {
+  freeScratch();
 }

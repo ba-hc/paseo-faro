@@ -1,11 +1,11 @@
 /**
  * The repository's history as a co-change index, read with git and nothing else (no model, no
  * network). `shared/cochange.ts` does the math; this file asks git for the last 500 commits and the
- * list of tracked files, and keeps the answer per HEAD so a panel that polls never reads it twice.
+ * list of tracked files, and keeps the answer per repository and HEAD so a panel that polls never reads it twice.
  */
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { git, HotTree } from "./git";
+import { git, gitCommonDir, HotTree } from "./git";
 import { SEP, buildIndex, parseLog, type CoIndex } from "../shared/cochange";
 
 export type CoHistory = {
@@ -17,17 +17,18 @@ export type CoHistory = {
 
 const LRU_MAX = 20;
 const cache = new Map<string, Promise<CoHistory | null>>();
-/** 1.25: the HEAD each folder was at a moment ago (bounded, dropped after a turn): skips the rev-parse in a burst. */
+/** 1.25: the key (common dir and HEAD) each folder was at a moment ago (bounded, dropped after a turn): skips the rev-parse in a burst. */
 const hot = new HotTree<string>();
 
 /**
- * The history behind HEAD. Cached per commit (about 20 kept), so two folders at the same commit
- * share it and a branch that moves reads it again once. Null when there is no commit yet or git
- * fails: callers treat that as "no history", never as an error.
+ * The history behind HEAD. Cached per repository and commit (`${commonDir}@${head}`, about 20 kept):
+ * 1.27: the main checkout and every linked worktree at one commit resolve to the same common git
+ * folder, so N parallel worktrees share ONE co-change table; a branch that moves reads it again once.
+ * Null when there is no commit yet or git fails: callers treat that as "no history", never as an error.
  */
 export async function readCoHistory(cwd: string, run: typeof git = git): Promise<CoHistory | null> {
-  const warmHead = hot.get(cwd);
-  const warm = warmHead !== undefined ? cache.get(warmHead) : undefined;
+  const warmKey = hot.get(cwd);
+  const warm = warmKey !== undefined ? cache.get(warmKey) : undefined;
   if (warm) return warm;
   let head: string;
   try {
@@ -36,22 +37,31 @@ export async function readCoHistory(cwd: string, run: typeof git = git): Promise
     return null;
   }
   if (!/^[0-9a-f]{40,64}$/i.test(head)) return null;
-  const hit = cache.get(head);
+  // Outside a repository git can still be mocked (tests): no common dir is the commit alone, as before 1.27.
+  const common = (await gitCommonDir(cwd).catch(() => null)) ?? "";
+  const key = `${common}@${head.toLowerCase()}`;
+  const hit = cache.get(key);
   if (hit) {
     // Most recently used goes last.
-    cache.delete(head);
-    cache.set(head, hit);
-    hot.set(cwd, head);
+    cache.delete(key);
+    cache.set(key, hit);
+    hot.set(cwd, key);
     return hit;
   }
   const pending = load(cwd, head, run);
-  cache.set(head, pending);
+  cache.set(key, pending);
   while (cache.size > LRU_MAX) cache.delete(cache.keys().next().value as string);
   const value = await pending;
   // A failure isn't worth remembering: the next read tries again.
-  if (!value) cache.delete(head);
-  else hot.set(cwd, head);
+  if (!value) {
+    if (cache.get(key) === pending) cache.delete(key);
+  } else hot.set(cwd, key);
   return value;
+}
+
+/** 1.27: how many histories are kept (the swarm bench: one per repository and commit, however many worktrees). */
+export function coHistoryCount(): number {
+  return cache.size;
 }
 
 async function load(cwd: string, head: string, run: typeof git): Promise<CoHistory | null> {

@@ -887,15 +887,26 @@ await measure("bundle", "Bundle", async () => {
   const notes = [];
   const add = (metric, value, unit, method) => rows.push(row(metric, value, unit, method));
 
-  try {
-    const { compressShikiBuffer } = await import("./compress-shiki.mjs");
-    const pack = compressShikiBuffer();
-    add("Shiki pack raw", pack.rawBytes, "bytes", "scripts/compress-shiki.mjs compressShikiBuffer(): JSON.stringify({themes, langs}) before compression");
-    add("Shiki pack gzip", pack.gzBytes, "bytes", "scripts/compress-shiki.mjs compressShikiBuffer(): the same JSON gzipped at level 9, the bytes carried by the server bundle");
-    add("Shiki pack saved", pack.rawBytes - pack.gzBytes, "bytes", "raw bytes - gzip bytes from the two rows above");
-    add("Shiki pack gzip ratio", (pack.gzBytes / pack.rawBytes) * 100, "%", "100 x gzip bytes / raw bytes; lower is better");
-  } catch (error) {
-    notes.push(`Shiki pack n/a: ${reasonOf(error)}`);
+  // 1.27: syntax colours are a single-pass scanner (faro-core.wasm, or its TypeScript twin), not Shiki,
+  // so the bundle carries no grammar pack. Timed here so a regression in the scanner shows up.
+  const syntax = await load("server/syntax.ts");
+  if (!syntax.ok || typeof syntax.module.tokenizeSyntaxJs !== "function") {
+    notes.push(`syntax scanner n/a: ${syntax.error ?? "tokenizeSyntaxJs is missing"}`);
+  } else {
+    try {
+      const sample = collectRepoText(200_000).text;
+      const times = [];
+      for (let run = 0; run < 7; run++) {
+        const started = performance.now();
+        syntax.module.tokenizeSyntaxJs(0, sample);
+        times.push(performance.now() - started);
+      }
+      const method = `server/syntax.ts tokenizeSyntaxJs(tsx, ${sample.length} chars of repo .ts) x7; the TypeScript twin of faro-core.wasm's tokenize_syntax_utf8`;
+      add("syntax scanner (TS) p50", percentile(times, 0.5), "ms", method);
+      add("syntax scanner (TS) throughput", sample.length / 1000 / (percentile(times, 0.5) / 1000), "K chars/s", method);
+    } catch (error) {
+      notes.push(`syntax scanner n/a: ${reasonOf(error)}`);
+    }
   }
 
   try {
@@ -909,7 +920,7 @@ await measure("bundle", "Bundle", async () => {
     notes.push(`bundle bytes n/a: ${reasonOf(error)}`);
   }
 
-  return { rows, notes, reason: rows.length ? undefined : "bundle-report.mjs and compress-shiki.mjs are both unavailable" };
+  return { rows, notes, reason: rows.length ? undefined : "bundle-report.mjs and the syntax scanner are both unavailable" };
 });
 
 // ── 6. Router ───────────────────────────────────────────────────────────────────────────────

@@ -38,6 +38,7 @@ pub fn handle(req: &Request) -> Result<Value, String> {
     "diff_numstat" => op_diff_numstat(cwd, &req.args),
     "log_touches" => op_log_touches(cwd, &req.args),
     "merkle_root" => op_merkle_root(cwd),
+    "common_dir" => op_common_dir(cwd),
     other => Err(format!("unknown op: {other}")),
   }
 }
@@ -55,6 +56,7 @@ pub const OPS: &[&str] = &[
   "diff_numstat",
   "log_touches",
   "merkle_root",
+  "common_dir",
 ];
 
 fn open(cwd: &Path) -> Result<gix::Repository, String> {
@@ -72,6 +74,35 @@ fn op_head(cwd: &Path) -> Result<Value, String> {
 fn op_top(cwd: &Path) -> Result<Value, String> {
   let repo = open(cwd)?;
   Ok(json!({ "top": workdir(&repo) }))
+}
+
+/// The repository's shared git folder (`git rev-parse --git-common-dir`, made absolute): the same
+/// for the main checkout and every linked worktree, so N worktrees of one repository share one key.
+fn op_common_dir(cwd: &Path) -> Result<Value, String> {
+  let repo = open(cwd)?;
+  let common = repo.common_dir();
+  let full = common
+    .canonicalize()
+    .map_err(|error| format!("cannot resolve {}: {error}", common.display()))?;
+  Ok(json!({ "common_dir": plain_slash(&full) }))
+}
+
+/// A canonical path as text without the Windows verbatim prefix, in forward slashes.
+fn plain_slash(path: &Path) -> String {
+  let text = path.to_string_lossy();
+  let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+    format!(r"\\{rest}")
+  } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+    rest.to_string()
+  } else {
+    text.into_owned()
+  };
+  let out = plain.replace('\\', "/");
+  if out.len() > 1 {
+    out.trim_end_matches('/').to_string()
+  } else {
+    out
+  }
 }
 
 fn op_status(cwd: &Path, args: &[String]) -> Result<Value, String> {

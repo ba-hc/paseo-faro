@@ -834,16 +834,27 @@ export class Corpus {
   private line = new Grow<Uint32Array>((n) => new Uint32Array(n));
   private fpHash = new Grow<Uint32Array>((n) => new Uint32Array(n));
   private fpTok = new Grow<Uint32Array>((n) => new Uint32Array(n));
-  private head: Int32Array = new Int32Array(0);
-  private next: Int32Array = new Int32Array(0);
-  private mask = 0;
+  /**
+   * 1.27: the sealed table is flat CSR, two typed arrays and nothing else: `keys` holds every fingerprint sorted
+   * ascending, `toks` the token each one carries, in the same order (ties: the later token first, the order the old
+   * hash chains walked). 8 bytes a fingerprint instead of ~24 with the chained buckets, no per-posting object.
+   */
+  private keys: Uint32Array = new Uint32Array(0);
+  private toks: Uint32Array = new Uint32Array(0);
+  private count = 0;
   sealed = false;
 
   get tokens(): number {
     return this.raw.n;
   }
   get fingerprints(): number {
-    return this.fpHash.n;
+    return this.sealed ? this.count : this.fpHash.n;
+  }
+
+  /** Bytes held by the typed arrays (tokens, kinds, lines and the fingerprint table): what the index costs. */
+  get bytes(): number {
+    const arrays = [this.raw.a, this.kind.a, this.line.a, this.fpHash.a, this.fpTok.a, this.keys, this.toks];
+    return arrays.reduce((n, a) => n + a.byteLength, 0);
   }
 
   /** Adds a file's stream; returns its number, or -1 when it is too short to hold a fingerprint. */
@@ -900,18 +911,39 @@ export class Corpus {
   seal(): void {
     if (this.sealed) return;
     this.sealed = true;
-    for (const g of [this.raw, this.kind, this.line, this.fpHash, this.fpTok]) g.trim();
+    for (const g of [this.raw, this.kind, this.line]) g.trim();
     const n = this.fpHash.n;
-    let size = 1024;
-    while (size < n * 2) size <<= 1;
-    this.mask = size - 1;
-    this.head = new Int32Array(size).fill(-1);
-    this.next = new Int32Array(n);
-    for (let i = 0; i < n; i++) {
-      const b = this.fpHash.a[i]! & this.mask;
-      this.next[i] = this.head[b]!;
-      this.head[b] = i;
+    const hash = this.fpHash.a;
+    const tok = this.fpTok.a;
+    // Two stable counting passes over 16 bits each sort the postings by fingerprint; starting from the last one keeps
+    // equal fingerprints latest-first. No comparator, no objects: O(n) with two 256 KB count tables.
+    let order = new Uint32Array(n);
+    for (let i = 0; i < n; i++) order[i] = n - 1 - i;
+    let spare = new Uint32Array(n);
+    const counts = new Uint32Array(65_537);
+    for (const shift of [0, 16]) {
+      counts.fill(0);
+      for (let i = 0; i < n; i++) counts[((hash[order[i]!]! >>> shift) & 0xffff) + 1]!++;
+      for (let b = 1; b < counts.length; b++) counts[b]! += counts[b - 1]!;
+      for (let i = 0; i < n; i++) {
+        const at = order[i]!;
+        spare[counts[(hash[at]! >>> shift) & 0xffff]!++] = at;
+      }
+      [order, spare] = [spare, order];
     }
+    const keys = spare; // reused: the pass buffer becomes the sorted fingerprints
+    const toks = new Uint32Array(n);
+    for (let i = 0; i < n; i++) {
+      const at = order[i]!;
+      keys[i] = hash[at]!;
+      toks[i] = tok[at]!;
+    }
+    this.keys = keys;
+    this.toks = toks;
+    this.count = n;
+    // The unsorted postings are gone: the sorted pair is the whole table.
+    this.fpHash = new Grow<Uint32Array>((m) => new Uint32Array(m), 0);
+    this.fpTok = new Grow<Uint32Array>((m) => new Uint32Array(m), 0);
   }
 
   /** The index of the file that holds token `g`. */
@@ -926,13 +958,21 @@ export class Corpus {
     return lo;
   }
 
-  /** The tokens carrying fingerprint `h`: their global indexes, or null when there are more than `COMMON`. */
+  /** The tokens carrying fingerprint `h`: their global indexes, or false when there are more than `COMMON`. */
   find(h: number, into: number[]): boolean {
     into.length = 0;
-    for (let e = this.head[h & this.mask]!; e >= 0; e = this.next[e]!) {
-      if (this.fpHash.a[e] !== h) continue;
+    const keys = this.keys;
+    const key = h >>> 0;
+    let lo = 0;
+    let hi = this.count;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (keys[mid]! < key) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let e = lo; e < this.count && keys[e] === key; e++) {
       if (into.length >= COMMON) return false;
-      into.push(this.fpTok.a[e]!);
+      into.push(this.toks[e]!);
     }
     return true;
   }

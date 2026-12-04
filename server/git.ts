@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFile, lstat, mkdir, readFile, stat } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { GitFile } from "../shared/contracts";
 import { normPath } from "../shared/path";
@@ -199,6 +199,64 @@ export async function gitRevCount(cwd: string, max = 2, opts: { timeout?: number
     (out) => Number(out.trim()) || 0,
     () => 0,
   );
+}
+
+// ── 1.27: one key per repository, however many worktrees ──────────────────────────────────────
+
+/** How long a folder's common git dir is remembered: it only changes if the folder is re-cloned. */
+const COMMON_MS = 10 * 60_000;
+const COMMON_MAX = 512;
+const commons = new Map<string, { at: number; dir: Promise<string | null> }>();
+
+async function readCommonDir(cwd: string, run: typeof git): Promise<string | null> {
+  const native = await nativeCall<{ common_dir?: unknown }>("common_dir", cwd).catch(() => null);
+  if (native && typeof native.common_dir === "string" && native.common_dir) return normPath(native.common_dir);
+  try {
+    const out = (await run(cwd, ["rev-parse", "--git-common-dir"], { timeout: 5_000 })).trim();
+    if (!out) return null;
+    const full = resolve(cwd, out);
+    // The CLI prints `.git` from the main checkout and an absolute path from a linked worktree:
+    // the real path makes both (and a symlinked or 8.3-named spelling) one key.
+    return normPath(await realpath(full).catch(() => full));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The repository's shared git folder (`git rev-parse --git-common-dir`, absolute and normalized):
+ * the same for the main checkout and every linked worktree, so 50 subagents in 50 worktrees of one
+ * repository resolve to ONE key and share one index. The faro-native `common_dir` op answers with no
+ * git process; an older sidecar (unknown op), or none, falls back to the CLI. Remembered per folder
+ * (bounded, 10 minutes; asks while one runs share it). Null outside a repository.
+ */
+export function gitCommonDir(cwd: string, opts: { run?: typeof git; now?: number } = {}): Promise<string | null> {
+  if (!cwd || !isAbsolute(cwd)) return Promise.resolve(null);
+  const key = normPath(cwd);
+  const now = opts.now ?? Date.now();
+  const hit = commons.get(key);
+  if (hit && now - hit.at < COMMON_MS) return hit.dir;
+  const entry = { at: now, dir: readCommonDir(cwd, opts.run ?? git) };
+  commons.delete(key);
+  commons.set(key, entry);
+  while (commons.size > COMMON_MAX) commons.delete(commons.keys().next().value as string);
+  // A failure isn't worth remembering: the next ask tries again.
+  void entry.dir.then((dir) => {
+    if (dir === null && commons.get(key) === entry) commons.delete(key);
+  });
+  return entry.dir;
+}
+
+/** Tests, and the idle pruner: forget every remembered common dir (or only those older than `maxAgeMs`). */
+export function resetCommonDirs(maxAgeMs?: number, now = Date.now()): number {
+  let n = 0;
+  for (const [k, v] of [...commons]) {
+    if (maxAgeMs === undefined || now - v.at >= maxAgeMs) {
+      commons.delete(k);
+      n++;
+    }
+  }
+  return n;
 }
 
 /** The current commit, or null in a repo with none yet or outside a repo. */
@@ -537,6 +595,18 @@ export class HotTree<V> {
     this.map.clear();
   }
 
+  /** 1.27: drops only the entries past their TTL (what an idle pruner may take); returns how many went. */
+  pruneStale(now = this.now()): number {
+    let n = 0;
+    for (const [k, v] of [...this.map]) {
+      if (now - v.at >= this.ttlMs) {
+        this.map.delete(k);
+        n++;
+      }
+    }
+    return n;
+  }
+
   get size(): number {
     return this.map.size;
   }
@@ -553,6 +623,29 @@ export function invalidateGitCache(cwd?: string | null): void {
     for (const k of [...shared.keys()]) if (related(k, key)) shared.delete(k);
   }
   for (const tree of hotTrees) tree.invalidate(cwd);
+}
+
+/**
+ * 1.27: the idle pruner's git share: only what has already gone stale (finished summaries older than
+ * their 2 s, hot entries past their TTL, repository tops and common dirs past their lifetime). Nothing
+ * live or in flight is dropped. Returns how many entries went.
+ */
+export function pruneGitCache(now = Date.now()): number {
+  let n = 0;
+  for (const [k, v] of [...shared]) {
+    if (v.doneAt !== null && now - v.doneAt >= SHARED_MS) {
+      shared.delete(k);
+      n++;
+    }
+  }
+  for (const tree of hotTrees) n += tree.pruneStale(now);
+  for (const [k, v] of [...tops]) {
+    if (now - v.at >= TOP_MS) {
+      tops.delete(k);
+      n++;
+    }
+  }
+  return n + resetCommonDirs(COMMON_MS, now);
 }
 
 /** Faro's own scratch, at any depth: screenshots, Restart fresh notes, a captain's ledger. */
