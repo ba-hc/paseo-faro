@@ -6,6 +6,8 @@
  * priced here. A model this table doesn't know is treated as expensive, never as cheap.
  */
 
+import type { TaskKind, Tier } from "./router";
+
 export type SpendPolicy = "free" | "cheap" | "any";
 export type CostClass = "free" | "cheap" | "paid" | "plan";
 
@@ -87,4 +89,70 @@ const KNOWN = /^(deepseek|glm|minimax|mimo|hy\d|qwen|kimi|longcat|gpt|claude|gem
 export function knownModel(model: string | null): boolean {
   const bare = (model ?? "").slice((model ?? "").lastIndexOf("/") + 1);
   return KNOWN.test(bare) && !/alpha|stealth/i.test(bare);
+}
+
+// ── Quality per dollar (1.25) ─────────────────────────────────────────────────────────────────
+
+/**
+ * One price per lane: USD per million tokens, weighting output three to one (an agent turn writes
+ * far more than it reads back uncached). 0 for a free lane, null for a subscription plan or a paid
+ * model this table doesn't know.
+ */
+export function blendedCostPerM(provider: string, model: string | null): number | null {
+  const cls = costClass(provider, model);
+  if (cls === "free") return 0;
+  if (cls === "plan") return null;
+  const price = OPENCODE_PRICES[(model ?? "").toLowerCase()];
+  if (!price) return null;
+  return (price[0] + 3 * price[1]) / 4;
+}
+
+/** What `tokens` cost on a lane at its blended price; null when the price or the count is unknown. */
+export function estimateTurnCostUsd(provider: string, model: string | null, tokens: number): number | null {
+  const blended = blendedCostPerM(provider, model);
+  if (blended == null || typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return null;
+  return (blended * tokens) / 1_000_000;
+}
+
+/** The blended price at the edge of "cheap". */
+const CHEAP_BLEND_MAX = (CHEAP_MAX[0] + 3 * CHEAP_MAX[1]) / 4;
+/** How much a tier is worth when quality is weighed against price. */
+const TIER_QUALITY: Record<Tier, number> = { fast: 1, std: 1.6, max: 2.2, ultra: 2.6 };
+/** Kinds where price per token matters more than the last bit of quality. */
+const VALUE_KINDS = new Set<TaskKind>(["build", "explore", "quick"]);
+/** Mid-price value models and expensive API lanes, by blended USD per million tokens. */
+const VALUE_MAX = 2;
+const EXPENSIVE_MIN = 8;
+
+/**
+ * A tie-breaker toward more quality per dollar, in [-0.5, 0.45]: far below a pin (+20), a reserve
+ * (-12), an avoided vendor (-8), a workhorse (+5), a vendor preference (+3) or the tier fit (+2.5).
+ * Subscription plans get 0: their cost is already paid. Under "free" and "cheap" it ranks the cheap
+ * OpenCode lanes by quality per dollar; under "any" it leans builds, reads and quick jobs toward
+ * mid-price value models and away from the expensive API ones.
+ */
+export function valueEfficiencyBonus(provider: string, model: string | null, tier: Tier, kind: TaskKind, spend: SpendPolicy): number {
+  const cls = costClass(provider, model);
+  if (cls === "plan") return 0;
+  const blended = blendedCostPerM(provider, model);
+  const valueKind = VALUE_KINDS.has(kind);
+  const quality = TIER_QUALITY[tier] ?? 1;
+  let bonus = 0;
+  if (spend === "any") {
+    if (blended == null) bonus = 0;
+    else if (valueKind && blended <= VALUE_MAX) bonus = 0.35 - 0.05 * blended;
+    else if (valueKind && blended >= EXPENSIVE_MIN) bonus = -0.45;
+    else if (blended >= EXPENSIVE_MIN) bonus = -0.15;
+  } else if (cls === "free") {
+    // Free is infinite value, but of uneven quality: a small lean only where free kinds already go.
+    bonus = valueKind ? 0.1 : 0;
+  } else if (cls === "cheap" && blended != null) {
+    // Cheaper and stronger first: quality per dollar, scaled into [0.05, 0.3].
+    const cheapness = Math.max(0, Math.min(1, 1 - blended / CHEAP_BLEND_MAX));
+    bonus = 0.05 + 0.15 * cheapness + 0.1 * Math.min(1, (quality - 1) / 1.2);
+  } else if (cls === "paid") {
+    bonus = -0.2;
+  }
+  if (!Number.isFinite(bonus)) return 0;
+  return Math.round(Math.max(-0.5, Math.min(0.45, bonus)) * 100) / 100;
 }

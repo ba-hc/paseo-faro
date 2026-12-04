@@ -65,8 +65,6 @@ export function setDensityMode(next: Density): void {
   mount();
 }
 
-export const densityMode = (): Density => mode;
-
 /** Registered with the plugin: the transformers, while a density is on, and their clean-up. */
 export function addDensity(client: PluginClientContext): Array<() => void> {
   host = client;

@@ -3,7 +3,7 @@
  * host can run, the quota left on each subscription and a kind of task, it ranks every
  * provider/model/effort lane and explains the pick.
  */
-import { costClass, freeTwins, knownModel, spendAllows, type SpendPolicy } from "./prices";
+import { blendedCostPerM, costClass, freeTwins, knownModel, spendAllows, valueEfficiencyBonus, type SpendPolicy } from "./prices";
 import { lookupNudge, trackLane, type SizeBucket } from "./track";
 
 // ── Shapes ────────────────────────────────────────────────────────────────────────────────────
@@ -520,27 +520,44 @@ export function cleanGlobs(globs: string[] | undefined, max = 16): string[] {
 
 /**
  * One glob matcher for blocked lanes and workhorses alike: `*` is any run of characters and `?`
- * one character, case-insensitive and anchored to the whole lane key. Compiled patterns are kept
- * so routing a fleet does not rebuild them for every lane.
+ * one character, case-insensitive and anchored to the whole lane key. O4 (1.25): an iterative
+ * two-pointer matcher with no RegExp, so a 3-star glob on a giant key stays fast instead of
+ * backtracking for seconds. Globs past 200 characters or 3 stars match nothing, as `cleanGlobs`
+ * keeps them out.
  */
-const GLOB_CACHE = new Map<string, RegExp>();
-const GLOB_CACHE_MAX = 256;
-
-function globRe(glob: string): RegExp {
-  const key = glob.trim().toLowerCase();
-  if (key.length > 200 || (key.match(/\*/g)?.length ?? 0) > 3) return /$^/;
-  const cached = GLOB_CACHE.get(key);
-  if (cached) return cached;
-  const re = new RegExp(`^${key.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "i");
-  if (GLOB_CACHE.size >= GLOB_CACHE_MAX) GLOB_CACHE.clear();
-  GLOB_CACHE.set(key, re);
-  return re;
-}
+const GLOB_MAX_LEN = 200;
+const GLOB_MAX_STARS = 3;
+const STAR = 42;
+const QUESTION = 63;
 
 /** Whether `key` matches one glob. Blank globs match nothing. */
 export function matchesGlob(key: string, glob: string | null | undefined): boolean {
-  const g = glob?.trim();
-  return !!g && globRe(g).test(key);
+  if (typeof glob !== "string" || typeof key !== "string") return false;
+  const g = glob.trim().toLowerCase();
+  if (g.length === 0 || g.length > GLOB_MAX_LEN) return false;
+  let stars = 0;
+  for (let i = 0; i < g.length; i++) if (g.charCodeAt(i) === STAR && ++stars > GLOB_MAX_STARS) return false;
+  const k = key.toLowerCase();
+  let ki = 0;
+  let gi = 0;
+  // The last `*` seen, and the key position it swallows up to so far.
+  let star = -1;
+  let mark = 0;
+  while (ki < k.length) {
+    const c = gi < g.length ? g.charCodeAt(gi) : -1;
+    if (c === STAR) {
+      star = gi++;
+      mark = ki;
+    } else if (c !== -1 && (c === QUESTION || c === k.charCodeAt(ki))) {
+      gi++;
+      ki++;
+    } else if (star >= 0) {
+      gi = star + 1;
+      ki = ++mark;
+    } else return false;
+  }
+  while (gi < g.length && g.charCodeAt(gi) === STAR) gi++;
+  return gi === g.length;
 }
 
 /**
@@ -627,6 +644,14 @@ type Health = {
   runsOutSoon: boolean;
   /** Weekly use projected to the reset at the current pace; above 1 the week runs dry early. */
   pace: number | null;
+  /** 1.25: the same pace on a short (5-hour) session window; above 1 the session hits its wall early. */
+  sessionPace: number | null;
+  /**
+   * 1.25: remaining share of the short session window that pace came from (or the lowest short
+   * window when none has a pace). The session-pace penalty reads this, not the tightest window: a
+   * tight weekly says nothing about how full the 5-hour session is.
+   */
+  sessionRemaining: number | null;
   /** Remaining share of the weekly window, when the host reports one. */
   weekly: number | null;
   weeklyResetsAt: string | null;
@@ -648,11 +673,14 @@ export function healthByProvider(quotas: QuotaInfo[], now: number): Map<string, 
     if (q.status !== "available") {
       // A source with nothing to report says nothing about the account; only real errors count.
       if (!out.has(provider) && q.problem && q.problem !== NO_QUOTA_DATA)
-        out.set(provider, { remaining: 1, window: "", resetsAt: null, runsOutSoon: false, pace: null, weekly: null, weeklyResetsAt: null, models: [], problem: q.problem });
+        out.set(provider, { remaining: 1, window: "", resetsAt: null, runsOutSoon: false, pace: null, sessionPace: null, sessionRemaining: null, weekly: null, weeklyResetsAt: null, models: [], problem: q.problem });
       continue;
     }
     let tight: Health | null = null;
     let pace: number | null = null;
+    let sessionPace: number | null = null;
+    let pacedRemaining: number | null = null;
+    let shortMin: number | null = null;
     let weekly: number | null = null;
     let weeklyResetsAt: string | null = null;
     const models: Health["models"] = [];
@@ -666,6 +694,16 @@ export function healthByProvider(quotas: QuotaInfo[], now: number): Map<string, 
       }
       const runsOutSoon = !!w.runsOutAt && (!w.resetsAt || Date.parse(w.runsOutAt) < Date.parse(w.resetsAt)) && Date.parse(w.runsOutAt) - now < 6 * 3600_000;
       const isWeek = /week|sem/i.test(`${w.id} ${w.label}`) || (w.durationSeconds ?? 0) >= 5 * 86400;
+      const isSession =
+        (w.durationSeconds != null && w.durationSeconds > 0 && w.durationSeconds <= 12 * 3600) || /5.?h|five.?hour|session|sesi[oó]n/i.test(`${w.id} ${w.label}`);
+      if (isSession && !isWeek) {
+        const sp = windowPace(w, now)?.pace;
+        if (sp != null && Number.isFinite(sp) && (sessionPace == null || sp > sessionPace)) {
+          sessionPace = sp;
+          pacedRemaining = remaining;
+        }
+        if (shortMin == null || remaining < shortMin) shortMin = remaining;
+      }
       if (isWeek) {
         weekly = remaining;
         weeklyResetsAt = w.resetsAt;
@@ -676,10 +714,12 @@ export function healthByProvider(quotas: QuotaInfo[], now: number): Map<string, 
         if (elapsed > 0.08 && elapsed <= 1) pace = (1 - remaining) / elapsed;
       }
       if (!tight || remaining < tight.remaining)
-        tight = { remaining, window: w.label, resetsAt: w.resetsAt, runsOutSoon, pace: null, weekly: null, weeklyResetsAt: null, models: [], problem: null };
+        tight = { remaining, window: w.label, resetsAt: w.resetsAt, runsOutSoon, pace: null, sessionPace: null, sessionRemaining: null, weekly: null, weeklyResetsAt: null, models: [], problem: null };
     }
     if (tight) {
       tight.pace = pace;
+      tight.sessionPace = sessionPace;
+      tight.sessionRemaining = sessionPace != null ? pacedRemaining : shortMin;
       tight.weekly = weekly;
       tight.weeklyResetsAt = weeklyResetsAt;
       tight.models = models;
@@ -829,6 +869,11 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     if (learned && Number.isFinite(learned.nudge) && learned.nudge) {
       add("track", "Track history", Math.max(-2, Math.min(2, learned.nudge)), learned.reason ?? undefined);
     }
+    // 1.25: quality per dollar, a tie-breaker never strong enough to beat a pin, a block or a tier.
+    if (!pin) {
+      const bonus = valueEfficiencyBonus(lane.provider, lane.model, lane.tier, req.kind, prefs.spend ?? "cheap");
+      if (bonus) add("value", "Price/quality value", bonus, bonus > 0 ? "strong quality per dollar" : "higher token cost");
+    }
 
     // A free lane draws on no quota; an OpenCode lane on its own gateway's when the host reports one.
     const base = cls === "free" ? null : (health.get(subscriptionOf(lane.provider)) ?? (lane.provider === "opencode" ? health.get(outOf) : undefined) ?? null);
@@ -850,6 +895,11 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
         if (h.pace != null && h.pace > 1 && premium) {
           add("pace", "High weekly burn pace", -Math.min(2, (h.pace - 1) * 3), `weekly pace high (${Math.round(h.pace * 100)}%): lighter model`);
         }
+        // 1.25: a 5-hour session burning fast with less than half left: non-critical work spills now,
+        // before the wall, so plans, reviews and hard bugs still find the session open.
+        if (h.sessionPace != null && h.sessionPace > 1.4 && (h.sessionRemaining ?? h.remaining) < 0.5 && !PREMIUM_KINDS.has(req.kind) && !pin) {
+          add("pace", "High session burn pace", -Math.min(1.2, (h.sessionPace - 1.4) * 1.5), `session pace high (${Math.round(h.sessionPace * 100)}%): spilling before the 5-hour wall`);
+        }
         if (premium && !PREMIUM_KINDS.has(req.kind) && h.weekly != null && h.weekly < 0.3) {
           add("pace", "Save weekly quota", -1.5, "saving premium quota for plan and review");
         }
@@ -860,8 +910,13 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       }
     }
     if (ceiling !== null && !pin && TIERS.indexOf(lane.tier) > ceiling) add("ceiling", "Above tier ceiling", -4, "more than this job needs");
-    let thinking = horseEffort(lane, prefs.workhorses) ?? pickEffort(lane, req.kind, prefs.strategy, light && !pin);
+    const pinnedEffort = horseEffort(lane, prefs.workhorses);
+    let thinking = pinnedEffort ?? pickEffort(lane, req.kind, prefs.strategy, light && !pin);
     thinking = capEffort(lane, thinking, effortCeiling);
+    // 1.25: a small task needs no deep thinking, unless it escalated, asks for quality or is critical.
+    if (req.sizeBucket === "small" && !req.escalate && prefs.strategy !== "quality" && !PREMIUM_KINDS.has(req.kind) && !pinnedEffort) {
+      thinking = capEffort(lane, thinking, "medium");
+    }
     const total = Math.round(scoreParts.reduce((s, p) => s + p.points, 0) * 100) / 100;
     return { lane, thinking, score: total, reasons, scoreParts, quota };
   });
@@ -887,6 +942,31 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
   }
   if (lanes.length === 0 && blocked.length === 0) blocked.push("No active providers on this host.");
   return { kind: req.kind, picks, ranked, blocked };
+}
+
+/**
+ * 1.25: a three-rung escalation path for one kind of task. `fast` is the cheapest lane that can try
+ * it, `balanced` the std-tier workhorse, `frontier` the strongest lane from another vendor for when
+ * both failed. `estimatedSavingsPct` is how much cheaper per token the fast rung is than the
+ * frontier one, when both are priced.
+ */
+export function cascadeLadder(
+  providers: ProviderInfo[],
+  quotas: QuotaInfo[],
+  prefs: RoutePrefs,
+  kind: TaskKind,
+  req: Partial<RouteRequest> = {},
+): { fast: Pick | null; balanced: Pick | null; frontier: Pick | null; estimatedSavingsPct: number | null } {
+  const base: RouteRequest = { ...req, kind };
+  const fast = route(providers, quotas, prefs, { ...base, cheap: true, ceiling: "fast" }).picks[0] ?? null;
+  const balanced = route(providers, quotas, prefs, { ...base, ceiling: "std" }).picks[0] ?? null;
+  const avoidVendors = balanced ? [...new Set([...(req.avoidVendors ?? []), balanced.lane.vendor])] : req.avoidVendors;
+  const frontier = route(providers, quotas, { ...prefs, strategy: "quality" }, { ...base, escalate: true, avoidVendors }).picks[0] ?? null;
+  const fastCost = fast ? blendedCostPerM(fast.lane.provider, fast.lane.model) : null;
+  const frontierCost = frontier ? blendedCostPerM(frontier.lane.provider, frontier.lane.model) : null;
+  const estimatedSavingsPct =
+    fastCost != null && frontierCost != null && frontierCost > 0 ? Math.round(((frontierCost - fastCost) / frontierCost) * 100) : null;
+  return { fast, balanced, frontier, estimatedSavingsPct };
 }
 
 /** One line for a chip: "Codex · gpt-6.1-sol · high". */

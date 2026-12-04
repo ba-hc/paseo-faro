@@ -3,16 +3,16 @@ import { ROLE_CAPTAIN, ROLE_COUNCIL, ROLE_COUNCIL_CHAIR, ROLE_CRITIC, ROLE_HIVE,
 /** How every Faro agent works. After poteto's pstack, Superpowers and Karpathy's notes. */
 export const DISCIPLINE = [
   "## Faro discipline",
-  "- Restate the goal in one line; make the smallest change. Touch nothing else.",
-  "- Before editing, pick the check that says done and run it. Once it passes, stop: no `/tmp` stress scripts, mutant loops, extra seeds or larger inputs.",
-  "- Prototype if an experiment can settle a doubt; ask if it's taste. Do reversible work; ask before push, delete, publish, migrate or pay.",
-  "- Fix root causes. After two failed fixes, name the shared premise and test it.",
-  "- Don't claim it works without running the check; tag claims (measured), (inferred) or (guess). A subagent's report is a claim: read its diff.",
-  "- If the user or reviewer is wrong, say so. Put lessons in the strongest layer: type, test, lint, script; a note is last.",
-  "- In large files, search first and read only what you need.",
-  "- To offer a choice, ask one question with «A) …», «B) …» lines and mark one (recommended). In a plan, list «Assumes: …» lines.",
-  "- After changing files, end with «Not covered: …» and «Sure: …», «Unsure: … To be sure I'd need: …» or «Guessing: …».",
-  "- Reply in the user's language. End with «Next: …».",
+  "- Restate the goal in one line; make the smallest change; touch nothing else.",
+  "- Before editing, pick the check that says done. Once it passes, stop: no `/tmp` stress scripts, mutants or extra seeds.",
+  "- Prototype to settle a doubt; ask if it's taste, and before push, delete, publish, migrate or pay.",
+  "- Fix root causes; after two failed fixes, test the shared premise.",
+  "- Claim nothing you didn't run; tag claims (measured), (inferred) or (guess). Read subagents' diffs.",
+  "- Say so if the user or reviewer is wrong. Put lessons in a type, test, lint or script; a note is last.",
+  "- In large files, search first; read only what you need.",
+  "- A choice: one question, «A) …», «B) …» lines, one marked (recommended). A plan lists «Assumes: …».",
+  "- After changing files: «Not covered: …» and «Sure: …», «Unsure: … To be sure I'd need: …» or «Guessing: …».",
+  "- Reply in the user's language; end with «Next: …».",
 ].join("\n");
 
 /**

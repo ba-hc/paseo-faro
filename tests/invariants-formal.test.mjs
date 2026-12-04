@@ -378,8 +378,59 @@ test("F3.2 escalationsAllowed: 0 <= x <= total, monotone, >= 1 from one step (ex
     prev = x;
   }
   forAll("reals >= 1", g.map(g.nat(100000), (n) => 1 + n / 997), (t) => Hive.escalationsAllowed(t) <= t, { runs: 500, seed: 0xf33 });
-  // Documented exception, pinned by tests/prop-1.20-1.23: a fractional swarm below one step still gets 1.
-  assert.equal(Hive.escalationsAllowed(0.5), 1);
+  // O3 FIXED (1.25): a swarm of less than one whole step escalates nothing, so 0 <= x <= total for every real >= 0.
+  forAll("reals >= 0", g.map(g.nat(100000), (n) => n / 997), (t) => {
+    const x = Hive.escalationsAllowed(t);
+    return Number.isInteger(x) && x >= 0 && x <= t;
+  }, { runs: 500, seed: 0xf34 });
+  assert.equal(Hive.escalationsAllowed(0.5), 0);
+  assert.equal(Hive.escalationsAllowed(0.999), 0);
+  assert.equal(Hive.escalationsAllowed(1), 1);
+});
+
+test("Regression (O4): matchesGlob is linear on a 60 KB key and keeps its glob semantics", () => {
+  const key = "a".repeat(60_000) + "!";
+  Router.matchesGlob(key, "*a*a*a*b"); // warm-up
+  const t0 = performance.now();
+  assert.equal(Router.matchesGlob(key, "*a*a*a*b"), false);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 25, `took ${ms.toFixed(2)} ms`);
+  // That glob has four stars and is refused outright; three-star globs really scan the 60 KB key.
+  for (const glob of ["*a*a*b", "*a*a*ab", "a*a*a?b"]) {
+    Router.matchesGlob(key, glob);
+    const t1 = performance.now();
+    assert.equal(Router.matchesGlob(key, glob), false, glob);
+    const scan = performance.now() - t1;
+    assert.ok(scan < 25, `${glob} took ${scan.toFixed(2)} ms`);
+  }
+  assert.equal(Router.matchesGlob(key, "*a*a*a!"), true);
+  assert.equal(Router.matchesGlob(key, "*a*a*a*!"), false, "four stars match nothing");
+  // `?` is exactly one character.
+  assert.equal(Router.matchesGlob("abc", "a?c"), true);
+  assert.equal(Router.matchesGlob("ac", "a?c"), false);
+  assert.equal(Router.matchesGlob("abbc", "a?c"), false);
+  // `*` is any run, the empty one included; anchored to the whole key.
+  assert.equal(Router.matchesGlob("claude/claude-sonnet-5-5", "claude/*"), true);
+  assert.equal(Router.matchesGlob("claude/", "claude/*"), true);
+  assert.equal(Router.matchesGlob("xclaude/a", "claude/*"), false);
+  assert.equal(Router.matchesGlob("claude/a", "*sonnet*"), false);
+  assert.equal(Router.matchesGlob("opencode/opencode-go/deepseek-v4.1-flash", "*deepseek-*-flash"), true);
+  assert.equal(Router.matchesGlob("abcx", "abc"), false);
+  // Case-insensitive both ways, glob trimmed.
+  assert.equal(Router.matchesGlob("Claude/Opus", "  CLAUDE/op*  "), true);
+  // Regex metacharacters are literal.
+  assert.equal(Router.matchesGlob("a.b", "a.b"), true);
+  assert.equal(Router.matchesGlob("axb", "a.b"), false);
+  assert.equal(Router.matchesGlob("a+b(c)", "a+b(c)"), true);
+  // More than 3 stars, more than 200 characters, or blank: nothing.
+  assert.equal(Router.matchesGlob("abcd", "*a*b*c*"), false);
+  assert.equal(Router.matchesGlob("abcd", "*b*c*d"), true);
+  assert.equal(Router.matchesGlob("abcd", "*a*b*c"), false, "anchored at the end");
+  assert.equal(Router.matchesGlob("a".repeat(201), "a".repeat(201)), false);
+  assert.equal(Router.matchesGlob("x", "   "), false);
+  assert.equal(Router.matchesGlob("x", null), false);
+  assert.equal(Router.matchesGlob("", "*"), true);
+  assert.equal(Router.matchesGlob("", "?"), false);
 });
 
 test("F3.3 SwarmBudget: spend never decreases, a stop never lifts, remaining >= 0, the ceiling stops new steps", () => {

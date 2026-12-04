@@ -87,9 +87,9 @@ export function claimTools(claims: Claims): AgentToolDefinition[] {
       name: "faro_claim",
       title: "Claim files",
       description:
-        "Before editing, claim the files or folders you will change so parallel agents in this folder don't edit them too. release=true gives them back. Claims end when your work ends.",
+        "Claim paths before editing; release=true frees them.",
       input: z.object({
-        files: z.array(z.string().min(1).max(300)).min(1).max(50).describe("Paths relative to the repo; a folder ending in / claims everything in it"),
+        files: z.array(z.string().min(1).max(300)).min(1).max(50).describe("Trailing / = folder"),
         release: z.boolean().optional(),
       }),
       async execute({ files, release }, { agent }) {
@@ -110,7 +110,7 @@ export function claimTools(claims: Claims): AgentToolDefinition[] {
     defineAgentTool({
       name: "faro_board",
       title: "Who holds what",
-      description: "Lists the files and folders agents in this folder have claimed.",
+      description: "Lists claims.",
       input: z.object({}),
       async execute(_input, { agent }) {
         const list = claims.board(agent.cwd);

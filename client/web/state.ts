@@ -151,12 +151,6 @@ export function mixRgb(a: string, b: string, t: number): string {
   return `rgb(${x.map((v, i) => Math.round(v + (y[i]! - v) * t)).join(", ")})`;
 }
 
-export function tint(a: string, base: string, t: number, o: number): string {
-  const x = channels(a) ?? [128, 128, 128];
-  const y = channels(base) ?? [128, 128, 128];
-  return `rgba(${y.map((v, i) => Math.round(v + (x[i]! - v) * t)).join(", ")}, ${o})`;
-}
-
 type StyleHolds = Map<string, Map<string, number>>;
 export const styleHolds = () => shared<StyleHolds>("__faroStyleHolds", () => new Map());
 

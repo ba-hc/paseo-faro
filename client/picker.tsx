@@ -315,21 +315,6 @@ export function BillingBadge({ c, billing, onPress }: { c: Colors; billing: Bill
   );
 }
 
-/** The effort at a glance, for a trigger: rising bars lit up to the pick (logic.effortBars). */
-export function EffortBars({ c, lit, bars = 4 }: { c: Colors; lit: number; bars?: number }) {
-  const square = isStepped();
-  return (
-    <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 1.5, height: 11 }}>
-      {Array.from({ length: bars }, (_, i) => (
-        <View
-          key={i}
-          style={{ width: 2.5, height: Math.round(4 + (i * 7) / Math.max(1, bars - 1)), borderRadius: square ? 0 : 1, backgroundColor: i < lit ? c.accent : alpha(c.foreground, 0.18) }}
-        />
-      ))}
-    </View>
-  );
-}
-
 /** What's left of a quota, as quiet text: grey, then amber and red as it runs low. */
 function QuotaText({ c, left }: { c: Colors; left: number }) {
   return <Text style={{ color: quotaTone(c, left, c.foregroundMuted), fontSize: 11.5, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${Math.round(left * 100)}%`}</Text>;

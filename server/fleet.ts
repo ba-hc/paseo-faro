@@ -469,8 +469,6 @@ async function collect(paseo: PaseoApi, agentId: string, seconds: number, verify
   }
 }
 
-const KIND_HELP = "plan, build, debug, review, ui, explore or quick. Faro infers it if omitted.";
-
 /** Who starts a subagent: the tool's calling agent or, for the checks track, the lead from a hook. */
 type Caller = { id: string; workspaceId: string | null; cwd: string; provider: string };
 
@@ -986,13 +984,13 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
     defineAgentTool({
       name: "faro_route",
       title: "Pick a model",
-      description: "Recommends provider, model and effort for a task from its kind, load and remaining quota. Advice only; faro_delegate launches.",
+      description: "Advice only: best model and effort for a task.",
       input: z.object({
-        task: z.string().min(1).max(32_000).describe("What needs doing"),
-        kind: taskKind.optional().describe(KIND_HELP),
-        avoid: z.array(z.string().max(80)).max(16).optional().describe("Vendors to avoid: anthropic, openai, deepseek, google, opencode"),
-        attempt: z.number().int().min(1).max(10).optional().describe("Attempt number. From 3, Faro steps up a tier."),
-        escalate: z.boolean().optional().describe("Step up a tier now, as attempt 3 does"),
+        task: z.string().min(1).max(32_000),
+        kind: taskKind.optional(),
+        avoid: z.array(z.string().max(80)).max(16).optional(),
+        attempt: z.number().int().min(1).max(10).optional(),
+        escalate: z.boolean().optional(),
       }),
       async execute({ task, kind: given, avoid: avoided, attempt, escalate }, { agent, paseo }) {
         const current = await values();
@@ -1008,17 +1006,17 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
       name: "faro_delegate",
       title: "Delegate",
       description:
-        "Starts a subagent in this workspace on the model Faro picks and gives it the brief. Returns its id at once; launch independent tasks together and collect each with faro_result. wait=true waits and returns its answer.",
+        "Starts a subagent; returns its id for faro_result, or its answer with wait=true.",
       input: z.object({
-        task: z.string().min(1).max(32_000).describe("Self-contained brief (the subagent can't see this chat): goal, files, limits, check, reply format"),
+        task: z.string().min(1).max(32_000).describe("Self-contained brief"),
         title: z.string().max(70).optional(),
-        kind: taskKind.optional().describe(KIND_HELP),
-        model: z.string().max(40).optional().describe("Only with a reason: one word like 'sonnet', 'deepseek', 'codex', 'opus'"),
+        kind: taskKind.optional(),
+        model: z.string().max(40).optional(),
         avoid: z.array(z.string().max(80)).max(16).optional(),
         attempt: z.number().int().min(1).max(10).optional(),
-        escalate: z.boolean().optional().describe("Use the strongest free tier, as attempt 3 does (a thread that fell short)"),
-        wait: z.boolean().optional().describe("Wait for it and return its answer"),
-        wait_seconds: z.number().int().min(10).max(1500).optional().describe(`Max wait with wait=true, at most ${TOOL_WAIT_MAX_S} per call (default ${TOOL_WAIT_MAX_S}); then collect it with faro_result`),
+        escalate: z.boolean().optional(),
+        wait: z.boolean().optional(),
+        wait_seconds: z.number().int().min(10).max(1500).optional(),
       }),
       async execute({ task, title: given, kind: givenKind, model, avoid: avoided, attempt, escalate, wait, wait_seconds }, { agent, paseo }) {
         const current = await values();
@@ -1054,10 +1052,10 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
     defineAgentTool({
       name: "faro_result",
       title: "Collect result",
-      description: `Waits up to ${TOOL_WAIT_MAX_S} s for a subagent or council you started and returns its state and last answer. Still working: call again, or do other work first.`,
+      description: `Waits up to ${TOOL_WAIT_MAX_S} s per call for a subagent or council.`,
       input: z.object({
-        agent: z.string().min(1).describe(`Id from faro_delegate or faro_council, or "${CHECKS_ALIAS}" for the checks track Faro started`),
-        wait_seconds: z.number().int().min(0).max(1500).optional().describe(`Max wait, at most ${TOOL_WAIT_MAX_S} (default ${TOOL_WAIT_MAX_S}; 0 only checks)`),
+        agent: z.string().min(1).describe(`Id or "${CHECKS_ALIAS}"`),
+        wait_seconds: z.number().int().min(0).max(1500).optional().describe("0 peeks"),
       }),
       async execute({ agent: given, wait_seconds }, { agent, paseo }) {
         let id = given;
@@ -1118,12 +1116,12 @@ export function routingTools(values: () => Promise<FaroValues | null>, convene?:
             name: "faro_council",
             title: "Convene a council",
             description:
-              "2–4 models from different vendors debate a hard decision; a chair decides with the dissent visible. Costly: use it for architecture, build vs buy or serious risk. wait=true returns the decision.",
+              "Costly: 2–4 vendors debate a hard decision, a chair decides. wait=true returns it.",
             input: z.object({
-              question: z.string().min(3).max(8000).describe("The decision with all the context they need (they can't see this chat): options, limits, relevant files"),
-              members: z.number().int().min(2).max(4).optional().describe("How many (default 3)"),
-              wait: z.boolean().optional().describe("Wait for the decision"),
-              wait_seconds: z.number().int().min(30).max(1800).optional().describe(`Max wait with wait=true, at most ${TOOL_WAIT_MAX_S} per call; then collect it with faro_result`),
+              question: z.string().min(3).max(8000).describe("Self-contained: options, limits, files"),
+              members: z.number().int().min(2).max(4).optional(),
+              wait: z.boolean().optional(),
+              wait_seconds: z.number().int().min(30).max(1800).optional(),
             }),
             async execute({ question, members: size, wait, wait_seconds }, { agent, paseo }) {
               if (!agent.workspaceId) return { isError: true, text: "A council needs a workspace." };

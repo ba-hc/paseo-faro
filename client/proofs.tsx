@@ -8,10 +8,9 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { queueAction } from "../shared/contracts";
-import { assumptionNo } from "../shared/review-contracts";
 import { useT } from "./i18n";
-import { MONO, R, SANS, alpha, isLight, neutral, type Colors, accentInk } from "./tokens";
-import { Button, IconButton, Tag, ring, soft } from "./ui";
+import { MONO, R, SANS, alpha, type Colors, accentInk } from "./tokens";
+import { Button, Tag, ring, soft } from "./ui";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -153,61 +152,6 @@ export function PlanLine({ c, agentId, plan }: { c: Colors; agentId: string; pla
       ) : state === "fine" ? (
         <Tag c={c} tone={c.statusSuccess} icon="Check" label={t("fine")} />
       ) : null}
-    </View>
-  );
-}
-
-/**
- * A plan's assumptions with a tick and a cross each. A cross denies the plan with "Not true: …
- * Replan around it." Meant for the plan's permission card; the card passes the request's id.
- */
-export function AssumptionsBlock({ c, agentId, requestId, items }: { c: Colors; agentId: string; requestId: string; items: readonly string[] }) {
-  const t = useT();
-  const toast = useToast();
-  const no = useRpc(assumptionNo);
-  const k = neutral(isLight(c.surface0));
-  const [marks, setMarks] = useState<Record<number, "y" | "n" | "busy">>({});
-  if (!items.length) return null;
-  return (
-    <View style={{ gap: 4, padding: 10, borderRadius: R.control, backgroundColor: k.well, ...ring(k.line2) }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name="Lightbulb" size={13} color={c.foregroundMuted} />
-        <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "600", fontFamily: SANS }}>{t("Assumes")}</Text>
-        <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 11.5, fontFamily: SANS }}>{t("Tell it which ones are wrong before it builds.")}</Text>
-      </View>
-      {items.map((text, i) => {
-        const m = marks[i];
-        return (
-          <View key={i} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2 }}>
-            <Text style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 12, lineHeight: 17, fontFamily: SANS }}>{text}</Text>
-            {m === "y" ? <Tag c={c} tone={c.statusSuccess} icon="Check" label={t("true")} /> : m === "n" ? <Tag c={c} tone={c.statusDanger} icon="X" label={t("not true · it will replan")} /> : (
-              <>
-                <IconButton c={c} icon="Check" size={26} label={t("True")} disabled={m === "busy"} onPress={() => setMarks((cur) => ({ ...cur, [i]: "y" }))} />
-                <IconButton
-                  c={c}
-                  icon="X"
-                  size={26}
-                  label={t("Not true")}
-                  disabled={m === "busy"}
-                  onPress={() => {
-                    setMarks((cur) => ({ ...cur, [i]: "busy" }));
-                    void no({ agentId, requestId, text })
-                      .then(() => setMarks((cur) => ({ ...cur, [i]: "n" })))
-                      .catch((e) => {
-                        toast.error(errText(e));
-                        setMarks((cur) => {
-                          const next = { ...cur };
-                          delete next[i];
-                          return next;
-                        });
-                      });
-                  }}
-                />
-              </>
-            )}
-          </View>
-        );
-      })}
     </View>
   );
 }

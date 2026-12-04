@@ -11,6 +11,7 @@ import type { TurnEntry } from "./turns";
 import type { PaseoApi } from "./paseo";
 import { classify, type TaskKind } from "../shared/router";
 import { ROUTE_META } from "../shared/contracts";
+import { estimateTurnCostUsd } from "../shared/prices";
 import { nudgesOf, readOutcome, scoreboard, signalOfVerdict, trackLane, trackTable, TRACK_KINDS, type LaneStat, type Outcome, type Signal, type SizeBucket } from "../shared/track";
 
 const MAX = 4000;
@@ -21,16 +22,30 @@ const TABLE_TTL_MS = 60_000;
 /** 1.24: what a turn cost and how big its task was, recorded alongside its outcome when known. */
 export type TurnSignals = { sizeBucket?: SizeBucket; durationMs?: number; costUsd?: number; tokens?: number };
 
-/** Only the finite, non-negative signals: a missing or broken one is left out of the record. */
-function signalsOf(extra: TurnSignals | null | undefined): TurnSignals {
+const okNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+
+/**
+ * Only the finite, non-negative signals: a missing or broken one is left out of the record. 1.25:
+ * with no cost given, a priced OpenCode lane's cost is estimated from its tokens (shared/prices.ts).
+ */
+function signalsOf(extra: TurnSignals | null | undefined, lane?: { provider: string; model: string | null } | null): TurnSignals {
   if (!extra) return {};
-  const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  let costUsd: number | null = okNum(extra.costUsd) ? extra.costUsd : null;
+  if (extra.costUsd == null && lane && okNum(extra.tokens)) costUsd = estimateTurnCostUsd(lane.provider, lane.model, extra.tokens);
   return {
     ...(extra.sizeBucket ? { sizeBucket: extra.sizeBucket } : {}),
-    ...(ok(extra.durationMs) ? { durationMs: Math.round(extra.durationMs) } : {}),
-    ...(ok(extra.costUsd) ? { costUsd: extra.costUsd } : {}),
-    ...(ok(extra.tokens) ? { tokens: Math.round(extra.tokens) } : {}),
+    ...(okNum(extra.durationMs) ? { durationMs: Math.round(extra.durationMs) } : {}),
+    ...(okNum(costUsd) ? { costUsd } : {}),
+    ...(okNum(extra.tokens) ? { tokens: Math.round(extra.tokens) } : {}),
   };
+}
+
+/** "opencode/opencode-go/deepseek-v4.1-flash" → provider "opencode", model "opencode-go/deepseek-v4.1-flash". */
+function splitLane(lane: string): { provider: string; model: string | null } | null {
+  if (typeof lane !== "string") return null;
+  const slash = lane.indexOf("/");
+  if (slash <= 0) return lane ? { provider: lane, model: null } : null;
+  return { provider: lane.slice(0, slash), model: lane.slice(slash + 1) || null };
 }
 
 type TrackAgent = { id: string; provider: string; cwd?: string | null; background?: boolean; metadata?: Readonly<Record<string, unknown>> | null };
@@ -74,6 +89,21 @@ export class Track {
       if (!this.file) return;
       void writeFileAtomic(this.file, JSON.stringify({ v: 1, outcomes: this.outcomes })).catch((error) => console.error("Faro: track save:", error));
     }, SAVE_DELAY_MS);
+    // A pending save must not keep the daemon alive; flush() writes it on the way out.
+    this.timer.unref?.();
+  }
+
+  /** 1.25: write a pending save now (shutdown, plugin unload). A no-op when nothing is pending. */
+  async flush(): Promise<void> {
+    if (!this.timer) return;
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.file) return;
+    try {
+      await writeFileAtomic(this.file, JSON.stringify({ v: 1, outcomes: this.outcomes }));
+    } catch (error) {
+      console.error("Faro: track flush:", error);
+    }
   }
 
   add(outcome: Outcome): void {
@@ -100,7 +130,7 @@ export class Track {
     const model = snap?.model ?? null;
     if (!model) return null;
     const kind = kindOf(agent.metadata, entries);
-    const outcome: Outcome = { at: now, lane: trackLane(agent.provider, model), kind, signal, agentId: agent.id, ...signalsOf(extra) };
+    const outcome: Outcome = { at: now, lane: trackLane(agent.provider, model), kind, signal, agentId: agent.id, ...signalsOf(extra, { provider: agent.provider, model }) };
     this.add(outcome);
     return outcome;
   }
@@ -110,7 +140,7 @@ export class Track {
    * The signals are optional; a record without them counts exactly as before.
    */
   record(lane: string, kind: TaskKind, signal: Signal, extra?: TurnSignals | null, agentId?: string | null, now = new Date().toISOString()): Outcome {
-    const outcome: Outcome = { at: now, lane, kind, signal, ...(agentId ? { agentId } : {}), ...signalsOf(extra) };
+    const outcome: Outcome = { at: now, lane, kind, signal, ...(agentId ? { agentId } : {}), ...signalsOf(extra, splitLane(lane)) };
     this.add(outcome);
     return outcome;
   }

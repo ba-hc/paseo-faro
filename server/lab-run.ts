@@ -27,7 +27,7 @@ import {
   type Verdict,
 } from "../shared/lab";
 import { git } from "./git";
-import { RUN_TIMEOUT_MS, createSandbox, recordRun, repoTop, treeOfCommit } from "./lab";
+import { RUN_TIMEOUT_MS, createSandbox, recordRun, treeOfCommit } from "./lab";
 
 /** Thrown when a Stop was asked: before a run starts, or in the middle of one (its process tree is killed). */
 export class Stopped extends Error {
@@ -230,9 +230,4 @@ export async function bisectWith(ctx: RunCtx & { commits: readonly string[] }): 
     stat = (await git(ctx.cwd, ["diff", "--stat=100", "--no-color", ctx.commits[turn]!, ctx.commits[turn + 1]!, "--"], { timeout: 30_000 }).catch(() => "")).trim().slice(0, 1500);
   }
   return { outcome: outcome.kind, turn, why: outcome.kind === "inconclusive" && outcome.why ? outcome.why : BISECT_WHY[outcome.kind], probes, tail, stat };
-}
-
-/** Whether `cwd` is in a git repository at all (the lab needs one). */
-export async function inRepo(cwd: string): Promise<boolean> {
-  return (await repoTop(cwd)) !== null;
 }

@@ -88,9 +88,6 @@ export function FaroFeeds(): ReactElement {
   return createElement(Fragment, null, createElement(projectsFeed.Slot), createElement(inboxFeed.Slot), createElement(reviewLoadFeed.Slot));
 }
 
-/** For tests: how many slots wait on each feed and how often each published. */
-export const feedStats = () => ({ inbox: inboxFeed.peek(), projects: projectsFeed.peek(), reviewLoad: reviewLoadFeed.peek() });
-
 function CaughtUp({ c, working, onDone }: { c: Colors; working: number; onDone?: () => void }) {
   const t = useT();
   return (

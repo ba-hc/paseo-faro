@@ -1,3 +1,4 @@
+import { blendedCostPerM } from "./prices";
 import { TASK_KINDS, route, type ProviderInfo, type QuotaInfo, type RoutePrefs, type ScorePart, type TaskKind, type Tier } from "./router";
 
 export type SimPick = {
@@ -9,7 +10,14 @@ export type SimPick = {
   parts: ScorePart[];
   thinking: string | null;
   quotaPct: number | null;
+  /** 1.25: blended USD per million tokens (0 free, null for a plan or an unpriced model). */
+  blendedUsdPerM?: number | null;
 };
+
+/** A ranked lane in a simulation. */
+export type SimCandidate = SimPick;
+
+export { cascadeLadder } from "./router";
 
 export type RouteSimulation = {
   kind: TaskKind;
@@ -60,6 +68,7 @@ export function routeSimulate(
     parts: p.scoreParts ?? [],
     thinking: p.thinking,
     quotaPct: p.quota ? Math.round(p.quota.remaining * 100) : null,
+    blendedUsdPerM: blendedCostPerM(p.lane.provider, p.lane.model),
   });
   const ranked = res.ranked.map(toSim);
   return {

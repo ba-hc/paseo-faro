@@ -6,8 +6,6 @@
 
 /** A press in the list lets the new order in, and the hold doesn't take hold again for this long. */
 export const RELEASE_MS = 1_500;
-/** Moving from one row to the next leaves the list for a moment; it isn't leaving. */
-export const LEAVE_MS = 200;
 
 /** Whether the list is held: it is on, the pointer is on it, and you didn't just press something. */
 export function holdsNow(s: { enabled: boolean; hovering: boolean; pressedAt: number; now: number }): boolean {

@@ -25,9 +25,6 @@ export function outageText(t: Translate, o: OutageState): string {
   return t("{who} isn't answering", { who: l.who });
 }
 
-/** The reason on a thread's failure once the tries are over, in the inbox and on Mission cards. */
-export const outageReason = (t: Translate): string => t(OUTAGE_LABEL);
-
 function useOutage(agentId: string): OutageState | null {
   const json = useAgent(agentId, (a) => JSON.stringify(readOutage(a.metadata)));
   return useMemo(() => (json && json !== "null" ? (JSON.parse(json) as OutageState) : null), [json]);

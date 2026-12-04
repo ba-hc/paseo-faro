@@ -108,6 +108,5 @@ export function registerTokenPack(server: PluginServerContext, deps: TokenPackDe
   return { pack, dispose() {} };
 }
 
-/** Short aliases for callers that name the contract rather than the RPC. */
+/** A short alias for callers that name the contract rather than the RPC. */
 export const tokenPack = tokenPackRpc;
-export const tokenEstimate = tokenEstimateRpc;

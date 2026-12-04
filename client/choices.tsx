@@ -3,7 +3,7 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import type { z } from "zod";
-import { restartAgent, type choicesCard } from "../shared/contracts";
+import type { choicesCard } from "../shared/contracts";
 import { ASK_DECIDED_META, clock, readTimer, secondsLeft } from "../shared/contract-ask";
 import { askAction } from "../shared/contract-rpc";
 import { RECAP_META, answerFor, answerForMany, answerForRank, readRecap, type Choice, type Recap } from "../shared/recap";
@@ -536,52 +536,6 @@ function Unverified({ c }: { c: Colors }) {
   return (
     <View accessibilityLabel={t("Claims done with no check shown")} style={{ alignSelf: "flex-start" }}>
       <Tag c={c} tone={c.statusWarning} icon="ShieldQuestion" label={t("unverified")} />
-    </View>
-  );
-}
-
-/**
- * How full the context is, shown once it passes half: amber past 75 %. With `agentId`, past 75 %
- * it also offers "Restart fresh": the agent writes its progress, then a clean agent continues.
- */
-export function ContextMeter({ c, metadata, agentId, idle }: { c: Colors; metadata: Readonly<Record<string, unknown>>; agentId?: string; idle?: boolean }) {
-  const t = useT();
-  const share = readRecap(metadata)?.context ?? null;
-  const restart = useRpc(restartAgent);
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  if (share === null || share < 0.5) return null;
-  const tone = share >= 0.75 ? c.statusWarning : c.foregroundMuted;
-  const offer = !!agentId && share >= 0.75 && idle !== false;
-  return (
-    <View accessibilityLabel={t("Context {pct}%", { pct: Math.round(share * 100) })} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <View style={{ width: 22, height: 4, borderRadius: 2, backgroundColor: neutral(isLight(c.surface0)).line, overflow: "hidden" }}>
-        <View style={{ width: `${Math.round(share * 100)}%`, height: 4, backgroundColor: tone }} />
-      </View>
-      <Text style={{ color: tone, fontSize: T.micro, fontVariant: ["tabular-nums"], fontFamily: SANS }}>{`${Math.round(share * 100)}%`}</Text>
-      {offer ? (
-        <View style={{ marginLeft: 2 }}>
-          <Button
-            c={c}
-            size="xs"
-            variant="ghost"
-            icon="RotateCcw"
-            label={t("Restart fresh")}
-            accessibilityLabel={t("Restart fresh: write progress, then continue in a clean agent")}
-            busy={busy}
-            onPress={async () => {
-              setBusy(true);
-              try {
-                toast.show((await restart({ agentId: agentId! })).message);
-              } catch (e) {
-                toast.error(e instanceof Error ? e.message : String(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          />
-        </View>
-      ) : null}
     </View>
   );
 }

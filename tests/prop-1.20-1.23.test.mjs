@@ -337,14 +337,21 @@ test("1.20 hive: a step's budget is three times the median, never under ten minu
 test("1.20 hive: a swarm never escalates more than 30% of its steps, and no step of an empty swarm", () => {
   exhaustive(
     "escalationsAllowed",
-    [-5, -1, 0, 0.5, 1, 2, 3, 4, 5, 10, 50, NaN, Infinity],
+    [-5, -1, 0, 0.5, 0.999, 1, 1.5, 2, 3, 4, 5, 10, 10.7, 50, NaN, Infinity],
     (total) => {
       const got = Hive.escalationsAllowed(total);
-      if (!Number.isFinite(total) || total <= 0) return assert.equal(got, 0);
-      assert.equal(got, Math.max(1, Math.ceil(total * Hive.HIVE_ESCALATE_SHARE)));
-      if (Number.isInteger(total)) assert.ok(got >= 1 && got <= total);
+      // O3 (1.25): less than one whole step is no step to escalate.
+      if (!Number.isFinite(total) || total < 1) return assert.equal(got, 0);
+      assert.equal(got, Math.max(1, Math.ceil(Math.floor(total) * Hive.HIVE_ESCALATE_SHARE)));
+      assert.ok(got >= 1 && got <= total);
     },
   );
+  assert.equal(Hive.escalationsAllowed(0.5), 0);
+  // Every real >= 0: 0 <= x <= total.
+  forAll("reals >= 0", g.map(g.nat(100000), (n) => n / 997), (t) => {
+    const x = Hive.escalationsAllowed(t);
+    return Number.isInteger(x) && x >= 0 && x <= t;
+  }, { runs: 400, seed: 120033 });
 });
 
 test("1.20 hive: a test beside its file, a lockfile beside its manifest and a named folder stay in scope", () => {

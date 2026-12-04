@@ -23,8 +23,6 @@ export type MemGuardMeta = {
 export type CurrentHashes = Readonly<Record<string, string | null | undefined>>;
 
 export const STALE_TAG = "[stale: file changed]";
-/** A stale note keeps this share of its score, and is placed after every fresh one. */
-export const STALE_WEIGHT = 0.5;
 
 const HEX = /^[a-f0-9]{8,128}$/i;
 const MAX_FILES = 12;

@@ -334,12 +334,6 @@ export function folderName(path: string): string {
 
 export type Bucket = "needs" | "running" | "rest";
 
-export const BUCKETS: ReadonlyArray<{ key: Bucket; title: string; hint: string }> = [
-  { key: "needs", title: "Needs you", hint: "Asking or failed" },
-  { key: "running", title: "Working", hint: "Mid-turn" },
-  { key: "rest", title: "Done", hint: "Nothing pending" },
-];
-
 /** Only a question, a permission, a plan or a failure needs you. A finished turn is just unread. */
 export function agentBucket(agent: PluginAgentSnapshot): Bucket {
   if (agent.status === "error" || agent.attentionReason === "permission" || agent.attentionReason === "error") return "needs";

@@ -20,8 +20,6 @@ export type TelemetryCell = {
   strong: boolean;
 };
 
-export const TELEMETRY_ORDER: readonly TelemetryKey[] = ["needs", "working", "done", "fleet"];
-
 /** Below this width the ribbon drops to two columns so every count stays legible on a phone. */
 export const TELEMETRY_COLLAPSE_W = 560;
 

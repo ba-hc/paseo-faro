@@ -19,10 +19,6 @@ export const INSPECT_MAX_OPS = 6;
 /** Each op's answer in a batch is cut to this many characters. */
 const BATCH_TEXT_MAX = 4000;
 
-/** The one static line for the lead's instructions while the tool is on. */
-export const INSPECT_NOTE =
-  "- `faro_inspect` reads this repo locally (no model): `capsule` (likeliest files + their exports for a query), `context`, `why`, `ripple`, `affected`, `breaking`, `similar`. Batch independent reads in one call: `{ ops: [...] }`.";
-
 /** The tools `faro_inspect` delegates to, by op. A missing one is an op that is off. */
 export type InspectTools = Partial<Record<Exclude<InspectOp, "capsule">, AgentToolDefinition>>;
 

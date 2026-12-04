@@ -353,12 +353,17 @@ test("every repo-relative link in README, OVERVIEW and docs/ exists", async () =
 // ── Prompt token ceilings ────────────────────────────────────────────────────
 
 // Measured with estimateTokens (JS path) on 2026-12-04 plus ~5%. Raising one is a decision: say why in the commit.
+// 1.25 Turn-1 cut: DISCIPLINE 255 → 212, mainNote 906 → 455, ORCHESTRATOR_NOTE 333 → 220.
 const CEILINGS = {
-  DISCIPLINE: 268, // 255
-  mainNote: 950, // 906, the longest variant
-  ORCHESTRATOR_NOTE: 350, // 333
+  DISCIPLINE: 225, // 212
+  mainNote: 485, // 455, the longest variant
+  ORCHESTRATOR_NOTE: 235, // 220
   SOLO_NOTE: 40, // 37
 };
+// The lead's tool schemas (routingTools + claimTools, as scripts/bench-micro.mjs measures them) and the
+// whole Turn-1 overhead a project code lead pays: DISCIPLINE + mainNote + those schemas. 956 → 556 tools.
+const TOOL_CEILING = 620; // 556
+const TURN1_CEILING = 1350; // 1223
 
 test("the always-on prompts stay under their token ceilings", async () => {
   const { estimateTokens, setTokenWasm } = await import(pathToFileURL(join(root, "shared", "token-pack.ts")).href);
@@ -375,6 +380,23 @@ test("the always-on prompts stay under their token ceilings", async () => {
   };
   console.log(`arch-lint tokens: ${JSON.stringify(measured)}`);
   for (const [name, tokens] of Object.entries(measured)) assert.ok(tokens <= CEILINGS[name], `${name} is ${tokens} tokens, ceiling ${CEILINGS[name]}`);
+});
+
+test("the lead's tool schemas and Turn-1 overhead stay under their token ceilings", async () => {
+  const { estimateTokens, setTokenWasm } = await import(pathToFileURL(join(root, "shared", "token-pack.ts")).href);
+  setTokenWasm(null);
+  const { z } = await import("zod");
+  const { DISCIPLINE } = await import(pathToFileURL(join(root, "server", "roles.ts")).href);
+  const { mainNote } = await import(pathToFileURL(join(root, "server", "plugin", "notes.ts")).href);
+  const { routingTools } = await import(pathToFileURL(join(root, "server", "fleet.ts")).href);
+  const { claimTools, Claims } = await import(pathToFileURL(join(root, "server", "claims.ts")).href);
+  // The same text scripts/bench-micro.mjs builds: name, title, description and the JSON schema per tool.
+  const schemaText = (tools) => tools.map((t) => [t.name, t.title ?? "", t.description, JSON.stringify(z.toJSONSchema(t.input))].filter(Boolean).join("\n")).join("\n\n");
+  const tools = estimateTokens(schemaText(routingTools(async () => null)), "json").tokens + estimateTokens(schemaText(claimTools(new Claims())), "json").tokens;
+  const notes = estimateTokens(DISCIPLINE, "prose").tokens + estimateTokens(mainNote(["claude/claude-sonnet-*", "opencode/deepseek-v4-flash"], [], true, true), "prose").tokens;
+  console.log(`arch-lint turn-1 tokens: ${JSON.stringify({ tools, notes, total: tools + notes })}`);
+  assert.ok(tools <= TOOL_CEILING, `routingTools + claimTools are ${tools} tokens, ceiling ${TOOL_CEILING}`);
+  assert.ok(tools + notes <= TURN1_CEILING, `Turn-1 lead overhead is ${tools + notes} tokens, ceiling ${TURN1_CEILING}`);
 });
 
 // ── The detectors themselves ─────────────────────────────────────────────────

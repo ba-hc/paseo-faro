@@ -50,7 +50,6 @@ export const HOME_GLASS = {
   light: { fill: "rgba(255, 255, 255, 0.52)", edge: "rgba(255, 255, 255, 0.7)", line: "rgba(0, 0, 0, 0.085)", hover: "rgba(27, 27, 29, 0.06)", ink: "#1B1B1D", ink2: "#6B6B72", ink3: "#7C7C83" },
   dark: { fill: "rgba(26, 26, 32, 0.5)", edge: "rgba(255, 255, 255, 0.1)", line: "rgba(255, 255, 255, 0.09)", hover: "rgba(244, 244, 246, 0.08)", ink: "#F4F4F6", ink2: "#9C9CA4", ink3: "#787881" },
 } as const;
-export type HomeGlass = (typeof HOME_GLASS)["light"] | (typeof HOME_GLASS)["dark"];
 
 /** What Auto picks a model for, as the why line says it: "Auto picks Opus for planning". */
 export const KIND_PHRASE: Readonly<Record<"plan" | "build" | "debug" | "review" | "ui" | "explore" | "quick", string>> = {

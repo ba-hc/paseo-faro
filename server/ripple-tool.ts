@@ -13,9 +13,6 @@ import { rippleText, tellText } from "../shared/ripple";
 import { readRipple } from "./ripple";
 import { fixDepsOf } from "./review-wire";
 
-/** The one static line added to an agent's instructions while the tool is on. */
-export const RIPPLE_NOTE = "- `faro_ripple` lists the public functions your change renamed, removed or gave other parameters, and the uses still written for the old shape: call it before you finish a change like that.";
-
 const busy = (status: unknown): boolean => status === "running" || status === "initializing";
 const firstLine = (error: unknown): string => String(error instanceof Error ? error.message : error).split(/\r?\n/)[0]!.trim();
 

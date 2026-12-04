@@ -503,11 +503,6 @@ export function registerHouse(server: PluginServerContext, deps: HouseDeps): Hou
   };
 }
 
-/** Waits for the notes to reach the disk (tests). */
-export async function houseIdle(): Promise<void> {
-  await houseStore.flush();
-}
-
 /** Tests. */
 export function resetHouse(): void {
   cache.clear();

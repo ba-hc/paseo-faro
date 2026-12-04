@@ -231,10 +231,14 @@ export type HiveRung = "first" | "repair" | "escalate";
 /** At most this share of a swarm's steps may go a tier up: past it the plan or the lane is the problem. */
 export const HIVE_ESCALATE_SHARE = 0.3;
 
-/** How many steps of a swarm of `total` may be handed a tier up: 30 %, and always at least one. Pure, for tests. */
+/**
+ * How many steps of a swarm of `total` may be handed a tier up: 30 %, and always at least one. A
+ * swarm of less than one whole step has none (O3, 1.25), so 0 <= result <= total for every real total.
+ * Pure, for tests.
+ */
 export function escalationsAllowed(total: number): number {
-  if (!Number.isFinite(total) || total <= 0) return 0;
-  return Math.max(1, Math.ceil(total * HIVE_ESCALATE_SHARE));
+  if (!Number.isFinite(total) || total < 1) return 0;
+  return Math.max(1, Math.ceil(Math.floor(total) * HIVE_ESCALATE_SHARE));
 }
 
 /**

@@ -128,13 +128,6 @@ export function nextIndex(index: number, count: number, step: 1 | -1): number {
   return Math.max(0, Math.min(count - 1, index + step));
 }
 
-/**
- * Busy, as Faro reads it: typed in the last 2.6 s, or working through the inbox. Notices that can
- * wait hold until neither is true.
- */
-export const TYPING_HOLD_MS = 2_600;
-export const isTyping = (lastKeyAt: number, now: number): boolean => now - lastKeyAt < TYPING_HOLD_MS;
-
 // ── Settle and ignore ─────────────────────────────────────────────────────────────────────────
 
 /** Set on an agent you settled or ignored: it leaves the inbox until what it waits on changes. */

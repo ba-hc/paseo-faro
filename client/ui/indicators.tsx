@@ -1,11 +1,9 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
-import { MONO, R, SANS, T, alpha, isLight, neutral, type Colors, type Hover } from "../tokens";
+import { Text, View } from "react-native";
+import { MONO, R, SANS, T, alpha, isLight, neutral, type Colors } from "../tokens";
 import { edge, ring } from "./glass";
-import { PixelLoader, StatusSquare } from "./glyphs";
-import { pillLook, soft, type PillKind } from "./looks";
-import { useEase } from "./motion-store";
+import { soft } from "./looks";
 import { diffPill } from "./depth";
 
 /** Section label in sentence case, plus an optional mark before it, a count and a trailing slot. */
@@ -35,49 +33,6 @@ export function Badge({ c, label, paid, tone, icon }: { c: Colors; label: string
         {label}
       </Text>
     </View>
-  );
-}
-
-/** A thread's state in a 24 px pill. */
-export function StatusPill({ c, kind, label, icon }: { c: Colors; kind: PillKind; label: string; icon?: string }) {
-  const look = pillLook(c, kind);
-  return (
-    <View
-      accessibilityLabel={label}
-      style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 24, paddingLeft: 8, paddingRight: 9, borderRadius: 12, backgroundColor: look.fill, ...(look.ring ? ring(look.ring) : null) }}
-    >
-      {icon ? (
-        <Icon name={icon} size={13} color={look.ink} />
-      ) : kind === "working" ? (
-        <PixelLoader color={look.ink} size={2} />
-      ) : kind === "done" ? (
-        <Icon name="Check" size={12} color={look.ink} />
-      ) : (
-        <StatusSquare color={look.ink} size={8} />
-      )}
-      <Text numberOfLines={1} style={{ color: look.ink, fontSize: T.micro, fontWeight: "500", fontFamily: SANS }}>
-        {label}
-      </Text>
-    </View>
-  );
-}
-
-/** The changes at a glance in a 26 px outlined pill: +add −del, and a tap to see them. */
-export function DiffCount({ c, add, del, label, onPress, accessibilityLabel }: { c: Colors; add: number; del: number; label?: string; onPress?: () => void; accessibilityLabel?: string }) {
-  const k = neutral(isLight(c.surface0));
-  const ease = useEase("background-color", 150);
-  const body = (hovered: boolean) => (
-    <View style={[{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 9, borderRadius: 8, backgroundColor: hovered ? k.hover : "transparent", ...ring(k.line) } as ViewStyle, ease]}>
-      <Icon name="FileDiff" size={14} color={c.foregroundMuted} />
-      {label ? <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: SANS }}>{label}</Text> : null}
-      <DiffStat c={c} add={add} del={del} size={12} bar={false} />
-    </View>
-  );
-  if (!onPress) return body(false);
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} hitSlop={8} onPress={onPress}>
-      {(st) => body(!!(st as Hover).hovered)}
-    </Pressable>
   );
 }
 
