@@ -4,6 +4,7 @@ import { addComposerItems } from "./composer";
 import { guarded } from "./boundary";
 import { HomeScreen } from "./home";
 import { MissionScreen } from "./mission";
+import { OnboardingScreen } from "./onboarding";
 import { NextScreen, installUnreadShortcut } from "./next";
 import { InboxScreen } from "./inbox";
 import { RecallScreen } from "./recall";
@@ -24,6 +25,7 @@ import { addLabTimeline } from "./lab";
 import { addTaintTimeline } from "./taint";
 import { WhyScreen } from "./why";
 import { parseWhyArg } from "../shared/provenance";
+import { isStep } from "../shared/onboarding";
 import { somedayAdd } from "../shared/harvest-contracts";
 import { applyFontOnce, installNextShortcut, installShortcuts, releaseLook, switchTheme, toggledTheme } from "./web";
 
@@ -146,6 +148,8 @@ export default function contribute(client: PluginClientContext) {
     client.addScreen({ id: "inbox", title: "Inbox", Component: guarded("Inbox", InboxScreen) }),
     client.addScreen({ id: "mission", title: "Mission Control", Component: guarded("Mission Control", MissionScreen) }),
     client.addScreen({ id: "next", title: "Next", Component: guarded("screen", NextScreen) }),
+    // ── 1.26 A1 ── the setup wizard: look, router, workflow, launch
+    client.addScreen({ id: "onboarding", title: "Set up Faro", Component: guarded("Set up Faro", OnboardingScreen) }),
     installNextShortcut(openNext),
     installUnreadShortcut(openUnread),
     installShortcuts(
@@ -276,6 +280,14 @@ export default function contribute(client: PluginClientContext) {
       onSelect: () => switchTheme(toggledTheme(), null, centre()),
     }),
     client.addCommandCenterItem({
+      id: "onboarding",
+      title: "Set up Faro",
+      icon: "Wand2",
+      keywords: ["onboarding", "setup", "wizard", "welcome", "first run", "configurar", "asistente", "bienvenida"],
+      context: "global",
+      onSelect: ({ openScreen }) => openScreen({ screenId: "onboarding", params: { n: String(Date.now()) } }),
+    }),
+    client.addCommandCenterItem({
       id: "settings",
       title: "Faro settings",
       icon: "Settings2",
@@ -362,6 +374,16 @@ export default function contribute(client: PluginClientContext) {
       argumentHint: "",
       context: "workspace",
       onSubmit: ({ openSettings }) => openSettings("faro"),
+    }),
+    client.addSlashCommand({
+      name: "onboarding",
+      description: "Open the setup wizard (look, router, workflow)",
+      argumentHint: "[look|router|workflow|ready]",
+      context: "workspace",
+      onSubmit: ({ args, openScreen }) => {
+        const step = args.trim().toLowerCase();
+        openScreen({ screenId: "onboarding", params: { ...(isStep(step) ? { step } : {}), n: String(Date.now()) } });
+      },
     }),
     client.addSlashCommand({
       name: "inbox",

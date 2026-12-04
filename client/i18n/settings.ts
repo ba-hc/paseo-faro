@@ -400,4 +400,10 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
     "Qué podría romper tu diff, por frontera, con una prueba L1–L5 de la comprobación del proyecto.",
   "Work out how to launch, drive and check this app end to end; saves .faro/verify.md.":
     "Averigua cómo arrancar, recorrer y comprobar esta app de punta a punta; guarda .faro/verify.md.",
+  // ── Onboarding: chat switches and the wizard (1.26) ──
+  "Inline Generative UI": "IU generativa en línea",
+  "Answers can carry small interactive cards: charts, tables, choices.": "Las respuestas pueden llevar pequeñas tarjetas interactivas: gráficos, tablas, opciones.",
+  "Compact ChatGPT-Web Chat": "Chat compacto estilo ChatGPT web",
+  "A narrower reading column and tighter turns.": "Una columna de lectura más estrecha y turnos más juntos.",
+  "Run Onboarding Wizard": "Abrir el asistente de configuración",
 };

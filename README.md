@@ -6,7 +6,7 @@ Faro is a [Paseo](https://paseo.sh) plugin for running many coding agents withou
 
 ![Home](docs/screenshots/home.png)
 
-**v1.25.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
+**v1.26.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
 
 [Why Faro](#why-faro) · [Showcase](#highlights--ui-showcase) · [Architecture](#architecture--measured-performance) · [Install](#install--first-steps) · [Commands](#slash-commands) · [Docs](#documentation)
 
@@ -20,6 +20,18 @@ Faro is a [Paseo](https://paseo.sh) plugin for running many coding agents withou
 - **No always-on prose.** A lead pays 1,208 tokens of Faro on turn 1, and a small Fastlane task pays 40. Summaries, questions and options are parsed from the agent's own last answer, so they cost no model call.
 
 ## Highlights & UI showcase
+
+### Onboarding
+
+A four-step setup wizard (Look & feel, Models & router, Workflow, Ready) sets the theme, the router and how agents interrupt you. Open it from Home's first-run banner or with `/onboarding`. Every choice is an existing setting you can change later.
+
+![Onboarding](docs/screenshots/onboarding.png)
+
+### Generative UI and Compact chat
+
+When an answer holds a table, a checklist or a `faro-ui` block, Faro draws it inline as widgets: sortable tables with CSV export, steps, KPIs, charts, comparisons and callouts. Compact chat, on by default, gives the transcript a tighter ChatGPT-web rhythm.
+
+![Generative UI in a compact chat](docs/screenshots/chat-genui.png)
 
 ### Mission Control swimlane
 
@@ -82,7 +94,7 @@ The main session never sees worker chatter, so it stays cheap and ready for your
 
 ### Measured on this tree
 
-Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1.0, measured with `scripts/bench-micro.mjs`, `scripts/bench-ab.mjs` and `scripts/soak-247.mjs`.
+Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1.0, measured with `scripts/bench-micro.mjs`, `scripts/bench-ab.mjs`, `scripts/soak-247.mjs` and `scripts/bench-perf.mjs`.
 
 | What | Result |
 |---|---|
@@ -95,13 +107,18 @@ Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1
 | WASM accelerator | `estimateTokens` **2.20×** p50 on a 1 MB source corpus, same count as JS (257,741 = 257,741) · `kgrams + winnow` fingerprints **1.74×** p95 |
 | Router decision | **0.032 ms** p50 / 0.109 ms p95 over 1,000 `route-sim` calls |
 | 24/7 soak | 400 cycles (80 h simulated): **0** errors, 0 unhandled rejections, 0 leaked claims or timers; 2,800 routes at 0.059 ms p50 |
+| Plugin activation (`contribute()`, 20 runs) | **0.96 ms** p50 (0.62 ms min, 4.43 ms p95). WASM init and the RAM guard are deferred with `setImmediate`; 0 deferred work leaked on unload |
+| Resident memory (`server/faro.bundle.js`, 2 s after activation) | **97.4 MB** RSS (27.2 MB heap used; 40.2 MB above Node's 57.2 MB baseline). The active `RamGuard` evicts caches above 160 MB (soft) and 200 MB (hard, then GC) |
+| Generative UI parser (`parseGenUi()`, 400 runs) | **0.0013 ms** p95 on plain prose, **0.054 ms** p95 across 5 inline widgets (`table`, `steps`, `kpi`, `chart`, `callout`), inside a 5.55 ms (180 Hz) frame budget |
+| 180 Hz CSS pipeline | **0** stepped keyframes, 0 hot `box-shadow` transitions, `content-visibility: auto` on user and assistant turns, `contain: layout style paint`, motion frozen by `data-faro-still` and `prefers-reduced-motion`. This covers Faro's CSS and render work; the frame rate you see still depends on the display and the host's Electron compositor |
+| Tool-log condenser (`compressToolOutput`) | **94.1 %** fewer tokens: 5,098 → 300 on a mixed npm, bundler, node-test and diff sample in 6.9 ms, keeping every error, `file:line`, count and exit code |
 
 ### The stack
 
 | Folder | Runs in | Holds |
 |---|---|---|
-| `client/` | Every Paseo app | The UI, written with React Native primitives so one codebase covers desktop, web, iOS and Android. Ships as `client/faro.bundle.js` (~1.85 MB). |
-| `server/` | The Paseo daemon | Hooks, routing, fleet, checks and RPCs. Ships as `server/faro.bundle.js` (~2.44 MB). |
+| `client/` | Every Paseo app | The UI, written with React Native primitives so one codebase covers desktop, web, iOS and Android. Ships as `client/faro.bundle.js` (~1.92 MB). |
+| `server/` | The Paseo daemon | Hooks, routing, fleet, checks and RPCs. Ships as `server/faro.bundle.js` (~2.45 MB). |
 | `shared/` | Both | Pure logic with no `node:*` imports, held to the invariants in [docs/INVARIANTS.md](docs/INVARIANTS.md). |
 | `native/` | Optional accelerators | `faro-core` (Rust → WASM: tokens, fingerprints) and `faro-native` (Rust sidecar: git). Prebuilt for win32-x64, linux-x64, linux-arm64 and darwin-arm64, each checked by SHA-256 against [the manifest](native/faro-native/manifest.json). Without them, Faro falls back to TypeScript and the `git` CLI. |
 
@@ -110,7 +127,7 @@ Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.25.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.26.0
 ```
 
 Faro ships prebuilt, so there's nothing to build and no npm install. To update, install the new tag and run `paseo plugin reload faro`.
@@ -154,6 +171,7 @@ First steps:
 | `/why <path>[:line]` | See which thread made a line, and what it was asked. |
 | `/someday <task>` | Keep a task for when there's spare quota. |
 | `/doctor` | Check the setup: CLIs, quotas, keys and the project check. |
+| `/onboarding [step]` | Open the setup wizard, optionally at a step: `look`, `router`, `workflow` or `ready`. |
 
 ## 24/7 operations & privacy
 

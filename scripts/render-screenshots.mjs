@@ -29,7 +29,7 @@ const SCALE = 2;
 register("../tests/cards-loader.mjs", import.meta.url);
 const load = (rel) => import(pathToFileURL(join(ROOT, rel)).href);
 
-const [tokens, depth, glyphs, caps, homeC, hero, themes, router, routeSim, routeSimUi, prices, swim, swimMath, telemetry, pstack, fleet, contracts] = await Promise.all([
+const [tokens, depth, glyphs, caps, homeC, hero, themes, router, routeSim, routeSimUi, prices, swim, swimMath, telemetry, pstack, fleet, contracts, onboarding, genui, routePresets] = await Promise.all([
   load("client/tokens.ts"),
   load("client/ui/depth.ts"),
   load("client/ui/glyphs.tsx"),
@@ -47,6 +47,9 @@ const [tokens, depth, glyphs, caps, homeC, hero, themes, router, routeSim, route
   load("shared/pstack.ts"),
   load("client/fleet.tsx").catch(() => load("client/fleet.ts")),
   load("shared/contracts.ts"),
+  load("shared/onboarding.ts"),
+  load("shared/genui.ts"),
+  load("shared/route-presets.ts"),
 ]);
 
 const { SANS, MONO, alpha, contrastRatio, legible, neutral, inkOn, R } = tokens;
@@ -1008,6 +1011,388 @@ function themesScene() {
   );
 }
 
+// ── Scene 7: Onboarding (1.26 Setup Assistant) ──────────────────────────────────────────────────
+
+/** An iOS/macOS switch, on or off, in the accent. */
+function toggle(on, accent, light) {
+  const track = on ? accent : light ? "rgba(20,24,36,.16)" : "rgba(255,255,255,.2)";
+  return `<span style="${css({ position: "relative", display: "block", flexShrink: 0, width: "38px", height: "22px", borderRadius: "999px", background: track, boxShadow: on ? "none" : "inset 0 0 0 .5px rgba(20,24,36,.12)" })}"><i style="${css({ position: "absolute", top: "2px", left: on ? "18px" : "2px", width: "18px", height: "18px", borderRadius: "50%", background: "#FFFFFF", boxShadow: "0 1px 3px rgba(0,0,0,.22), 0 0 0 .5px rgba(0,0,0,.06)" })}"></i></span>`;
+}
+
+function onboardingScene() {
+  const c = palette("glaciar");
+  const glass = homeC.HOME_GLASS.light;
+  // Secondary ink pushed to AA (the repo's own legible()) on the darkest patch of glaciar the sheet can sit over.
+  const midPatch = over("rgba(255,255,255,.72)", "#6f8296");
+  const g = { ...glass, ink2: legible(glass.ink2, { ...c, surface0: midPatch, surface1: midPatch, surface2: midPatch }) };
+  const ob = onboarding;
+  const draft = ob.defaultOnboardingDraft({ chatCompact: true, genUi: true, routeStrategy: "saver", routeSpend: "cheap", notifyPace: true }, { themeFamily: "glaciar", appearance: "light", motion: "full", language: "en" });
+  const step = "look";
+  const at = ob.stepIndex(step);
+  const accInk = c.accentInk;
+  const sheetBg = "rgba(255,255,255,.72)";
+  const cardBg = "rgba(255,255,255,.78)";
+  // Worst case for the frosted sheet: the painting behind it is pure black, then the inner card on top.
+  const sheetWorst = over(sheetBg, "#000000");
+  const cardWorst = over(cardBg, sheetWorst);
+  aa("onboarding", "ink on sheet (worst case)", g.ink, sheetWorst);
+  aa("onboarding", "secondary ink on sheet over glaciar", g.ink2, over(sheetBg, "#6f8296"));
+  aa("onboarding", "ink on card (worst case)", g.ink, cardWorst);
+  aa("onboarding", "secondary ink on card over glaciar", g.ink2, over(cardBg, over(sheetBg, "#6f8296")));
+  aa("onboarding", "accent ink on accent tint", accInk, over(alpha(c.accent, 0.12), "#FFFFFF"));
+  aa("onboarding", "continue label on accent", inkOn(c.accent), c.accent);
+
+  // The router step's live preview: the preset the draft holds, its real prefs, the real build ladder.
+  const posture = ob.presetRoutingValues(draft.preset);
+  const prefs = routePresets.prefsFromValues({ routeStrategy: posture.routeStrategy, routeReserve: posture.routeReserve, routeOpencode: posture.routeOpencode, routeSpend: draft.routeSpend, routeOverrides: {}, routeWorkhorses: [...contracts.DEFAULT_WORKHORSES], routeBlocked: [] });
+  const ladder = routeSim.cascadeLadder(PROVIDERS, QUOTAS, prefs, "build", { now: NOW });
+  const autoPick = routeSim.routeSimulate(PROVIDERS, QUOTAS, prefs, "build", { now: NOW, cheap: posture.cascade === "fast-first" }).picked;
+  const lead = posture.cascade === "fast-first" ? "fast" : posture.cascade === "frontier-first" ? "frontier" : "balanced";
+
+  // The launch step's chips, from a doctor report shaped like the real one.
+  const ready = ob.readinessSummary({
+    doctor: [
+      { area: "Native sidecar", ok: true, detail: "0.1.0" },
+      { area: "WASM core", ok: true, detail: "Loaded" },
+      { area: "Memory (RSS)", ok: true, detail: "97.9 MB RSS" },
+    ],
+    fleet: { providers: PROVIDERS.map((p) => ({ enabled: p.enabled, status: p.status })) },
+  });
+  const chipIds = ["native", "wasm", "memory"];
+  const chips = ready.chips.filter((x) => chipIds.includes(x.id));
+  const okInk = legible(c.statusSuccess, { ...c, surface0: over(alpha(c.statusSuccess, 0.1), cardWorst), surface1: cardWorst, surface2: cardWorst });
+  aa("onboarding", "ready chip ink", okInk, over(alpha(c.statusSuccess, 0.1), cardWorst));
+
+  // Header: the four steps as a segmented progress.
+  const stepper = ob.ONBOARDING_STEPS.map((s, i) => {
+    const on = i === at;
+    const done = i < at;
+    const dot = `<span class="row num" style="${css({ width: "22px", height: "22px", flexShrink: 0, justifyContent: "center", borderRadius: "50%", fontSize: "11.5px", fontWeight: 650, background: on ? c.accent : done ? alpha(c.accent, 0.14) : "rgba(20,24,36,.06)", color: on ? inkOn(c.accent) : done ? accInk : g.ink2, boxShadow: on ? `0 4px 10px -4px ${alpha(c.accent, 0.8)}` : "inset 0 0 0 .5px rgba(20,24,36,.08)" })}">${done ? icon("Check", accInk, 12, 2.4) : i + 1}</span>`;
+    return `<div class="row" style="${css({ flex: 1, minWidth: 0, gap: "9px", height: "40px", padding: "0 12px", borderRadius: "11px", background: on ? "rgba(255,255,255,.96)" : "transparent", boxShadow: on ? hero.ACTIVE_PILL_LIFT : "none" })}">${dot}<span style="font-size:13px;font-weight:${on ? 650 : 500};color:${on ? g.ink : g.ink2};white-space:nowrap">${esc(ob.STEP_TITLE[s])}</span></div>`;
+  }).join("");
+  const progress = `<div style="height:3px;border-radius:2px;background:rgba(20,24,36,.07);overflow:hidden"><div style="width:${((at + 1) / ob.ONBOARDING_STEPS.length) * 100}%;height:100%;border-radius:2px;background:${c.accent}"></div></div>`;
+
+  const label = (t) => `<div class="micro" style="color:${g.ink2}">${esc(t)}</div>`;
+  const group = (inner, extra = "") => `<div class="col" style="${css({ borderRadius: "14px", background: cardBg, boxShadow: `inset 0 0 0 .5px rgba(20,24,36,.08), ${depth.depthTokens(c.surface0, c.accent).surface.shadow}` })};${extra}">${inner}</div>`;
+  const divider = `<div style="height:1px;margin:0 14px;background:rgba(20,24,36,.07)"></div>`;
+  const seg = (options, value) =>
+    `<div class="row" data-audit-row style="gap:2px;padding:3px;border-radius:10px;background:rgba(20,24,36,.055);box-shadow:inset 0 0 0 .5px rgba(20,24,36,.06)">${options
+      .map((o) => {
+        const on = o.key === value;
+        return `<span class="row" style="${css({ gap: "6px", height: "28px", padding: "0 12px", borderRadius: "8px", background: on ? "#FFFFFF" : "transparent", boxShadow: on ? "0 1px 3px rgba(20,24,36,.12), 0 0 0 .5px rgba(20,24,36,.06)" : "none", fontSize: "12.5px", fontWeight: on ? 600 : 500, color: on ? g.ink : g.ink2, whiteSpace: "nowrap" })}">${o.icon ? icon(o.icon, on ? g.ink : g.ink2, 13) : ""}${esc(o.label)}</span>`;
+      })
+      .join("")}</div>`;
+  const toggleRow = (title, hint, on) =>
+    `<div class="row" style="gap:12px;padding:11px 14px"><div class="col" style="flex:1;min-width:0;gap:2px"><span style="font-size:13px;font-weight:600;color:${g.ink}">${esc(title)}</span><span style="font-size:11.5px;line-height:15px;color:${g.ink2}">${esc(hint)}</span></div>${toggle(on, c.accent, true)}</div>`;
+
+  // Left column: the paintings, appearance, motion and the chat toggles.
+  const fams = themes.FARO_FAMILIES.filter((f) => themes.themeByKey(f.light)?.scenery).slice(0, 8);
+  const tiles = fams
+    .map((f) => {
+      const on = f.key === draft.themeFamily;
+      const scenery = themes.themeByKey(f.light).scenery;
+      return `<div class="col" style="min-width:0;gap:5px"><div style="${css({ position: "relative", height: "58px", borderRadius: "10px", overflow: "hidden", boxShadow: on ? `0 0 0 2px #FFFFFF, 0 0 0 4px ${c.accent}` : "inset 0 0 0 .5px rgba(0,0,0,.12), 0 1px 2px rgba(20,24,36,.08)" })}"><img src="${wallpaper(scenery, true)}" alt="" style="width:100%;height:100%;object-fit:cover">${on ? `<span class="row" style="position:absolute;right:5px;top:5px;width:18px;height:18px;justify-content:center;border-radius:50%;background:${c.accent}">${icon("Check", inkOn(c.accent), 11, 2.4)}</span>` : ""}</div><span style="font-size:11.5px;font-weight:${on ? 650 : 500};color:${on ? g.ink : g.ink2};white-space:nowrap;text-align:center">${esc(f.name)}</span></div>`;
+    })
+    .join("");
+  const motionOpts = [
+    { key: "smooth", label: `${depth.MOTION_HZ}Hz Smooth`, icon: "Activity" },
+    { key: "reduced", label: "Reduced", icon: "Timer" },
+  ];
+  const left = `<div class="col" style="flex:1.08;min-width:0;gap:12px">
+    ${label("Painting")}
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px 10px">${tiles}</div>
+    ${group(`<div class="row" style="gap:12px;padding:11px 14px"><div class="col" style="flex:1;min-width:0;gap:2px"><span style="font-size:13px;font-weight:600;color:${g.ink}">Appearance</span><span style="font-size:11.5px;color:${g.ink2}">Auto follows your system</span></div>${seg([{ key: "light", label: "Light", icon: "Sun" }, { key: "dark", label: "Dark", icon: "Moon" }, { key: "auto", label: "Auto" }], draft.appearance)}</div>${divider}
+      <div class="row" style="gap:12px;padding:11px 14px"><div class="col" style="flex:1;min-width:0;gap:2px"><span style="font-size:13px;font-weight:600;color:${g.ink}">Motion</span><span class="num" style="font-size:11.5px;color:${g.ink2};white-space:nowrap">${depth.FRAME_BUDGET_MS} ms frame budget, springs on</span></div>${seg(motionOpts, draft.motion)}</div>`)}
+    ${group(`${toggleRow("Compact Chat", "ChatGPT-style column, tighter rows", draft.chatCompact)}${divider}${toggleRow("Generative UI", "Tables, KPIs and charts drawn inline in answers", draft.genUi)}`)}
+  </div>`;
+
+  // Right column: the live previews of steps 2 and 4.
+  const rungs = routeSimUi.CASCADE_RUNGS.map((r) => {
+    const pick = ladder[r.key];
+    const price = pick ? ob.rungPrice(prices.blendedCostPerM(pick.lane.provider, pick.lane.model ?? null)) : "None";
+    const on = r.key === lead;
+    const tierIcon = r.key === "fast" ? "Zap" : r.key === "balanced" ? "Scale" : "Sparkles";
+    return `<div class="col" data-audit-fit style="${css({ flex: 1, minWidth: 0, gap: "7px", padding: "11px 12px", borderRadius: "12px", background: on ? "#FFFFFF" : "rgba(255,255,255,.6)", boxShadow: on ? `0 0 0 1.5px ${c.accent}, 0 6px 16px -8px ${alpha(c.accent, 0.6)}` : "inset 0 0 0 .5px rgba(20,24,36,.09)" })}">
+      <div class="row" style="gap:5px">${icon(tierIcon, on ? accInk : g.ink2, 12)}<span class="micro" style="color:${on ? accInk : g.ink2}">${esc(r.label)}</span></div>
+      <div class="num" style="font-size:17px;line-height:20px;font-weight:650;letter-spacing:-.3px;color:${g.ink};white-space:nowrap">${esc(price)}</div>
+      <div class="row" style="gap:6px;min-width:0;align-items:flex-start"><i style="display:block;flex-shrink:0;width:7px;height:7px;margin-top:4px;border-radius:50%;background:${pick ? fleet.vendorColor(pick.lane.vendor) : g.ink2}"></i><span style="min-width:0;font-size:11.5px;line-height:15px;color:${g.ink2}">${esc(pick ? (pick.lane.modelLabel ?? pick.lane.model) : "No model")}</span></div>
+    </div>`;
+  }).join("");
+  const presets = ob.ROUTING_PRESETS.map((p) => {
+    const on = p === draft.preset;
+    return `<span class="row" style="${css({ height: "26px", padding: "0 10px", borderRadius: "999px", fontSize: "12px", fontWeight: on ? 650 : 500, color: on ? accInk : g.ink2, background: on ? alpha(c.accent, 0.12) : "rgba(20,24,36,.05)", boxShadow: on ? `inset 0 0 0 .5px ${alpha(c.accent, 0.35)}` : "none", whiteSpace: "nowrap" })}">${esc(ob.PRESET_COPY[p].label)}</span>`;
+  }).join("");
+  const chipHtml = chips
+    .map((x) => {
+      const ok = x.state === "ok";
+      const name = x.id === "native" ? "Native" : x.id === "memory" ? "RAM" : x.label;
+      const detail = x.id === "memory" ? `${x.detail.split(" / ")[0]} < ${ob.MEMORY_TARGET_MB} MB` : x.id === "wasm" ? x.detail : x.detail;
+      return `<span class="row num" data-audit-fit style="${css({ flex: 1, minWidth: 0, gap: "8px", height: "48px", padding: "0 11px", borderRadius: "10px", background: ok ? over(alpha(c.statusSuccess, 0.1), cardWorst) : "rgba(20,24,36,.05)", boxShadow: `inset 0 0 0 .5px ${alpha(c.statusSuccess, 0.3)}`, whiteSpace: "nowrap" })}">${icon(ok ? "CircleCheck" : "CircleAlert", okInk, 15)}<span class="col" style="min-width:0;gap:1px"><span style="font-size:12.5px;line-height:16px;font-weight:650;color:${g.ink}">${esc(name)}</span><span style="font-size:11.5px;line-height:15px;color:${okInk}">${esc(detail)}</span></span></span>`;
+    })
+    .join("");
+  const right = `<div class="col" style="flex:1;min-width:0;gap:12px">
+    ${label("Live preview")}
+    ${group(`<div class="col" style="gap:12px;padding:14px">
+      <div class="row" style="gap:8px">${glyphSvg("router", accInk, 15)}<span style="font-size:13px;font-weight:650;color:${g.ink}">Quality / price cascade</span><span style="flex:1"></span><span style="font-size:11.5px;color:${g.ink2}">for a build</span></div>
+      <div class="row" data-audit-row style="gap:6px">${presets}</div>
+      <div class="row" data-audit-row style="gap:8px;align-items:stretch">${rungs}</div>
+      <div class="row" style="gap:6px;font-size:11.5px;color:${g.ink2};white-space:nowrap">${icon("Play", g.ink2, 11)}<span>Auto would start <b style="font-weight:600;color:${g.ink}">${esc(short(autoPick) ?? "—")}</b>, climbing only when checks fail</span></div>
+    </div>`)}
+    ${group(`<div class="col" style="gap:11px;padding:14px">
+      <div class="row" style="gap:8px">${icon("CircleCheck", okInk, 15)}<span style="font-size:13px;font-weight:650;color:${g.ink}">Readiness</span><span style="flex:1"></span><span class="num" style="font-size:11.5px;color:${g.ink2}">${ready.issues === 0 ? "All clear" : `${ready.issues} to fix`}</span></div>
+      <div class="row" data-audit-row style="gap:8px">${chipHtml}</div>
+      <div class="row num" style="gap:6px;font-size:11.5px;color:${g.ink2};white-space:nowrap"><span class="mono" style="font-size:11px;color:${g.ink}">${esc(ob.KEY_COMMANDS.slice(0, 3).join("  "))}</span><span>ready in every chat</span></div>
+    </div>`)}
+  </div>`;
+
+  const display = c.theme.display;
+  const sheet = `<div class="col" style="${css({ position: "absolute", zIndex: 3, left: "50%", top: "62px", transform: "translateX(-50%)", width: "1080px", padding: "24px 28px 22px", gap: "18px", borderRadius: "28px", background: sheetBg, backdropFilter: "blur(40px) saturate(1.8)", boxShadow: `inset 0 0 0 .5px rgba(255,255,255,.85), ${depth.specularTop(true)}, ${depth.depthTokens(c.surface0, c.accent).floating.shadow}` })}">
+    <div class="row" style="gap:14px">
+      <div class="row" style="width:44px;height:44px;justify-content:center;border-radius:12px;background:#FFFFFF;box-shadow:${depth.specularTop(true)}, 0 0 0 .5px rgba(20,24,36,.1), 0 4px 12px -4px rgba(20,24,36,.2)">${glyphSvg("orchestrate", accInk, 24, 1.6)}</div>
+      <div class="col" style="gap:3px"><div style="font-family:${display.family};font-weight:${display.weight};font-size:24px;line-height:28px;letter-spacing:${(display.em * 24).toFixed(2)}px;color:${g.ink}">Welcome to Faro 1.26</div><div style="font-size:13px;color:${g.ink2}">Four quick steps. Every choice maps to a setting you can change later.</div></div>
+      <div style="flex:1"></div>
+      <span class="num" style="font-size:12px;color:${g.ink2};white-space:nowrap">Step ${at + 1} of ${ob.ONBOARDING_STEPS.length}</span>
+    </div>
+    <div class="col" style="gap:8px"><div class="row" data-audit-row style="gap:4px;padding:4px;border-radius:14px;background:rgba(20,24,36,.045);box-shadow:inset 0 0 0 .5px rgba(20,24,36,.06)">${stepper}</div>${progress}</div>
+    <div class="row" data-audit-row style="gap:24px;align-items:flex-start">${left}${right}</div>
+    <div class="row" style="gap:10px;padding-top:2px">
+      <span style="font-size:13px;font-weight:500;color:${g.ink2}">Skip setup</span>
+      <div style="flex:1"></div>
+      <span class="row" style="height:36px;padding:0 16px;border-radius:10px;background:rgba(255,255,255,.9);box-shadow:0 0 0 .5px rgba(20,24,36,.12), 0 1px 2px rgba(20,24,36,.06);font-size:13px;font-weight:600;color:${g.ink2}">Back</span>
+      <span class="row" style="gap:6px;height:36px;padding:0 18px;border-radius:10px;background:${c.accent};box-shadow:0 8px 18px -8px ${alpha(c.accent, 0.9)};font-size:13px;font-weight:650;color:${inkOn(c.accent)}">Continue${icon("ChevronRight", inkOn(c.accent), 14, 2.2)}</span>
+    </div>
+  </div>`;
+  const backdrop = `
+  <img src="${wallpaper("glaciar")}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
+  <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,0) 40%,rgba(20,24,36,.14))"></div>`;
+  return page(
+    "onboarding",
+    ``,
+    desk("glaciar", "filter:blur(26px) saturate(1.1) brightness(.92)") + windowFrame({ light: true, title: "Faro Setup", titleColor: g.ink, bar: "position:absolute;left:0;right:0;top:0", body: backdrop + sheet, style: `background:${c.surface0}` }),
+  );
+}
+
+// ── Scene 8: Compact chat with Generative UI ────────────────────────────────────────────────────
+
+/** The prose half of an answer, as the compact chat draws it: paragraphs, **bold** and `code`. */
+function proseHtml(text, c, k) {
+  const inline = (s) =>
+    esc(s)
+      .replace(/\*\*(.+?)\*\*/g, `<b style="font-weight:650">$1</b>`)
+      .replace(/`([^`]+)`/g, `<code class="mono" style="font-size:12.5px;padding:1px 5px;border-radius:5px;background:${k.code};box-shadow:inset 0 0 0 .5px ${k.line2}">$1</code>`);
+  return text
+    .split(/\n{2,}/)
+    .map((p) => `<p style="font-size:14px;line-height:22px;color:${c.foreground}">${inline(p.replace(/\n/g, " "))}</p>`)
+    .join("");
+}
+
+function chatGenUiScene() {
+  const c = palette("aurora");
+  const k = c.n;
+  const muted = c.foregroundMuted;
+  const card = k.raised;
+  const tile = over("rgba(255,255,255,.045)", card);
+  const accInk = legible(c.accent, { ...c, surface0: card, surface1: card, surface2: card });
+  const goodInk = legible(c.statusSuccess, { ...c, surface0: tile, surface1: tile, surface2: tile });
+  const pill = over("rgba(255,255,255,.07)", c.surface0);
+  aa("chat-genui", "page text", c.foreground, c.surface0);
+  aa("chat-genui", "page muted", muted, c.surface0);
+  aa("chat-genui", "sidebar muted", muted, c.theme.colors.sidebar);
+  aa("chat-genui", "user pill", c.foreground, pill);
+  aa("chat-genui", "muted on widget card", muted, card);
+  aa("chat-genui", "muted on KPI tile", muted, tile);
+  aa("chat-genui", "good delta on KPI tile", goodInk, tile);
+  aa("chat-genui", "accent ink on widget card", accInk, card);
+  aa("chat-genui", "inline code", c.foreground, k.code);
+
+  const hz = depth.MOTION_HZ;
+  const answer = [
+    "Here is the **v1.26 performance pass**, measured on the bench host against `claude -p` and a plain Paseo install.",
+    "",
+    "```faro-ui",
+    JSON.stringify({
+      kind: "kpi",
+      items: [
+        { label: "Init", value: "0.68 ms", delta: "−41%", tone: "good" },
+        { label: "RAM (RSS)", value: "97.9 MB", delta: `< ${onboarding.MEMORY_TARGET_MB} MB`, tone: "good" },
+        { label: "Token trim", value: "94.1%", delta: "vs plain Paseo", tone: "good" },
+        { label: "Motion", value: `${hz} Hz`, delta: `${depth.FRAME_BUDGET_MS} ms frame` },
+      ],
+    }),
+    "```",
+    "",
+    "| Task | Routed to | Tokens | Cost | Time |",
+    "|---|---|---|---|---|",
+    "| Plan Gantt layout | Sonnet 5.5 | 4,880 | Plan | 12 s |",
+    "| Build swimlane RPC | DeepSeek v4.1 Flash | 18,420 | $0.009 | 41 s |",
+    "| Review diff | GPT-6.1 Sol | 9,310 | Plan | 22 s |",
+    "| Fix bar clamp | DeepSeek v4.1 Flash Free | 6,105 | $0 | 17 s |",
+    "",
+    "```faro-ui",
+    JSON.stringify({
+      kind: "chart",
+      title: "Turn-1 prompt tokens",
+      subtitle: "Same task, same repo · lower is better",
+      unit: "k",
+      items: [
+        { label: "Faro", value: 2.1, tone: "good" },
+        { label: "Claude Code", value: 14.8 },
+        { label: "Plain Paseo", value: 35.6 },
+      ],
+    }),
+    "```",
+    "",
+    "Faro sends **94.1% fewer** turn-1 tokens than plain Paseo; the table sorts by any column and copies as CSV.",
+  ].join("\n");
+  const parsed = genui.parseGenUi(answer);
+  if (!parsed) throw new Error("parseGenUi found no widgets in the chat-genui answer");
+  const card0 = genui.genuiCard.parse(parsed);
+  const kinds = card0.segments.map((s) => (s.kind === "widget" ? s.widget.kind : "prose")).join(",");
+  if (kinds !== "prose,kpi,table,chart,prose") throw new Error(`chat-genui: unexpected segments ${kinds}`);
+
+  const widgetCard = (inner, extra = "") => `<div class="col" style="${css({ minWidth: 0, borderRadius: "14px", background: card, boxShadow: `inset 0 0 0 .5px ${k.line}, ${depth.depthTokens(c.surface0, c.accent).surface.shadow}` })};${extra}">${inner}</div>`;
+  const miniBtn = (ic, text) => `<span class="row" style="gap:5px;height:24px;padding:0 9px;border-radius:7px;background:${k.well};box-shadow:inset 0 0 0 .5px ${k.line};font-size:11.5px;font-weight:500;color:${c.foreground};white-space:nowrap">${icon(ic, c.foreground, 12)}${esc(text)}</span>`;
+  ICONS.Copy ??= ["M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"];
+  ICONS.ArrowDownUp ??= ["M7 4v16", "M3.5 16.5L7 20l3.5-3.5", "M17 20V4", "M13.5 7.5L17 4l3.5 3.5"];
+  ICONS.ArrowDown ??= ["M12 5v13.5", "M6 12.5l6 6 6-6"];
+  ICONS.Plus ??= ["M12 5v14", "M5 12h14"];
+  ICONS.PanelLeft ??= ["M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z", "M9.5 4v16"];
+  ICONS.Mic ??= ["M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z", "M5.5 11a6.5 6.5 0 0 0 13 0", "M12 17.5V21"];
+
+  const renderWidget = (w) => {
+    if (w.kind === "kpi") {
+      const tiles = w.items
+        .map((it) => {
+          const tone = it.tone === "good" ? goodInk : muted;
+          return `<div class="col" style="${css({ flex: 1, minWidth: 0, gap: "3px", padding: "11px 13px", borderRadius: "12px", background: tile, boxShadow: `inset 0 1px 0 0 rgba(255,255,255,.06), inset 0 0 0 .5px ${k.line}` })}"><span class="micro" style="color:${muted}">${esc(it.label)}</span><span class="num" style="font-size:22px;line-height:26px;font-weight:650;letter-spacing:-.5px;color:${c.foreground};white-space:nowrap">${esc(String(it.value))}</span>${it.delta ? `<span class="num row" style="gap:4px;font-size:11.5px;color:${tone};white-space:nowrap">${it.tone === "good" ? icon("ArrowDown", tone, 11, 2) : ""}${esc(it.delta)}</span>` : ""}</div>`;
+        })
+        .join("");
+      return `<div class="row" data-audit-row style="gap:8px">${tiles}</div>`;
+    }
+    if (w.kind === "table") {
+      const sortCol = w.columns.indexOf("Tokens");
+      const rows = genui.sortRows(genui.filterRows(w.rows, ""), sortCol, "desc");
+      const right = new Set(w.alignRight ?? []);
+      const csvLines = genui.tableToCsv(w.columns, rows).split("\n").length;
+      const tmpl = "minmax(0,1.35fr) minmax(0,1.75fr) minmax(0,.7fr) minmax(0,.6fr) minmax(0,.45fr)";
+      const th = w.columns
+        .map((col, i) => {
+          const on = i === sortCol;
+          return `<span class="row" style="gap:4px;min-width:0;${right.has(i) ? "justify-content:flex-end;" : ""}font-size:11px;font-weight:600;letter-spacing:.3px;text-transform:uppercase;color:${on ? accInk : muted};white-space:nowrap">${esc(col)}${on ? icon("ArrowDown", accInk, 11, 2.2) : icon("ArrowDownUp", muted, 10, 1.8)}</span>`;
+        })
+        .join("");
+      const tr = rows
+        .map(
+          (r, ri) =>
+            `<div style="display:grid;grid-template-columns:${tmpl};gap:10px;align-items:center;height:38px;padding:0 14px;${ri ? `border-top:1px solid ${k.line2}` : ""}">${r
+              .map((cell, i) => {
+                const lane = i === 1;
+                const vendor = /Sonnet/.test(cell) ? "anthropic" : /GPT/.test(cell) ? "openai" : "deepseek";
+                return `<span class="${right.has(i) ? "num" : ""}" data-audit-fit style="min-width:0;${right.has(i) ? "text-align:right;" : ""}font-size:12px;color:${i === 0 ? c.foreground : i === 2 ? c.foreground : muted};font-weight:${i === 0 ? 550 : 400};white-space:nowrap;${lane ? "display:flex;align-items:center;gap:6px" : ""}">${lane ? `<i style="display:block;flex-shrink:0;width:6px;height:6px;border-radius:50%;background:${fleet.vendorColor(vendor)}"></i>` : ""}${esc(cell)}</span>`;
+              })
+              .join("")}</div>`,
+        )
+        .join("");
+      return widgetCard(`
+        <div class="row" style="gap:8px;padding:10px 12px 10px 14px">${icon("LayoutGrid", muted, 13)}<span class="num" style="font-size:12.5px;font-weight:650;color:${c.foreground};white-space:nowrap">${esc(w.title ?? `${w.rows.length} rows`)}</span><span style="flex:1"></span>
+          <span class="row" style="gap:6px;width:132px;height:24px;padding:0 9px;border-radius:999px;background:${k.well};box-shadow:inset 0 0 0 .5px ${k.line};font-size:11.5px;color:${muted};white-space:nowrap">${icon("Search", muted, 11)}Filter rows</span>
+          ${miniBtn("Copy", "Copy CSV")}</div>
+        <div style="display:grid;grid-template-columns:${tmpl};gap:10px;align-items:center;height:30px;padding:0 14px;border-top:1px solid ${k.line2};border-bottom:1px solid ${k.line2};background:${k.well}">${th}</div>
+        ${tr}
+        <div class="num" data-csv-lines="${csvLines}" style="height:6px"></div>`);
+    }
+    if (w.kind === "chart") {
+      const max = Math.max(...w.items.map((i) => i.value));
+      const W0 = 268;
+      const bars = w.items
+        .map((it, i) => {
+          const y = 8 + i * 44;
+          const bw = Math.max(4, (it.value / max) * (W0 - 112));
+          const good = it.tone === "good";
+          const col = good ? c.accent : alpha(c.foreground, 0.28);
+          return `<text x="0" y="${y + 13}" fill="${good ? c.foreground : muted}" font-size="12" font-weight="${good ? 650 : 500}" font-family="${SANS.replace(/"/g, "'")}">${esc(it.label)}</text>
+            <rect x="0" y="${y + 19}" width="${W0 - 52}" height="7" rx="3.5" fill="${alpha(c.foreground, 0.07)}"/>
+            <rect x="0" y="${y + 19}" width="${bw.toFixed(1)}" height="7" rx="3.5" fill="${col}"/>
+            <text x="${W0}" y="${y + 26}" text-anchor="end" fill="${good ? accInk : c.foreground}" font-size="12" font-weight="650" font-family="${SANS.replace(/"/g, "'")}" style="font-variant-numeric:tabular-nums">${it.value.toFixed(1)}${esc(w.unit ?? "")}</text>`;
+        })
+        .join("");
+      const svgH = 8 + w.items.length * 44;
+      const ratio = (1 - w.items[0].value / max) * 100;
+      return widgetCard(`<div class="col" style="gap:10px;padding:12px 14px 14px">
+          <div class="row" style="gap:8px">${icon("Activity", muted, 13)}<span style="font-size:12.5px;font-weight:650;color:${c.foreground};white-space:nowrap">${esc(w.title)}</span></div>
+          <div style="font-size:11.5px;color:${muted};margin-top:-6px">${esc(w.subtitle)}</div>
+          <svg width="${W0}" height="${svgH}" viewBox="0 0 ${W0} ${svgH}" shape-rendering="geometricPrecision" style="display:block;overflow:visible" aria-label="${esc(w.title)}">${bars}</svg>
+          <div class="row num" style="gap:6px;font-size:11.5px;color:${goodInk};white-space:nowrap">${icon("ArrowDown", goodInk, 11, 2)}${ratio.toFixed(1)}% fewer than ${esc(w.items[w.items.length - 1].label)}</div>
+        </div>`, "flex-shrink:0;width:296px");
+    }
+    return "";
+  };
+
+  const segs = card0.segments;
+  const prose0 = proseHtml(segs[0].text, c, k);
+  const kpi = renderWidget(segs[1].widget);
+  const table = renderWidget(segs[2].widget);
+  const chart = renderWidget(segs[3].widget);
+  const prose1 = proseHtml(segs[4].text, c, k);
+
+  const recents = [
+    ["Faro 1.26 perf pass", true],
+    ["Swimlane Gantt for Mission Control", false],
+    ["Route-sim presets copy", false],
+    ["Blast radius on contracts.ts", false],
+    ["Onboarding wizard polish", false],
+    ["WASM core cold start", false],
+    ["Theme family contrast audit", false],
+  ];
+  const sidebar = `<div class="col" style="width:232px;flex-shrink:0;padding:10px 10px 12px;gap:2px;background:${c.theme.colors.sidebar};border-right:1px solid ${k.line2}">
+    <div class="row" style="gap:8px;height:34px;padding:0 10px;border-radius:9px;color:${c.foreground};font-size:13px;font-weight:600;background:${k.well};box-shadow:inset 0 0 0 .5px ${k.line}">${icon("Plus", c.foreground, 14, 2)}New chat<span style="flex:1"></span><span class="mono" style="font-size:10.5px;color:${muted}">⌘N</span></div>
+    <div class="row" style="gap:8px;height:32px;margin-top:4px;padding:0 10px;color:${muted};font-size:12.5px">${icon("Search", muted, 13)}Search chats</div>
+    <div class="micro" style="padding:14px 10px 6px;color:${muted}">Today</div>
+    ${recents.map(([t, on]) => `<div class="row" style="height:32px;padding:0 10px;border-radius:8px;${on ? `background:${k.sel}` : ""};font-size:12.5px;font-weight:${on ? 600 : 450};color:${on ? c.foreground : muted};white-space:nowrap">${esc(t)}</div>`).join("")}
+    <div style="flex:1"></div>
+    <div class="row" style="gap:9px;height:40px;padding:0 10px;border-radius:9px;border-top:1px solid ${k.line2}">${glyphSvg("orchestrate", accInk, 15)}<span style="font-size:12.5px;font-weight:600;color:${c.foreground}">paseo-faro</span><span style="flex:1"></span>${icon("Settings", muted, 14)}</div>
+  </div>`;
+  aa("chat-genui", "sidebar selection", c.foreground, over(k.sel, c.theme.colors.sidebar));
+
+  const userPill = `<div style="align-self:flex-end;max-width:560px;padding:9px 15px;border-radius:18px;background:${pill};box-shadow:inset 0 0 0 .5px rgba(255,255,255,.14), inset 0 1px 0 0 rgba(255,255,255,.06);backdrop-filter:blur(20px);color:${c.foreground};font-size:14px;line-height:21px">Benchmark the 1.26 build against Claude Code and plain Paseo, and show me where the tokens go.</div>`;
+  const assistantHead = `<div class="row" style="gap:8px"><span class="row" style="width:22px;height:22px;justify-content:center;border-radius:7px;background:${alpha(c.accent, 0.16)}">${glyphSvg("orchestrate", accInk, 14)}</span><span style="font-size:12.5px;font-weight:600;color:${c.foreground}">Faro</span><span class="num" style="font-size:11.5px;color:${muted}">Sonnet 5.5 · 4 widgets · 1.9 s</span></div>`;
+  aa("chat-genui", "accent ink on avatar tint", accInk, over(alpha(c.accent, 0.16), c.surface0));
+
+  const composer = `<div class="row" style="gap:8px;height:48px;padding:0 8px 0 10px;border-radius:16px;background:${card};box-shadow:${k.shadowComp}">
+    <span class="row" style="width:30px;height:30px;justify-content:center;border-radius:9px;color:${muted}">${icon("Paperclip", muted, 16)}</span>
+    <span style="flex:1;min-width:0;font-size:14px;color:${muted};white-space:nowrap">Ask a follow-up…</span>
+    <span class="row" style="gap:6px;height:28px;padding:0 10px;border-radius:999px;background:${k.well};box-shadow:inset 0 0 0 .5px ${k.line};font-size:12px;color:${c.foreground};white-space:nowrap">${glyphSvg("router", muted, 13)}Auto${icon("ChevronDown", muted, 12)}</span>
+    <span class="row" style="width:30px;height:30px;justify-content:center;border-radius:9px">${icon("Mic", muted, 15)}</span>
+    <span class="row" style="width:32px;height:32px;justify-content:center;border-radius:50%;background:${c.accent};box-shadow:0 6px 16px -6px ${alpha(c.accent, 0.8)}">${icon("ArrowUp", inkOn(c.accent), 16, 2.2)}</span>
+  </div>`;
+  aa("chat-genui", "composer placeholder", muted, card);
+  aa("chat-genui", "send arrow", inkOn(c.accent), c.accent);
+
+  const main = `<div class="col" style="flex:1;min-width:0;position:relative">
+    <div class="row" style="gap:10px;height:44px;flex-shrink:0;padding:0 20px 0 18px;border-bottom:1px solid ${k.line2}">${icon("PanelLeft", muted, 15)}<span style="font-size:13px;font-weight:600;color:${c.foreground}">Faro 1.26 perf pass</span><span style="flex:1"></span><span class="row num" style="gap:6px;height:24px;padding:0 9px;border-radius:999px;background:${k.well};box-shadow:inset 0 0 0 .5px ${k.line};font-size:11.5px;color:${muted};white-space:nowrap"><i style="display:block;width:6px;height:6px;border-radius:50%;background:${c.statusSuccess}"></i>Compact · GenUI on</span></div>
+    <div class="col" data-audit-fit style="flex:1;min-height:0;overflow:hidden;align-items:center;padding:18px 32px 0">
+      <div class="col" style="width:820px;max-width:100%;gap:18px">
+        ${userPill}
+        ${assistantHead}
+        <div class="col" style="gap:16px;padding-left:30px">
+          ${prose0}
+          ${kpi}
+          <div class="row" data-audit-row style="gap:10px;align-items:flex-start"><div style="flex:1;min-width:0">${table}</div>${chart}</div>
+          ${prose1}
+        </div>
+      </div>
+    </div>
+    <div class="col" style="align-items:center;padding:10px 32px 16px"><div style="width:820px;max-width:100%">${composer}</div></div>
+  </div>`;
+
+  const body = `<div class="row" style="position:absolute;inset:44px 0 0 0;align-items:stretch">${sidebar}${main}</div>`;
+  return page(
+    "chat-genui",
+    ``,
+    desk("aurora", "filter:blur(10px) saturate(1.15) brightness(.85)") + windowFrame({ light: false, title: "Faro — Chat", titleColor: muted, bar: `position:absolute;left:0;right:0;top:0;background:${c.theme.colors.sidebar};border-bottom:1px solid ${k.line2}`, body, style: `background:${c.surface0}` }),
+  );
+}
+
 // ── Server, Edge, audit ─────────────────────────────────────────────────────────────────────────
 
 const SCENES = {
@@ -1017,6 +1402,8 @@ const SCENES = {
   "route-sim": routeScene,
   "review-interrogate": reviewScene,
   themes: themesScene,
+  onboarding: onboardingScene,
+  "chat-genui": chatGenUiScene,
 };
 
 const MIME = { ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8" };

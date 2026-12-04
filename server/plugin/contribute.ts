@@ -19,8 +19,13 @@ import { registerI18nRpc } from "../rpc/i18n";
 import { registerWorkspaceRpc } from "../rpc/workspace";
 import { insights } from "../insights";
 import { invalidateGitCache, setHotCaches } from "../git";
+import { resetBlastRadius } from "../blast-radius";
+import { resetInterrogate } from "../interrogate";
 import { nativeDispose } from "../native";
+import { RamGuard } from "../ram-guard";
 import { faroState } from "../state";
+import { trimSyntaxCache } from "../syntax";
+import { track } from "../track";
 import { initWasm } from "../wasm";
 import { createContext } from "./context";
 import { createMaintenance } from "./maintenance";
@@ -41,12 +46,24 @@ async function flushInsights(): Promise<void> {
   }
 }
 
+/** How often the RAM guard samples memory once the plugin is up. */
+const RAM_CHECK_MS = 30_000;
+
 export default function contribute(host: PluginServerContext): () => Promise<void> {
-  // 1.24: the clone fingerprints, mutation lexer and token estimate run on faro-core.wasm when it
-  // loads; a missing or bad module leaves the JavaScript implementations in place.
-  void Promise.resolve()
-    .then(() => initWasm())
-    .catch((e) => console.error("Faro: wasm:", e));
+  // 1.26: activation stays synchronous and light (~1 ms): the wasm module and the RAM guard start on
+  // the next turn of the event loop, and an unload before then cancels both. Shiki and the Spanish
+  // pack were already lazy (first diff, first Spanish window).
+  let disposed = false;
+  let guard: RamGuard | null = null;
+  const deferred = setImmediate(() => {
+    if (disposed) return;
+    // 1.24: the clone fingerprints, mutation lexer and token estimate run on faro-core.wasm when it
+    // loads; a missing or bad module leaves the JavaScript implementations in place.
+    void Promise.resolve()
+      .then(() => (disposed ? false : initWasm()))
+      .catch((e) => console.error("Faro: wasm:", e));
+    guard = startRamGuard(services);
+  });
   // 1.25: the hot tree caches (affected, twice, cochange) serve bursts for 2 s; turn ends and allowed
   // edits drop a folder's entries sooner.
   setHotCaches(true);
@@ -81,6 +98,10 @@ export default function contribute(host: PluginServerContext): () => Promise<voi
   const stopTimers = startTimers(ctx, services, maintenance, wires);
 
   return async () => {
+    disposed = true;
+    clearImmediate(deferred);
+    guard?.dispose();
+    guard = null;
     await wires.dispose();
     ctx.releaseLogs();
     ctx.unsubscribeSettings();
@@ -101,4 +122,21 @@ export default function contribute(host: PluginServerContext): () => Promise<voi
       flushInsights().catch((error) => console.error("Faro: insights:", error)),
     ]);
   };
+}
+
+/**
+ * 1.26: the RAM guard and its evictors. Soft (over 160 MB): caches that refill on demand. Hard (over
+ * 200 MB): the Shiki highlighter even when busy, and the standby worktree pool (later spawns make
+ * a fresh worktree, as with the pool off).
+ */
+function startRamGuard(services: ReturnType<typeof createServices>): RamGuard {
+  const guard = new RamGuard();
+  guard.registerEvictor("git-cache", () => invalidateGitCache());
+  guard.registerEvictor("interrogate", () => resetInterrogate());
+  guard.registerEvictor("blast-radius", () => resetBlastRadius());
+  guard.registerEvictor("syntax", () => trimSyntaxCache(false));
+  guard.registerEvictor("track-flush", () => track.flush?.());
+  guard.registerEvictor("syntax-highlighter", () => trimSyntaxCache(true), "hard");
+  guard.registerEvictor("worktree-pool", () => services.worktreePool.dispose(), "hard");
+  return guard.start(RAM_CHECK_MS);
 }

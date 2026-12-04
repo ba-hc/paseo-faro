@@ -474,6 +474,14 @@ export const faroSettings = defineSettings({
      */
     stackCard: z.boolean().default(true),
     // end 1.18 D settings
+    // 1.26 A1 settings (onboarding)
+    /** The setup wizard was finished or skipped on this host. Settings saved before 1.26 read as false (Home offers the wizard). */
+    onboarded: z.boolean().default(false),
+    /** Inline generative UI in the chat: small interactive cards an answer can carry. */
+    genUi: z.boolean().default(true),
+    /** A compact chat: a narrower reading column and tighter turns. */
+    chatCompact: z.boolean().default(true),
+    // end 1.26 A1 settings
   }),
 });
 export type FaroValues = z.output<typeof faroSettings.schema>;

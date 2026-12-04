@@ -54,6 +54,7 @@ import { BreakingSettings } from "./settings-breaking";
 import { HarvestSettings } from "./settings-harvest";
 import { TaintSettings } from "./settings-taint";
 import { RoutingSimulator } from "./route-sim";
+import { openOnboarding } from "./onboarding";
 
 type Option = { label: string; value: string };
 /** Option labels are English in the tables below and translated where they render. */
@@ -743,6 +744,24 @@ export function SettingsScreen({ theme, host, navigation }: PluginSurfaceProps) 
           onValueChange={(chromePolish) => patch({ chromePolish })}
         />
         <SettingsSwitch label={t("Chat cards")} hint={t("Threads, plans and compaction as cards.")} value={values.chatCards} onValueChange={(chatCards) => patch({ chatCards })} />
+        <SettingsSwitch
+          label={t("Inline Generative UI")}
+          hint={t("Answers can carry small interactive cards: charts, tables, choices.")}
+          value={values.genUi}
+          onValueChange={(genUi) => patch({ genUi })}
+        />
+        <SettingsSwitch
+          label={t("Compact ChatGPT-Web Chat")}
+          hint={t("A narrower reading column and tighter turns.")}
+          value={values.chatCompact}
+          onValueChange={(chatCompact) => patch({ chatCompact })}
+        />
+        <SettingsAction
+          label={t("Run Onboarding Wizard")}
+          hint={t("Theme, models, price and how agents work, in four short steps.")}
+          actionLabel={t("Open")}
+          onPress={() => openOnboarding({ n: String(Date.now()) })}
+        />
         <SettingsAction
           label={t("Faro layout")}
           hint={t("Changes Paseo's own settings: Faro theme and fonts, a 700 px reading column, collapsed tool turns, Home and Mission Control first in the sidebar. Your layout is saved first, and the page reloads.")}

@@ -96,7 +96,9 @@ test("the client bundle no longer carries the Spanish maps; the server pack stil
     [],
     "no client/i18n map module is bundled into the client",
   );
-  assert.ok(built.client.bytes < 1_900_000, `client bundle is ${built.client.bytes} bytes`);
+  // 1.26: Onboarding (client/onboarding*.tsx), GenUI widgets (client/genui*.tsx) and the 180 Hz depth/chrome CSS
+  // add ~60 KB to the client bundle; still no Spanish maps in it (checked above).
+  assert.ok(built.client.bytes < 2_050_000, `client bundle is ${built.client.bytes} bytes`);
 
   const define = bundleDefines("server");
   const base64 = JSON.parse(define.__FARO_ES_PACK_B64__);

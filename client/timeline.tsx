@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import { VisualCard } from "./visual";
+import { addGenUi } from "./genui";
 import { VISUAL_KIND, faroSettings, visualCard } from "../shared/contracts";
 import {
   ARENA_KIND,
@@ -707,6 +708,7 @@ function CompactionDivider({ item, theme }: PluginTimelineItemProps<z.output<typ
 
 export function addTimeline(client: PluginClientContext): Array<() => void> {
   return [
+    ...addGenUi(client),
     client.addTimelineRenderer({ kind: DELEGATION_KIND, version: 1, schema: delegationCard, Component: guarded("thread card", ThreadCard) }),
     client.addTimelineRenderer({ kind: PLAN_KIND, version: 1, schema: planCard, Component: guarded("plan card", PlanCardV2) }),
     client.addTimelineRenderer({ kind: COMPACTION_KIND, version: 1, schema: compactionCard, Component: guarded("divider", CompactionDivider) }),

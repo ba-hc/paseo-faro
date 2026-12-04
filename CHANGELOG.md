@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.26.0 — 2026-12-04
+
+A four-step setup wizard, answers that draw their own tables and charts in a compact ChatGPT-web layout, and a lighter plugin: it activates in about 1 ms and evicts its own caches before its resident memory passes 200 MB.
+
+### Onboarding
+- `/onboarding [look|router|workflow|ready]` opens a four-step setup wizard: Look & feel, Models & router, Workflow, Ready. It is also in the Command Center, and Home shows a first-run banner.
+- Every choice maps onto settings that already exist; the wizard adds no behaviour of its own (`shared/onboarding.ts`, `client/onboarding.tsx`).
+
+### ChatGPT-web Generative UI and Compact chat
+- An assistant answer that holds a table, a checklist or a ` ```faro-ui ` block is drawn as interactive widgets inline with its prose: `table`, `steps`, `kpi`, `chart`, `compare` and `callout`, with CSV export, numeric-aware sort and filter (`shared/genui.ts`, `client/genui.tsx`).
+- `parseGenUi()` keeps plain prose on a few `indexOf` calls: 0.0013 ms p95 on prose, 0.054 ms p95 across 5 inline widgets (`scripts/bench-perf.mjs`).
+- Compact chat, on by default, gives the transcript the ChatGPT-web rhythm. Turn it off in Settings for the roomier layout.
+
+### 180 Hz compositor motion
+- The plugin CSS fits a 5.55 ms frame budget: 0 stepped keyframes, 0 hot `box-shadow` transitions, `content-visibility: auto` on user and assistant turns, and `contain: layout style paint`.
+- `data-faro-still` and `prefers-reduced-motion` freeze motion. This covers Faro's own CSS and render work; the frame rate you see still depends on the display and the host's Electron compositor.
+
+### ~1 ms lazy init and an active 200 MB RAM guard
+- `contribute()` activates in 0.96 ms p50 (20 runs). WASM init and the RAM guard start on `setImmediate`, and unloading leaves 0 deferred work behind.
+- `RamGuard` (`server/ram-guard.ts`) samples memory and runs registered cache evictors: soft above 160 MB RSS, hard above 200 MB, then `global.gc()` when Node runs with `--expose-gc`. Its timer is unref'd. Measured 2 s after activation: 97.4 MB RSS, 27.2 MB heap used, 40.2 MB above Node's 57.2 MB baseline.
+
+### `compressToolOutput`
+- A general condenser for any tool or worker answer (`shared/compress.ts`). On a mixed npm, bundler, node-test and diff sample it saves 94.1 % of tokens (5,098 → 300, 6.9 ms) and keeps every error, `file:line`, count and exit code.
+
 ## 1.25.0 — 2026-12-04
 
 A big job now goes to an isolated orchestrator, and your main session wakes once, when the job is done. Three rigor commands check a diff before you trust it, and the README was rewritten from scratch.

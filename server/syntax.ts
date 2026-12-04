@@ -47,8 +47,11 @@ function grammars(): Grammars {
 }
 
 let highlighter: HighlighterCore | null | undefined;
+/** When a diff last asked for colours (1.26: the RAM guard drops an idle highlighter). */
+let lastUse = 0;
 
 function getHighlighter(): HighlighterCore | null {
+  lastUse = Date.now();
   if (highlighter !== undefined) return highlighter;
   try {
     const { themes, langs } = grammars();
@@ -135,6 +138,33 @@ export function colourPieces(lang: SyntaxLang, light: boolean, pieces: readonly 
     return hit ? hit.map((line) => line.map(([text, hex, style]): Run => [text, colour(hex) * 4 + style])) : null;
   });
   return { palette, pieces: out };
+}
+
+/** How long the highlighter has to sit unused before a soft trim drops it too. */
+export const SYNTAX_IDLE_MS = 5 * 60_000;
+
+/**
+ * 1.26 RAM guard: forgets the coloured pieces, and the highlighter with its grammars (several MB
+ * once built) when `dropHighlighter` or when no diff asked for colours in SYNTAX_IDLE_MS. The next
+ * diff builds it again from the pack. Returns how many pieces were forgotten.
+ */
+export function trimSyntaxCache(dropHighlighter = false, now = Date.now()): number {
+  const n = kept.size;
+  kept.clear();
+  if (highlighter && (dropHighlighter || now - lastUse >= SYNTAX_IDLE_MS)) {
+    try {
+      highlighter.dispose();
+    } catch {
+      // A highlighter that can't dispose is still let go.
+    }
+    highlighter = undefined;
+  }
+  return n;
+}
+
+/** Whether a highlighter is built now (tests, the RAM guard's proof). */
+export function syntaxWarm(): boolean {
+  return highlighter !== undefined && highlighter !== null;
 }
 
 /** Serves `faro.syntax.tokens`. */

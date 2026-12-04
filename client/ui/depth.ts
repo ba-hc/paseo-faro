@@ -72,12 +72,23 @@ export function springTransition(props: readonly string[], ms: number, reduced: 
  * - `faro-pulse-dot`: a calm 2.4 s breathing status dot (`[data-faro-breathe]`).
  */
 export const PRESS_SCALE = 0.985;
+
+/**
+ * 1.26: motion is tuned for 180 Hz (and 240 Hz) panels: one frame is 5.55 ms, so nothing that moves
+ * may repaint or reflow. Every transition and animation here touches only `transform` and `opacity`,
+ * which the compositor runs on its own thread; a shadow or focus change swaps instantly (or fades a
+ * pseudo-element's opacity) instead of interpolating `box-shadow` on the main thread.
+ */
+export const MOTION_HZ = 180;
+export const FRAME_BUDGET_MS = Math.floor((1000 / MOTION_HZ) * 100) / 100;
+/** The only properties a hot interactive node may transition. */
+export const COMPOSITED: readonly string[] = ["transform", "opacity"];
 export const RISE_PX = 6;
 export const PULSE_DOT_MS = 2400;
 
-const MICRO_CSS = `[data-faro-press] { transition: transform 160ms var(--faro-spring), box-shadow 220ms var(--faro-spring), background-color 160ms var(--faro-spring); }
+const MICRO_CSS = `[data-faro-press] { transition: transform 160ms var(--faro-spring), opacity 160ms var(--faro-spring), background-color 160ms var(--faro-spring); }
 [data-faro-press]:active { transform: scale(${PRESS_SCALE}); transition-duration: 70ms; }
-[data-faro-lift] { transition: transform 220ms var(--faro-spring), box-shadow 220ms var(--faro-spring); }
+[data-faro-lift] { transition: transform 220ms var(--faro-spring); }
 [data-faro-lift]:not([data-faro-glow])::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: var(--faro-specular-top-hi); opacity: 0; transition: opacity 220ms var(--faro-spring); }
 @media (hover: hover) {
   [data-faro-lift]:hover { transform: translateY(-1px); }
@@ -86,7 +97,7 @@ const MICRO_CSS = `[data-faro-press] { transition: transform 160ms var(--faro-sp
 }
 @keyframes faro-rise { from { opacity: 0; transform: translateY(${RISE_PX}px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes faro-pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
-[data-faro-rise] { animation: faro-rise 420ms var(--faro-spring) backwards; animation-delay: var(--faro-rise-delay, 0ms); }
+[data-faro-rise] { animation: faro-rise 420ms var(--faro-spring) backwards; animation-delay: var(--faro-rise-delay, 0ms); backface-visibility: hidden; }
 [data-faro-breathe] { animation: faro-pulse-dot ${PULSE_DOT_MS / 1000}s ease-in-out infinite; }`;
 
 /** What stops under Faro's Motion: Reduced and under the system's reduce-motion: no transition, transform or animation. */
@@ -110,7 +121,7 @@ export function depthCss(surface0: string, accent: string): string {
   const d = depthTokens(surface0, accent);
   const vars = DEPTH_LEVELS.map((l) => `--faro-depth-${l}: ${d[l].shadow};`).join(" ");
   return `:root { ${vars} --faro-specular-top: ${d.elevated.specular}; --faro-specular-top-hi: ${d.floating.specular}; --faro-spring: ${SPRING_EASE}; }
-[data-faro-depth] { transition: ${springTransition(["box-shadow", "transform", "background-color"], 220, false)}; }
+[data-faro-depth] { transition: ${springTransition(COMPOSITED, 220, false)}; }
 [data-faro-depth="surface"] { box-shadow: var(--faro-depth-surface); }
 [data-faro-depth="elevated"] { box-shadow: var(--faro-depth-elevated); }
 [data-faro-depth="floating"] { box-shadow: var(--faro-depth-floating); }

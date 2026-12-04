@@ -28,7 +28,7 @@ import { enterSends, firstPlaceholder, mergeProjects, presetName, projectFromKey
 import { useNeedsYou } from "./sidebar";
 import { FARO_THEMES, type FaroThemeKey } from "./themes";
 import { SANS, agentBucket, alpha, ago, folderName, hairline, isLight, isListed, isUnread, modelLabel, neutral, type Colors, type Hover } from "./tokens";
-import { Chip, Dot, Enter, IconButton, PixelLoader, Segmented, StatusSquare, dataAttr, edge, micro, useEase } from "./ui";
+import { Button, Chip, Dot, Enter, IconButton, PixelLoader, Segmented, StatusSquare, dataAttr, edge, micro, useEase } from "./ui";
 import { onHomeProject, openFaro, shareNavigation, takeHomeProject, type HomeAsk } from "./nav";
 import { activeFaroTheme, canPickFiles, currentThemeKey, pickFiles, switchTheme, type PickedFile } from "./web";
 import { WherePicker } from "./home/ProjectSelector";
@@ -47,11 +47,12 @@ import { homeTop, insideRoot, riseOf } from "./home/fx";
 import { HOME_PROMPT_ID, WandPanel } from "./home/Wand";
 import { shapePrompt, type Shape } from "./composer";
 import { useT } from "./i18n";
-import { useDraft } from "./draft";
+import { readDraft, useDraft, writeDraft } from "./draft";
 import { ReviewBrake, useReviewBrake } from "./load";
 import { FaroFeeds } from "./inbox";
 import { focusGlow, specularTop, wallpaperScrim } from "./ui/depth";
 import { ELEMENT_TAG, elementPrompt, parseElement, speechRecognizer, structureDictation } from "./bridge";
+import { openOnboarding } from "./onboarding";
 
 const WEB = Platform.OS === "web";
 const ISSUE_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\S*$/;
@@ -159,6 +160,55 @@ function RecentRow({ agentRef, c, light, onOpen }: { agentRef: AgentRef; c: Colo
   );
 }
 
+// ── First-run banner (1.26) ───────────────────────────────────────────────────────────────────
+
+/** The device-local draft key that remembers the banner was closed here. */
+const SETUP_DISMISSED = "onboarding-banner";
+
+/**
+ * "Set up Faro": a calm frosted strip over Home until the setup wizard has run on this host (or it was
+ * closed on this device). One tap opens the wizard; the cross hides it here without changing a setting.
+ */
+function SetupBanner({ c, light, onOpen, onDismiss }: { c: Colors; light: boolean; onOpen: () => void; onDismiss: () => void }) {
+  const t = useT();
+  const g = light ? HOME_GLASS.light : HOME_GLASS.dark;
+  const press = useMemo(() => micro({ press: true, lift: true, rise: true }), []);
+  return (
+    <Enter>
+      <View
+        ref={press}
+        testID="faro-setup-banner"
+        accessibilityRole="summary"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 12,
+          marginBottom: 18,
+          paddingVertical: 10,
+          paddingLeft: 14,
+          paddingRight: 8,
+          borderRadius: 16,
+          ...homeGlass(light, 1.5, 28, 1.6, light ? "0 10px 30px rgba(0, 0, 0, 0.08)" : "0 10px 30px rgba(0, 0, 0, 0.35)"),
+        }}
+      >
+        <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: alpha(c.accent, light ? 0.16 : 0.26) }}>
+          <Icon name="Wand2" size={16} color={g.ink} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          <Text numberOfLines={1} style={{ color: g.ink, fontSize: 13.5, fontWeight: "600", letterSpacing: -0.1, fontFamily: SANS }}>
+            {t("Set up Faro")}
+          </Text>
+          <Text numberOfLines={2} style={{ color: light ? "#4A4A52" : "#C4C4CC", fontSize: 12, fontFamily: SANS }}>
+            {t("Theme, models, price and how agents work, in four short steps.")}
+          </Text>
+        </View>
+        <Button c={c} variant="primary" size="sm" label={t("Open setup")} onPress={onOpen} />
+        <IconButton c={c} icon="X" label={t("Dismiss")} size={26} onPress={onDismiss} />
+      </View>
+    </Enter>
+  );
+}
+
 // ── Screen ────────────────────────────────────────────────────────────────────────────────────
 
 export function HomeScreen({ theme, layout, navigation, params, host }: PluginScreenProps) {
@@ -199,6 +249,9 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
   const [composerFocus, setComposerFocus] = useState(false);
   /** The capability dock's Bento sheet: closed until asked for, so Home stays quiet. */
   const [capsOpen, setCapsOpen] = useState(false);
+  /** The first-run banner was closed on this device (kept like a draft, never synced). */
+  const [setupDismissed, setSetupDismissed] = useState(() => readDraft(SETUP_DISMISSED) === "1");
+  const showSetup = settings.status === "ready" && settings.values.onboarded === false && !setupDismissed;
   const composerEase = useEase("box-shadow", 220);
   // The draft survives a reload on this device; a prompt passed in (a link, Command Center) wins.
   const [prompt, setPromptRaw] = useDraft("home", params.prompt ?? "");
@@ -870,6 +923,17 @@ export function HomeScreen({ theme, layout, navigation, params, host }: PluginSc
         keyboardShouldPersistTaps="handled"
       >
         <View style={{ width: "100%", maxWidth: 690 }}>
+          {showSetup ? (
+            <SetupBanner
+              c={c}
+              light={light}
+              onOpen={() => openOnboarding({ n: String(Date.now()) })}
+              onDismiss={() => {
+                writeDraft(SETUP_DISMISSED, "1");
+                setSetupDismissed(true);
+              }}
+            />
+          ) : null}
           <Headline text={t(HEADLINES[mode].title)} subtitle={t(HEADLINES[mode].subtitle)} display={display} light={light} narrow={narrow} rise={riseHeadline} glow={glow} />
 
           <ModeCapsule c={c} light={light} mode={mode} narrow={narrow} onPick={setMode} rise={riseModes} />

@@ -9,9 +9,15 @@
  * `maskObservation` is observation masking: an output past a threshold is replaced by its first and
  * last lines, the lines that look like errors, and a pointer to where the whole of it lives.
  *
+ * `compressToolOutput` (1.26) is the general condenser for any tool or worker answer: noise out
+ * (ANSI, progress banners, dependency stack frames, git diff boilerplate, passing-test chatter,
+ * repeats), every error line, assertion, `file:line`, exit code and summary count kept verbatim.
+ *
  * Pure: `shared/*` is bundled for the browser too, so nothing here touches the file system. Writing
  * the full observation somewhere is the server's job; this file only builds the pointer.
  */
+
+import { estimateTokens } from "./token-pack";
 
 export type CheckRunner = "node" | "vitest" | "jest" | "pytest" | "tsc" | "cargo" | "go";
 
@@ -535,4 +541,189 @@ export function maskObservation(raw: string, opts: MaskOptions): Masked {
   if (errs.length) parts.push("… error lines:", ...errs.map((l) => `  ${l.trim()}`));
   parts.push("…", ...tail, pointer);
   return { masked: true, text: parts.join("\n"), lines: all.length, chars: text.length };
+}
+
+// ── Tool output (1.26) ────────────────────────────────────────────────────────────────────────
+
+export type CompressedTool = { text: string; rawTokens: number; compressedTokens: number; savedPct: number };
+
+/** Package-manager, compiler and bundler progress chatter: carries no fact a lead acts on. */
+const PROGRESS = new RegExp(
+  [
+    "^\\s*[\\u2801-\\u28ff\\u25d0-\\u25d3]\\s", // spinners
+    "^\\s*\\[?\\s*\\d{1,3}\\s*%\\s*\\]?", // 42% … / [ 42%]
+    "^\\s*\\[\\d+/\\d+\\]\\s", // [3/12] step
+    "[\\u2588\\u2593\\u2592\\u2591\\u25a0\\u25a1#=>-]{8,}", // progress bars
+    "^\\s*(?:Compiling|Downloading|Downloaded|Fetching|Resolving|Resolved|Building|Bundling|Updating|Installing|Collecting|Unpacking|Preparing|Linking|Locking|Checking|Blocking|Generating|Transforming|Waiting|Progress|Requirement already satisfied)\\b",
+    "^\\s*(?:transforming|rendering chunks|computing gzip size|\\d+ modules transformed|vite v\\d|webpack \\d|webpack compiled successfully|asset \\S+ \\d)",
+    "^\\s*(?:npm|pnpm|yarn)\\s+(?:WARN|notice|info|http|timing|sill|verb)\\b",
+    "^\\s*(?:added|removed|changed|audited) \\d+ packages?\\b",
+    "^\\s*\\d+ packages? (?:are|is) looking for funding",
+    "^\\s*run `npm (?:fund|audit fix)`",
+    "^\\s*found 0 vulnerabilities",
+    "\\[[#=>.\\s-]{10,}\\]", // [####      ] bars padded with spaces
+    "\\b\\d+/\\d+\\s+modules\\b|\\bbuilding modules\\b",
+    "^\\s*\\S+\\.(?:js|mjs|cjs|css|map|html|wasm|json)\\s+[\\d.,]+\\s*(?:B|kB|KB|KiB|MB|MiB)\\b", // asset size tables
+  ].join("|"),
+  "i",
+);
+
+/** A test that passed, in the shapes node --test, TAP, vitest, jest, mocha, pytest and cargo print. */
+const PASSING = /^\s*(?:✔|✓|√|ok \d+\b|PASS\b|PASSED\b|test \S+ \.\.\. ok$)|\sPASSED\s*(?:\[\s*\d+%\])?$/;
+/** TAP's per-test YAML that only says how long a passing test took. */
+const TAP_CHATTER = /^\s*(?:duration_ms: [\d.]+|type: '(?:test|suite)'|---|\.\.\.|# Subtest: .*)$/;
+/** Git diff headers that repeat what the `diff --git` line already says. */
+const DIFF_BOILER = /^(?:index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?|similarity index \d+%|dissimilarity index \d+%|(?:old|new|deleted file|new file) mode \d+)$/;
+const DIFF_GIT = /^diff --git a\/(\S+) b\/(\S+)$/;
+const DIFF_FILE = /^(?:---|\+\+\+) (?:a\/|b\/|\/dev\/null)/;
+const FRAME = /^\s*at\s/;
+const DEP_FRAME = /[\\/]node_modules[\\/]|\(node:|\bnode:internal|\bnode:[a-z_]+[:)]|<anonymous>|\(internal\//;
+/** `file:line` (or `file:line:col`, `file(line,col)`) anywhere in a line. */
+const FILE_LINE = /[\w@~.\\/-]+\.[A-Za-z]{1,6}(?::\d+(?::\d+)?|\(\d+,\d+\))/;
+const EXIT_CODE = /\bexit(?:ed)?(?: with)?(?: code| status)?\s*[:=]?\s*-?\d+\b|\bcode\s+-?\d+\b|ELIFECYCLE|\bCommand failed\b/i;
+const SUMMARY = /^\s*(?:#\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\s+\d|ℹ (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) \d|Tests?:|Test Files|Test Suites:|Snapshots:|test result:|Found \d+ errors?|=+ .*\b(?:passed|failed|error)|\d+ (?:passing|failing|pending|passed|failed|skipped|errors?|warnings?)\b)/i;
+/** `AssertionError`, `TypeError [ERR_X]`, `npm ERR!`: SIGNAL's word boundaries miss these. */
+const ERROR_NAME = /\b[A-Z]\w*(?:Error|Exception)\b|\bERR[_!]/;
+const EXPECTED = /^\s*(?:[-+]\s*)?(?:expected|actual|received)\b|\s!==?\s|\s===?\s/i;
+
+/**
+ * How much a line must survive: 3 an error, assertion or exit code; 2 a summary count; 1 a
+ * `file:line` or a diff hunk header; 0 context that may go.
+ */
+function keepRank(line: string): number {
+  if (SIGNAL.test(line) || ERROR_NAME.test(line) || EXPECTED.test(line) || EXIT_CODE.test(line)) return 3;
+  if (SUMMARY.test(line)) return 2;
+  if (FILE_LINE.test(line) || line.startsWith("@@ ")) return 1;
+  return 0;
+}
+
+/** A line no compression may drop: an error, an assertion, a `file:line`, an exit code or a summary. */
+const mustKeep = (line: string): boolean => keepRank(line) > 0;
+
+const tok = (text: string): number => (text ? estimateTokens(text).tokens : 0);
+
+/**
+ * Any tool or worker output condensed for a model to read: ANSI and `\r` redraws off, progress
+ * banners and passing-test chatter dropped, a stack keeps its first 3 frames and the project's own
+ * (dependency and Node-internal frames go), git diff headers fold into one `diff <path>` line, and
+ * repeats and blank runs collapse. Every error line, assertion, `file:line`, exit code and summary
+ * count stays verbatim; when the rest still overflows `maxChars`, context lines between them go
+ * first. Token counts are `estimateTokens` estimates.
+ */
+export function compressToolOutput(text: string, maxChars = 4000): CompressedTool {
+  const raw = typeof text === "string" ? text : "";
+  const max = Math.max(200, maxChars);
+  const lines = stripAnsi(raw.replace(/\r\n/g, "\n"))
+    .split("\n")
+    .map((l) => {
+      const parts = l.split("\r");
+      return (parts[parts.length - 1] ?? "").trimEnd();
+    });
+
+  const kept: string[] = [];
+  let passing = 0;
+  let frames = 0;
+  let droppedFrames = 0;
+  let inDiffHeader = false;
+  const endStack = () => {
+    if (droppedFrames > 0) kept.push(`    … ${droppedFrames} dependency frame${droppedFrames === 1 ? "" : "s"}`);
+    droppedFrames = 0;
+    frames = 0;
+  };
+  for (const line of lines) {
+    if (FRAME.test(line)) {
+      frames++;
+      if (frames <= 3 || !DEP_FRAME.test(line)) kept.push(line);
+      else droppedFrames++;
+      continue;
+    }
+    if (frames) endStack();
+    const git = DIFF_GIT.exec(line);
+    if (git) {
+      kept.push(git[1] === git[2] ? `diff ${git[2]}` : `diff ${git[1]} -> ${git[2]}`);
+      inDiffHeader = true;
+      continue;
+    }
+    if (inDiffHeader && (DIFF_BOILER.test(line) || DIFF_FILE.test(line))) continue;
+    inDiffHeader = false;
+    if (!mustKeep(line)) {
+      if (PROGRESS.test(line) || TAP_CHATTER.test(line)) continue;
+      if (PASSING.test(line)) {
+        passing++;
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+  if (frames) endStack();
+
+  // Repeats as one line with a count; one blank line where there were several.
+  const out: string[] = [];
+  let last: string | null = null;
+  let repeats = 0;
+  const closeRepeat = () => {
+    if (repeats > 0 && out.length) out[out.length - 1] = `${out[out.length - 1]} (×${repeats + 1})`;
+    repeats = 0;
+  };
+  for (const line of kept) {
+    if (line.trim() && line === last) {
+      repeats++;
+      continue;
+    }
+    closeRepeat();
+    last = line;
+    if (!line.trim() && (!out.length || !out[out.length - 1]!.trim())) continue;
+    out.push(line);
+  }
+  closeRepeat();
+  while (out.length && !out[out.length - 1]!.trim()) out.pop();
+  if (passing > 0) out.push(`(${passing} passing line${passing === 1 ? "" : "s"} omitted)`);
+
+  let body = out.join("\n");
+  if (body.length > max) body = fitAround(out, max);
+  const rawTokens = tok(raw);
+  const compressedTokens = Math.min(tok(body), rawTokens);
+  const savedPct = rawTokens > 0 ? Math.round(((rawTokens - compressedTokens) / rawTokens) * 1000) / 10 : 0;
+  return { text: body, rawTokens, compressedTokens, savedPct };
+}
+
+/**
+ * Within `max`: the must-keep lines first, errors before summaries before `file:line`s (all of
+ * them while they fit), then context from the head and the tail.
+ */
+function fitAround(lines: readonly string[], max: number): string {
+  const ranked: Array<[number, number]> = [];
+  lines.forEach((l, i) => {
+    const rank = keepRank(l);
+    if (rank > 0) ranked.push([rank, i]);
+  });
+  const must = ranked.sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([, i]) => i);
+  const pick = new Set<number>();
+  // Room for the closing "… N lines omitted …" marker.
+  let used = 24;
+  const take = (i: number): boolean => {
+    if (pick.has(i)) return true;
+    const cost = lines[i]!.length + 24;
+    if (used + cost > max) return false;
+    pick.add(i);
+    used += cost;
+    return true;
+  };
+  for (const i of must) take(i);
+  for (let a = 0, b = lines.length - 1; a <= b; a++, b--) {
+    const headOk = take(a);
+    const tailOk = take(b);
+    if (!headOk && !tailOk) break;
+  }
+  const out: string[] = [];
+  let gap = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (pick.has(i)) {
+      if (gap) out.push(`… ${gap} line${gap === 1 ? "" : "s"} omitted …`);
+      gap = 0;
+      out.push(lines[i]!);
+    } else gap++;
+  }
+  if (gap) out.push(`… ${gap} line${gap === 1 ? "" : "s"} omitted …`);
+  return out.join("\n");
 }

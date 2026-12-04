@@ -461,4 +461,17 @@ export const ES_TIMELINE: Readonly<Record<string, string>> = {
   "Hand off at once": "Traspasar de inmediato",
   "Log model changes": "Anotar los cambios de modelo",
   "A line in the chat when the model or account behind a thread changes: from, to, why, and what the new one reads again.": "Una línea en el chat cuando cambia el modelo o la cuenta de un hilo: de, a, por qué y qué vuelve a leer el nuevo.",
+
+  // Generative UI (1.26): inline widgets in a finished answer.
+  genui: "respuesta con widgets",
+  "Copy CSV": "Copiar CSV",
+  "Copy code": "Copiar código",
+  "Filter rows": "Filtrar filas",
+  "Sort by {name}": "Ordenar por {name}",
+  "No matching rows": "Ninguna fila coincide",
+  "Show all {n} rows": "Mostrar las {n} filas",
+  "{n} rows": "{n} filas",
+  Chart: "Gráfico",
+  Steps: "Pasos",
+  "Show steps": "Mostrar pasos",
 };
