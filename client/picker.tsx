@@ -258,7 +258,7 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
           return (
             <View key={item.id}>
               {header ? (
-                <T c={c} size="tiny" weight="600" muted style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 2, textTransform: "uppercase", letterSpacing: 0.6 }}>
+                <T c={c} size="small" weight="500" muted style={{ paddingHorizontal: 8, paddingTop: 10, paddingBottom: 3 }}>
                   {header}
                 </T>
               ) : null}
@@ -272,7 +272,11 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
                   onHover={hoverTo}
                   trailing={
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      {level ? <Level c={c} label={level} /> : lane.thinkingOptions.length > 1 ? <Ico name="Brain" size={12} color={c.foregroundMuted} /> : null}
+                      {level ? (
+                        <T c={c} size="small" muted>
+                          {level}
+                        </T>
+                      ) : null}
                       <Quota c={c} pct={lane.pct} />
                     </View>
                   }
@@ -290,11 +294,11 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
       {/* Thinking: always here, for the row under the cursor (else the current model), so it never jumps. */}
       {focusedLane ? (
         <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 8, marginTop: 4, paddingHorizontal: 8, gap: 6 }}>
-          <T c={c} size="tiny" weight="600" muted lines={1} style={{ textTransform: "uppercase", letterSpacing: 0.6 }}>
+          <T c={c} size="small" weight="500" muted lines={1}>
             {`${t("Thinking")} · ${focusedLane.name}`}
           </T>
           {levels.length > 1 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingBottom: 4 }}>
+            <View style={{ flexDirection: "row", gap: 2, padding: 2, marginBottom: 6, borderRadius: 8, backgroundColor: alpha(c.foreground, 0.06) }}>
               {levels.map((opt) => (
                 <Effort
                   key={opt}
@@ -319,16 +323,6 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
   );
 }
 
-function Level({ c, label }: { c: C; label: string }) {
-  return (
-    <View style={{ paddingHorizontal: 6, height: 18, borderRadius: 9, backgroundColor: alpha(c.accent, 0.12), justifyContent: "center" }}>
-      <T c={c} size="tiny" weight="600" color={c.accent}>
-        {label}
-      </T>
-    </View>
-  );
-}
-
 function Quota({ c, pct }: { c: C; pct: number | null }) {
   if (pct == null) return null;
   const color = pct > 40 ? c.foregroundMuted : pct > 15 ? c.statusWarning : c.statusDanger;
@@ -340,6 +334,7 @@ function Quota({ c, pct }: { c: C; pct: number | null }) {
 }
 
 function Effort({ c, label, on, onPress }: { c: C; label: string; on: boolean; onPress: () => void }) {
+  // One segment of a segmented control: the chosen one is a raised step, the rest are plain text.
   return (
     <Pressable
       accessibilityRole="button"
@@ -349,17 +344,16 @@ function Effort({ c, label, on, onPress }: { c: C; label: string; on: boolean; o
       style={(state) => {
         const { hovered, pressed } = state as { hovered?: boolean; pressed: boolean };
         return {
+          flex: 1,
           height: 26,
-          paddingHorizontal: 10,
-          borderRadius: 13,
+          borderRadius: 6,
+          alignItems: "center",
           justifyContent: "center",
-          borderWidth: 1,
-          borderColor: on ? c.accent : c.border,
-          backgroundColor: on ? c.accent : pressed ? alpha(c.foreground, 0.1) : hovered ? alpha(c.foreground, 0.06) : "transparent",
+          backgroundColor: on ? alpha(c.foreground, 0.12) : pressed ? alpha(c.foreground, 0.08) : hovered ? alpha(c.foreground, 0.05) : "transparent",
         };
       }}
     >
-      <T c={c} size="small" weight={on ? "600" : "500"} color={on ? c.accentForeground : c.foreground}>
+      <T c={c} size="small" weight={on ? "600" : "400"} muted={!on}>
         {label}
       </T>
     </Pressable>

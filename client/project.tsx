@@ -122,7 +122,7 @@ export function ProjectScreen({ theme, params }: PluginScreenProps) {
 
         {shownRepos.length ? (
           <View style={{ marginTop: 12 }}>
-            <T c={c} size="tiny" weight="600" muted style={{ textTransform: "uppercase", letterSpacing: 0.6, paddingHorizontal: 8, marginBottom: 4 }}>
+            <T c={c} size="small" weight="500" muted style={{ paddingHorizontal: 8, marginBottom: 4 }}>
               {t("Recent repositories")}
             </T>
             {shownRepos.map((r) => (

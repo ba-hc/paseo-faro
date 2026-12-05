@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.0 — 2026-12-05
+
+A quieter look, closer to Claude Code and Antigravity: neutral themes, one accent, sentence-case labels and segmented controls. The rules are written down in `DESIGN.md`.
+
+### Look
+- **Faro Dark is Graphite, Faro Light is Porcelain** (`client/main.tsx`). Both are neutral greys whose accent is the text color, so selected rows, primary buttons and the inline code Paseo derives from the accent read as ink instead of indigo. Faro Midnight keeps its blue. Every text tier clears 4.5:1 and the focus ring 3:1. This replaces 2.0.4's indigo Faro Light.
+- **Sentence case** (`client/picker.tsx`, `client/project.tsx`). The picker's group headers, its Thinking header and "Recent repositories" drop tracked uppercase for small muted text.
+- **Thinking levels as a segmented control** (`Effort` in `client/picker.tsx`). One grey track, the chosen level a raised step, instead of a row of bordered pills in the accent.
+- **Plain level next to the current model.** The accent badge and the brain mark on rows are gone; the current model shows its level as muted text beside its check.
+
+### Docs
+- **`DESIGN.md`**: tokens for the three themes, type, spacing, shapes, motion and do's and don'ts, in the DESIGN.md alpha format. It recommends pairing Faro with the Chat Skins plugin set to "Claude Code" for the transcript itself.
+- README and `docs/OPERATIONS.md` cite the current version again (2.0.4 left them at 2.0.3).
+
 ## 2.0.4 — 2026-12-05
 
 Visual and interaction bugs found by using 2.0.3 daily in Paseo 0.19.2, on the web UI, with more than one host connected.

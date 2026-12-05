@@ -50,44 +50,45 @@ function guarded<P extends object>(name: string, Inner: ComponentType<P>): Compo
 }
 
 /**
- * Three deep themes on one electric indigo (2.0). Every text tier clears 4.5:1 on its page, its cards and the
- * sidebar's selected row, the faintest included; the accent clears 4.5:1 on its page and white on the accent
- * clears 3.7:1 (buttons use bold text). The sidebar sits a shade below the canvas so the work floats; cards lift by tone, never a shadow.
+ * Three themes (2.1, see DESIGN.md). Faro Dark and Faro Light are neutral and monochrome: the primary action is the
+ * text colour, selection is a grey step, nothing is tinted. Faro Midnight keeps the blue beam. Every text tier clears
+ * 4.5:1 on its page, its cards and the sidebar's selected row; the focus ring clears 3:1. The sidebar sits a shade
+ * below the canvas so the work floats; cards lift by tone, never a shadow.
  */
-/** Ink black with an indigo cast, a darker sidebar, crisp white text; an electric indigo. */
+/** Graphite: neutral greys, a darker sidebar, soft white text; monochrome actions. */
 const DARK = {
-  background: "#08080C",
-  sidebar: "#040406",
-  sidebarHover: "#111118",
-  sidebarSelected: "#1A1A26",
-  raised: "#101017",
-  control: "#171720",
-  surface3: "#1F1F2B",
-  surface4: "#292937",
-  border: "#262633",
-  foreground: "#F6F6FA",
-  mutedForeground: "#ADADBF",
-  foregroundExtraMuted: "#86869C",
-  accent: "#6F63FF",
-  ring: "#6F63FF",
+  background: "#0E0E10",
+  sidebar: "#0A0A0B",
+  sidebarHover: "#161618",
+  sidebarSelected: "#1D1D20",
+  raised: "#141416",
+  control: "#1A1A1D",
+  surface3: "#1F1F23",
+  surface4: "#2A2A2F",
+  border: "#26262B",
+  foreground: "#ECECEE",
+  mutedForeground: "#A3A3AB",
+  foregroundExtraMuted: "#8A8A93",
+  // Monochrome: the primary action is the text colour itself, so nothing on screen competes with the work.
+  accent: "#ECECEE",
+  ring: "#6E6E78",
 };
-/** A cool paper page with white cards on it, a zinc sidebar, near-black text; the same indigo a shade deeper. */
+/** Porcelain: a near-white page, white cards, a light zinc sidebar, near-black text and actions. */
 const LIGHT = {
-  background: "#F6F6F9",
-  sidebar: "#EDEDF2",
-  sidebarHover: "#E5E5ED",
-  // Selected rows carry a trace of the accent, so where you are reads at a glance.
-  sidebarSelected: "#DEDFF3",
+  background: "#FCFCFC",
+  sidebar: "#F5F5F6",
+  sidebarHover: "#EDEDEF",
+  sidebarSelected: "#E6E6E9",
   raised: "#FFFFFF",
-  control: "#ECECF2",
-  surface3: "#E2E2EA",
-  surface4: "#D5D5E0",
-  border: "#D3D3DF",
-  foreground: "#0B0B12",
-  mutedForeground: "#45455A",
-  foregroundExtraMuted: "#5A5A70",
-  accent: "#3A43C9",
-  ring: "#3A43C9",
+  control: "#F1F1F3",
+  surface3: "#EEEEF0",
+  surface4: "#E2E2E6",
+  border: "#E4E4E8",
+  foreground: "#141416",
+  mutedForeground: "#52525B",
+  foregroundExtraMuted: "#64646D",
+  accent: "#141416",
+  ring: "#8A8A93",
 };
 /** Deep navy, the night sky over a lighthouse, an almost black sidebar; a bright beam of blue. */
 const MIDNIGHT = {
