@@ -1,8 +1,0 @@
-{
-  "name": "contract-critic-base",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test"
-  }
-}
