@@ -1,410 +1,235 @@
+/**
+ * Faro 2.0's client: Home (the main agent, live work, numbers and the agent graph), New thread, Add
+ * project, the pstack checks, the sidebar, the settings and the few chat cards. Everything else is
+ * Paseo's own UI.
+ */
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { restartAgent, sendDigest, startCouncil } from "../shared/contracts";
-import { addComposerItems } from "./composer";
-import { guarded } from "./boundary";
+import { Component, type ComponentType, type ErrorInfo, type ReactNode } from "react";
+import { Text, View } from "react-native";
+import { autoSweep, reportPresence, restartAgent } from "../shared/contracts";
+import { addCards } from "./cards";
+import { CheckScreen, type CheckKind } from "./check";
+import { CheckpointsScreen } from "./checkpoints";
+import { ComposeScreen } from "./compose";
+import { setClient, startPresence } from "./data";
+import { followAppLocale } from "./i18n";
 import { HomeScreen } from "./home";
-import { MissionScreen } from "./mission";
-import { OnboardingScreen } from "./onboarding";
-import { NextScreen, installUnreadShortcut } from "./next";
-import { InboxScreen } from "./inbox";
-import { RecallScreen } from "./recall";
-import { getThisHost, setOpenScreen, setOpenSettings } from "./nav";
-import { setAudioPlayer } from "./chime";
-import { setIslandHost } from "./island";
-import { setThreadBarHost } from "./threadbar";
-import { OverviewPanel } from "./panel";
+import { ProjectScreen } from "./project";
+import { QuotaItem } from "./quota";
+import { ReviewPanel } from "./review";
 import { SettingsScreen } from "./settings";
-import { FaroSidebarView, HomeItem, InboxItem, MissionItem } from "./sidebar";
-import { addFaroThemes } from "./themes";
-import { addTimeline } from "./timeline";
-import { addReviewTimeline } from "./evidence";
-import { addPinsTimeline } from "./pins";
-import { addContract } from "./contract-wire";
-import { addTurns } from "./turns-wire";
-import { addLabTimeline } from "./lab";
-import { addTaintTimeline } from "./taint";
-import { WhyScreen } from "./why";
-import { parseWhyArg } from "../shared/provenance";
-import { isStep } from "../shared/onboarding";
-import { somedayAdd } from "../shared/harvest-contracts";
-import { applyFontOnce, installNextShortcut, installShortcuts, releaseLook, switchTheme, toggledTheme } from "./web";
+import { FaroSidebar, HomeItem, NewThreadItem } from "./sidebar";
 
-/** The middle of the window on web, where a theme switched from the keyboard grows from. */
-function centre(): { x: number; y: number } | null {
-  const win = globalThis as { innerWidth?: number; innerHeight?: number };
-  return win.innerWidth && win.innerHeight ? { x: win.innerWidth / 2, y: win.innerHeight / 2 } : null;
+/** Keeps one broken surface from taking the app down with it; shows the error in place. */
+class Guard extends Component<{ name: string; children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`[faro] ${this.props.name}`, error, info.componentStack);
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <View style={{ padding: 16 }}>
+        <Text selectable style={{ color: "#d33", fontSize: 12 }}>{`Faro · ${this.props.name}: ${this.state.error.message}`}</Text>
+      </View>
+    );
+  }
 }
 
+function guarded<P extends object>(name: string, Inner: ComponentType<P>): ComponentType<P> {
+  const Wrapped = (props: P) => (
+    <Guard name={name}>
+      <Inner {...props} />
+    </Guard>
+  );
+  Wrapped.displayName = `Faro(${name})`;
+  return Wrapped;
+}
+
+/**
+ * Three deep themes on one electric indigo (2.0). Every text tier clears 4.5:1 on its page, its cards and the
+ * sidebar's selected row, the faintest included; the accent clears 4.5:1 on its page and white on the accent
+ * clears 3.7:1 (buttons use bold text). The sidebar sits a shade below the canvas so the work floats; cards lift by tone, never a shadow.
+ */
+/** Ink black with an indigo cast, a darker sidebar, crisp white text; an electric indigo. */
+const DARK = {
+  background: "#08080C",
+  sidebar: "#040406",
+  sidebarHover: "#111118",
+  sidebarSelected: "#1A1A26",
+  raised: "#101017",
+  control: "#171720",
+  surface3: "#1F1F2B",
+  surface4: "#292937",
+  border: "#262633",
+  foreground: "#F6F6FA",
+  mutedForeground: "#ADADBF",
+  foregroundExtraMuted: "#86869C",
+  accent: "#6F63FF",
+  ring: "#6F63FF",
+};
+/** A cool paper page with white cards on it, a zinc sidebar, near-black text; the same indigo a shade deeper. */
+const LIGHT = {
+  background: "#F4F4F7",
+  sidebar: "#ECECF1",
+  sidebarHover: "#E6E6ED",
+  sidebarSelected: "#DFDFEA",
+  raised: "#FFFFFF",
+  control: "#ECECF2",
+  surface3: "#E3E3EB",
+  surface4: "#D7D7E2",
+  border: "#D6D6E1",
+  foreground: "#09090E",
+  mutedForeground: "#4A4A60",
+  foregroundExtraMuted: "#606076",
+  accent: "#3A43C9",
+  ring: "#3A43C9",
+};
+/** Deep navy, the night sky over a lighthouse, an almost black sidebar; a bright beam of blue. */
+const MIDNIGHT = {
+  background: "#050913",
+  sidebar: "#02050C",
+  sidebarHover: "#0C1322",
+  sidebarSelected: "#132037",
+  raised: "#0A1222",
+  control: "#0F192E",
+  surface3: "#16233D",
+  surface4: "#1F2E4C",
+  border: "#1B2945",
+  foreground: "#F1F5FD",
+  mutedForeground: "#A0AECC",
+  foregroundExtraMuted: "#7F8DAE",
+  accent: "#3F7DFF",
+  ring: "#3F7DFF",
+};
+
+const n = () => String(Date.now());
+
 export default function contribute(client: PluginClientContext) {
-  // Only moves fonts an older Faro set; the Faro layout itself is a button in Settings.
-  applyFontOnce();
-  setOpenScreen((input) => client.openScreen(input));
-  setOpenSettings(() => client.openSettings("faro"));
-  const openInbox = (process = false) => client.openScreen({ screenId: "inbox", params: process ? { process: "1", n: String(Date.now()) } : {} });
-  const openNext = () => client.openScreen({ screenId: "next", params: { n: String(Date.now()) } });
-  const openUnread = () => client.openScreen({ screenId: "next", params: { unread: "1", n: String(Date.now()) } });
+  setClient(client);
+  followAppLocale(() => (client as { i18n?: { locale?: string } }).i18n?.locale);
+  const compose = (params: Record<string, string>) => client.openScreen({ screenId: "new", params: { ...params, n: n() } });
+  const check = (kind: CheckKind, cwd: string, intent?: string) =>
+    client.openScreen({ screenId: "check", params: { kind, cwd, ...(intent ? { intent } : {}), n: n() } });
+  const checkpoints = (agent: { id: string; hostId?: string }) =>
+    client.openScreen({ screenId: "checkpoints", params: { agentId: agent.id, ...(agent.hostId ? { host: agent.hostId } : {}), n: n() } });
 
-  const removers: Array<() => void> = [
-    ...addFaroThemes(client),
-    ...addTimeline(client),
-    // ── 1.12 F review ──
-    ...addReviewTimeline(client),
-    // ── 1.12 G pins + accounts ── the frames a message with pins carried
-    ...addPinsTimeline(client),
-    // ── 1.12 D contract ── the mission contract and its cards, the sheet, questions that don't block
-    ...addContract(client),
-    // ── 1.12 E turns ── cost under answers, the mission budget, restore and branch, the handoff sheet, a vendor that is down, the transcript
-    ...addTurns(client),
-    ...addComposerItems(client),
-    // ── 1.13 P ── the proof lab's two cards: "Prove the tests" and "Which turn broke it"
-    ...addLabTimeline(client),
-    // ── 1.13 R ──
-    // ── 1.13 S ──
-    // ── 1.13 M ── Recall: what earlier threads of a project asked and found, found by words (no model)
-    client.addScreen({ id: "recall", title: "Recall", Component: guarded("Recall", RecallScreen) }),
-    client.addCommandCenterItem({
-      id: "recall",
-      title: "Recall",
-      icon: "History",
-      keywords: ["recall", "memory", "history", "search", "earlier", "notes", "decisions", "recordar", "memoria", "historial", "buscar"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "recall", params: { n: String(Date.now()) } }),
-    }),
-    client.addSlashCommand({
-      name: "recall",
-      description: "Search what earlier threads of this project found",
-      argumentHint: "<words>",
-      context: "workspace",
-      onSubmit: ({ args, workspace, openScreen }) => openScreen({ screenId: "recall", params: { q: args.trim(), cwd: workspace.directory, n: String(Date.now()) } }),
-    }),
-    // ── 1.13 L ──
-    // ── 1.13 H ── /someday keeps a task for when there's spare quota (it starts no agent) and opens Mission Control's list
-    client.addSlashCommand({
-      name: "someday",
-      description: "Keep a task for when there's spare quota",
-      argumentHint: "<task>",
-      context: "workspace",
-      onSubmit: async ({ args, workspace, rpc, openScreen }) => {
-        const text = args.trim();
-        const n = String(Date.now());
-        if (!text) {
-          openScreen({ screenId: "mission", params: { someday: "1", n } });
-          return;
-        }
-        // Added without starting anything; if the daemon refuses (no such folder), the words wait in the list's box.
-        try {
-          await rpc(somedayAdd, { text, cwd: workspace.directory });
-          openScreen({ screenId: "mission", params: { someday: "1", n } });
-        } catch {
-          openScreen({ screenId: "mission", params: { someday: "1", draft: text, cwd: workspace.directory, n } });
-        }
-      },
-    }),
-    // ── 1.13 T ── the card a full-access agent leaves after a turn that had all three of the Rule of Two
-    ...addTaintTimeline(client),
-    // ── 1.14 A ──
-    // ── 1.14 B ──
-    // ── 1.14 C ── Why: which thread made a line, by /why <path>[:line] (the commit rows' "by <thread>" is client/why.tsx's CommitThread)
-    client.addScreen({ id: "why", title: "Why", Component: guarded("Why", WhyScreen) }),
-    client.addSlashCommand({
-      name: "why",
-      description: "Which thread made a line, and what it was asked",
-      argumentHint: "<path>[:line]",
-      context: "workspace",
-      onSubmit: ({ args, workspace, openScreen }) => {
-        const { path, line } = parseWhyArg(args);
-        openScreen({ screenId: "why", params: { ...(path ? { path } : {}), ...(line ? { line: String(line) } : {}), cwd: workspace.directory, n: String(Date.now()) } });
-      },
-    }),
-    // ── 1.14 D ──
-    // ── 1.15 A ──
-    // ── 1.15 B ──
-    // ── 1.15 C ──
-    // ── 1.15 D ──
-    // ── 1.16 A ──
-    // ── 1.16 B ──
-    // ── 1.16 C ──
-    // ── 1.16 D ──
-    // ── 1.17 A ──
-    // ── 1.17 B ──
-    // ── 1.17 C ──
-    // ── 1.17 D ──
-    // ── 1.18 A ──
-    // ── 1.18 B ──
-    // ── 1.18 C ──
-    // ── 1.18 D ──
+  const removers: Array<() => void | Promise<void>> = [
+    client.addTheme({ id: "dark", name: "Faro Dark", appearance: "dark", colors: DARK }),
+    client.addTheme({ id: "light", name: "Faro Light", appearance: "light", colors: LIGHT }),
+    client.addTheme({ id: "midnight", name: "Faro Midnight", appearance: "dark", colors: MIDNIGHT }),
+    ...addCards(client),
+    // The quota left on the plan that pays for each composer; draws nothing when unknown, fails silently.
+    client.addComposerItem({ id: "quota", Component: QuotaItem }),
 
-    // ── 1.12 B attention ── the app's audio for phones' sounds, and the header button the status island uses
-    setAudioPlayer((source) => client.playAudio(source)),
-    setIslandHost(client),
-    setThreadBarHost(client),
+    // Screens
+    client.addScreen({ id: "new", title: "New thread", Component: guarded("New thread", ComposeScreen) }),
+    client.addScreen({ id: "home", title: "Home", Component: guarded("Home", HomeScreen) }),
+    // 2.0's first builds called Home "Mission Control"; their links still land.
+    client.addScreen({ id: "mission", title: "Home", Component: guarded("Home", HomeScreen) }),
+    client.addScreen({ id: "project", title: "Add project", Component: guarded("Add project", ProjectScreen) }),
+    client.addScreen({ id: "check", title: "pstack", Component: guarded("pstack", CheckScreen) }),
+    client.addScreen({ id: "checkpoints", title: "Checkpoints", Component: guarded("Checkpoints", CheckpointsScreen) }),
 
-    // Screens and sidebar
-    client.addScreen({
-      id: "home",
-      title: (params) => (params.mode === "new" ? "New project" : params.mode === "swarm" ? "Arena" : params.mode === "council" ? "Council" : "Home"),
-      Component: guarded("Home screen", HomeScreen),
-    }),
-    client.addScreen({ id: "inbox", title: "Inbox", Component: guarded("Inbox", InboxScreen) }),
-    client.addScreen({ id: "mission", title: "Mission Control", Component: guarded("Mission Control", MissionScreen) }),
-    client.addScreen({ id: "next", title: "Next", Component: guarded("screen", NextScreen) }),
-    // ── 1.26 A1 ── the setup wizard: look, router, workflow, launch
-    client.addScreen({ id: "onboarding", title: "Set up Faro", Component: guarded("Set up Faro", OnboardingScreen) }),
-    installNextShortcut(openNext),
-    installUnreadShortcut(openUnread),
-    installShortcuts(
-      {
-        mission: () => client.openScreen({ screenId: "mission" }),
-        toggleLook: () => switchTheme(toggledTheme(), null, centre()),
-        overview: (workspaceId) => client.openPanel("overview", { workspaceId }),
-      },
-      getThisHost,
-    ),
+    // Review: the PR, pstack's findings and line comments, one panel per workspace
+    client.addWorkspacePanel({ id: "review", title: "Review", icon: "GitPullRequest", Component: guarded("Review", ReviewPanel) }),
+
+    // Sidebar and settings
     client.addSidebarHeaderItem({ id: "home", title: "Home", Component: HomeItem }),
-    client.addSidebarHeaderItem({ id: "inbox", title: "Inbox", Component: InboxItem }),
-    client.addSidebarHeaderItem({ id: "mission", title: "Mission Control", Component: MissionItem }),
-    client.addSidebarView({
-      id: "faro",
-      title: "Faro",
-      description: "What needs you on top, then pinned, then each project.",
-      Component: guarded("sidebar", FaroSidebarView),
-    }),
-    client.addWorkspacePanel({ id: "overview", title: "Overview", icon: "PanelRight", locations: ["explorer"], Component: guarded("panel", OverviewPanel) }),
-    client.addSettingsScreen({ id: "faro", title: "Faro", icon: "Sparkle", Component: guarded("settings screen", SettingsScreen) }),
+    client.addSidebarHeaderItem({ id: "new", title: "New thread", Component: NewThreadItem }),
+    client.addSidebarView({ id: "faro", title: "Faro", description: "What needs you, then your projects and their threads.", Component: guarded("sidebar", FaroSidebar) }),
+    client.addSettingsScreen({ id: "faro", title: "Faro", icon: "Sparkle", Component: guarded("settings", SettingsScreen) }),
 
     // Command Center
-    client.addCommandCenterItem({
-      id: "home",
-      title: "Home",
-      icon: "Sparkle",
-      keywords: ["new", "chat", "task", "launcher", "inicio", "nuevo"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "home" }),
-    }),
-    client.addCommandCenterItem({
-      id: "swarm",
-      title: "Arena",
-      icon: "Layers",
-      keywords: ["arena", "best of n", "compare", "contenders", "worktrees", "comparar"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm" } }),
-    }),
-    client.addCommandCenterItem({
-      id: "hive",
-      title: "Swarm",
-      icon: "Hexagon",
-      keywords: ["swarm", "hive", "cheap models", "split", "parallel", "agents", "enjambre", "baratos", "dividir"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "hive" } }),
-    }),
-    client.addCommandCenterItem({
-      id: "council",
-      title: "Council",
-      icon: "Scale",
-      keywords: ["council", "debate", "decision", "decide", "second opinion", "consejo", "decisión"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "council" } }),
-    }),
-    client.addCommandCenterItem({
-      id: "new-project",
-      title: "New project",
-      icon: "FolderPlus",
-      keywords: ["project", "folder", "git init", "proyecto"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "home", params: { mode: "new" } }),
-    }),
-    client.addCommandCenterItem({
-      id: "inbox",
-      title: "Inbox",
-      icon: "Inbox",
-      keywords: ["inbox", "needs you", "approve", "permission", "question", "bandeja", "pendiente"],
-      context: "global",
-      onSelect: () => openInbox(),
-    }),
-    client.addCommandCenterItem({
-      id: "process-inbox",
-      title: "Process inbox",
-      icon: "ListChecks",
-      keywords: ["process", "triage", "one by one", "inbox", "procesar", "bandeja"],
-      context: "global",
-      onSelect: () => openInbox(true),
-    }),
-    client.addCommandCenterItem({
-      id: "mission",
-      title: "Mission Control",
-      icon: "LayoutGrid",
-      keywords: ["mission", "board", "kanban", "agents", "captain", "tablero", "capitán"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "mission" }),
-    }),
-    client.addCommandCenterItem({
-      id: "next",
-      title: "Next agent waiting",
-      icon: "BellDot",
-      keywords: ["next", "waiting", "question", "permission", "inbox", "siguiente"],
-      context: "global",
-      onSelect: () => openNext(),
-    }),
-    client.addCommandCenterItem({
-      id: "next-unread",
-      title: "Next unread agent",
-      icon: "MailOpen",
-      keywords: ["next", "unread", "finished", "done", "review", "no leído", "siguiente"],
-      context: "global",
-      onSelect: () => openUnread(),
-    }),
-    client.addCommandCenterItem({
-      id: "overview",
-      title: "Overview",
-      icon: "PanelRight",
-      keywords: ["overview", "git", "changes", "diff", "commits", "critic", "resumen"],
-      context: "workspace",
-      onSelect: ({ openPanel }) => openPanel("overview"),
-    }),
+    client.addCommandCenterItem({ id: "new", title: "New thread", icon: "SquarePen", keywords: ["new", "thread", "chat", "task", "nuevo", "hilo"], context: "global", onSelect: () => compose({}) }),
+    client.addCommandCenterItem({ id: "home", title: "Home", icon: "House", keywords: ["home", "main agent", "stats", "mission", "agents", "inicio", "agente principal", "estadísticas"], context: "global", onSelect: ({ openScreen }) => openScreen({ screenId: "home" }) }),
+    client.addCommandCenterItem({ id: "project", title: "Add project", icon: "FolderPlus", keywords: ["project", "clone", "repo", "folder", "git", "proyecto", "clonar"], context: "global", onSelect: () => client.openScreen({ screenId: "project", params: { n: n() } }) }),
+    client.addCommandCenterItem({ id: "orchestrator", title: "Orchestrator", icon: "Workflow", keywords: ["orchestrator", "captain", "delegate", "orquestador"], context: "global", onSelect: () => compose({ mode: "orchestrator" }) }),
+    client.addCommandCenterItem({ id: "swarm", title: "Swarm", icon: "Hexagon", keywords: ["swarm", "hive", "parallel", "cheap", "enjambre"], context: "global", onSelect: () => compose({ mode: "swarm" }) }),
+    client.addCommandCenterItem({ id: "arena", title: "Arena", icon: "Columns3", keywords: ["arena", "best of n", "compare", "comparar"], context: "global", onSelect: () => compose({ mode: "arena" }) }),
+    client.addCommandCenterItem({ id: "council", title: "Council", icon: "Scale", keywords: ["council", "debate", "decision", "consejo"], context: "global", onSelect: () => compose({ mode: "council" }) }),
+    client.addCommandCenterItem({ id: "review", title: "Review", icon: "GitPullRequest", keywords: ["review", "pr", "pull request", "merge", "comments", "diff", "findings", "revisar", "comentarios"], context: "workspace", onSelect: ({ openPanel }) => openPanel("review") }),
+    client.addCommandCenterItem({ id: "interrogate", title: "Interrogate the diff", icon: "ShieldQuestion", keywords: ["pstack", "interrogate", "review", "bugs", "revisar"], context: "workspace", onSelect: ({ workspace }) => check("interrogate", workspace.directory) }),
+    client.addCommandCenterItem({ id: "blast", title: "Blast radius", icon: "Radar", keywords: ["pstack", "blast", "risk", "boundaries", "riesgo"], context: "workspace", onSelect: ({ workspace }) => check("blast", workspace.directory) }),
+    client.addCommandCenterItem({ id: "verify", title: "Verify setup", icon: "ClipboardCheck", keywords: ["pstack", "verify", "test", "prove", "verificar"], context: "workspace", onSelect: ({ workspace }) => check("verify", workspace.directory) }),
     client.addCommandCenterItem({
       id: "restart",
       title: "Restart fresh",
       icon: "RotateCcw",
-      keywords: ["restart", "fresh", "context", "progress", "handoff", "reiniciar"],
+      keywords: ["restart", "fresh", "context", "reiniciar"],
       context: "agent",
-      onSelect: async ({ agent, rpc }) => {
-        await rpc(restartAgent, { agentId: agent.id });
-      },
+      onSelect: async ({ agent, rpc }) => void (await rpc(restartAgent, { agentId: agent.id })),
     }),
     client.addCommandCenterItem({
-      id: "theme",
-      title: "Toggle light / dark",
-      icon: "SunMoon",
-      keywords: ["theme", "dark", "light", "tema", "oscuro"],
-      context: "global",
-      onSelect: () => switchTheme(toggledTheme(), null, centre()),
+      id: "checkpoints",
+      title: "Checkpoints",
+      icon: "History",
+      keywords: ["checkpoint", "rewind", "restore", "undo", "turn", "punto de control", "restaurar"],
+      context: "agent",
+      onSelect: ({ agent }) => checkpoints(agent),
     }),
-    client.addCommandCenterItem({
-      id: "onboarding",
-      title: "Set up Faro",
-      icon: "Wand2",
-      keywords: ["onboarding", "setup", "wizard", "welcome", "first run", "configurar", "asistente", "bienvenida"],
-      context: "global",
-      onSelect: ({ openScreen }) => openScreen({ screenId: "onboarding", params: { n: String(Date.now()) } }),
-    }),
-    client.addCommandCenterItem({
-      id: "settings",
-      title: "Faro settings",
-      icon: "Settings2",
-      keywords: ["faro", "settings", "archive", "notifications", "ajustes"],
-      context: "global",
-      onSelect: ({ openSettings }) => openSettings("faro"),
-    }),
+    client.addCommandCenterItem({ id: "settings", title: "Faro settings", icon: "Settings2", keywords: ["faro", "settings", "routing", "ajustes"], context: "global", onSelect: ({ openSettings }) => openSettings("faro") }),
 
-    // Slash commands
-    client.addSlashCommand({
-      name: "captain",
-      description: "Send a task to the captain",
-      argumentHint: "<task>",
-      context: "workspace",
-      onSubmit: ({ args, openScreen }) => openScreen({ screenId: "mission", params: args.trim() ? { prompt: args.trim() } : {} }),
-    }),
-    client.addSlashCommand({
-      name: "arena",
-      description: "Same task, several models",
-      argumentHint: "<task>",
-      context: "workspace",
-      onSubmit: ({ args, openScreen }) => openScreen({ screenId: "home", params: { mode: "swarm", prompt: args.trim() } }),
-    }),
-    client.addSlashCommand({
-      name: "swarm",
-      description: "Cheap models split a task and build it at once",
-      argumentHint: "<task>",
-      context: "workspace",
-      onSubmit: ({ args, openScreen }) => openScreen({ screenId: "home", params: { mode: "hive", prompt: args.trim() } }),
-    }),
+    // Slash commands: the modes open New thread on this project with the words already in.
+    ...(["orchestrator", "swarm", "arena", "council"] as const).map((mode) =>
+      client.addSlashCommand({
+        name: mode === "orchestrator" ? "orchestrate" : mode,
+        description:
+          mode === "orchestrator"
+            ? "A lead that plans and delegates to routed agents"
+            : mode === "swarm"
+              ? "Cheap models split the task and build it at once"
+              : mode === "arena"
+                ? "The same task on several models, compared"
+                : "Models from several vendors debate a decision",
+        argumentHint: "<task>",
+        context: "workspace",
+        onSubmit: ({ args, workspace }) => compose({ mode, project: workspace.projectId, prompt: args.trim() }),
+      }),
+    ),
     client.addSlashCommand({
       name: "project",
-      description: "New folder with git and an agent",
-      argumentHint: "<name>: <what to build>",
+      description: "Open a folder, clone a repo or start an empty project",
+      argumentHint: "[folder | git URL | owner/repo | name]",
       context: "workspace",
-      onSubmit: ({ args, openScreen }) => {
-        const [rawName, ...rest] = args.split(":");
-        openScreen({ screenId: "home", params: { mode: "new", name: (rawName ?? "").trim(), prompt: rest.join(":").trim() } });
-      },
+      onSubmit: ({ args }) => client.openScreen({ screenId: "project", params: { source: args.trim(), n: n() } }),
     }),
+    client.addSlashCommand({ name: "home", description: "Open Home: the main agent, live work and your numbers", argumentHint: "", context: "workspace", onSubmit: ({ openScreen }) => openScreen({ screenId: "home" }) }),
     client.addSlashCommand({
-      name: "council",
-      description: "Models from several vendors debate a decision",
-      argumentHint: "<decision>",
+      name: "interrogate",
+      description: "Two vendors try to break your diff; only findings that re-run are kept",
+      argumentHint: "[what the change should do]",
       context: "workspace",
-      onSubmit: async ({ args, workspace, rpc, openScreen }) => {
-        const question = args.trim();
-        if (question.length < 3) {
-          openScreen({ screenId: "home", params: { mode: "council" } });
-          return;
-        }
-        const { chairId } = await rpc(startCouncil, { question, workspaceId: workspace.id, size: 3 });
-        openScreen({ screenId: "next", params: { agent: chairId, n: String(Date.now()) } });
-      },
+      onSubmit: ({ args, workspace }) => check("interrogate", workspace.directory, args.trim().slice(0, 2000)),
     }),
+    client.addSlashCommand({ name: "blast-radius", description: "Which boundaries this change crosses, with proof", argumentHint: "", context: "workspace", onSubmit: ({ workspace }) => check("blast", workspace.directory) }),
+    client.addSlashCommand({ name: "verify-setup", description: "How to prove this repo works (.faro/verify.md)", argumentHint: "", context: "workspace", onSubmit: ({ workspace }) => check("verify", workspace.directory) }),
     client.addSlashCommand({
       name: "restart",
       description: "Save progress, continue in a fresh agent",
       argumentHint: "",
       context: "agent",
-      onSubmit: async ({ agent, rpc }) => {
-        await rpc(restartAgent, { agentId: agent.id });
-      },
+      onSubmit: async ({ agent, rpc }) => void (await rpc(restartAgent, { agentId: agent.id })),
     }),
-    client.addSlashCommand({
-      name: "next",
-      description: "Open the next agent waiting (Ctrl+Shift+.; unread: Ctrl+Shift+,)",
-      argumentHint: "",
-      context: "workspace",
-      onSubmit: () => openNext(),
-    }),
-    client.addSlashCommand({
-      name: "digest",
-      description: "Push what waits on you now",
-      argumentHint: "",
-      context: "workspace",
-      onSubmit: async ({ rpc }) => {
-        await rpc(sendDigest, { force: true });
-      },
-    }),
-    client.addSlashCommand({
-      name: "doctor",
-      description: "Check Faro's setup (Settings → Insights → Doctor)",
-      argumentHint: "",
-      context: "workspace",
-      onSubmit: ({ openSettings }) => openSettings("faro"),
-    }),
-    client.addSlashCommand({
-      name: "onboarding",
-      description: "Open the setup wizard (look, router, workflow)",
-      argumentHint: "[look|router|workflow|ready]",
-      context: "workspace",
-      onSubmit: ({ args, openScreen }) => {
-        const step = args.trim().toLowerCase();
-        openScreen({ screenId: "onboarding", params: { ...(isStep(step) ? { step } : {}), n: String(Date.now()) } });
-      },
-    }),
-    client.addSlashCommand({
-      name: "inbox",
-      description: "Open the inbox (add \"process\" to take them one at a time)",
-      argumentHint: "[process]",
-      context: "workspace",
-      onSubmit: ({ args }) => openInbox(/^(process|procesar|p)$/i.test(args.trim())),
-    }),
-    client.addSlashCommand({
-      name: "mission",
-      description: "Open Mission Control",
-      argumentHint: "",
-      context: "workspace",
-      onSubmit: ({ openScreen }) => openScreen({ screenId: "mission" }),
-    }),
+    client.addSlashCommand({ name: "rewind", description: "Restore the files from before an earlier turn, or branch from it", argumentHint: "", context: "agent", onSubmit: ({ agent }) => checkpoints(agent) }),
   ];
 
-  return () => {
-    for (const remove of removers) remove();
-    setOpenScreen(null);
-    setOpenSettings(null);
-    releaseLook();
+  // Daily upkeep (auto-archive, stale holds) once per app load; the daemon skips it when it ran recently.
+  const sweep = setTimeout(() => void client.rpc(autoSweep, {}).catch(() => undefined), 4_000);
+
+  // Whether you are at this window: pushes stay quiet and finishes are batched while you look.
+  const presenceId = `web-${Math.random().toString(36).slice(2, 10)}`;
+  const stopPresence = startPresence((focused) => void client.rpc(reportPresence, { client: presenceId, focused }).catch(() => undefined));
+
+  return async () => {
+    clearTimeout(sweep);
+    stopPresence();
+    setClient(null);
+    followAppLocale(null);
+    await Promise.all(removers.map((remove) => remove()));
   };
 }
+
