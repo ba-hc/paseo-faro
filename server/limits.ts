@@ -2,7 +2,7 @@ import type { PaseoApi } from "./paseo";
 import { billingOf, costsExtra, type Billing } from "../shared/billing";
 import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND, LIMIT_META, LIMIT_OPEN_META, ROUTE_META, type FaroValues } from "../shared/contracts";
 import { KIND_LABEL, classify, laneLabel, pickConfig, readQuota, vendorOf, type QuotaInfo, type RouteRequest, type TaskKind } from "../shared/router";
-import { costClass, freeTwins } from "../shared/prices";
+import { costClass, freeTwins, isFreeTwin } from "../shared/prices";
 import { retryAfterMs } from "../shared/retry-after";
 import { DELEGATED_BY, exhaustKeyFor, markExhausted, providerBase, readFleet, routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
@@ -352,8 +352,9 @@ export class Limits {
       // paid lanes. A passing rate limit marks nothing.
       if (stop.kind === "quota") markExhausted(exhaustKeyFor(current.provider, current.model ?? null), stop.until ?? resetTime(stop.resetsAt));
       const resetsAt = stop.kind === "quota" ? stop.resetsAt : stop.retryAt;
+      const ask = fallbackAsk(current.provider, current.model ?? null, vendor, providerBase(current.provider));
       const [alternative, resumedBy] = await Promise.all([
-        routeNow(paseo, values, { kind, ...fallbackAsk(current.provider, current.model ?? null, vendor, providerBase(current.provider)) })
+        routeNow(paseo, values, { kind, ...ask })
           .then((r) => r.picks[0] ?? null)
           .catch(() => null),
         externalResumer(paseo),
@@ -389,7 +390,9 @@ export class Limits {
         console.error("Faro: limit card:", error);
       }
       // Another vendor with quota: avoiding the author's vendor is only a penalty in the router, so its own lane can still top the list.
-      const vendorAvailable = !!alternative && alternative.score > -5 && alternative.lane.vendor !== vendor;
+      // 2.0.1: or the same model's free twin when an OpenCode gateway ran out ("opencode-go" → "opencode"),
+      // which shares the vendor by design: before, the auto hand-off never fired for it.
+      const vendorAvailable = !!alternative && alternative.score > -5 && (alternative.lane.vendor !== vendor || isFreeTwin(ask.twinOf, alternative.lane.model));
       // Inside its own vendor first (1.12 G): your other account on its own, or paid credits as the
       // last resort when Settings say Allowed. Nothing named, or the setting asks, and it is null.
       // A passing rate limit moves nothing: switching accounts, and least of all spending credits, is for a spent quota.

@@ -73,7 +73,7 @@ import {
 } from "../shared/hive";
 import { doomedSteps, planSteps, rollOrder, rollingStarts, wavesOf, type PlanStep } from "../shared/plan";
 import { releaseOwner, claimFiles, type Ownership } from "../shared/ownership";
-import { costClass, spendAllows } from "../shared/prices";
+import { costClass, isFreeTwin, spendAllows } from "../shared/prices";
 import { pickConfig, type Pick } from "../shared/router";
 import { knownRun } from "../shared/together";
 import { trackLane } from "../shared/track";
@@ -1309,20 +1309,19 @@ export class Hives {
   /**
    * Another vendor's lane at the same tier as `failed`, with quota as it is now. A hive worker is
    * pinned for the auto-handoff in limits.ts, so a long quota window would otherwise stall the step:
-   * this is the same-rung hop Hives takes after its own retries run out.
+   * this is the same-rung hop Hives takes after its own retries run out. 2.0.1: the same model's
+   * free twin goes first ("opencode-go/deepseek-v4.1-flash" → "opencode/deepseek-v4.1-flash-free"),
+   * as for a thread in limits.ts: same vendor, but a gateway with quota and the plan's own model.
    */
   private async fallbackPick(paseo: PaseoApi, values: FaroValues | null, cwd: string, failed: Pick, tried: ReadonlySet<string>): Promise<Pick | null> {
-    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: 6 }, cwd, { fresh: true }, undefined, this.nowMs()).catch(() => null);
+    const twinOf = failed.lane.model ?? undefined;
+    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: 6, ...(twinOf ? { twinOf } : {}) }, cwd, { fresh: true }, undefined, this.nowMs()).catch(() => null);
     if (!r) return null;
+    const open = (p: Pick): boolean => p.score > -5 && p.lane.key !== failed.lane.key && !tried.has(p.lane.key);
     return (
-      r.ranked.find(
-        (p) =>
-          p.score > -5 &&
-          p.lane.key !== failed.lane.key &&
-          !tried.has(p.lane.key) &&
-          p.lane.tier === failed.lane.tier &&
-          p.lane.vendor !== failed.lane.vendor,
-      ) ?? null
+      r.ranked.find((p) => open(p) && isFreeTwin(twinOf, p.lane.model)) ??
+      r.ranked.find((p) => open(p) && p.lane.tier === failed.lane.tier && p.lane.vendor !== failed.lane.vendor) ??
+      null
     );
   }
 
