@@ -35,7 +35,10 @@ export function registerHive(server: PluginServerContext, deps: HiveWireDeps): {
   void faroState.loaded.then(() => hives.recover());
 
   server.handle(hiveStart, async (input, { paseo }) => hives.start(paseo, await deps.values(), input));
-  server.handle(hiveRead, async ({ workspaceId }) => ({ hive: hives.byWorkspace(workspaceId) }));
+  server.handle(hiveRead, async ({ workspaceId, id }, { paseo }) => {
+    hives.remember(paseo);
+    return { hive: (id ? hives.byId(id) : null) ?? (workspaceId ? hives.byWorkspace(workspaceId) : null) };
+  });
   server.handle(hiveStop, async ({ id }, { paseo }) => {
     const ok = await hives.stop(paseo, id);
     return { ok, message: ok ? "Stopping: archiving the models at work." : "This swarm isn't running." };

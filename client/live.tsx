@@ -10,7 +10,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { CREW_META, ROUTE_META, SWARM_META, answerWait } from "../shared/contracts";
 import { prettyModel } from "../shared/home";
-import { HIVE_META, hiveRead, hiveStop, type HiveView } from "../shared/hive";
+import { HIVE_META, HIVE_LIVE_STATES, hiveMeta, hiveRead, hiveRetry, hiveStepDiff, hiveStop, type HiveStep, type HiveView } from "../shared/hive";
 import { WAITING_LABEL } from "../shared/waiting";
 import { agentView, isTopLevel, statusColor, useEvery, useNow } from "./data";
 import { ago, t } from "./i18n";
@@ -24,9 +24,16 @@ export const last = (a: PluginAgentSnapshot) => activityOf(a);
 export const byLast = (a: PluginAgentSnapshot, b: PluginAgentSnapshot) => last(b) - last(a);
 
 export const isNeeds = (a: PluginAgentSnapshot) => !a.background && a.status !== "closed" && ["needs", "failed"].includes(agentView(a).status);
-export const isRunning = (a: PluginAgentSnapshot) => isTopLevel(a) && agentView(a).status === "running";
+/** A swarm's worker (2.0.1): its swarm's row speaks for it, so Home doesn't list one row per step. */
+export const isSwarmWorker = (a: Pick<PluginAgentSnapshot, "metadata">) => hiveMeta(a.metadata)?.role === "worker";
+/** A planner whose swarm is still building: it went idle once the plan was in, but its swarm works on. */
+export const isSwarmLive = (a: Pick<PluginAgentSnapshot, "metadata">) => {
+  const m = hiveMeta(a.metadata);
+  return m?.role === "planner" && !!m.state && HIVE_LIVE_STATES.includes(m.state);
+};
+export const isRunning = (a: PluginAgentSnapshot) => isTopLevel(a) && !isSwarmWorker(a) && (agentView(a).status === "running" || isSwarmLive(a));
 export const isDone = (a: PluginAgentSnapshot) => {
-  if (!isTopLevel(a)) return false;
+  if (!isTopLevel(a) || isSwarmWorker(a) || isSwarmLive(a)) return false;
   const s = agentView(a).status;
   return s === "unread" || (s === "idle" && Date.now() - last(a) < DAY);
 };
@@ -297,40 +304,153 @@ export const WorkingRow = memo(function WorkingRow({ c, agentRef, open, active, 
         <View style={{ flex: 1 }} />
         <Meta c={c} parts={[crew, modelOf(a), project, ago(a.at, now)]} />
       </PressRow>
-      {a.metadata[HIVE_META] ? <HiveLine c={c} workspaceId={a.workspaceId} /> : null}
+      {hiveMeta(a.metadata) ? <HiveLine c={c} id={hiveMeta(a.metadata)!.id} workspaceId={a.workspaceId} /> : null}
     </View>
   );
 }, sameRow);
 
-function HiveLine({ c, workspaceId }: { c: C; workspaceId: string }) {
+/** The steps Retry runs again: failed, skipped behind a failed one, or queued again by a restart (Hives.retry). */
+export const retryable = (hive: Pick<HiveView, "state" | "steps">): number =>
+  hive.state === "done" || HIVE_LIVE_STATES.includes(hive.state) ? 0 : hive.steps.filter((s) => s.state === "failed" || s.state === "skipped" || (hive.state === "stopped" && s.state === "wait")).length;
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * A swarm on Home (2.0.1: found by its id, so it shows while the workers build in their own
+ * workspaces): progress, Stop while it runs, Retry for the steps that failed once it ended, and each
+ * step with its diff.
+ */
+export function HiveLine({ c, id, workspaceId }: { c: C; id: string; workspaceId: string }) {
   const read = useRpc(hiveRead);
   const stop = useRpc(hiveStop);
+  const retry = useRpc(hiveRetry);
+  const toast = useToast();
   const [hive, setHive] = useState<HiveView | null>(null);
-  const settled = hive?.state === "done" || hive?.state === "partial" || hive?.state === "failed" || hive?.state === "stopped";
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const settled = !!hive && !HIVE_LIVE_STATES.includes(hive.state);
   const alive = useRef(true);
   // Set again on every mount: an effect that runs a second time (strict mode, a remount) must not leave it off.
   useEffect(() => {
     alive.current = true;
     return () => void (alive.current = false);
   }, []);
-  useEvery(
-    () =>
-      void read({ workspaceId })
-        .then((r) => alive.current && setHive(r.hive))
-        .catch(() => undefined),
-    settled ? null : 5_000,
-    [workspaceId],
-  );
+  const refresh = () =>
+    void read({ id, workspaceId })
+      .then((r) => alive.current && setHive(r.hive))
+      .catch(() => undefined);
+  useEvery(refresh, settled ? null : 5_000, [id, workspaceId]);
   if (!hive) return null;
   const done = hive.steps.filter((s) => s.state === "ok" || s.state === "skipped").length;
   const failed = hive.steps.filter((s) => s.state === "failed").length;
+  const again = retryable(hive);
+  const act = (run: () => Promise<{ ok: boolean; message: string }>) => {
+    if (busy) return;
+    setBusy(true);
+    run()
+      .then((r) => (r.ok ? toast.show(t(r.message)) : toast.error(t(r.message))))
+      .catch((e: unknown) => toast.error(errText(e)))
+      .finally(() => {
+        if (!alive.current) return;
+        setBusy(false);
+        refresh();
+      });
+  };
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 23, paddingBottom: 4 }}>
-      <Meter c={c} pct={hive.steps.length ? (done / hive.steps.length) * 100 : 0} width={80} />
-      <T c={c} size="small" muted style={tnum}>
-        {[t(hive.state === "checking" ? "merging" : hive.state), hive.steps.length ? t("{done}/{total} tasks", { done, total: hive.steps.length }) : null, failed ? `${failed} ${t("failed")}` : null].filter(Boolean).join("  ·  ")}
+    <View style={{ paddingLeft: 23, paddingBottom: 4, gap: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Meter c={c} pct={hive.steps.length ? (done / hive.steps.length) * 100 : 0} width={80} color={c.accent} />
+        <T c={c} size="small" muted style={tnum}>
+          {[t(hive.state === "checking" ? "merging" : hive.state), hive.steps.length ? t("{done}/{total} tasks", { done, total: hive.steps.length }) : null, failed ? `${failed} ${t("failed")}` : null].filter(Boolean).join("  ·  ")}
+        </T>
+        {HIVE_LIVE_STATES.includes(hive.state) ? <Btn c={c} compact label={t("Stop")} icon="Square" disabled={busy} onPress={() => act(() => stop({ id: hive.id }))} /> : null}
+        {again ? <Btn c={c} compact label={t("Retry {n}", { n: again })} icon="RotateCw" disabled={busy} onPress={() => act(() => retry({ id: hive.id }))} /> : null}
+        {hive.steps.length ? <Btn c={c} compact label={open ? t("Hide steps") : t("Steps")} icon={open ? "ChevronUp" : "ChevronDown"} onPress={() => setOpen((v) => !v)} /> : null}
+      </View>
+      {open ? hive.steps.map((s, i) => <HiveStepRow key={i} c={c} id={hive.id} step={s} index={i} />) : null}
+    </View>
+  );
+}
+
+const STEP_LABEL: Readonly<Record<HiveStep["state"], string>> = { wait: "waiting", run: "building", check: "checking", ok: "merged", failed: "failed", skipped: "skipped" };
+
+/** One step: its state, what it does, the model on it, and its diff on a tap (a step that never started has none). */
+export function HiveStepRow({ c, id, step, index }: { c: C; id: string; step: HiveStep; index: number }) {
+  const [diff, setDiff] = useState(false);
+  const tone = step.state === "ok" ? c.statusSuccess : step.state === "failed" ? c.statusDanger : step.state === "run" || step.state === "check" ? c.statusWarning : c.foregroundMuted;
+  const started = step.state !== "wait" && step.state !== "skipped";
+  return (
+    <View style={{ gap: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Dot color={tone} hollow={!started} />
+        <T c={c} size="small" lines={1} style={{ flexShrink: 1 }}>
+          {`${index + 1}. ${step.text}`}
+        </T>
+        <T c={c} size="tiny" muted lines={1}>
+          {[t(STEP_LABEL[step.state]), step.model].filter(Boolean).join(" · ")}
+        </T>
+        <View style={{ flex: 1 }} />
+        {started ? <Btn c={c} compact label={diff ? t("Hide diff") : t("Diff")} icon="FileDiff" onPress={() => setDiff((v) => !v)} /> : null}
+      </View>
+      {diff ? <HiveStepDiff c={c} id={id} index={index} /> : null}
+    </View>
+  );
+}
+
+const DIFF_LINES = 80;
+
+/** A step's diff against its base, as the daemon caps it; the first lines, the rest one tap away in the step's own workspace. */
+export function HiveStepDiff({ c, id, index }: { c: C; id: string; index: number }) {
+  const read = useRpc(hiveStepDiff);
+  const [state, setState] = useState<{ files: Array<{ path: string; adds: number; dels: number }>; patch: string; more: boolean } | { error: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    read({ id, stepIndex: index })
+      .then((r) => {
+        if (!live) return;
+        if (!r.ok || !r.diff) return setState({ error: t(r.message || "No diff for this step.") });
+        const lines = r.diff.patch.split("\n");
+        setState({ files: r.diff.files, patch: lines.slice(0, DIFF_LINES).join("\n"), more: lines.length > DIFF_LINES || !!r.diff.truncated });
+      })
+      .catch((e: unknown) => live && setState({ error: errText(e) }));
+    return () => void (live = false);
+  }, [id, index]);
+  if (!state) {
+    return (
+      <T c={c} size="tiny" muted style={{ paddingLeft: 15 }}>
+        {t("Reading the diff…")}
       </T>
-      {hive.state === "planning" || hive.state === "building" || hive.state === "checking" ? <Btn c={c} compact label={t("Stop")} onPress={() => void stop({ id: hive.id }).catch(() => undefined)} /> : null}
+    );
+  }
+  if ("error" in state) {
+    return (
+      <T c={c} size="tiny" muted style={{ paddingLeft: 15 }}>
+        {state.error}
+      </T>
+    );
+  }
+  if (!state.files.length) {
+    return (
+      <T c={c} size="tiny" muted style={{ paddingLeft: 15 }}>
+        {t("No changes in this step.")}
+      </T>
+    );
+  }
+  return (
+    <View style={{ marginLeft: 15, padding: 8, borderRadius: 6, backgroundColor: alpha(c.foreground, 0.05), gap: 2 }}>
+      {state.files.map((f) => (
+        <T key={f.path} c={c} size="tiny" mono lines={1}>
+          {`+${f.adds} −${f.dels}  ${f.path}`}
+        </T>
+      ))}
+      <T c={c} size="tiny" mono muted selectable style={{ marginTop: 4 }}>
+        {state.patch}
+      </T>
+      {state.more ? (
+        <T c={c} size="tiny" muted>
+          {t("Diff cut short: open the step's workspace for all of it.")}
+        </T>
+      ) : null}
     </View>
   );
 }
@@ -353,6 +473,8 @@ export const DoneRow = memo(function DoneRow({ c, agentRef, open, active, reg }:
   // The same rule as the sidebar: unread until you open it here or in the app, not only until Paseo's flag clears.
   const unread = phaseOf({ view, at, seenAt: seen.get(agentRef.key), topLevel: true }) === "unread";
   const meta = <Meta c={c} parts={[modelOf(a), project, ago(a.at, now)]} />;
+  // A finished swarm keeps its line here: what merged, and Retry for the steps that didn't (2.0.1).
+  const swarm = hiveMeta(a.metadata);
   const archiveBtn = wsRef ? <Btn c={c} compact icon="Archive" title={t("Archive")} onPress={archive.begin} /> : null;
   const press = () => {
     seen.mark(agentRef.key, at);
@@ -382,6 +504,7 @@ export const DoneRow = memo(function DoneRow({ c, agentRef, open, active, reg }:
           ) : null}
         </View>
       </PressRow>
+      {swarm?.role === "planner" ? <HiveLine c={c} id={swarm.id} workspaceId={a.workspaceId} /> : null}
     </View>
   );
 }, sameRow);

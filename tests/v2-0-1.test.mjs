@@ -1,5 +1,7 @@
-// 2.0.1: the daily-driver fixes on the daemon's side.
+// 2.0.1: the daily-driver fixes on the daemon's side (the Rule of Two card is in cards.test.mjs, the
+// swarm on Home in v2-0-1-client.test.mjs).
 // 1. A thread or swarm step on OpenCode Go that runs out of quota moves to the same model's free twin.
+// 3. A swarm's planner carries its swarm's state, and a worker's mark finds its swarm by id.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -16,6 +18,8 @@ const Fleet = await load("/server/fleet.ts");
 const Contracts = await load("/shared/contracts.ts");
 const { isFreeTwin } = await load("/shared/prices.ts");
 const { Hives } = await load("/server/hive.ts");
+const { HIVE_META } = await load("/shared/hive.ts");
+const { faroState } = await load("/server/state.ts");
 
 const made = [];
 after(async () => {
@@ -121,7 +125,7 @@ test("a swarm step on OpenCode Go out of quota hops to the free twin, not to ano
   const sonnet = { id: "claude-sonnet-5-5", label: "Sonnet 5.5", thinkingOptions: [{ id: "low" }] };
   const claude = { provider: "claude", label: "Claude", status: "ready", enabled: true, models: [sonnet] };
   const entries = [claude, opencode];
-  const log = { created: [], archived: [] };
+  const log = { created: [], archived: [], meta: [] };
   const agents = new Map();
   const hiveRoot = await tmp("faro-201-hive-");
   let workspaces = 0;
@@ -158,6 +162,9 @@ test("a swarm step on OpenCode Go out of quota hops to the free twin, not to ano
     },
     async refresh() {
       return { agent: { id, metadata: { "faro.usage": { tokens: 1000, usd: 0.01 } } } };
+    },
+    async setMetadata(patch) {
+      log.meta.push({ id, patch });
     },
   });
   const paseo = {
@@ -215,4 +222,33 @@ test("a swarm step on OpenCode Go out of quota hops to the free twin, not to ano
   assert.equal(workers.length, 2, JSON.stringify(workers));
   assert.equal(workers[0].provider, `opencode/${GO}`, `the plan's lane is the paid Go one: ${JSON.stringify(log.created)}`);
   assert.equal(workers[1].provider, `opencode/${TWIN}`, "the hop takes the same model's free twin");
+
+  // 3. The planner's mark follows the swarm's state, so Home lists it under Working while it builds.
+  await new Promise((r) => setTimeout(r, 20));
+  const planner = log.created.find((c) => c.role === "planner").id;
+  const states = log.meta.filter((m) => m.id === planner && m.patch[HIVE_META]).map((m) => m.patch[HIVE_META].state);
+  assert.ok(states.includes("building"), `the planner reads building while the steps run: ${states.join(", ")}`);
+  assert.equal(states.at(-1), "done", "and done once the swarm is");
+  assert.ok(log.meta.every((m) => !m.patch[HIVE_META] || (m.patch[HIVE_META].id && m.patch[HIVE_META].role === "planner")), "the mark keeps its id and role");
+  // A worker's mark names the swarm: the id finds it, though the worker's own workspace is another.
+  const id = log.meta.find((m) => m.patch[HIVE_META])?.patch[HIVE_META].id;
+  assert.equal(hives.byId(id)?.workspaceId, workspaceId);
+  assert.equal(hives.byId("no-such-swarm"), null);
+});
+
+test("a swarm a restart ended brings its planner's mark up to date at the next read", async () => {
+  const all = faroState.get("hive") ?? {};
+  const at = new Date().toISOString();
+  faroState.set("hive", { ...all, stale1: { id: "stale1", task: "t", state: "building", message: "", size: 2, workspaceId: "ws-stale", cwd: "/x", branch: null, planner: { agentId: "plan-stale", model: null, vendor: null, state: "ok", secs: 1 }, steps: [], check: null, final: null, startedAt: at, endedAt: null, gates: [], spend: null } });
+  const hives = new Hives(async () => undefined);
+  hives.recover();
+  assert.equal(hives.byId("stale1").state, "stopped");
+  const marks = [];
+  const paseo = { agents: { ref: (id) => ({ setMetadata: async (patch) => void marks.push({ id, patch }) }) } };
+  hives.remember(paseo);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(marks, [{ id: "plan-stale", patch: { [HIVE_META]: { id: "stale1", role: "planner", state: "stopped" } } }]);
+  hives.remember(paseo);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(marks.length, 1, "once caught up, a read writes nothing");
 });

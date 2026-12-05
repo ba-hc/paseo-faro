@@ -285,6 +285,8 @@ export class Hives {
   private readonly settled = new Map<string, Map<string, { totals: ReturnType<typeof readUsageTotals>; frozen: boolean }>>();
   /** The latest API seen, for a Retry call that names only its swarm. */
   private lastPaseo: PaseoApi | null = null;
+  /** Swarms whose planner mark is behind their state: a restart ended them before any API was at hand. */
+  private readonly unsynced = new Set<string>();
   /** Each swarm's run number: Retry starts a new run, and a worker left over from the run before must not act on it. */
   private runs = new Map<string, number>();
   private readonly learn: ((outcome: HiveLearn) => void) | null;
@@ -546,7 +548,9 @@ export class Hives {
 
   private put(h: Hive): void {
     const all = this.all();
+    const before = all[h.id];
     all[h.id] = h;
+    if (before?.state !== h.state || before?.planner.agentId !== h.planner.agentId) this.markPlanner(h);
     const ids = Object.keys(all).sort((a, b) => (all[b]!.startedAt ?? "").localeCompare(all[a]!.startedAt ?? ""));
     for (const old of ids.slice(KEEP)) {
       if (this.live.has(old)) continue;
@@ -613,6 +617,41 @@ export class Hives {
     if (!h) return null;
     const { projectId: _p, root: _r, worktrees: _w, ...view } = h;
     return view;
+  }
+
+  /** The swarm with this id (2.0.1): what an agent's swarm mark names, workers' included. */
+  byId(id: string): HiveView | null {
+    const h = this.all()[id];
+    if (!h) return null;
+    const { projectId: _p, root: _r, worktrees: _w, ...view } = h;
+    return view;
+  }
+
+  /** An RPC brought the daemon's API: planner marks a restart left behind catch up now. */
+  remember(paseo: PaseoApi): void {
+    this.lastPaseo = paseo;
+    if (!this.unsynced.size) return;
+    const all = this.all();
+    const ids = [...this.unsynced];
+    this.unsynced.clear();
+    for (const id of ids) if (all[id]) this.markPlanner(all[id]!);
+  }
+
+  /**
+   * Writes the swarm's state on its planner's mark (2.0.1), so Home can tell a swarm still building
+   * from a finished thread: the planner itself goes idle once the plan is in. Best effort.
+   */
+  private markPlanner(h: Hive): void {
+    const agentId = h.planner.agentId;
+    if (!agentId) return;
+    const paseo = this.lastPaseo;
+    if (!paseo) {
+      this.unsynced.add(h.id);
+      return;
+    }
+    void Promise.resolve()
+      .then(() => paseo.agents.ref(agentId).setMetadata?.({ [HIVE_META]: { id: h.id, role: "planner", state: h.state } }))
+      .catch(() => undefined);
   }
 
   /**
@@ -817,6 +856,8 @@ export class Hives {
           }),
         };
         changed = true;
+        // Its planner still reads "building": the next RPC with an API brings the mark up to date.
+        this.unsynced.add(k);
         // Any lease of a stale swarm is meaningless now, fresh or not: a new run makes its own.
         this.leases.releaseHive(k);
       }
