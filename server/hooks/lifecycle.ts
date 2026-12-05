@@ -2,6 +2,7 @@
 
 import { startMode } from "../../shared/contracts";
 import { portEnv } from "../bootstrap";
+import { providerBaseNow } from "../fleet";
 import { excludeScratch } from "../git";
 import type { FaroContext } from "../plugin/context";
 import type { FaroServices } from "../plugin/services";
@@ -10,14 +11,17 @@ export function registerLifecycleHooks(ctx: FaroContext, services: FaroServices)
   const removers: Array<() => void> = [];
   // ── Modes: read-only helpers ask before acting; others get full access only when you chose it ──
   removers.push(
-    ctx.server.addHook("agent.create.before", async ({ request }) => {
+    ctx.server.addHook("agent.create.before", async ({ request }, { paseo }) => {
       // A worktree with its own ports: the agent's processes see them from the start.
       const ports = portEnv(String(request.config.cwd ?? ""));
       // Screenshots, progress notes and ledgers this agent may write stay out of git status.
       if (request.config.cwd) void excludeScratch(String(request.config.cwd));
       const withPorts = Object.keys(ports).length ? { ...request, env: { ...(request.env ?? {}), ...ports } } : request;
       const bypassByDefault = !!(await ctx.valuesOrNull())?.bypassByDefault;
-      const modeId = startMode(String(request.config.provider), request.config.modeId, request.metadata?.["faro.role"], bypassByDefault);
+      // A custom provider ("claude-orq") takes the modes of the one it extends (2.0.1).
+      const provider = String(request.config.provider);
+      const base = await providerBaseNow(paseo, provider).catch(() => undefined);
+      const modeId = startMode(provider, request.config.modeId, request.metadata?.["faro.role"], bypassByDefault, base);
       return modeId ? { ...withPorts, config: { ...request.config, modeId } } : withPorts;
     }),
   );

@@ -17,8 +17,25 @@ import { needsCycle, overlapPaths, planBatches, planPath, scopeOf, wavesOf } fro
 import { formatReproduced, withReviewFormat, type ReviewFinding } from "./review-format";
 import type { Tier } from "./router";
 
-/** Metadata on every agent of a swarm: `{ id, role: "planner" | "worker", step? }`. */
+/**
+ * Metadata on every agent of a swarm: `{ id, role: "planner" | "worker", step? }`. The planner's also
+ * carries the swarm's `state` (2.0.1), kept current by the daemon: Home shows a swarm that is still
+ * building under Working, though its planner went idle once the plan was in.
+ */
 export const HIVE_META = "faro.hive";
+/** The states of a swarm still at work: Stop applies, Retry does not. */
+export const HIVE_LIVE_STATES: readonly string[] = ["planning", "building", "checking"];
+
+export type HiveMeta = { id: string; role: "planner" | "worker"; state: string | null };
+
+/** The swarm mark on an agent's metadata, or null for an agent outside a swarm. */
+export function hiveMeta(metadata: Readonly<Record<string, unknown>> | null | undefined): HiveMeta | null {
+  const raw = metadata?.[HIVE_META];
+  if (!raw || typeof raw !== "object") return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.id !== "string" || (m.role !== "planner" && m.role !== "worker")) return null;
+  return { id: m.id, role: m.role, state: typeof m.state === "string" ? m.state : null };
+}
 /** The plan the planner writes, in the swarm's worktree. Never committed. */
 export const HIVE_PLAN = ".faro/swarm.md";
 export const HIVE_SIZES = [3, 4, 6, 8] as const;
@@ -171,10 +188,13 @@ export const hiveStart = defineRpc({
   output: z.object({ id: z.string(), workspaceId: z.string() }),
 });
 
-/** The swarm whose worktree this workspace is, or null. */
+/**
+ * A swarm by its id (2.0.1: what a planner's or worker's mark names), else the one whose worktree
+ * this workspace is, or null. A worker runs in its own workspace, so only the id finds its swarm.
+ */
 export const hiveRead = defineRpc({
   name: "faro.hive.read",
-  input: z.object({ workspaceId: z.string() }),
+  input: z.object({ workspaceId: z.string().optional(), id: z.string().optional() }),
   output: z.object({ hive: hiveView.nullable() }),
 });
 

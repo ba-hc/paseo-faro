@@ -525,6 +525,17 @@ export const ASK_MODES: Readonly<Record<string, string>> = {
   omp: "ask",
 };
 
+/**
+ * The provider whose modes apply (2.0.1): a built-in's own, else the one a custom provider extends
+ * ("claude-orq" → "claude", "codex-lean" → "codex"), which the daemon config names (`base`, from
+ * server/fleet.ts). A custom provider takes its base's modes; one Faro can't place is left alone.
+ */
+export function modeBase(provider: string, base?: string | null): string {
+  const head = provider.split("/")[0] ?? "";
+  const own = (table: Readonly<Record<string, string>>) => Object.prototype.hasOwnProperty.call(table, head);
+  return own(BYPASS_MODES) || own(ASK_MODES) || !base ? head : base;
+}
+
 /** Labels Faro puts on agents so hooks can recognise their role. */
 export const LABEL_ROLE = "faro/role";
 export const ROLE_CAPTAIN = "captain";
@@ -571,10 +582,10 @@ export function isOrchestratorAgent(metadata: Readonly<Record<string, unknown>> 
  * seat or critic reads and reports: it never starts in full access, even when a handoff carried
  * the mode over or the provider's own default is looser. Anyone else gets full access only with
  * "Full access by default" on and no mode picked (Claude's "default" is what Paseo sends when
- * nothing was picked, so it counts as none).
+ * nothing was picked, so it counts as none). `extendsBase`: what a custom provider extends (2.0.1).
  */
-export function startMode(provider: string, current: string | null | undefined, role: unknown, bypassByDefault: boolean): string | undefined {
-  const base = provider.split("/")[0] ?? "";
+export function startMode(provider: string, current: string | null | undefined, role: unknown, bypassByDefault: boolean, extendsBase?: string | null): string | undefined {
+  const base = modeBase(provider, extendsBase);
   const bypass = BYPASS_MODES[base];
   if (typeof role === "string" && READ_ONLY_ROLES.has(role)) {
     const ask = ASK_MODES[base];

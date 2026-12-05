@@ -73,7 +73,7 @@ import {
 } from "../shared/hive";
 import { doomedSteps, planSteps, rollOrder, rollingStarts, wavesOf, type PlanStep } from "../shared/plan";
 import { releaseOwner, claimFiles, type Ownership } from "../shared/ownership";
-import { costClass, spendAllows } from "../shared/prices";
+import { costClass, isFreeTwin, spendAllows } from "../shared/prices";
 import { pickConfig, type Pick } from "../shared/router";
 import { knownRun } from "../shared/together";
 import { trackLane } from "../shared/track";
@@ -285,6 +285,8 @@ export class Hives {
   private readonly settled = new Map<string, Map<string, { totals: ReturnType<typeof readUsageTotals>; frozen: boolean }>>();
   /** The latest API seen, for a Retry call that names only its swarm. */
   private lastPaseo: PaseoApi | null = null;
+  /** Swarms whose planner mark is behind their state: a restart ended them before any API was at hand. */
+  private readonly unsynced = new Set<string>();
   /** Each swarm's run number: Retry starts a new run, and a worker left over from the run before must not act on it. */
   private runs = new Map<string, number>();
   private readonly learn: ((outcome: HiveLearn) => void) | null;
@@ -546,7 +548,9 @@ export class Hives {
 
   private put(h: Hive): void {
     const all = this.all();
+    const before = all[h.id];
     all[h.id] = h;
+    if (before?.state !== h.state || before?.planner.agentId !== h.planner.agentId) this.markPlanner(h);
     const ids = Object.keys(all).sort((a, b) => (all[b]!.startedAt ?? "").localeCompare(all[a]!.startedAt ?? ""));
     for (const old of ids.slice(KEEP)) {
       if (this.live.has(old)) continue;
@@ -613,6 +617,41 @@ export class Hives {
     if (!h) return null;
     const { projectId: _p, root: _r, worktrees: _w, ...view } = h;
     return view;
+  }
+
+  /** The swarm with this id (2.0.1): what an agent's swarm mark names, workers' included. */
+  byId(id: string): HiveView | null {
+    const h = this.all()[id];
+    if (!h) return null;
+    const { projectId: _p, root: _r, worktrees: _w, ...view } = h;
+    return view;
+  }
+
+  /** An RPC brought the daemon's API: planner marks a restart left behind catch up now. */
+  remember(paseo: PaseoApi): void {
+    this.lastPaseo = paseo;
+    if (!this.unsynced.size) return;
+    const all = this.all();
+    const ids = [...this.unsynced];
+    this.unsynced.clear();
+    for (const id of ids) if (all[id]) this.markPlanner(all[id]!);
+  }
+
+  /**
+   * Writes the swarm's state on its planner's mark (2.0.1), so Home can tell a swarm still building
+   * from a finished thread: the planner itself goes idle once the plan is in. Best effort.
+   */
+  private markPlanner(h: Hive): void {
+    const agentId = h.planner.agentId;
+    if (!agentId) return;
+    const paseo = this.lastPaseo;
+    if (!paseo) {
+      this.unsynced.add(h.id);
+      return;
+    }
+    void Promise.resolve()
+      .then(() => paseo.agents.ref(agentId).setMetadata?.({ [HIVE_META]: { id: h.id, role: "planner", state: h.state } }))
+      .catch(() => undefined);
   }
 
   /**
@@ -817,6 +856,8 @@ export class Hives {
           }),
         };
         changed = true;
+        // Its planner still reads "building": the next RPC with an API brings the mark up to date.
+        this.unsynced.add(k);
         // Any lease of a stale swarm is meaningless now, fresh or not: a new run makes its own.
         this.leases.releaseHive(k);
       }
@@ -1309,20 +1350,19 @@ export class Hives {
   /**
    * Another vendor's lane at the same tier as `failed`, with quota as it is now. A hive worker is
    * pinned for the auto-handoff in limits.ts, so a long quota window would otherwise stall the step:
-   * this is the same-rung hop Hives takes after its own retries run out.
+   * this is the same-rung hop Hives takes after its own retries run out. 2.0.1: the same model's
+   * free twin goes first ("opencode-go/deepseek-v4.1-flash" → "opencode/deepseek-v4.1-flash-free"),
+   * as for a thread in limits.ts: same vendor, but a gateway with quota and the plan's own model.
    */
   private async fallbackPick(paseo: PaseoApi, values: FaroValues | null, cwd: string, failed: Pick, tried: ReadonlySet<string>): Promise<Pick | null> {
-    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: 6 }, cwd, { fresh: true }, undefined, this.nowMs()).catch(() => null);
+    const twinOf = failed.lane.model ?? undefined;
+    const r = await routeNow(paseo, values, { kind: "build", cheap: true, count: 6, ...(twinOf ? { twinOf } : {}) }, cwd, { fresh: true }, undefined, this.nowMs()).catch(() => null);
     if (!r) return null;
+    const open = (p: Pick): boolean => p.score > -5 && p.lane.key !== failed.lane.key && !tried.has(p.lane.key);
     return (
-      r.ranked.find(
-        (p) =>
-          p.score > -5 &&
-          p.lane.key !== failed.lane.key &&
-          !tried.has(p.lane.key) &&
-          p.lane.tier === failed.lane.tier &&
-          p.lane.vendor !== failed.lane.vendor,
-      ) ?? null
+      r.ranked.find((p) => open(p) && isFreeTwin(twinOf, p.lane.model)) ??
+      r.ranked.find((p) => open(p) && p.lane.tier === failed.lane.tier && p.lane.vendor !== failed.lane.vendor) ??
+      null
     );
   }
 

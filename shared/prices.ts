@@ -93,6 +93,11 @@ export function freeTwins(model: string): string[] {
   return [`opencode-go/${bare}-free`, `opencode/${bare}-free`];
 }
 
+/** Whether `model` is a free twin of `of` (2.0.1): the same model on a free gateway, so a hand-off to it is not a vendor change. */
+export function isFreeTwin(of: string | null | undefined, model: string | null | undefined): boolean {
+  return !!of && !!model && freeTwins(of).includes(model.toLowerCase());
+}
+
 /** Model families with a track record; a free model outside them is a stealth or alpha model of unknown quality. */
 const KNOWN = /^(deepseek|glm|minimax|mimo|hy\d|qwen|kimi|longcat|gpt|claude|gemini|grok|step)\b/i;
 

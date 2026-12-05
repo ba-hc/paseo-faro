@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.1 — 2026-12-05
+
+Four fixes found while checking 2.0.0 as a daily driver: the automatic hand-off when OpenCode Go runs out, the Rule of Two card, a swarm you can see and steer while it builds, and full access on custom providers.
+
+### Fixes
+- **OpenCode Go out of quota goes to the free twin on its own** (`server/limits.ts`, `server/hive.ts`, `isFreeTwin` in `shared/prices.ts`). Since 1.23 the router sends a thread whose Go model ran out to the same model's free twin (`opencode-go/deepseek-v4.1-flash` to `opencode/deepseek-v4.1-flash-free`). The automatic hand-off only fired for a lane of another vendor, and a twin has the same vendor by design, so with Auto hand-off on the thread waited for the weekly reset instead. The twin now counts as an alternative. A swarm step hit by the same limit hops to the twin first, then to another vendor at the same tier, as before.
+- **The Rule of Two card shows again** (`client/cards.tsx`). 2.0.0 drew `faro-taint` as nothing, so a full-access turn that read untrusted content, touched a secret and sent data out left no trace in the chat. The card is one line in red with each leg under it (secrets masked), in English or Spanish.
+- **A swarm stays on Home while it builds** (`client/live.tsx`, `server/hive.ts`, `shared/hive.ts`). Once the plan was in, the planner went idle and the swarm's line with Stop left Working; the workers, each in its own workspace, filled the list instead, and their own line found no swarm. Now the daemon writes the swarm's state on its planner's mark (`state` in `faro.hive`), Home keeps that row under Working until the swarm ends, and workers get no rows of their own. `faro.hive.read` takes the swarm's `id`. The line shows steps done and total, **Stop** while it runs, **Retry N** once it ended with failed steps (the line stays under Done), and **Steps**: each step with its state and model, and **Diff** for a step that started (files with lines added and removed, then the patch's first 80 lines). A swarm a daemon restart stopped brings its planner's mark up to date at the next read.
+- **Full access by default on custom providers** (`modeBase` in `shared/contracts.ts`, `server/hooks/lifecycle.ts`, `server/fleet.ts`). A provider that extends another (`claude-orq` extends `claude`, `codex-lean` extends `codex`) had no modes in Faro, so **Full access by default** left it in its default mode, and a hand-off from it in full access dropped to the default mode. It now takes the modes of the provider it extends, read from the daemon config, including a chain of them. A judge, council seat or critic on one still starts in its ask mode.
+
+### Docs
+- `docs/FLOWS.md`: the Swarm, What needs you and Quota limit sections say what changed.
+
 ## 2.0.0 — 2026-12-05
 
 A rewrite of the client from scratch, and a backend cut down to the flows that matter. Faro now looks like a quiet part of Paseo: near-black, paper-white or midnight surfaces, hairline borders, one indigo accent, no animation, blur, gradient or shadow. The client bundle went from 1.9 MB to 243 KB and the server bundle from 2.1 MB to 1.1 MB. The TypeScript source in `client`, `server` and `shared` went from 568 files to 223.
