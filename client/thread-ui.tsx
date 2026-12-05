@@ -67,7 +67,7 @@ export function PressRow({
             minHeight: 30,
             paddingHorizontal: 8,
             borderRadius: RADIUS - 2,
-            backgroundColor: active ? alpha(c.foreground, 0.07) : pressed ? alpha(c.foreground, 0.08) : hovered && onPress ? alpha(c.foreground, 0.04) : "transparent",
+            backgroundColor: active ? alpha(c.accent, 0.12) : pressed ? alpha(c.foreground, 0.08) : hovered && onPress ? alpha(c.foreground, 0.05) : "transparent",
           },
           ring(c, focused),
           style,

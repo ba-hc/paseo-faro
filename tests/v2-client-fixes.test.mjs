@@ -227,8 +227,12 @@ test("a PressRow shows the same keyboard-only focus ring as kit's Row, and is no
 
 test("what the sidebar and Home reveal on hover also shows for keyboard focus inside the row", async () => {
   const sidebar = await readFile(join(root, "client/sidebar.tsx"), "utf8");
-  assert.equal(sidebar.match(/shown=\{!canHover \|\| hover \|\| focus\.within\}/g)?.length, 2, "a project's pin and New thread buttons, on a current and on an idle project");
-  assert.match(sidebar, /canHover \? \(hover \|\| focus\.within \? archiveBtn : time\)/, "a thread's Archive button");
+  assert.equal(sidebar.match(/shown=\{!canHover \|\| hover\.hovered \|\| focus\.within\}/g)?.length, 2, "a project's pin and New thread buttons, on a current and on an idle project");
+  assert.match(sidebar, /canHover \? \(hover\.hovered \|\| focus\.within \? archiveBtn : time\)/, "a thread's Archive button");
+  // 2.0.4: moving onto a revealed button ends the row's hover first; the buttons report their own hover so they stay.
+  assert.equal(sidebar.match(/const hover = useHoverIntent\(\);/g)?.length, 3, "a project's row, an idle project's row and a thread's row share hover with their buttons");
+  assert.match(sidebar, /onPress=\{archive\.begin\} onHover=\{hover\.onHover\}/, "the Archive button keeps the row hovered");
+  assert.equal(sidebar.match(/onPress=\{onNew\} onHover=\{onHover\}/g)?.length, 1, "New thread in a project keeps the row hovered");
   assert.equal(sidebar.match(/<View \{\.\.\.focus\.props\}>/g)?.length, 3, "a project's row, an idle project's row and a thread's row are wrapped to hear focus inside them");
   const live = await readFile(join(root, "client/live.tsx"), "utf8");
   assert.match(live, /\(hover \|\| focus\.within\) && archiveBtn \? archiveBtn : meta/, "a done row's Archive button");
@@ -281,7 +285,7 @@ test("Projects keeps a project only while one of its threads is current; settled
   assert.equal(T.freshThread(ws("done", 24 * 9, { lastPromptAt: null }), now), false, "no prompt: the creation time decides");
   assert.equal(T.freshThread({ indicator: "done", lastPromptAt: null, createdAt: null, statusEnteredAt: null }, now), false, "no time at all is not current");
   const src = await readFile(join(root, "client/sidebar.tsx"), "utf8");
-  assert.match(src, /where: \(w\) => visible\(w\) && !needsYou\(w\) && \(freshThread\(w, Date\.now\(\)\) \|\| w\.id === activeId\)/, "the open thread keeps its project, however old; one that needs you is listed on top instead");
+  assert.match(src, /where: \(w\) => visible\(w\) && !needsYou\(w\) && \(freshThread\(w, Date\.now\(\)\) \|\| w\.ref\.key === activeKey\)/, "the open thread keeps its project, however old; one that needs you is listed on top instead");
   assert.match(src, /const active = new Set\(\[\.\.\.fresh\.map\(\(g\) => g\.key\), \.\.\.waitingIn\.map\(\(g\) => g\.key\)\]\);/, "a project whose only current thread waits on you stays current");
   assert.match(src, /const groups = \[\.\.\.fresh\.filter\(\(g\) => pinned\.has\(g\.key\)\), \.\.\.fresh\.filter\(\(g\) => !pinned\.has\(g\.key\)\)\];/, "pinned projects sort first");
   assert.match(src, /const idle = useProjects\(\{ where: \(p\) => !active\.has\(p\.ref\.key\) && !pinned\.has\(p\.ref\.key\)/, "a pinned project never drops to More projects");

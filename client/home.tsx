@@ -11,7 +11,7 @@ import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { prepareFolder, routeTask } from "../shared/contracts";
 import { homeStats, prettyModel, type HomeStats } from "../shared/home";
-import { AUTO, agentView, fmtDate, openScreen, setPrefs, statusColor, useEvery, useFleet, useNow, usePrefs, type Fleet } from "./data";
+import { AUTO, agentView, fmtDate, mainModelFor, openScreen, setMainModelFor, setPrefs, statusColor, useEvery, useFleet, useNow, usePrefs, type Fleet } from "./data";
 import { AgentGraphCard } from "./graph";
 import { ago, currentLang, t } from "./i18n";
 import { Bars, Btn, Card, CardHead, Dot, FONT, Ico, Label, Meter, Popover, ShareBar, Stat, T, alpha, enterSends, hairline, vendorColor, type C } from "./kit";
@@ -19,6 +19,7 @@ import { FindingsDecisionRow, PrDecisionRow, findingsKey, prKey, useDecisions, t
 import { DoneRow, NeedsRow, WorkingRow, byLast, isDone, isNeeds, isRunning, useQueue } from "./live";
 import { ProjectMenu, useFallbackProject } from "./project-menu";
 import { MAIN_META, agentStart, chatFolder, startThread, titleOf } from "./start";
+import { ModelPicker, choiceLabel, useLanes, usableChoice } from "./picker";
 
 // ── Formatting ────────────────────────────────────────────────────────────────────────────────
 
@@ -198,6 +199,9 @@ function MainAgent({ c, hostId, openAgent, compact }: { c: C; hostId: string; op
   const fallback = useFallbackProject(hostId, projects);
   const [inChats, setInChats] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [modelMenu, setModelMenu] = useState(false);
+  const { lanes, ready } = useLanes(hostId);
+  const model = usableChoice(mainModelFor(prefs, hostId), lanes, ready);
   const projectRef = inChats ? null : (projects.find((p) => p.id === prefs.project[hostId]) ?? fallback);
   const project = useProject(projectRef ?? NO_PROJECT, (p) => ({ name: p.displayName, rootPath: p.rootPath, id: p.ref.id }), (x, y) => x?.rootPath === y?.rootPath && x?.name === y?.name);
   const place = projectRef ? project : null;
@@ -233,8 +237,8 @@ function MainAgent({ c, hostId, openAgent, compact }: { c: C; hostId: string; op
         if (!pick) throw new Error(r.blocked[0] ?? t("No provider available."));
         return { kind: r.kind, pick };
       };
-      // The main agent is always Auto's: the model picked for New thread is for that screen, and may not be on this host.
-      const [agent, path] = await Promise.all([agentStart(AUTO, "orchestrator", routeNow), place ? Promise.resolve(place.rootPath) : chatFolder(hostId, prepare)]);
+      // The main agent has its own choice (Auto unless picked here): New thread's model is for that screen.
+      const [agent, path] = await Promise.all([agentStart(model, "orchestrator", routeNow), place ? Promise.resolve(place.rootPath) : chatFolder(hostId, prepare)]);
       agent.metadata[MAIN_META] = "1";
       await startThread(paseo, { path, projectId: place?.id ?? null, worktree: false, title: `${t("Main agent")} · ${titleOf(prompt)}`.slice(0, 70), agent, prompt, opened: () => undefined });
       setText("");
@@ -260,7 +264,7 @@ function MainAgent({ c, hostId, openAgent, compact }: { c: C; hostId: string; op
   return (
     // Every view on the web stacks its own children: the project menu opens over the box below it and over the
     // cards after this one only because the header and this card sit above them.
-    <Card c={c} pad={18} style={{ gap: 14, zIndex: menu ? 5 : 0 }}>
+    <Card c={c} pad={18} style={{ gap: 14, zIndex: menu || modelMenu ? 5 : 0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12, zIndex: 2 }}>
         <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: alpha(c.accent, 0.12), alignItems: "center", justifyContent: "center" }}>
           <Ico name="Sparkles" size={16} color={c.accent} />
@@ -284,7 +288,7 @@ function MainAgent({ c, hostId, openAgent, compact }: { c: C; hostId: string; op
               {[lane, ago(a.at, now)].filter(Boolean).join("  ·  ")}
             </T>
           ) : (
-            <View style={{ flexDirection: "row" }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("Runs in {name}", { name: place?.name ?? t("Chats") })}
@@ -299,6 +303,21 @@ function MainAgent({ c, hostId, openAgent, compact }: { c: C; hostId: string; op
               <Popover c={c} open={menu} onClose={() => setMenu(false)} side="bottom" width={280} sheet={compact}>
                 <ProjectMenu c={c} refs={projects} selected={place?.id ?? null} onPick={pickPlace} allowNone compact={compact} onAdd={() => setMenu(false)} />
               </Popover>
+              <View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t("Model for a new main agent")}: ${choiceLabel(model, null)}`}
+                  onPress={() => setModelMenu((v) => !v)}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+                >
+                  <Ico name={model.kind === "auto" ? "Sparkles" : "Cpu"} size={12} color={c.foregroundMuted} />
+                  <T c={c} size="small" muted lines={1}>
+                    {choiceLabel(model, null)}
+                  </T>
+                  <Ico name="ChevronDown" size={12} color={c.foregroundMuted} />
+                </Pressable>
+                <ModelPicker c={c} hostId={hostId} open={modelMenu} onClose={() => setModelMenu(false)} value={model} onChange={(m) => setMainModelFor(hostId, m)} autoHint={null} side="bottom" compact={compact} />
+              </View>
             </View>
           )}
         </View>

@@ -4,7 +4,7 @@
  * blur, no gradients, no shadows; hover and press change a background, nothing else.
  */
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dimensions, Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 
 export type C = {
@@ -72,6 +72,26 @@ export function useFocusWithin(): { within: boolean; props: FocusProps } {
     },
   }));
   return { within, props };
+}
+
+/**
+ * Hover shared by a row and the buttons it reveals. On the web, moving from a row onto a button inside it ends
+ * the row's hover before the button's starts, so the button would vanish under the pointer: leaving waits a
+ * moment, and entering the row or any of its buttons cancels the wait.
+ */
+export function useHoverIntent(delayMs = 140): { hovered: boolean; onHover: (on: boolean) => void } {
+  const [hovered, setHovered] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onHover = useCallback((on: boolean) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (on) setHovered(true);
+    else timer.current = setTimeout(() => setHovered(false), delayMs);
+  }, [delayMs]);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  return { hovered, onHover };
 }
 
 export const canHover: boolean = (() => {
@@ -164,11 +184,14 @@ export function Btn({
   style,
   onPressIn,
   onPressOut,
+  onHover,
 }: {
   c: C;
   label?: string;
   icon?: string;
   onPress?: () => void;
+  /** Pointer over the button: a row that reveals it on hover keeps it while the pointer is on it. */
+  onHover?: (hovered: boolean) => void;
   /** For a press-and-hold button (2.0.3): when the press starts and ends. */
   onPressIn?: () => void;
   onPressOut?: () => void;
@@ -188,6 +211,8 @@ export function Btn({
       onPress={onPress}
       onPressIn={onPressIn}
       onPressOut={onPressOut}
+      onHoverIn={onHover ? () => onHover(true) : undefined}
+      onHoverOut={onHover ? () => onHover(false) : undefined}
       // A compact button is 24 px; fingers get the same 40 px a full-size target has.
       hitSlop={compact ? 8 : undefined}
       style={(state) => {
@@ -240,6 +265,7 @@ export function Btn({
 export function Row({
   c,
   onPress,
+  onHover,
   active,
   children,
   style,
@@ -248,6 +274,8 @@ export function Row({
 }: {
   c: C;
   onPress?: () => void;
+  /** Pointer over the row (web and desktop): menus move their cursor with it. */
+  onHover?: (hovered: boolean) => void;
   active?: boolean;
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
@@ -263,6 +291,8 @@ export function Row({
       // Nothing to press: not a stop for Tab.
       focusable={!!onPress}
       onPress={onPress}
+      onHoverIn={onHover ? () => onHover(true) : undefined}
+      onHoverOut={onHover ? () => onHover(false) : undefined}
       style={(state) => {
         const { pressed, hovered, focused } = state as PressState;
         return [
@@ -273,7 +303,7 @@ export function Row({
             minHeight: 30,
             paddingHorizontal: 8,
             borderRadius: RADIUS - 2,
-            backgroundColor: active ? alpha(c.foreground, 0.07) : pressed ? alpha(c.foreground, 0.08) : hovered && onPress ? alpha(c.foreground, 0.04) : "transparent",
+            backgroundColor: active ? alpha(c.accent, 0.12) : pressed ? alpha(c.foreground, 0.08) : hovered && onPress ? alpha(c.foreground, 0.05) : "transparent",
           },
           ring(c, focused),
           style,
@@ -479,6 +509,7 @@ export function MenuItem({
   selected,
   active,
   onPress,
+  onHover,
   trailing,
 }: {
   c: C;
@@ -489,10 +520,11 @@ export function MenuItem({
   selected?: boolean;
   active?: boolean;
   onPress: () => void;
+  onHover?: (hovered: boolean) => void;
   trailing?: ReactNode;
 }) {
   return (
-    <Row c={c} onPress={onPress} active={active} selected={selected} title={hint ? `${label}. ${hint}` : label} style={{ minHeight: hint ? 40 : 30, alignItems: hint ? "flex-start" : "center", paddingVertical: hint ? 5 : 0 }}>
+    <Row c={c} onPress={onPress} onHover={onHover} active={active} selected={selected} title={hint ? `${label}. ${hint}` : label} style={{ minHeight: hint ? 40 : 30, alignItems: hint ? "flex-start" : "center", paddingVertical: hint ? 5 : 0 }}>
       {lead ?? (icon ? <View style={{ paddingTop: hint ? 2 : 0 }}><Ico name={icon} size={14} color={c.foregroundMuted} /></View> : null)}
       <View style={{ flex: 1, minWidth: 0 }}>
         <T c={c} lines={1} weight={selected ? "600" : "400"}>

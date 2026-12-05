@@ -5,7 +5,7 @@
 import { useSettings } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import { DEFAULT_WORKHORSES, faroSettings } from "../shared/contracts";
 import { VENDOR_LABEL, currentLanes, healthByProvider, subscriptionOf, usableLanes, type Lane, type OpencodeScope } from "../shared/router";
 import type { SpendPolicy } from "../shared/prices";
@@ -94,7 +94,7 @@ export function ModelPicker({
   compact?: boolean;
 }) {
   return (
-    <Popover c={c} open={open} onClose={onClose} side={side} width={360} sheet={compact}>
+    <Popover c={c} open={open} onClose={onClose} side={side} width={380} sheet={compact}>
       {open ? <PickerBody c={c} hostId={hostId} onClose={onClose} value={value} onChange={onChange} autoHint={autoHint} compact={compact} /> : null}
     </Popover>
   );
@@ -102,10 +102,12 @@ export function ModelPicker({
 
 function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: { c: C; hostId: string; onClose: () => void; value: ModelChoice; onChange: (next: ModelChoice) => void; autoHint: string | null; compact: boolean }) {
   const { lanes, refresh } = useLanes(hostId);
-  const recent = usePrefs().recent;
+  // Recent is read once per open: picking a model must not move rows under the pointer.
+  const savedRecent = usePrefs().recent;
+  const [recent] = useState(savedRecent);
   const [query, setQuery] = useState("");
-  const [cursor, setCursor] = useState(0);
-  const [effortFor, setEffortFor] = useState<string | null>(value.kind === "lane" ? value.key : null);
+  // Null until the pointer or the keys move it: then it sits on the current choice.
+  const [cursorAt, setCursor] = useState<number | null>(null);
   const inputRef = useRef<{ focus(): void } | null>(null);
   // The row under the arrow cursor, kept in view as the keys move it down or up a list that scrolls.
   const cursorRow = useRef<unknown>(null);
@@ -123,7 +125,8 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
     const out: Item[] = [];
     if (!words.length || t("Auto").toLowerCase().includes(words[0]!)) out.push({ id: "auto", kind: "auto" });
     const seen = new Set<string>();
-    if (!words.length) {
+    // Recent only helps in a long list, and never while searching.
+    if (!words.length && lanes.length > 6) {
       for (const key of recent) {
         const lane = lanes.find((l) => l.key === key);
         if (lane) {
@@ -139,21 +142,57 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
     return out;
   }, [lanes, recent, query]);
 
-  useEffect(() => setCursor(0), [query]);
+  const selectedIndex = items.findIndex((it) => (value.kind === "auto" ? it.kind === "auto" : it.kind === "lane" && it.lane.key === value.key));
+  const cursor = cursorAt ?? Math.max(0, selectedIndex);
+
+  // A search puts the cursor on its first match; clearing it, back on the current choice.
+  useEffect(() => {
+    setCursor(words.length ? 0 : null);
+  }, [query]);
 
   useEffect(() => {
     if (!isWeb) return;
     (cursorRow.current as { scrollIntoView?: (o: object) => void } | null)?.scrollIntoView?.({ block: "nearest" });
   }, [cursor, items]);
 
+  const laneChoice = (lane: PickerLane, thinking?: string | null): ModelChoice => ({
+    kind: "lane",
+    key: lane.key,
+    label: lane.name,
+    thinking: thinking !== undefined ? thinking : value.kind === "lane" && value.key === lane.key ? value.thinking : (lane.defaultThinking ?? null),
+  });
+
+  /** Picks and closes: Enter, a model without levels, or a level. */
   const pick = (item: Item | undefined, thinking?: string | null) => {
     if (!item) return;
     if (item.kind === "auto") onChange({ kind: "auto" });
     else {
       rememberLane(item.lane.key);
-      onChange({ kind: "lane", key: item.lane.key, label: item.lane.name, thinking: thinking !== undefined ? thinking : (item.lane.defaultThinking ?? null) });
+      onChange(laneChoice(item.lane, thinking));
     }
     onClose();
+  };
+
+  // A model with levels stays open on click: its levels, below the list, are one more click.
+  const choose = (item: Item, i: number) => {
+    if (item.kind !== "lane" || item.lane.thinkingOptions.length <= 1) return pick(item);
+    rememberLane(item.lane.key);
+    onChange(laneChoice(item.lane));
+    setCursor(i);
+  };
+
+  const cursorItem = items[cursor];
+  const focusedLane: PickerLane | null =
+    cursorItem?.kind === "lane" ? cursorItem.lane : value.kind === "lane" ? (lanes.find((l) => l.key === value.key) ?? null) : null;
+  const levels = focusedLane?.thinkingOptions ?? [];
+  const levelOf = (lane: PickerLane): string | null => (value.kind === "lane" && value.key === lane.key ? value.thinking : (lane.defaultThinking ?? null));
+
+  const stepLevel = (dir: 1 | -1) => {
+    if (!focusedLane || levels.length <= 1) return;
+    const cur = levels.indexOf(levelOf(focusedLane) ?? "");
+    const next = levels[Math.max(0, Math.min(levels.length - 1, (cur < 0 ? levels.length - 1 : cur) + dir))]!;
+    rememberLane(focusedLane.key);
+    onChange(laneChoice(focusedLane, next));
   };
 
   const onKey = (e: { nativeEvent: { key: string; isComposing?: boolean }; preventDefault?: () => void }) => {
@@ -162,21 +201,19 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
     if (e.nativeEvent.isComposing) return;
     if (k === "ArrowDown") {
       e.preventDefault?.();
-      setCursor((i) => Math.min(items.length - 1, i + 1));
+      setCursor(Math.min(items.length - 1, cursor + 1));
     } else if (k === "ArrowUp") {
       e.preventDefault?.();
-      setCursor((i) => Math.max(0, i - 1));
+      setCursor(Math.max(0, cursor - 1));
+    } else if ((k === "ArrowRight" || k === "ArrowLeft") && !query) {
+      e.preventDefault?.();
+      stepLevel(k === "ArrowRight" ? 1 : -1);
     } else if (k === "Enter") {
       e.preventDefault?.();
-      pick(items[cursor]);
+      const it = items[cursor];
+      pick(it, it?.kind === "lane" ? levelOf(it.lane) : undefined);
     }
   };
-
-  const focusedLane = (() => {
-    const it = items[cursor];
-    if (it?.kind === "lane") return it.lane;
-    return effortFor ? (lanes.find((l) => l.key === effortFor) ?? null) : null;
-  })();
 
   let lastGroup = "";
   return (
@@ -193,8 +230,10 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
           style={{ flex: 1, color: c.foreground, fontSize: inputSize(compact, FONT.base), outlineStyle: "none", paddingVertical: 6 } as never}
         />
       </View>
-      <ScrollView style={{ maxHeight: 340 }} keyboardShouldPersistTaps="handled">
+      <ScrollView style={{ maxHeight: 320 }} keyboardShouldPersistTaps="handled">
         {items.map((item, i) => {
+          // The pointer moves the cursor too, so Thinking below follows the row you point at.
+          const hoverTo = canHover ? (on: boolean) => on && setCursor(i) : undefined;
           if (item.kind === "auto") {
             return (
               <View key="auto" ref={(i === cursor ? cursorRow : undefined) as never}>
@@ -206,6 +245,7 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
                   selected={value.kind === "auto"}
                   active={i === cursor}
                   onPress={() => pick(item)}
+                  onHover={hoverTo}
                 />
               </View>
             );
@@ -213,7 +253,8 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
           const header = item.group !== lastGroup ? item.group : null;
           lastGroup = item.group;
           const lane = item.lane;
-          const selected = value.kind === "lane" && value.key === lane.key && !item.id.startsWith("r:");
+          const selected = i === selectedIndex;
+          const level = selected && value.kind === "lane" ? value.thinking : null;
           return (
             <View key={item.id}>
               {header ? (
@@ -227,8 +268,14 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
                   label={lane.name}
                   selected={selected}
                   active={i === cursor}
-                  onPress={() => pick(item)}
-                  trailing={<Quota c={c} pct={lane.pct} />}
+                  onPress={() => choose(item, i)}
+                  onHover={hoverTo}
+                  trailing={
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      {level ? <Level c={c} label={level} /> : lane.thinkingOptions.length > 1 ? <Ico name="Brain" size={12} color={c.foregroundMuted} /> : null}
+                      <Quota c={c} pct={lane.pct} />
+                    </View>
+                  }
                 />
               </View>
             </View>
@@ -240,25 +287,44 @@ function PickerBody({ c, hostId, onClose, value, onChange, autoHint, compact }: 
           </T>
         ) : null}
       </ScrollView>
-      {focusedLane && focusedLane.thinkingOptions.length > 1 ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, borderTopWidth: 1, borderTopColor: c.border, paddingTop: 6, marginTop: 4, paddingHorizontal: 4 }}>
-          {focusedLane.thinkingOptions.map((opt) => {
-            const on = value.kind === "lane" && value.key === focusedLane.key ? value.thinking === opt : focusedLane.defaultThinking === opt;
-            return (
-              <Effort
-                key={opt}
-                c={c}
-                label={opt}
-                on={on}
-                onPress={() => {
-                  setEffortFor(focusedLane.key);
-                  pick({ id: focusedLane.key, kind: "lane", lane: focusedLane, group: "" }, opt);
-                }}
-              />
-            );
-          })}
+      {/* Thinking: always here, for the row under the cursor (else the current model), so it never jumps. */}
+      {focusedLane ? (
+        <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 8, marginTop: 4, paddingHorizontal: 8, gap: 6 }}>
+          <T c={c} size="tiny" weight="600" muted lines={1} style={{ textTransform: "uppercase", letterSpacing: 0.6 }}>
+            {`${t("Thinking")} · ${focusedLane.name}`}
+          </T>
+          {levels.length > 1 ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingBottom: 4 }}>
+              {levels.map((opt) => (
+                <Effort
+                  key={opt}
+                  c={c}
+                  label={opt}
+                  on={levelOf(focusedLane) === opt}
+                  onPress={() => {
+                    const i = items.findIndex((it) => it.kind === "lane" && it.lane.key === focusedLane.key);
+                    pick(i >= 0 ? items[i] : { id: focusedLane.key, kind: "lane", lane: focusedLane, group: "" }, opt);
+                  }}
+                />
+              ))}
+            </View>
+          ) : (
+            <T c={c} size="small" muted style={{ paddingBottom: 6 }}>
+              {t("This model has no thinking levels.")}
+            </T>
+          )}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function Level({ c, label }: { c: C; label: string }) {
+  return (
+    <View style={{ paddingHorizontal: 6, height: 18, borderRadius: 9, backgroundColor: alpha(c.accent, 0.12), justifyContent: "center" }}>
+      <T c={c} size="tiny" weight="600" color={c.accent}>
+        {label}
+      </T>
     </View>
   );
 }
@@ -275,8 +341,27 @@ function Quota({ c, pct }: { c: C; pct: number | null }) {
 
 function Effort({ c, label, on, onPress }: { c: C; label: string; on: boolean; onPress: () => void }) {
   return (
-    <View style={{ borderRadius: 6, overflow: "hidden" }}>
-      <MenuItem c={c} label={label} onPress={onPress} active={on} lead={<View style={{ width: 0 }} />} trailing={on ? <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: alpha(c.accent, 1) }} /> : undefined} />
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: on }}
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={(state) => {
+        const { hovered, pressed } = state as { hovered?: boolean; pressed: boolean };
+        return {
+          height: 26,
+          paddingHorizontal: 10,
+          borderRadius: 13,
+          justifyContent: "center",
+          borderWidth: 1,
+          borderColor: on ? c.accent : c.border,
+          backgroundColor: on ? c.accent : pressed ? alpha(c.foreground, 0.1) : hovered ? alpha(c.foreground, 0.06) : "transparent",
+        };
+      }}
+    >
+      <T c={c} size="small" weight={on ? "600" : "500"} color={on ? c.accentForeground : c.foreground}>
+        {label}
+      </T>
+    </Pressable>
   );
 }

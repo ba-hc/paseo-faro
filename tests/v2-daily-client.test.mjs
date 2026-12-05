@@ -692,6 +692,45 @@ test("the picker scrolls the row under the arrow cursor into view", async () => 
   assert.equal(scrolled.length, 2);
 });
 
+test("the picker stays open on a model with levels, closes on a level, and says when a model has none (2.0.4)", async () => {
+  reset();
+  await loadFleet("host-L", fleetOf([provider("claude", [model("claude-opus-5-5", ["low", "medium", "high"])]), provider("antigravity", [model("gemini-orchestrator-neon", [])])]));
+  let closed = 0;
+  const changes = [];
+  let value = { kind: "auto" };
+  const picker = P.ModelPicker({ c: theme.colors, hostId: "host-L", open: true, onClose: () => closed++, value, onChange: (m) => changes.push(m), autoHint: null });
+  const body = find(picker, (e) => typeof e.type === "function" && e.type.name === "PickerBody");
+  const screen = component(body.type);
+  const render = (props = body.props) => screen.render(props);
+
+  let tree = render();
+  const rows = () => findAll(tree, (e) => e.props && typeof e.props.onPress === "function" && "selected" in e.props && typeof e.props.label === "string");
+  const opus = rows().find((e) => /opus/i.test(e.props.label));
+  assert.ok(opus, `Opus is listed among ${rows().map((e) => e.props.label).join(", ")}`);
+  opus.props.onPress();
+  assert.equal(closed, 0, "a model with levels keeps the picker open");
+  assert.equal(changes.at(-1).key, "claude/claude-opus-5-5");
+
+  value = changes.at(-1);
+  tree = render({ ...body.props, value });
+  assert.match(String(texts(tree)), /Thinking/, "the levels have a heading naming the model");
+  const medium = find(tree, (e) => e.props && e.props.label === "medium" && "on" in e.props && typeof e.props.onPress === "function");
+  assert.ok(medium, "each level is a button");
+  medium.props.onPress();
+  assert.equal(closed, 1, "a level picks and closes");
+  assert.equal(changes.at(-1).thinking, "medium");
+
+  // A model with no levels picks and closes at once, and says why there is nothing to choose.
+  tree = render({ ...body.props, value: { kind: "auto" } });
+  const neon = rows().find((e) => /neon/i.test(e.props.label));
+  assert.ok(neon, "the Neon orchestrator is listed");
+  neon.props.onHover?.(true);
+  tree = render({ ...body.props, value: { kind: "auto" } });
+  assert.match(String(texts(tree)), /no thinking levels/, "the picker says the model has no levels");
+  neon.props.onPress();
+  assert.equal(closed, 2);
+});
+
 // ── The outage card: Retry now and Another model, while the outage lasts ─────────────────────────
 
 test("Outage card: two buttons while the agent carries the outage, one action at a time, none once it is over", async () => {

@@ -320,10 +320,12 @@ export type Prefs = {
   project: Record<string, string>;
   /** Lane keys picked by hand, newest first. */
   recent: string[];
+  /** The model a new main agent starts on, per host (Home). Auto unless picked. */
+  mainModels: Record<string, ModelChoice>;
 };
 
 const PREFS_KEY = "faro.prefs.v2";
-const DEFAULT_PREFS: Prefs = { mode: "single", models: {}, worktree: false, project: {}, recent: [] };
+const DEFAULT_PREFS: Prefs = { mode: "single", models: {}, worktree: false, project: {}, recent: [], mainModels: {} };
 let prefs: Prefs | null = null;
 const prefListeners = new Set<() => void>();
 
@@ -333,7 +335,9 @@ function loadPrefs(): Prefs {
     const raw = (globalThis as { localStorage?: Storage }).localStorage?.getItem(PREFS_KEY);
     const saved = raw ? (JSON.parse(raw) as Partial<Prefs>) : null;
     // The old single `model` is dropped: nobody can say which host it was picked on.
-    prefs = saved ? { ...DEFAULT_PREFS, ...saved, models: saved.models && typeof saved.models === "object" ? saved.models : {} } : DEFAULT_PREFS;
+    prefs = saved
+      ? { ...DEFAULT_PREFS, ...saved, models: saved.models && typeof saved.models === "object" ? saved.models : {}, mainModels: saved.mainModels && typeof saved.mainModels === "object" ? saved.mainModels : {} }
+      : DEFAULT_PREFS;
   } catch {
     prefs = DEFAULT_PREFS;
   }
@@ -366,6 +370,13 @@ export const modelFor = (p: Pick<Prefs, "models">, hostId: string): ModelChoice 
 
 export function setModelFor(hostId: string, model: ModelChoice): void {
   setPrefs({ models: { ...loadPrefs().models, [hostId]: model } });
+}
+
+/** The model a new main agent starts on, on this host. */
+export const mainModelFor = (p: Pick<Prefs, "mainModels">, hostId: string): ModelChoice => p.mainModels?.[hostId] ?? AUTO;
+
+export function setMainModelFor(hostId: string, model: ModelChoice): void {
+  setPrefs({ mainModels: { ...loadPrefs().mainModels, [hostId]: model } });
 }
 
 export function rememberLane(key: string): void {

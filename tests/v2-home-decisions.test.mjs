@@ -221,5 +221,5 @@ test("Restore moves the turn's new files only when the armed row's box is ticked
 
 test("the main agent's project menu opens over the box below it and the cards after it", async () => {
   const home = (await readFile(join(root, "client/home.tsx"), "utf8")).replaceAll("\r\n", "\n");
-  assert.match(home, /<Card c=\{c\} pad=\{18\} style=\{\{ gap: 14, zIndex: menu \? 5 : 0 \}\}>\n\s+<View style=\{\{ flexDirection: "row", alignItems: "center", gap: 12, zIndex: 2 \}\}>/);
+  assert.match(home, /<Card c=\{c\} pad=\{18\} style=\{\{ gap: 14, zIndex: menu \|\| modelMenu \? 5 : 0 \}\}>\n\s+<View style=\{\{ flexDirection: "row", alignItems: "center", gap: 12, zIndex: 2 \}\}>/);
 });

@@ -73,18 +73,19 @@ const DARK = {
 };
 /** A cool paper page with white cards on it, a zinc sidebar, near-black text; the same indigo a shade deeper. */
 const LIGHT = {
-  background: "#F4F4F7",
-  sidebar: "#ECECF1",
-  sidebarHover: "#E6E6ED",
-  sidebarSelected: "#DFDFEA",
+  background: "#F6F6F9",
+  sidebar: "#EDEDF2",
+  sidebarHover: "#E5E5ED",
+  // Selected rows carry a trace of the accent, so where you are reads at a glance.
+  sidebarSelected: "#DEDFF3",
   raised: "#FFFFFF",
   control: "#ECECF2",
-  surface3: "#E3E3EB",
-  surface4: "#D7D7E2",
-  border: "#D6D6E1",
-  foreground: "#09090E",
-  mutedForeground: "#4A4A60",
-  foregroundExtraMuted: "#606076",
+  surface3: "#E2E2EA",
+  surface4: "#D5D5E0",
+  border: "#D3D3DF",
+  foreground: "#0B0B12",
+  mutedForeground: "#45455A",
+  foregroundExtraMuted: "#5A5A70",
   accent: "#3A43C9",
   ring: "#3A43C9",
 };

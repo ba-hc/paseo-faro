@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.4 — 2026-12-05
+
+Visual and interaction bugs found by using 2.0.3 daily in Paseo 0.19.2, on the web UI, with more than one host connected.
+
+### Fixes
+- **The sidebar's hover buttons stay under the pointer** (`useHoverIntent` in `client/kit.tsx`, `client/sidebar.tsx`). On the web, moving from a row onto a button inside it ends the row's hover before the button's starts, so a project's **+** and pin and a thread's Archive vanished before they could be clicked: you could not start a thread from a project. The row and its buttons now share one hover that waits 140 ms before it lets go, and the buttons report their own hover.
+- **No reflow on hover** (`ProjectActions`, `ThreadRow`). A project's actions sit in a fixed slot and a thread's time and Archive swap in place, so the title no longer truncates differently when you point at a row. A folded project shows its thread count.
+- **New thread in a project on another host** (`newThreadIn` in `client/sidebar.tsx`). Faro's New thread screen opens on the active host, so a project on another host answered "Project not on this host." The **+** now opens that project with Paseo's own navigation, which switches host.
+- **The open row by key** (`client/sidebar.tsx`). The open thread was matched by its id, which is unique only on its host: two hosts could highlight two rows.
+
+### Model picker
+- **Thinking with the mouse** (`client/picker.tsx`). Levels showed only for the row under the arrow keys, and a click picked and closed: with a mouse the levels were never reachable. A click on a model with levels now selects it and keeps the picker open; a level picks and closes. The pointer moves the cursor, so the Thinking bar always names the model it applies to, and ← → change its level from the keyboard.
+- **Stable and readable.** Recent is read once per open, so picking no longer moves rows; it shows only in lists longer than six. The current model carries a check and its level as a badge; models with levels show a small mark. A model with no levels (Antigravity's orchestrator models) says so instead of showing nothing.
+- **Home picks a model too** (`MainAgent` in `client/home.tsx`, `mainModels` in `client/data.ts`). A new main agent was always Auto; the card now has a model chip, remembered per host, beside where it runs.
+
+### Look
+- **Faro Light, clearer** (`client/main.tsx`). A brighter page (#F6F6F9), a firmer border (#D3D3DF) so the panes read apart, darker muted text, and selected rows tinted with the accent (#DEDFF3). Every text tier still clears 4.5:1 on the page, cards, sidebar and the selected row.
+- **The open row reads as selected on every theme** (`Row` in `client/kit.tsx`, `PressRow` in `client/thread-ui.tsx`): an accent tint instead of a grey one.
+
 ## 2.0.3 — 2026-12-05
 
 The gaps left for a daily driver and for a fresh install on macOS: a new repo could not be trusted from the 2.0 app, Single mode had no checkpoints, Orchestrator ignored Auto checks, quota stops were forgotten on a restart, and Paseo Desktop opened from Finder could not find `gh`.

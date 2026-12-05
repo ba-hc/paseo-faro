@@ -25,7 +25,7 @@ import { View } from "react-native";
 import { WAITING_LABEL } from "../shared/waiting";
 import { openScreen, useNow, usePageShown } from "./data";
 import { ago, t } from "./i18n";
-import { Btn, Dot, Ico, Label, T, canHover, useFocusWithin, type C } from "./kit";
+import { Btn, Dot, Ico, Label, T, canHover, useFocusWithin, useHoverIntent, type C } from "./kit";
 import { activityOf, seen, type Phase } from "./lifecycle";
 import { ArchivedRow, PressRow, freshThread, tnum, useThread, useUndoArchive } from "./thread-ui";
 
@@ -82,11 +82,22 @@ const pins = deviceSet("faro.sidebar.pinned.v1");
 
 // ── Header items (shown above any sidebar view) ───────────────────────────────────────────────
 
-export function NewThreadItem({ currentScreen }: PluginSidebarItemProps) {
+/** The host the header items (and so Faro's screens) are on; the sidebar view itself is not told. */
+let activeHost: string | null = null;
+
+/** New thread in a project: Faro's screen on the active host, else Paseo's own project page on the project's host. */
+function newThreadIn(projectId: string, hostId: string, ref: ProjectRef | null, openProject: (ref: ProjectRef) => void): void {
+  if (!ref || !activeHost || hostId === activeHost) openScreen("new", { project: projectId, host: hostId });
+  else openProject(ref);
+}
+
+export function NewThreadItem({ host, currentScreen }: PluginSidebarItemProps) {
+  activeHost = host.id;
   return <SidebarRow id="faro-new" icon="SquarePen" label={t("New thread")} active={currentScreen?.screenId === "new"} onPress={() => openScreen("new")} />;
 }
 
-export function HomeItem({ theme, currentScreen }: PluginSidebarItemProps) {
+export function HomeItem({ theme, host, currentScreen }: PluginSidebarItemProps) {
+  activeHost = host.id;
   const c = theme.colors;
   const waiting = useWorkspaces({ where: needsYou });
   return (
@@ -116,10 +127,11 @@ function Count({ c, n }: { c: C; n: number }) {
 export function FaroSidebar(props: PluginSidebarViewProps) {
   const c = props.theme.colors;
   const needs = useWorkspaces({ where: needsYou, orderBy: byActivity });
-  const activeId = props.active.workspace?.id ?? null;
+  // By key: a workspace id is only unique on its host.
+  const activeKey = props.active.workspace?.key ?? null;
   // Projects lists only what is current: a project whose threads all settled over 48 hours ago joins More projects.
   // A thread on top under Needs you is not listed again under its project.
-  const fresh = useWorkspaces({ where: (w) => visible(w) && !needsYou(w) && (freshThread(w, Date.now()) || w.id === activeId), orderBy: byRecency, groupBy: groupByProject });
+  const fresh = useWorkspaces({ where: (w) => visible(w) && !needsYou(w) && (freshThread(w, Date.now()) || w.ref.key === activeKey), orderBy: byRecency, groupBy: groupByProject });
   // A project whose only current thread waits on you is still current: it does not drop to More projects.
   const waitingIn = useWorkspaces({ where: needsYou, groupBy: groupByProject });
   const pinned = pins.use();
@@ -149,7 +161,7 @@ export function FaroSidebar(props: PluginSidebarViewProps) {
             {t("Needs you")}
           </Label>
           {needs.map((ref) => (
-            <ThreadRow key={ref.key} c={c} wsRef={ref} active={ref.id === activeId} open={() => props.navigation.openWorkspace(ref)} showProject />
+            <ThreadRow key={ref.key} c={c} wsRef={ref} active={ref.key === activeKey} open={() => props.navigation.openWorkspace(ref)} showProject />
           ))}
         </>
       ) : null}
@@ -159,10 +171,10 @@ export function FaroSidebar(props: PluginSidebarViewProps) {
       </Label>
       {groups.map((g) => {
         const first = g.items[0];
-        return first ? <ProjectBlock key={g.key} c={c} groupKey={g.key} items={g.items} activeId={activeId} multiHost={multiHost} pinned={pinned.has(g.key)} openWorkspace={props.navigation.openWorkspace} /> : null;
+        return first ? <ProjectBlock key={g.key} c={c} groupKey={g.key} items={g.items} activeKey={activeKey} multiHost={multiHost} pinned={pinned.has(g.key)} openWorkspace={props.navigation.openWorkspace} openProject={props.navigation.openProject} /> : null;
       })}
       {pinnedIdle.map((ref) => (
-        <IdleProject key={ref.key} c={c} projectRef={ref} multiHost={multiHost} pinned activeId={activeId} openWorkspace={props.navigation.openWorkspace} />
+        <IdleProject key={ref.key} c={c} projectRef={ref} multiHost={multiHost} pinned activeKey={activeKey} openWorkspace={props.navigation.openWorkspace} openProject={props.navigation.openProject} />
       ))}
       {!groups.length && !pinnedIdle.length ? (
         <PressRow c={c} onPress={() => openScreen("project")} label={t("Add project")}>
@@ -181,7 +193,7 @@ export function FaroSidebar(props: PluginSidebarViewProps) {
               {`${t("More projects")}  ${idle.length}`}
             </T>
           </PressRow>
-          {moreOpen ? idle.map((ref) => <IdleProject key={ref.key} c={c} projectRef={ref} multiHost={multiHost} pinned={false} activeId={activeId} openWorkspace={props.navigation.openWorkspace} />) : null}
+          {moreOpen ? idle.map((ref) => <IdleProject key={ref.key} c={c} projectRef={ref} multiHost={multiHost} pinned={false} activeKey={activeKey} openWorkspace={props.navigation.openWorkspace} openProject={props.navigation.openProject} />) : null}
         </>
       ) : null}
     </ScrollView>
@@ -192,23 +204,25 @@ function ProjectBlock({
   c,
   groupKey,
   items,
-  activeId,
+  activeKey,
   multiHost,
   pinned,
   openWorkspace,
+  openProject,
 }: {
   c: C;
   groupKey: string;
   items: readonly WorkspaceRef[];
-  activeId: string | null;
+  openProject: (ref: ProjectRef) => void;
+  activeKey: string | null;
   multiHost: boolean;
   pinned: boolean;
   openWorkspace: (ref: WorkspaceRef) => void;
 }) {
-  const head = useWorkspace(items[0]!, (w) => ({ name: w.projectDisplayName, projectId: w.projectId, hostId: w.hostId }), shallowEq);
+  const head = useWorkspace(items[0]!, (w) => ({ name: w.projectDisplayName, projectId: w.projectId, hostId: w.hostId, ref: w.project as ProjectRef | null }), shallowEq);
   const isFolded = folds.use().has(groupKey);
   const [all, setAll] = useState(false);
-  const [hover, setHover] = useState(false);
+  const hover = useHoverIntent();
   const focus = useFocusWithin();
   if (!head) return null;
   const shown = all ? items : items.slice(0, PER_PROJECT);
@@ -216,19 +230,24 @@ function ProjectBlock({
   return (
     <View style={{ marginTop: 2 }}>
       <View {...focus.props}>
-        <PressRow c={c} onPress={() => folds.toggle(groupKey)} onHover={setHover} expanded={!isFolded} label={head.name}>
+        <PressRow c={c} onPress={() => folds.toggle(groupKey)} onHover={hover.onHover} expanded={!isFolded} label={head.name}>
           <Ico name={isFolded ? "Folder" : "FolderOpen"} size={14} color={c.foregroundMuted} />
           <T c={c} weight="500" lines={1} style={{ flex: 1 }}>
             {head.name}
           </T>
+          {isFolded ? (
+            <T c={c} size="tiny" muted style={tnum}>
+              {String(items.length)}
+            </T>
+          ) : null}
           {multiHost ? <HostTag c={c} hostId={head.hostId} /> : null}
-          <ProjectActions c={c} groupKey={groupKey} name={head.name} pinned={pinned} shown={!canHover || hover || focus.within} onNew={() => openScreen("new", { project: head.projectId, host: head.hostId })} />
+          <ProjectActions c={c} groupKey={groupKey} name={head.name} pinned={pinned} shown={!canHover || hover.hovered || focus.within} onHover={hover.onHover} onNew={() => newThreadIn(head.projectId, head.hostId, head.ref, openProject)} />
         </PressRow>
       </View>
       {isFolded ? null : (
         <>
           {shown.map((ref) => (
-            <ThreadRow key={ref.key} c={c} wsRef={ref} active={ref.id === activeId} open={() => openWorkspace(ref)} />
+            <ThreadRow key={ref.key} c={c} wsRef={ref} active={ref.key === activeKey} open={() => openWorkspace(ref)} />
           ))}
           {items.length > PER_PROJECT ? (
             <PressRow c={c} onPress={() => setAll((v) => !v)} expanded={all} label={more} style={{ paddingLeft: 30 }}>
@@ -259,7 +278,7 @@ function ThreadRow({ c, wsRef, active, open, showProject }: { c: C; wsRef: Works
   const now = useNow();
   const thread = useThread(wsRef, w?.indicator ?? "done");
   const archive = useUndoArchive(wsRef);
-  const [hover, setHover] = useState(false);
+  const hover = useHoverIntent();
   const focus = useFocusWithin();
   if (!w) return null;
   const dotInset = showProject ? 8 : 12;
@@ -274,7 +293,7 @@ function ThreadRow({ c, wsRef, active, open, showProject }: { c: C; wsRef: Works
       {ago(w.at, now)}
     </T>
   );
-  const archiveBtn = <Btn c={c} icon="Archive" compact title={t("Archive")} onPress={archive.begin} />;
+  const archiveBtn = <Btn c={c} icon="Archive" compact title={t("Archive")} onPress={archive.begin} onHover={hover.onHover} />;
   return (
     <View {...focus.props}>
       <PressRow
@@ -284,7 +303,7 @@ function ThreadRow({ c, wsRef, active, open, showProject }: { c: C; wsRef: Works
           if (thread.lead) seen.mark(thread.lead.key, thread.lead.at);
           open();
         }}
-        onHover={setHover}
+        onHover={hover.onHover}
         active={active}
         label={label}
         style={{ paddingLeft: dotInset, minHeight: 28, alignItems: "flex-start", paddingVertical: 4 }}
@@ -308,8 +327,9 @@ function ThreadRow({ c, wsRef, active, open, showProject }: { c: C; wsRef: Works
             </T>
           ) : null}
         </View>
-        <View style={{ height: 20, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 }}>
-          {canHover ? (hover || focus.within ? archiveBtn : time) : (
+        {/* A fixed slot: the time and the Archive button swap in place, so the title never reflows on hover. */}
+        <View style={{ height: 20, minWidth: canHover ? 32 : undefined, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
+          {canHover ? (hover.hovered || focus.within ? archiveBtn : time) : (
             <>
               {time}
               {archiveBtn}
@@ -325,16 +345,17 @@ function ThreadRow({ c, wsRef, active, open, showProject }: { c: C; wsRef: Works
  * A project's pin and New thread. The pin shows while it is pinned, so you can tell; both show on hover or
  * focus, and always where nothing can hover.
  */
-function ProjectActions({ c, groupKey, name, pinned, shown, onNew }: { c: C; groupKey: string; name: string; pinned: boolean; shown: boolean; onNew: () => void }) {
+function ProjectActions({ c, groupKey, name, pinned, shown, onNew, onHover }: { c: C; groupKey: string; name: string; pinned: boolean; shown: boolean; onNew: () => void; onHover?: (on: boolean) => void }) {
+  // A fixed slot as wide as both buttons: they appear without pushing the name, and stay while the pointer is on them.
   return (
-    <>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 2, minWidth: canHover ? 50 : undefined }}>
       {shown ? (
-        <Btn c={c} icon={pinned ? "PinOff" : "Pin"} compact title={pinned ? t("Unpin {name}", { name }) : t("Pin {name}", { name })} onPress={() => pins.toggle(groupKey)} />
+        <Btn c={c} icon={pinned ? "PinOff" : "Pin"} compact title={pinned ? t("Unpin {name}", { name }) : t("Pin {name}", { name })} onPress={() => pins.toggle(groupKey)} onHover={onHover} />
       ) : pinned ? (
         <Ico name="Pin" size={11} color={c.foregroundMuted} />
       ) : null}
-      {shown ? <Btn c={c} icon="Plus" compact title={t("New thread in {name}", { name })} onPress={onNew} /> : null}
-    </>
+      {shown ? <Btn c={c} icon="Plus" compact title={t("New thread in {name}", { name })} onPress={onNew} onHover={onHover} /> : null}
+    </View>
   );
 }
 
@@ -347,46 +368,48 @@ function IdleProject({
   projectRef,
   multiHost,
   pinned,
-  activeId,
+  activeKey,
   openWorkspace,
+  openProject,
 }: {
   c: C;
   projectRef: ProjectRef;
+  openProject: (ref: ProjectRef) => void;
   multiHost: boolean;
   pinned: boolean;
-  activeId: string | null;
+  activeKey: string | null;
   openWorkspace: (ref: WorkspaceRef) => void;
 }) {
   const p = useProject(projectRef, (x) => ({ name: x.displayName, hostId: x.hostId, id: x.ref.id }), shallowEq);
   const [open, setOpen] = useState(false);
-  const [hover, setHover] = useState(false);
+  const hover = useHoverIntent();
   const focus = useFocusWithin();
   if (!p) return null;
   return (
     <View style={{ marginTop: pinned ? 2 : 0 }}>
       <View {...focus.props}>
-        <PressRow c={c} onPress={() => setOpen((v) => !v)} onHover={setHover} expanded={open} label={p.name} style={pinned ? undefined : { paddingLeft: 30 }}>
+        <PressRow c={c} onPress={() => setOpen((v) => !v)} onHover={hover.onHover} expanded={open} label={p.name} style={pinned ? undefined : { paddingLeft: 30 }}>
           {pinned ? <Ico name={open ? "FolderOpen" : "Folder"} size={14} color={c.foregroundMuted} /> : null}
           <T c={c} weight={pinned ? "500" : "400"} muted={!pinned} lines={1} style={{ flex: 1 }}>
             {p.name}
           </T>
           {multiHost ? <HostTag c={c} hostId={p.hostId} /> : null}
-          <ProjectActions c={c} groupKey={projectRef.key} name={p.name} pinned={pinned} shown={!canHover || hover || focus.within} onNew={() => openScreen("new", { project: p.id, host: p.hostId })} />
+          <ProjectActions c={c} groupKey={projectRef.key} name={p.name} pinned={pinned} shown={!canHover || hover.hovered || focus.within} onHover={hover.onHover} onNew={() => newThreadIn(p.id, p.hostId, projectRef, openProject)} />
         </PressRow>
       </View>
-      {open ? <IdleThreads c={c} projectKey={projectRef.key} name={p.name} activeId={activeId} openWorkspace={openWorkspace} onNew={() => openScreen("new", { project: p.id, host: p.hostId })} /> : null}
+      {open ? <IdleThreads c={c} projectKey={projectRef.key} name={p.name} activeKey={activeKey} openWorkspace={openWorkspace} onNew={() => newThreadIn(p.id, p.hostId, projectRef, openProject)} /> : null}
     </View>
   );
 }
 
 /** An idle project's last few threads, read only while it is open. */
-function IdleThreads({ c, projectKey, name, activeId, openWorkspace, onNew }: { c: C; projectKey: string; name: string; activeId: string | null; openWorkspace: (ref: WorkspaceRef) => void; onNew: () => void }) {
+function IdleThreads({ c, projectKey, name, activeKey, openWorkspace, onNew }: { c: C; projectKey: string; name: string; activeKey: string | null; openWorkspace: (ref: WorkspaceRef) => void; onNew: () => void }) {
   const threads = useWorkspaces({ where: (w) => visible(w) && w.project.key === projectKey, orderBy: byRecency });
   const shown = threads.slice(0, PER_PROJECT);
   return (
     <>
       {shown.map((ref) => (
-        <ThreadRow key={ref.key} c={c} wsRef={ref} active={ref.id === activeId} open={() => openWorkspace(ref)} />
+        <ThreadRow key={ref.key} c={c} wsRef={ref} active={ref.key === activeKey} open={() => openWorkspace(ref)} />
       ))}
       {!shown.length ? (
         <PressRow c={c} onPress={onNew} label={t("New thread in {name}", { name })} style={{ paddingLeft: 30 }}>
