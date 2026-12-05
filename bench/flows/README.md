@@ -97,7 +97,7 @@ is priced as flash and listed in `unknownModels`. The bench daemon and the plain
 
 1. Read [`CONTRACT.md`](./CONTRACT.md).
 2. Create `bench/flows/flows/<id>.mjs` (ESM, Node built-ins only, default export). `id` must equal
-   the file name, `limitS` must be ≤ 900, and `title` must be the matching `docs/FLOWS.md` heading.
+   the file name, `limitS` must be ≤ 900, and `title` must be a heading in `docs/FLOWS.md` (2.0) or `docs/archive/FLOWS-1.x.md` (the 1.x flows).
 3. Put the fixture at `bench/flows/fixtures/<flow>/…`, under 30 KB, Node-only, `npm test` =
    `node --test`. Hidden answers belong in the flow module or in `answers.json` **outside** the
    folder the agents see.

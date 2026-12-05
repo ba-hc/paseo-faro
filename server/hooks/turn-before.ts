@@ -36,11 +36,6 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
       closeQuestionForTurn(paseo, agent, turnId);
       const parent = runtime.parentOf.get(agent.id);
       if (parent) runtime.threads.get(parent)?.set(agent.id, "running");
-      services.spend.turnStarted(agent.id);
-      void ctx
-        .valuesOrNull()
-        .then((current) => services.visual.before(agent, current?.visualChecks !== false))
-        .catch((error) => console.error("Faro: visual:", error));
       // A silent checkpoint of the tree, so this turn can be rewound. 1.24: a Single agent is the plain
       // model; its prompt never waits up to 3 s on a checkpoint.
       if (crewOf(agent.metadata) === "solo") return;

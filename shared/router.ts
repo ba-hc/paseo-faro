@@ -3,7 +3,7 @@
  * host can run, the quota left on each subscription and a kind of task, it ranks every
  * provider/model/effort lane and explains the pick.
  */
-import { blendedCostPerM, costClass, freeTwins, knownModel, spendAllows, valueEfficiencyBonus, type SpendPolicy } from "./prices";
+import { blendedCostPerM, costClass, freeTwins, knownModel, runsOpencode, spendAllows, valueEfficiencyBonus, type SpendPolicy } from "./prices";
 import { lookupNudge, trackLane, type SizeBucket } from "./track";
 
 // ── Shapes ────────────────────────────────────────────────────────────────────────────────────
@@ -28,6 +28,12 @@ export const KIND_LABEL: Record<TaskKind, string> = {
 export type ProviderInfo = {
   provider: string;
   label: string;
+  /**
+   * What a custom provider `extends` in the daemon config ("opencode"), followed to the end of the
+   * chain. The provider snapshot doesn't carry it; the server adds it so a wrapper of OpenCode is
+   * held to OpenCode's spend rule. Absent for built-in providers.
+   */
+  base?: string | null;
   status: string;
   enabled: boolean;
   models: Array<{
@@ -63,6 +69,8 @@ export type Lane = {
   /** Value for `config.provider`: "provider" or "provider/model". */
   key: string;
   provider: string;
+  /** The provider's `extends` (see ProviderInfo.base). */
+  base?: string;
   providerLabel: string;
   vendor: string;
   model: string | null;
@@ -75,7 +83,10 @@ export type Lane = {
 
 export type RoutePrefs = {
   strategy: Strategy;
-  /** Lanes under this share of a window are skipped while another lane is healthy. */
+  /**
+   * Lanes under this share of a window are skipped while another lane is healthy. A pin can still
+   * hold one that has some left; a lane with none (2% or less) is skipped whatever pins it.
+   */
   reservePct: number;
   /** Lane keys the user pinned per task kind. */
   overrides: Partial<Record<TaskKind, string>>;
@@ -139,8 +150,18 @@ export type RouteRequest = {
    * "provider/model|kind" nudge is used when that size has no record of its own.
    */
   sizeBucket?: SizeBucket;
-  /** Gateways or subscriptions out of quota right now ("opencode-go", "claude"): their paid lanes are skipped. */
+  /**
+   * Gateways, plans or logins out of quota right now ("opencode-go", "claude", "claude-work"; see
+   * `exhaustKey`): their paid lanes are skipped. A plan name marks every login of it that has no
+   * usage source of its own; a login with one is marked by its provider id alone.
+   */
   exhausted?: string[];
+  /**
+   * Gateways, plans or logins a swarm saw rate-limit and gave up on, named like `exhausted`. A hint,
+   * not a quota stop: their paid lanes lose 12, so siblings and later rungs route around them while
+   * another lane is healthy, and still use them when nothing else is.
+   */
+  cooling?: string[];
   /** A model that ran out: its free twin on another gateway is the first fallback (same model, $0). */
   twinOf?: string;
   now?: number;
@@ -293,6 +314,14 @@ function shift(tier: Tier, strategy: Strategy, escalate = false): Tier {
 /** Kinds worth spending premium quota on. */
 const PREMIUM_KINDS = new Set<TaskKind>(["plan", "review", "debug"]);
 
+/**
+ * What a lane with no quota left (a window at or under OUT_AT, or its gateway marked out) scores:
+ * more than every bonus the router can stack on one lane (a pin is +20, a workhorse +5, a
+ * learned nudge +2), so it stays under the -5 that callers read as "nothing usable" and is chosen
+ * only when no other lane is.
+ */
+const SPENT_PENALTY = -40;
+
 // ── Classification ────────────────────────────────────────────────────────────────────────────
 
 const KIND_PATTERNS: Array<[TaskKind, RegExp]> = [
@@ -385,6 +414,7 @@ export function lanesOf(providers: ProviderInfo[]): Lane[] {
       lanes.push({
         key: `${p.provider}/${m.id}`,
         provider: p.provider,
+        ...(p.base ? { base: p.base } : {}),
         providerLabel: p.label,
         vendor: vendorOf(p.provider, m.id),
         model: m.id,
@@ -465,7 +495,7 @@ export function laneNotes(lanes: Lane[]): Map<string, LaneNote> {
       age: Math.max(0, age.get(lane.key) ?? 0),
       experimental: EXPERIMENTAL.test(id.replace(/[-_]/g, " ")),
       // OpenCode Zen ("opencode/…") bills per token; OpenCode Go ("opencode-go/…") is a subscription.
-      payPerUse: lane.provider === "opencode" && /^opencode\//.test(lane.model ?? "") && costClass(lane.provider, lane.model) !== "free",
+      payPerUse: runsOpencode(lane.provider, lane.base) && /^opencode\//.test(lane.model ?? "") && costClass(lane.provider, lane.model, lane.base) !== "free",
       longContext: /\[1m\]|-1m\b/i.test(lane.model ?? ""),
     });
   }
@@ -474,8 +504,9 @@ export function laneNotes(lanes: Lane[]): Map<string, LaneNote> {
 
 /** OpenCode serves several gateways; keep only the ones the user wants to spend on. Free models cost nothing on any of them. */
 export function laneAllowed(lane: Lane, scope: OpencodeScope = "deepseek-go"): boolean {
-  if (lane.provider !== "opencode" || scope === "all") return true;
-  if (costClass(lane.provider, lane.model) === "free") return true;
+  // A custom provider that extends OpenCode serves the same gateways: same scope, same spend rule.
+  if (!runsOpencode(lane.provider, lane.base) || scope === "all") return true;
+  if (costClass(lane.provider, lane.model, lane.base) === "free") return true;
   const model = lane.model ?? "";
   if (!model.startsWith("opencode-go/")) return false;
   return scope === "go" || /deepseek/i.test(model);
@@ -493,13 +524,13 @@ export function keyBlocked(key: string, globs: string[] | undefined): boolean {
 
 /** Lanes the router may use under the user's preferences. */
 export function usableLanes(providers: ProviderInfo[], prefs: { opencode?: OpencodeScope; blocked?: string[]; spend?: SpendPolicy }): Lane[] {
-  return lanesOf(providers).filter((l) => laneAllowed(l, prefs.opencode) && spendAllows(costClass(l.provider, l.model), prefs.spend) && !isBlocked(l, prefs.blocked));
+  return lanesOf(providers).filter((l) => laneAllowed(l, prefs.opencode) && spendAllows(costClass(l.provider, l.model, l.base), prefs.spend) && !isBlocked(l, prefs.blocked));
 }
 
 /** The gateway or subscription a lane draws on: "opencode-go", "opencode" (Zen), "claude", "codex"… */
-export function gatewayOf(provider: string, model: string | null): string {
-  const base = subscriptionOf(provider);
-  if (base !== "opencode") return base;
+export function gatewayOf(provider: string, model: string | null, base?: string | null): string {
+  const plan = subscriptionOf(provider);
+  if (!runsOpencode(provider, base)) return plan;
   const m = model ?? "";
   return m.includes("/") ? m.slice(0, m.indexOf("/")) : "opencode";
 }
@@ -586,13 +617,30 @@ export function horseEffort(lane: Lane, globs: string[] | undefined): string | n
   return null;
 }
 
+/**
+ * 1.26.1: whether a per-kind override (`routeOverrides`) pins this lane, and the effort it pins.
+ * An override is an exact lane key, a provider id (never an ultra lane: those bill extra credits),
+ * or a workhorse-style `<glob>[@effort]` parsed by `splitHorse`. An explicit glob may reach an ultra
+ * lane ("claude/claude-fable-*"), like an exact key does; a bare provider id never does.
+ */
+export function overrideMatch(lane: Lane, pinned: string | null | undefined): { effort: string | null } | null {
+  if (typeof pinned !== "string") return null;
+  const raw = pinned.trim();
+  if (!raw) return null;
+  if (raw === lane.key) return { effort: null };
+  const ultra = lane.tier === "ultra";
+  const { glob, effort } = splitHorse(raw);
+  const offered = effort && lane.thinkingOptions.includes(effort) ? effort : null;
+  if (glob === lane.provider) return ultra ? null : { effort: offered };
+  return matchesGlob(lane.key, glob) ? { effort: offered } : null;
+}
+
 /** Kinds the workhorses take first; planning, UI, hard bugs and reviews stay with the premium models. */
 const WORKHORSE_KINDS = new Set<TaskKind>(["build", "explore", "quick"]);
 
 /** Kinds a free model takes as readily as a paid one (1.23): the doing and a second pair of eyes. */
 const FREE_KINDS = new Set<TaskKind>(["build", "explore", "quick", "review"]);
 
-/** Lanes worth offering by hand: the newest of each family, nothing experimental. */
 /**
  * Two starting profiles when the user configured none: the strongest current model and the best
  * one tier down, preferring one vendor so the pair reads as "deep" and "fast". Built from what the
@@ -614,11 +662,15 @@ export function fallbackProfiles(lanes: Lane[]): Array<{ id: string; name: strin
   }));
 }
 
-export function currentLanes(lanes: Lane[]): Lane[] {
+/**
+ * Lanes worth offering by hand: the newest of each family, nothing experimental. A free or preview
+ * lane you listed as a workhorse stays (OpenCode's $0 DeepSeek Flash twin in the presets): you chose it.
+ */
+export function currentLanes(lanes: Lane[], workhorses?: string[]): Lane[] {
   const notes = laneNotes(lanes);
   return lanes.filter((l) => {
     const n = notes.get(l.key);
-    return !n || (n.age === 0 && !n.experimental && !n.longContext);
+    return !n || (n.age === 0 && !n.longContext && (!n.experimental || isWorkhorse(l, workhorses)));
   });
 }
 
@@ -635,6 +687,77 @@ export function subscriptionOf(id: string): string {
 
 function providerForSource(sourceId: string): string {
   return subscriptionOf(sourceId);
+}
+
+/** At or under this share left, a window counts as spent: sending more work there would only stop again. */
+export const OUT_AT = 0.02;
+
+/**
+ * Whether a usage source belongs to this provider: its own id, or one with an account suffix
+ * ("claude-work:max"). The suffix can have more segments, and a provider id may itself contain a
+ * colon, so match the whole prefix rather than the text before the first colon.
+ */
+export const sourceMatches = (sourceId: string, provider: string): boolean => sourceId === provider || sourceId.startsWith(`${provider}:`);
+
+/** Whether the host reports a usage source of this very provider (not only one of its plan's family). */
+export function hasOwnSource(quotas: readonly QuotaInfo[], provider: string): boolean {
+  return quotas.some((q) => sourceMatches(q.sourceId, provider));
+}
+
+/**
+ * What a limit on this lane marks as out of quota. A login the host reports usage for is marked by
+ * itself, so a second login of the same vendor (`claude-work` beside `claude`) stays usable; one with
+ * no usage source of its own can't be told apart from its plan, so the plan's gateway ("claude",
+ * "opencode-go") is marked.
+ */
+export function exhaustKey(quotas: readonly QuotaInfo[], provider: string, model: string | null, base?: string | null): string {
+  if (runsOpencode(provider, base)) return gatewayOf(provider, model, base);
+  return hasOwnSource(quotas, provider) ? provider : subscriptionOf(provider);
+}
+
+/** What the usage reports say about the windows a provider draws on. */
+export type QuotaRead = { state: "spent"; window: string; resetsAt: string | null } | { state: "open" } | { state: "unknown" };
+
+/**
+ * Whether the provider is really out of quota: every account behind it (one, or a pool) has a window
+ * at or under OUT_AT. The window that stops it is the drained one, and when several are, the one that
+ * resets last, since all of them have to come back. A window whose reset already passed is a stale
+ * reading, not a spent one. `unknown` when no report has a window for it, so nothing can be said.
+ */
+export function readQuota(quotas: readonly QuotaInfo[], provider: string, model: string | null, now: number, base?: string | null): QuotaRead {
+  const own = quotas.filter((q) => sourceMatches(q.sourceId, provider));
+  const key = gatewayOf(provider, model, base);
+  const sources = (own.length ? own : quotas.filter((q) => subscriptionOf(q.sourceId) === key)).filter((q) => q.status === "available");
+  const m = (model ?? "").toLowerCase();
+  let seen = false;
+  let spentAll = true;
+  let soonest: { at: number | null; window: string; resetsAt: string | null } | null = null;
+  for (const q of sources) {
+    let counted = false;
+    const drained: Array<{ at: number | null; window: string; resetsAt: string | null }> = [];
+    for (const w of q.windows) {
+      if (w.remainingPct == null) continue;
+      const scoped = MODEL_WINDOW.exec(w.id);
+      if (scoped && !m.includes(scoped[1]!.toLowerCase())) continue;
+      counted = true;
+      if (w.remainingPct / 100 > OUT_AT) continue;
+      const at = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
+      if (Number.isFinite(at) && at <= now) continue;
+      drained.push({ at: Number.isFinite(at) ? at : null, window: w.label, resetsAt: Number.isFinite(at) ? w.resetsAt : null });
+    }
+    if (!counted) continue;
+    seen = true;
+    if (!drained.length) {
+      spentAll = false;
+      continue;
+    }
+    // Back only when its last drained window is: one with no reset time leaves the whole account unplaced.
+    const last = drained.some((d) => d.at === null) ? drained.find((d) => d.at === null)! : drained.reduce((a, b) => (b.at! > a.at! ? b : a));
+    if (!soonest || (last.at !== null && (soonest.at === null || last.at < soonest.at))) soonest = last;
+  }
+  if (!seen) return { state: "unknown" };
+  if (!spentAll || !soonest) return { state: "open" };
+  return { state: "spent", window: soonest.window, resetsAt: soonest.resetsAt };
 }
 
 type Health = {
@@ -773,7 +896,25 @@ function capEffort(lane: Lane, thinking: string | null, ceiling: string | undefi
 export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: RoutePrefs, req: RouteRequest): RouteResult {
   const now = req.now ?? Date.now();
   const lanes = usableLanes(providers, prefs);
-  const health = healthByProvider(quotas, now);
+  // A login with a usage source of its own is read from that source alone; only one without
+  // (a wrapper of a plan, a pooled report) falls back to what its plan's family reports.
+  const poolHealth = healthByProvider(quotas, now);
+  const ownHealth = new Map<string, Map<string, Health> | null>();
+  const healthOf = (provider: string): Health | undefined => {
+    let mine = ownHealth.get(provider);
+    if (mine === undefined) {
+      const sources = quotas.filter((q) => sourceMatches(q.sourceId, provider));
+      mine = sources.length ? healthByProvider(sources, now) : null;
+      ownHealth.set(provider, mine);
+    }
+    return (mine ?? poolHealth).get(subscriptionOf(provider));
+  };
+  const owned = new Map<string, boolean>();
+  const hasOwn = (provider: string): boolean => {
+    let has = owned.get(provider);
+    if (has === undefined) owned.set(provider, (has = hasOwnSource(quotas, provider)));
+    return has;
+  };
   const workKind = WORKHORSE_KINDS.has(req.kind);
   const horses = new Set(lanes.filter((l) => isWorkhorse(l, prefs.workhorses)).map((l) => l.key));
   const prefer = req.prefer?.trim().toLowerCase() || null;
@@ -809,19 +950,35 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       if (reason) reasons.push(reason);
     };
     const ultra = lane.tier === "ultra";
-    const cls = costClass(lane.provider, lane.model);
+    const cls = costClass(lane.provider, lane.model, lane.base);
+    const outOf = gatewayOf(lane.provider, lane.model, lane.base);
+    const opencode = runsOpencode(lane.provider, lane.base);
     // "any" lifts the spend rule and keeps the old lean away from free and preview models.
     const priced = (prefs.spend ?? "cheap") !== "any";
     const asked = !!prefer && !ultra && `${lane.key} ${lane.modelLabel ?? ""}`.toLowerCase().includes(prefer);
-    const pin = pinned === lane.key || (pinned === lane.provider && !ultra) || asked;
+    const override = overrideMatch(lane, pinned);
+    const pin = !!override || asked;
+    // 1.26.1: an ultra lane with its own included window (Fable's weekly_model_fable) is quota you
+    // already pay for: on plans, reviews, hard bugs, quality or an escalation it competes like a
+    // max lane. With no such window, a provider issue or the window under reserve it stays extra credits.
+    const drawn = cls === "free" ? null : (healthOf(lane.provider) ?? (opencode ? poolHealth.get(outOf) : undefined) ?? null);
+    const scoped = drawn && !drawn.problem ? drawn.models.find((m) => (lane.model ?? "").toLowerCase().includes(m.hint)) : undefined;
+    const includedUltra =
+      ultra && !!scoped && scoped.remaining >= reserve && (PREMIUM_KINDS.has(req.kind) || prefs.strategy === "quality" || !!req.escalate);
     if (pin) {
       pinnedKeys.add(lane.key);
       add("pin", asked ? "Asked by lead" : "Pinned in settings", 20, asked ? "asked by the main agent" : "pinned in settings");
+    } else if (includedUltra) {
+      reasons.push(`included ${scoped!.window || "model"} window (${pct(scoped!.remaining)})`);
     } else if (ultra) {
       add("ultra", "Ultra paid tier", -10, "bills extra credits: pin it in settings to use it");
     }
     const horse = horses.has(lane.key) && !(req.cheap && !req.escalate && lane.tier !== "fast");
-    if (workKind && horses.size > 0) {
+    // 1.26.1: quality and escalations want the strongest lane, so the workhorse lean steps aside
+    // there; otherwise a cascade's frontier rung would land on DeepSeek Flash. A swarm's escalation
+    // (cheap) only goes one tier up and keeps its workhorses.
+    const frontierAsk = prefs.strategy === "quality" || (!!req.escalate && !req.cheap);
+    if (workKind && horses.size > 0 && !frontierAsk) {
       if (horse) add("workhorse", "Workhorse", 5, "workhorse");
       else if (!pin) add("workhorse", "Kept for heavy work", -2, "kept for heavy work");
     } else {
@@ -859,8 +1016,12 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       if (FREE_KINDS.has(req.kind)) add("cost", known ? "Free ($0)" : "Free stealth model", known ? 1.5 : 0, known ? "free: costs nothing" : "free, but a stealth model of unknown quality");
       else add("cost", "Free model on a critical job", known ? -1 : -3, "free: uneven on plans, hard bugs and UI");
     } else if (priced && cls === "cheap" && !pin) add("cost", "Cheap", 0.5, "cheap per token");
-    const outOf = gatewayOf(lane.provider, lane.model);
-    if (cls !== "free" && req.exhausted?.includes(outOf)) add("quota", "Quota used up", -12, `${outOf} quota used up`);
+    // A login the host reports usage for is marked by its own id, one without by its plan's gateway;
+    // an OpenCode lane always by its gateway. Free lanes draw on no quota.
+    const markedAs = opencode || !hasOwn(lane.provider) ? outOf : lane.provider;
+    const marked = cls !== "free" && !!req.exhausted?.includes(markedAs);
+    if (marked) add("quota", "Quota used up", SPENT_PENALTY, `${markedAs} quota used up`);
+    else if (cls !== "free" && req.cooling?.includes(markedAs)) add("quota", "Rate limited", -12, `${markedAs} is rate limiting right now`);
     if (req.twinOf && freeTwins(req.twinOf).includes((lane.model ?? "").toLowerCase())) add("twin", "Free twin", 8, "the same model, free, while the paid one is out");
     if (avoid.has(lane.vendor)) add("avoid", "Same vendor as author", -8, "same vendor as the author");
     else if (avoid.size) add("avoid", "Independent vendor", 1, "different vendor from the author");
@@ -871,14 +1032,13 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     }
     // 1.25: quality per dollar, a tie-breaker never strong enough to beat a pin, a block or a tier.
     if (!pin) {
-      const bonus = valueEfficiencyBonus(lane.provider, lane.model, lane.tier, req.kind, prefs.spend ?? "cheap");
+      const bonus = valueEfficiencyBonus(lane.provider, lane.model, lane.tier, req.kind, prefs.spend ?? "cheap", lane.base);
       if (bonus) add("value", "Price/quality value", bonus, bonus > 0 ? "strong quality per dollar" : "higher token cost");
     }
 
-    // A free lane draws on no quota; an OpenCode lane on its own gateway's when the host reports one.
-    const base = cls === "free" ? null : (health.get(subscriptionOf(lane.provider)) ?? (lane.provider === "opencode" ? health.get(outOf) : undefined) ?? null);
-    const scoped = base && !base.problem ? base.models.find((m) => (lane.model ?? "").toLowerCase().includes(m.hint)) : undefined;
-    const h = base && scoped && scoped.remaining < base.remaining ? { ...base, remaining: scoped.remaining, window: scoped.window, resetsAt: scoped.resetsAt } : base;
+    // A free lane draws on no quota; an OpenCode lane on its own gateway's when the host reports one
+    // (`drawn` and `scoped` are read above, next to the ultra check).
+    const h = drawn && scoped && scoped.remaining < drawn.remaining ? { ...drawn, remaining: scoped.remaining, window: scoped.window, resetsAt: scoped.resetsAt } : drawn;
     let quota: Pick["quota"] = null;
     if (!h) {
       if (!note?.payPerUse) add("quota", "Unmetered / flat plan", 0.75);
@@ -886,7 +1046,10 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       add("quota", "Provider issue", -6, h.problem);
     } else if (h) {
       quota = { remaining: h.remaining, window: h.window, resetsAt: h.resetsAt };
-      if (h.remaining < reserve) {
+      if (h.remaining <= OUT_AT) {
+        // Spent: no pin, ask or workhorse lean may lift it over the cutoff callers read as "no quota".
+        if (!marked) add("quota", "Quota used up", SPENT_PENALTY, `${h.window} quota used up`);
+      } else if (h.remaining < reserve) {
         add("quota", "Under reserve", -12, `${h.window} quota nearly gone (${pct(h.remaining)})`);
       } else {
         add("quota", "Remaining quota", h.remaining * 1.5);
@@ -910,7 +1073,7 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       }
     }
     if (ceiling !== null && !pin && TIERS.indexOf(lane.tier) > ceiling) add("ceiling", "Above tier ceiling", -4, "more than this job needs");
-    const pinnedEffort = horseEffort(lane, prefs.workhorses);
+    const pinnedEffort = override?.effort ?? horseEffort(lane, prefs.workhorses);
     let thinking = pinnedEffort ?? pickEffort(lane, req.kind, prefs.strategy, light && !pin);
     thinking = capEffort(lane, thinking, effortCeiling);
     // 1.25: a small task needs no deep thinking, unless it escalated, asks for quality or is critical.
@@ -962,8 +1125,8 @@ export function cascadeLadder(
   const balanced = route(providers, quotas, prefs, { ...base, ceiling: "std" }).picks[0] ?? null;
   const avoidVendors = balanced ? [...new Set([...(req.avoidVendors ?? []), balanced.lane.vendor])] : req.avoidVendors;
   const frontier = route(providers, quotas, { ...prefs, strategy: "quality" }, { ...base, escalate: true, avoidVendors }).picks[0] ?? null;
-  const fastCost = fast ? blendedCostPerM(fast.lane.provider, fast.lane.model) : null;
-  const frontierCost = frontier ? blendedCostPerM(frontier.lane.provider, frontier.lane.model) : null;
+  const fastCost = fast ? blendedCostPerM(fast.lane.provider, fast.lane.model, fast.lane.base) : null;
+  const frontierCost = frontier ? blendedCostPerM(frontier.lane.provider, frontier.lane.model, frontier.lane.base) : null;
   const estimatedSavingsPct =
     fastCost != null && frontierCost != null && frontierCost > 0 ? Math.round(((frontierCost - fastCost) / frontierCost) * 100) : null;
   return { fast, balanced, frontier, estimatedSavingsPct };
@@ -984,10 +1147,12 @@ export function pickConfig(p: Pick): { provider: string; thinkingOptionId?: stri
 type RawModel = { id: string; label?: string; isDefault?: boolean; isSelectable?: boolean; thinkingOptions?: Array<{ id: string }>; defaultThinkingOptionId?: string };
 type RawProvider = { provider: string; label?: string; status?: string; enabled?: boolean; models?: RawModel[] };
 
-export function providersFromSnapshot(entries: unknown): ProviderInfo[] {
+/** `bases`: what each custom provider extends, from the daemon config (the snapshot doesn't say). */
+export function providersFromSnapshot(entries: unknown, bases?: ReadonlyMap<string, string>): ProviderInfo[] {
   const list = Array.isArray(entries) ? (entries as RawProvider[]) : [];
   return list.map((e) => ({
     provider: e.provider,
+    ...(bases?.get(e.provider) ? { base: bases.get(e.provider)! } : {}),
     label: e.label ?? e.provider,
     status: e.status ?? "unavailable",
     enabled: e.enabled !== false,

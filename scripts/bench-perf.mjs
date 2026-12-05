@@ -7,7 +7,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,8 +16,6 @@ const mod = (rel) => import(pathToFileURL(join(root, rel)).href);
 
 export const BUDGETS = {
   activationP50Ms: 5,
-  genuiPlainP95Ms: 0.1,
-  genuiComplexP95Ms: 1,
   rssMB: 200,
   compressSavedPct: 75,
 };
@@ -105,57 +102,10 @@ export async function benchActivation(runs = 20) {
   } finally {
     if (before === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = before;
-    // State and insights debounce their writes: let them land before the folder goes.
+    // State debounces its writes: let them land before the folder goes.
     await new Promise((r) => setTimeout(r, 1200));
     await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined);
   }
-}
-
-export const PLAIN_PROSE = "Here is what I changed in the router. It now reads the setting once and caches it, so a burst of turns pays one read.\n\nThe tests cover the cold and warm paths, and the cache is dropped when the setting changes.\n\n".repeat(8);
-
-export const COMPLEX_GENUI = [
-  "Release summary for the 1.26 wave.",
-  "",
-  "| File | Lines | Tokens | Status |",
-  "| --- | ---: | ---: | :--- |",
-  ...Array.from({ length: 12 }, (_, i) => `| server/module-${i}.ts | ${100 + i * 7} | ${(1200 + i * 31).toLocaleString("en-US")} | \`ok\` |`),
-  "",
-  "- [x] Build — bundles written",
-  "- [x] Typecheck",
-  "- [~] Tests",
-  "- [ ] Ship",
-  "",
-  "```faro-ui",
-  JSON.stringify([
-    { kind: "kpi", title: "Latency", items: [{ label: "P50", value: "1 ms", delta: "-80%", tone: "good" }, { label: "P95", value: 2, tone: "good" }] },
-    { kind: "chart", title: "Tokens", unit: "k", items: [{ label: "Raw", value: 12.5 }, { label: "Faro", value: 2.1, tone: "good" }] },
-    { kind: "callout", title: "Next", tone: "info", text: "Tag the release.", command: "npm run build" },
-  ]),
-  "```",
-  "",
-  "Done.",
-].join("\n");
-
-function timeEach(fn, input, iterations) {
-  for (let i = 0; i < 50; i++) fn(input); // warm the JIT
-  const samples = [];
-  for (let i = 0; i < iterations; i++) {
-    const t = performance.now();
-    fn(input);
-    samples.push(performance.now() - t);
-  }
-  return samples;
-}
-
-export async function benchGenUi(iterations = 400) {
-  const G = await mod("shared/genui.ts");
-  const plainCard = G.parseGenUi(PLAIN_PROSE);
-  const complexCard = G.parseGenUi(COMPLEX_GENUI);
-  const kinds = complexCard ? complexCard.segments.filter((s) => s.kind === "widget").map((s) => s.widget.kind) : [];
-  return {
-    plain: { ...stats(timeEach(G.parseGenUi, PLAIN_PROSE, iterations)), widgets: plainCard ? -1 : 0 },
-    complex: { ...stats(timeEach(G.parseGenUi, COMPLEX_GENUI, iterations)), widgets: kinds.length, kinds },
-  };
 }
 
 export async function benchRamGuard() {
@@ -218,32 +168,28 @@ export function liveBundleRss(settleMs = 2000) {
   }
 }
 
-export const CSS_LIGHT = { surface0: "#FFFFFF", surface1: "#F7F7F8", surface2: "#EFEFF1", border: "#E4E4E7", foreground: "#18181B", foregroundMuted: "#52525B", accent: "#2563EB", accentForeground: "#FFFFFF", statusSuccess: "#16A34A", statusWarning: "#B45309", statusDanger: "#DC2626" };
-export const CSS_DARK = { surface0: "#141416", surface1: "#1B1B1E", surface2: "#232327", border: "#2E2E33", foreground: "#ECECEE", foregroundMuted: "#A1A1AA", accent: "#3B82F6", accentForeground: "#FFFFFF", statusSuccess: "#22C55E", statusWarning: "#F59E0B", statusDanger: "#EF4444" };
+/** Motion, depth and blur in the client's source, comments stripped: 2.0 draws none of them. */
+const MOTION = /\bAnimated\.|LayoutAnimation|\btransition(?:Property|Duration)?\s*:|@keyframes|\banimation(?:Name)?\s*:|\bshadow(?:Color|Opacity|Radius|Offset)\s*:|\bboxShadow\s*:|\belevation\s*:|backdropFilter|gradient\(|requestAnimationFrame/g;
 
-/** Every `transition:` / `transition-property:` declaration that animates box-shadow. */
-const hotShadow = (css) => (css.match(/transition(?:-property)?\s*:[^;}]*box-shadow/g) ?? []).length;
-
-export async function benchCss() {
-  // client/ holds JSX: the test loader compiles it with the repo's TypeScript.
-  register("../tests/cards-loader.mjs", import.meta.url);
-  const D = await mod("client/ui/depth.ts");
-  const C = await mod("client/web/chrome-css.ts");
-  const depth = D.depthCss(CSS_DARK.surface0, CSS_DARK.accent);
-  const chrome = [CSS_LIGHT, CSS_DARK].map((c) => C.buildChromeCss(c, true, false, "#000"));
-  const all = [depth, ...chrome].join("\n");
-  const still = `:root[${D.STILL_ATTR}]`;
-  return {
-    frameBudgetMs: D.FRAME_BUDGET_MS,
-    motionHz: D.MOTION_HZ,
-    bytes: all.length,
-    stepsAnimations: (all.match(/steps\(/g) ?? []).length,
-    hotBoxShadowTransitions: hotShadow(all),
-    contentVisibilityAuto: (all.match(/content-visibility:\s*auto/g) ?? []).length,
-    stillRules: depth.split(still).length - 1,
-    reducedMotionBlock: /@media \(prefers-reduced-motion: reduce\)[^]*transition: none !important/.test(depth),
+export async function benchStill() {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const found = [];
+  let files = 0;
+  const walk = async (dir) => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) await walk(p);
+      else if (/\.tsx?$/.test(e.name) && !/\.bundle\./.test(e.name)) {
+        files++;
+        const code = (await readFile(p, "utf8")).replace(/\/\*[^]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
+        for (const m of code.match(MOTION) ?? []) found.push(`${p.slice(root.length + 1)}: ${m}`);
+      }
+    }
   };
+  await walk(join(root, "client"));
+  return { files, found };
 }
+
 
 /** A tool answer as an agent really sees it: install chatter, a bundler, a failing test run, a diff. */
 export const NOISY_OUTPUT = (() => {
@@ -326,19 +272,16 @@ export async function benchCompress() {
 
 export async function runBench() {
   const activation = await benchActivation(20);
-  const genui = await benchGenUi();
   const compress = await benchCompress();
   const ram = await benchRamGuard();
-  const css = await benchCss();
+  const still = await benchStill();
   const checks = {
     activation: activation.p50Ms < BUDGETS.activationP50Ms && activation.leakedImmediates === 0,
-    genuiPlain: genui.plain.p95Ms < BUDGETS.genuiPlainP95Ms,
-    genuiComplex: genui.complex.p95Ms < BUDGETS.genuiComplexP95Ms && genui.complex.p95Ms < css.frameBudgetMs,
     ram: ram.synthetic.softCalls >= 2 && ram.synthetic.hardCalls >= 1 && ram.synthetic.gcCalls >= 1 && (ram.live === null || (typeof ram.live.rssMB === "number" && ram.live.rssMB < BUDGETS.rssMB)),
-    css: css.stepsAnimations === 0 && css.hotBoxShadowTransitions === 0 && css.contentVisibilityAuto > 0 && css.stillRules > 0 && css.reducedMotionBlock,
+    still: still.files > 0 && still.found.length === 0,
     compress: compress.savedPct >= BUDGETS.compressSavedPct && compress.missing.length === 0,
   };
-  return { node: process.version, platform: `${process.platform}-${process.arch}`, budgets: BUDGETS, activation, genui, ram, css, compress, checks, ok: Object.values(checks).every(Boolean) };
+  return { node: process.version, platform: `${process.platform}-${process.arch}`, budgets: BUDGETS, activation, ram, still, compress, checks, ok: Object.values(checks).every(Boolean) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -347,10 +290,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   else {
     const a = result.activation;
     console.log(`activation   p50 ${a.p50Ms} ms  p95 ${a.p95Ms} ms  min ${a.minMs} ms  (cold ${a.coldMs} ms, leaked immediates ${a.leakedImmediates})`);
-    console.log(`genui        plain p95 ${result.genui.plain.p95Ms} ms  complex p95 ${result.genui.complex.p95Ms} ms (${result.genui.complex.widgets} widgets)`);
     const live = result.ram.live;
     console.log(`ram guard    bundle rss ${live?.rssMB ?? "n/a"} MB (node baseline ${live?.baselineRssMB ?? "n/a"} MB, heap ${live?.heapUsedMB ?? "n/a"} MB)  bench process ${result.ram.benchProcessRssMB} MB  synthetic ${result.ram.synthetic.pressures.join(" → ")}`);
-    console.log(`css          steps ${result.css.stepsAnimations}  box-shadow transitions ${result.css.hotBoxShadowTransitions}  content-visibility ${result.css.contentVisibilityAuto}`);
+    console.log(`still        ${result.still.files} client files, motion/depth/blur ${result.still.found.length ? result.still.found.join(", ") : "none"}`);
     console.log(`compress     ${result.compress.rawTokens} → ${result.compress.compressedTokens} tokens (${result.compress.savedPct}% saved)`);
     for (const [k, v] of Object.entries(result.checks)) console.log(`${v ? "ok  " : "FAIL"} ${k}`);
   }

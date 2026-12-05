@@ -206,6 +206,8 @@ export type RingEntry = {
   cwd: string;
   /** Files the turn edited. */
   files: number;
+  /** The blob that lists the untracked files there were before the turn (see server/created.ts); absent when Faro couldn't list them. */
+  u?: string;
   /** Set once files were restored to before this turn: it is no longer on disk. */
   r?: string;
 };
@@ -235,6 +237,7 @@ export function readRing(metadata: Readonly<Record<string, unknown>> | null | un
       branch: r.branch as string | null,
       cwd: r.cwd,
       files: typeof r.files === "number" && r.files >= 0 ? Math.floor(r.files) : 0,
+      ...(typeof r.u === "string" && SHA.test(r.u) ? { u: r.u } : {}),
       ...(typeof r.r === "string" ? { r: r.r } : {}),
     });
   }
@@ -296,6 +299,13 @@ export const turnsList = defineRpc({
         restored: z.boolean(),
         /** The checkpoint is on a branch other than the one checked out now. */
         elsewhere: z.boolean(),
+        /**
+         * The files this turn (and any later one) created that a restore with `removeCreated` would
+         * move out: `count` of them, and the first `paths` (at most 20, relative to the thread's folder).
+         * Null when Faro can't tell: a checkpoint from before 2.0, a repo with more than 20,000
+         * untracked files, or git didn't answer. Then `removeCreated` does nothing for that turn.
+         */
+        created: z.object({ count: z.number().int().min(0), paths: z.array(z.string()) }).nullable(),
       }),
     ),
     /** Another agent is working in this folder. */
@@ -306,7 +316,18 @@ export const turnsList = defineRpc({
 
 export const turnRestore = defineRpc({
   name: "faro.turn-restore",
-  input: z.object({ agentId: z.string(), turnId: z.string().max(80), action: z.enum(["restore", "undo"]), force: z.boolean().optional() }),
+  input: z.object({
+    agentId: z.string(),
+    turnId: z.string().max(80),
+    action: z.enum(["restore", "undo"]),
+    force: z.boolean().optional(),
+    /**
+     * With "restore": also take the files the turn created out of the folder (see `created` in the
+     * list). They are moved into the repository's .git/faro/trash, never deleted; Undo puts them back.
+     * Default false: only tracked files are restored, as before.
+     */
+    removeCreated: z.boolean().optional(),
+  }),
   output: z.object({
     ok: z.boolean(),
     message: z.string(),
@@ -316,6 +337,8 @@ export const turnRestore = defineRpc({
     undo: z.boolean(),
     /** Another agent edits in this folder: restoring needs `force`. */
     needsForce: z.boolean().optional(),
+    /** How many created files were moved out; present only when `removeCreated` was asked. */
+    removed: z.number().int().min(0).optional(),
   }),
 });
 
@@ -463,6 +486,8 @@ export type OutageState = {
   /** The model another vendor could carry it on. */
   alt: string | null;
   message: string;
+  /** When Faro last sent its own "continue": that message is not you writing, whatever stamps it. */
+  sentAt?: string;
 };
 
 export function readOutage(metadata: Readonly<Record<string, unknown>> | null | undefined): OutageState | null {
@@ -480,6 +505,7 @@ export function readOutage(metadata: Readonly<Record<string, unknown>> | null | 
     state,
     alt: typeof r.alt === "string" && r.alt ? r.alt.slice(0, 80) : null,
     message: typeof r.message === "string" ? r.message.slice(0, 280) : "",
+    ...(typeof r.sentAt === "string" && Number.isFinite(Date.parse(r.sentAt)) ? { sentAt: r.sentAt } : {}),
   };
 }
 

@@ -10,11 +10,7 @@ const H = await load("/shared/hardchecks.ts");
 const D = await load("/shared/data.ts");
 const S = await load("/shared/safety.ts");
 const SH = await load("/server/hardchecks.ts");
-const SW = await load("/server/safety-wire.ts");
 const P = await load("/server/pr.ts");
-const { ES_DATA } = await load("/client/i18n/data.ts");
-const { dataOut } = await load("/shared/data-contracts.ts");
-const { hardChecksOut } = await load("/shared/review-contracts.ts");
 
 // The fake credentials are assembled at run time, so this file carries no line a secret scanner would stop on.
 const j = (...p) => p.join("");
@@ -469,20 +465,15 @@ const MIG = "db/migrations/20240101_change.sql";
   const k3 = read(MIG, ["DROP TABLE b;"])[0].key;
   assert.equal(k1, k2);
   assert.notEqual(k1, k3);
-  assert.ok(k1.startsWith(D.KEY_DATA) && D.isDataKey(k1) && !D.isDataKey("secret:x"));
-  assert.equal(S.keyKind(k1), "skip", "the 1.13 reader doesn't know the new prefix: the client and the daemon ask isDataKey first");
-  // The words, in English, and in every language the screens have.
+  assert.ok(k1.startsWith(D.KEY_DATA));
+  // The words, in English.
   assert.equal(read(MIG, ["ALTER TABLE users DROP COLUMN email;"])[0].why, "Drops the column users.email: its data is gone once this runs");
   for (const kind of ["drop-table", "drop-database", "drop-column", "truncate", "delete-all", "update-all", "type-change", "not-null", "rename", "drop-index", "drop-constraint", "unique", "reset"]) {
     const en = D.DATA_WORDS[kind];
     assert.ok(en.includes("{target}"), kind);
-    assert.ok(typeof ES_DATA[en] === "string" && ES_DATA[en].includes("{target}"), `Spanish for ${kind}`);
   }
-  for (const en of Object.values(D.RESET_WHERE)) assert.ok(ES_DATA[en], en);
   assert.equal(D.dataWords("drop-column", "$& a.b"), "Drops the column $& a.b: its data is gone once this runs", "a target is not a replacement pattern");
   assert.equal(D.dataAction({ kind: "drop-column", target: "users.legacy_id" }), "drops users.legacy_id");
-  // The shape the RPC carries.
-  assert.doesNotThrow(() => dataOut.parse({ ...found[0], kept: null }));
 }
 
 // ── The whole file, when the daemon reads it ──
@@ -560,12 +551,6 @@ const MIG = "db/migrations/20240101_change.sql";
   assert.deepEqual(H.heldCounts({ skipped: [] }), { skipped: 0, secrets: 0, hidden: 0, deps: 0 });
   assert.deepEqual(H.heldItems({ skipped: [] }), []);
   assert.equal(H.heldPhrase({ secrets: 0, hidden: 0, deps: 0, skipped: 0 }), "0 skipped tests");
-  // The answer the Changes tab reads keeps the new fields, and an old answer without them still parses.
-  const answer = { base: null, files: 1, skipped: [], tests: { deletedFiles: [], removedAssertions: 0, removedTests: 0, loosened: [] }, ci: { touched: [], weakened: [] }, duplicates: [], blind: [], at: "x" };
-  assert.equal(hardChecksOut.parse(answer).data, undefined);
-  const wire = hardChecksOut.parse({ ...answer, dataHolds: false, data: [{ ...read(MIG, ["DROP TABLE a;"])[0], kept: null }] });
-  assert.equal(wire.dataHolds, false);
-  assert.equal(wire.data[0].kind, "drop-table");
   // The merge's refusal says what holds, and where.
   const status = { available: true, reason: null, checks: { passing: 1, failing: 0, pending: 0, failed: [] }, threads: [], watching: null, pr: { number: 7, url: "u", title: "t", state: "OPEN", draft: false, mergeable: "MERGEABLE", review: null, branch: "b", head: "a".repeat(40) } };
   const hold = { n: 2, items: ["db/m.sql:1", "db/n.sql:4"], counts: { secrets: 0, hidden: 0, deps: 0, skipped: 0, data: 2 } };
@@ -576,16 +561,6 @@ const MIG = "db/migrations/20240101_change.sql";
   const anyway = await P.mergePrDetailed("/r", { anyway: true }, { status: async () => status, hold: async () => hold, gh });
   assert.deepEqual([anyway.merged, anyway.anyway, anyway.held], [true, true, 2]);
   assert.ok(anyway.message.includes("2 data risks"), anyway.message);
-}
-
-// ── Keeping one: the daemon's side ──
-{
-  const f = { ...read(MIG, ["ALTER TABLE users DROP COLUMN legacy_id;"])[0], kept: null };
-  const warn = { ...read(MIG, ["DROP INDEX idx;"])[0], kept: null };
-  assert.deepEqual(SW.findingFor({ data: [f, warn] }, f.key), { what: "a change that puts data at risk", where: "db/migrations/20240101_change.sql:1 (drops users.legacy_id)", holds: true });
-  assert.equal(SW.findingFor({ data: [f, warn] }, warn.key).holds, false, "a warning holds nothing, so there is nothing to keep");
-  assert.equal(SW.findingFor({ data: [f] }, "data:other"), null);
-  assert.equal(SW.findingFor({ secrets: [], hidden: [], deps: [] }, f.key), null, "an answer with no data findings");
 }
 
 // ── Branch to merge: a migration that drops a column ──

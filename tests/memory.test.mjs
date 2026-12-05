@@ -813,7 +813,7 @@ test("the calls Recall makes", async () => {
     const server = fakeServer();
     const values = { memory: true };
     const wire = W.registerMemory(server, { store, values: async () => values, plainChat: () => false });
-    assert.deepEqual([...server.handlers.keys()].sort(), ["faro.memory.dismiss-suggestion", "faro.memory.forget", "faro.memory.forget-project", "faro.memory.note", "faro.memory.search", "faro.memory.stats", "faro.memory.suggestions"]);
+    assert.deepEqual([...server.handlers.keys()].sort(), ["faro.memory.accept-rule", "faro.memory.dismiss-suggestion", "faro.memory.forget", "faro.memory.forget-project", "faro.memory.note", "faro.memory.search", "faro.memory.stats", "faro.memory.suggestions"]);
     await wire.afterTurn(hookAgent({ id: "a1", title: "Auth redirect", cwd: dirA }), "t1", [{ item: { type: "user_message", text: "Fix the auth redirect. It loops." } }, { item: { type: "tool_call", status: "completed", detail: { type: "edit", filePath: join(dirA, "src", "redirect.ts") } } }], recapOf("The cookie was set after the redirect. Moved it first.", "Add a test."), values);
     await wire.afterTurn(hookAgent({ id: "b1", title: "Billing", cwd: dirB }), "t1", entries("Add the invoice export"), recapOf("Exports invoices as CSV."), values);
 

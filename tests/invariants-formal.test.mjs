@@ -28,7 +28,6 @@ const Hive = await load("/shared/hive.ts");
 const Track = await load("/shared/track.ts");
 const Taint = await load("/shared/taint.ts");
 const Conflicts = await load("/shared/conflicts.ts");
-const Hunks = await load("/shared/hunks.ts");
 const Queue = await load("/shared/queue.ts");
 const Memory = await load("/shared/memory.ts");
 const MemGuard = await load("/shared/memguard.ts");
@@ -45,7 +44,6 @@ const Affected = await load("/shared/affected.ts");
 const Twice = await load("/shared/twice.ts");
 const Mutate = await load("/shared/mutate.ts");
 const Safety = await load("/shared/safety.ts");
-const Approve = await load("/shared/approve.ts");
 const Contracts = await load("/shared/contracts.ts");
 // Read-only: server modules whose laws the brief names (SwarmBudget, realUnder). Never modified here.
 const Budget = await load("/server/swarm/budget.ts");
@@ -150,10 +148,7 @@ const TOTAL = {
   "taint.splitCommands": (s) => Taint.splitCommands(s),
   "taint.hostOf": (s) => Taint.hostOf(s),
   "taint.secretPath": (s) => Taint.secretPath(s),
-  "house.tokenize": (s) => House.tokenize(s),
   "house.sentenceOf": (s) => House.sentenceOf(s),
-  "house.parseStore": (s) => House.parseStore(s),
-  "house.cleanNote": (s) => House.cleanNote({ path: s, line: 1, note: s || "n", excerpt: s }),
   "house.checkPattern": (s) => House.checkPattern(s.slice(0, 300)),
   "house.compileGlob": (s) => House.compileGlob(s.slice(0, 300)),
   "recap.parseChoices": (s) => Recap.parseChoices(s),
@@ -171,7 +166,6 @@ const TOTAL = {
   "mutate.mutantsIn": (s) => Mutate.mutantsIn("a.ts", s, [1, 2, 3]),
   "safety.hiddenIn": (s) => Safety.hiddenIn(s),
   "safety.entropy": (s) => Safety.entropy(s),
-  "safety.scanAgentText": (s) => Safety.scanAgentText("AGENTS.md", s),
   "conflicts.parseConflicts": (s) => Conflicts.parseConflicts(s),
   "memory.clipText": (s) => Memory.clipText(s, 40),
 };
@@ -230,13 +224,12 @@ test("F1.3 metadata readers ignore prototype keys and never pollute Object.proto
     '"text"',
     "null",
   ];
-  const keys = [Contracts.QUEUE_META, Approve.APPROVALS_META, Recap.RECAP_META, Taint.TAINT_META, "__proto__", "constructor"];
+  const keys = [Contracts.QUEUE_META, Recap.RECAP_META, Taint.TAINT_META, "__proto__", "constructor"];
   exhaustive("readers on evil metadata", product(evil, keys), ([raw, key]) => {
     const meta = JSON.parse(`{${J(key)}: ${raw}}`);
     const q = Queue.readQueue(meta);
     assert.ok(Array.isArray(q.items) && q.items.length <= Queue.QUEUE_MAX && q.items.every((x) => typeof x === "string"));
     assert.ok(q.paused === null || typeof q.paused === "string");
-    Approve.readApprovals(meta);
     Recap.readRecap(meta);
     Taint.readTaint(meta);
     Track.readOutcome(JSON.parse(raw));
@@ -313,27 +306,6 @@ test("F2.3 cleanRecord (memory) is idempotent: a record read back is the record 
       assert.ok(once.files.every((f) => f === f.trim() && f.length <= Memory.CAPS.file));
     },
     { runs: 600, seed: 0xf23 },
-  );
-});
-
-test("F2.4 house notes round-trip: cleanNote → noteLine → parseStore gives the same path, note and excerpt", () => {
-  const seg = g.oneOf("a", "src", "..", ".", "", "b.ts", "x".repeat(97), "dir\\sub");
-  forAll(
-    "note round trip",
-    g.tuple(g.array(seg, 12), g.nat(4), FUZZ),
-    ([parts, rep, note]) => {
-      const raw = Array.from({ length: rep + 1 }, () => parts.join("/")).join("/");
-      const n = House.cleanNote({ path: raw, line: 3, note: note || "n", excerpt: note });
-      if (!n) return;
-      const stored = { repo: "r", thread: "t", day: "2026-12-04", at: "2026-12-04T12:00:00Z", ...n };
-      const back = House.parseStore(House.noteLine(stored)).notes[0];
-      assert.equal(back.path, n.path);
-      assert.equal(back.note, n.note);
-      assert.equal(back.excerpt, n.excerpt);
-      // The path cleaner itself is idempotent through the note: cleaning a clean note changes nothing.
-      assert.equal(House.cleanNote({ path: n.path, note: "n" }).path, n.path);
-    },
-    { runs: 600, seed: 0xf24 },
   );
 });
 
@@ -882,7 +854,7 @@ test("F6.2 conflicts: swapRegion is an involution and agrees with parsing the fi
   }
 });
 
-test("F6.3 symmetric relations: overlapPaths, stepsClash, pairKey, jaccard and closeness", () => {
+test("F6.3 symmetric relations: overlapPaths, stepsClash and pairKey", () => {
   const paths = g.array(g.oneOf("src", "src/a.ts", "SRC/A.TS", "./src/", "lib", "lib/b.ts", "", "src//a.ts"), 3);
   forAll(
     "symmetry",
@@ -891,15 +863,6 @@ test("F6.3 symmetric relations: overlapPaths, stepsClash, pairKey, jaccard and c
       assert.equal(Plan.overlapPaths(a, b), Plan.overlapPaths(b, a));
       assert.equal(Plan.stepsClash({ files: a }, { files: b }, strict), Plan.stepsClash({ files: b }, { files: a }, strict));
       assert.equal(Util.pairKey(x, y), Util.pairKey(y, x));
-      const ta = House.tokenize(`${x} ${a.join(" ")}`);
-      const tb = House.tokenize(`${y} ${b.join(" ")}`);
-      assert.equal(House.closeness(ta, tb), House.closeness(tb, ta));
-      const sa = new Set(a);
-      const sb = new Set(b);
-      const jab = House.jaccard(sa, sb);
-      assert.equal(jab, House.jaccard(sb, sa));
-      assert.ok(jab >= 0 && jab <= 1);
-      if (sa.size) assert.equal(House.jaccard(sa, sa), 1);
     },
     { runs: 600, seed: 0xf63 },
   );
@@ -934,40 +897,6 @@ test("F6.4 queue: capacity is conserved; a finished turn sends exactly the head 
       else assert.equal(moved[to], items[from]);
     },
     { runs: 600, seed: 0xf65 },
-  );
-});
-
-test("F6.5 hunks: changeHunks are ordered, non-overlapping, separated and cover every changed line exactly once", () => {
-  const kindGen = g.oneOf("add", "del", "ctx", "hunk", "meta");
-  forAll(
-    "hunks",
-    g.tuple(g.array(kindGen, 30), g.oneOf("src/a.ts", ".\\src\\a.ts", "./src/a.ts", "")),
-    ([kinds, path]) => {
-      const lines = kinds.map((kind, i) => ({ text: `${kind === "add" ? "+" : kind === "del" ? "-" : " "}l${i}`, kind, oldNo: kind === "add" ? null : i + 1, newNo: kind === "del" ? null : i + 1 }));
-      const hunks = Hunks.changeHunks(path, lines);
-      const covered = new Array(lines.length).fill(0);
-      hunks.forEach((h, k) => {
-        assert.equal(h.n, k + 1);
-        assert.ok(h.from <= h.to);
-        assert.equal(h.plus + h.minus, h.to - h.from + 1);
-        if (k > 0) assert.ok(hunks[k - 1].to + 1 < h.from, "two hunks never touch");
-        for (let i = h.from; i <= h.to; i++) covered[i]++;
-      });
-      lines.forEach((l, i) => assert.equal(covered[i], l.kind === "add" || l.kind === "del" ? 1 : 0));
-      assert.deepEqual(Hunks.changeHunks(path, lines), hunks, "deterministic keys");
-      if (path) assert.ok(hunks.every((h) => h.key.startsWith("src/a.ts|")), "one key on every platform");
-    },
-    { runs: 800, seed: 0xf66 },
-  );
-  forAll(
-    "afterSend bound",
-    g.tuple(g.array(g.tuple(g.string("abcdef", 3), g.oneOf("keep", "sent", undefined)), 20), g.array(g.string("abcdef", 3), 10), g.nat(25)),
-    ([pairs, queued, cap]) => {
-      const out = Hunks.afterSend(Object.fromEntries(pairs), queued, cap);
-      assert.ok(Object.keys(out).length <= cap);
-      assert.ok(Object.values(out).every((v) => v === "keep" || v === "sent"));
-    },
-    { runs: 400, seed: 0xf67 },
   );
 });
 
@@ -1053,12 +982,10 @@ test("Regression: conflict highlights depended on which side git listed first", 
   assert.deepEqual(Conflicts.markDiff(["y", "x"], ["x", "y"]), Conflicts.markDiff(["x", "y"], ["y", "x"]).reverse());
 });
 
-test("Regression: moveItem moved on a NaN or fractional index; cleanHashes counted __proto__; a note's path changed on read-back", () => {
+test("Regression: moveItem moved on a NaN or fractional index; cleanHashes counted __proto__", () => {
   assert.deepEqual(Queue.moveItem(["a", "b", "c"], NaN, 2), ["a", "b", "c"]);
   assert.deepEqual(Queue.moveItem(["a", "b", "c"], 1.5, 0), ["a", "b", "c"]);
   assert.equal(MemGuard.cleanHashes(JSON.parse('{"__proto__":"abcdef12"}')), undefined);
-  const n = House.cleanNote({ path: `${"a".repeat(299)}/b`, note: "n" });
-  assert.equal(House.parseStore(House.noteLine({ repo: "r", thread: "t", day: "2026-12-04", at: "x", ...n })).notes[0].path, n.path);
 });
 
 test("F3.1 / Regression (O2): completing a lone high surrogate never drops estimateTokens", () => {
@@ -1091,17 +1018,6 @@ test("F3.1 / Regression (O2): completing a lone high surrogate never drops estim
 });
 
 // ── Counterexamples fixed outside shared/* (docs/INVARIANTS.md, O1–O5) ────────────────────────────
-
-test("Regression (O5): afterSend with a NaN, infinite or non-positive cap stays bounded", () => {
-  const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, "keep"]));
-  for (const cap of [NaN, Infinity, -Infinity]) {
-    const out = Hunks.afterSend(many, ["new"], cap);
-    assert.equal(Object.keys(out).length, 200, `cap ${cap} falls back to the default 200`);
-    assert.equal(out.new, "sent", "the newest key survives");
-  }
-  for (const cap of [0, -1, -0.5]) assert.deepEqual(Hunks.afterSend(many, ["new"], cap), {}, `cap ${cap} keeps nothing`);
-  assert.equal(Object.keys(Hunks.afterSend(many, ["new"], 2.9)).length, 2, "a fractional cap floors");
-});
 
 test("Regression (O1): ownFilesOnly took `<made>/../..` for the thread's own file; absolute paths were never resolved", () => {
   {

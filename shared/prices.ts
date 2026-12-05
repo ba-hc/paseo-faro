@@ -58,9 +58,20 @@ export const CHEAP_MAX: readonly [number, number] = [0.2, 0.7];
 /** A free model on either gateway: "-free", "contributor-free" and Zen's own free ones. */
 const FREE = /(?:^|[-/])free$|-free-|\bbig-pickle$|\bbeam-contributor$/i;
 
-/** Whose money a lane spends: nothing, little, real money, or a flat subscription. */
-export function costClass(provider: string, model: string | null): CostClass {
-  if ((provider.split("/")[0] ?? provider) !== "opencode") return "plan";
+const head = (id: string | null | undefined): string => (id ?? "").split("/")[0]!.split(":")[0]!;
+
+/**
+ * Whether a provider runs OpenCode: it is "opencode", a custom provider that `extends` it (`base`,
+ * read from the daemon config), or one named like it ("opencode-lean") when the config is unknown.
+ * A wrapper serves the same gateways at the same prices, so it gets the same spend rule.
+ */
+export function runsOpencode(provider: string, base?: string | null): boolean {
+  return head(provider).startsWith("opencode") || head(base).startsWith("opencode");
+}
+
+/** Whose money a lane spends: nothing, little, real money, or a flat subscription. `base` is what the provider extends. */
+export function costClass(provider: string, model: string | null, base?: string | null): CostClass {
+  if (!runsOpencode(provider, base)) return "plan";
   const id = (model ?? "").toLowerCase();
   if (FREE.test(id)) return "free";
   const price = OPENCODE_PRICES[id];
@@ -98,8 +109,8 @@ export function knownModel(model: string | null): boolean {
  * far more than it reads back uncached). 0 for a free lane, null for a subscription plan or a paid
  * model this table doesn't know.
  */
-export function blendedCostPerM(provider: string, model: string | null): number | null {
-  const cls = costClass(provider, model);
+export function blendedCostPerM(provider: string, model: string | null, base?: string | null): number | null {
+  const cls = costClass(provider, model, base);
   if (cls === "free") return 0;
   if (cls === "plan") return null;
   const price = OPENCODE_PRICES[(model ?? "").toLowerCase()];
@@ -131,10 +142,10 @@ const EXPENSIVE_MIN = 8;
  * OpenCode lanes by quality per dollar; under "any" it leans builds, reads and quick jobs toward
  * mid-price value models and away from the expensive API ones.
  */
-export function valueEfficiencyBonus(provider: string, model: string | null, tier: Tier, kind: TaskKind, spend: SpendPolicy): number {
-  const cls = costClass(provider, model);
+export function valueEfficiencyBonus(provider: string, model: string | null, tier: Tier, kind: TaskKind, spend: SpendPolicy, base?: string | null): number {
+  const cls = costClass(provider, model, base);
   if (cls === "plan") return 0;
-  const blended = blendedCostPerM(provider, model);
+  const blended = blendedCostPerM(provider, model, base);
   const valueKind = VALUE_KINDS.has(kind);
   const quality = TIER_QUALITY[tier] ?? 1;
   let bonus = 0;

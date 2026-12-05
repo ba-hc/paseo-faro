@@ -133,6 +133,11 @@ export async function interrogate(cwd: string, opts: InterrogateOptions = {}): P
   return job;
 }
 
+/** 2.0, Home's decisions: the reports written since `since` (ms) whose findings include one that reproduced, newest first. */
+export function recentReports(since: number): InterrogateReport[] {
+  return [...reports.values()].filter((r) => r.ranAt >= since && r.findings.some((f) => f.verified)).reverse();
+}
+
 /** The last report for `cwd`'s repository, or null. */
 export async function lastInterrogate(cwd: string): Promise<InterrogateReport | null> {
   const found = await repoTop(cwd);

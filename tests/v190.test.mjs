@@ -11,7 +11,6 @@ const { isTrusted, trustRepo, trustIfUnchanged, repoFiles, resetTrust, oversized
 const { configureRepo } = await load("/server/repofiles.ts");
 const { redactSecrets } = await load("/shared/redact.ts");
 const { voteOf } = await load("/shared/council.ts");
-const { rowTitle, monogram, modelStem } = await load("/client/logic.ts");
 const guard = await load("/server/guard.ts");
 
 // 1. Trust fails closed: a command file over 64 KB can't be trusted, and an existing trust stops counting.
@@ -69,35 +68,7 @@ const guard = await load("/server/guard.ts");
   console.log("ok: lowercase votes");
 }
 
-// 4. Sidebar titles: a plain directory or a branch-named workspace shows what its lead agent is doing.
-{
-  const base = { name: "reports", projectDisplayName: "reports", directory: "C:\\code\\reports", branch: null, title: null };
-  assert.equal(rowTitle({ ...base, kind: "directory" }, "Fix the PDF export"), "Fix the PDF export");
-  assert.equal(rowTitle({ ...base, kind: "directory", title: "reports" }, "Fix the PDF export"), "Fix the PDF export", "a title that echoes the folder is generic");
-  assert.equal(rowTitle({ ...base, kind: "directory", title: "Quarterly cleanup" }, "Fix the PDF export"), "Quarterly cleanup", "a real title wins");
-  assert.equal(rowTitle({ ...base, kind: "directory" }, null), "reports", "no lead: the name");
-  const wt = { kind: "worktree", name: "faro/pdf-export", projectDisplayName: "reports", directory: "/w/pdf-export", branch: "faro/pdf-export", title: null };
-  assert.equal(rowTitle(wt, "Fix the PDF export"), "Fix the PDF export");
-  assert.equal(rowTitle({ ...wt, name: "PDF export rework", branch: "faro/x" }, "Fix it"), "PDF export rework", "a chosen name stays");
-  console.log("ok: row titles");
-}
-
-// 5. Project monograms and model stems.
-{
-  assert.equal(monogram("serafin-backend"), "SB");
-  assert.equal(monogram("paseo"), "PA");
-  assert.equal(monogram("ba-hc-paseo-faro"), "BH");
-  assert.equal(monogram("myProject"), "MP");
-  assert.equal(modelStem("deepseek-v4.1-flash-1017"), "deepseek-v4.1-flash");
-  assert.equal(modelStem("claude-3-5-sonnet-20241022"), "claude-3-5-sonnet");
-  assert.equal(modelStem("gemini-3-pro-2026-05-01"), "gemini-3-pro");
-  assert.equal(modelStem("openai/gpt-5:latest"), "gpt-5");
-  assert.equal(modelStem("claude-opus-5-5"), "claude-opus-5-5", "short version numbers stay");
-  assert.equal(modelStem("gpt-5-preview"), "gpt-5");
-  console.log("ok: monograms and model stems");
-}
-
-// 6. A rewind whose pre-turn changes don't apply back says so, and where they are.
+// 4. A rewind whose pre-turn changes don't apply back says so, and where they are.
 let hasGit = true;
 try {
   execFileSync("git", ["--version"], { stdio: "ignore" });

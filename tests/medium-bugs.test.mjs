@@ -9,8 +9,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const load = (p) => import(pathToFileURL(root + p).href);
 
-const A = await load("/shared/approve.ts");
-const Approve = await load("/server/approve.ts");
 const Hard = await load("/server/hardchecks.ts");
 const Actions = await load("/server/actions.ts");
 const { gitSummary } = await load("/server/git.ts");
@@ -18,9 +16,6 @@ const Trust = await load("/server/trust.ts");
 const Check = await load("/server/check.ts");
 const Project = await load("/server/project.ts");
 const Router = await load("/shared/router.ts");
-const Ripple = await load("/server/ripple-tool.ts");
-const Breaking = await load("/server/breaking-tool.ts");
-const Affected = await load("/server/affected-tool.ts");
 
 const made = [];
 after(async () => {
@@ -60,45 +55,6 @@ async function canLink(target, path, type) {
     return false;
   }
 }
-
-// ── Approve: a symlink inside the project that points out is not an inside edit ────────────────
-test("approve resolves a repo symlink before calling an edit inside the project", async (t) => {
-  if (!hasGit) return t.skip("git is not installed");
-  const repo = await makeRepo("faro-medium-approve-");
-  const outside = await tmp("faro-medium-approve-out-");
-  await writeFile(join(outside, "secret.txt"), "TOKEN=secret\n");
-  if (!(await canLink(outside, join(repo, "link"), process.platform === "win32" ? "junction" : "dir"))) {
-    return t.skip("symlinks are not available here");
-  }
-  await writeFile(join(repo, "inside.txt"), "hello\n");
-
-  const responses = [];
-  const approve = new Approve.ApproveForMe({
-    judge: async () => null,
-    respond: async (agentId, requestId, response) => void responses.push({ agentId, requestId, response }),
-    setMeta: async () => undefined,
-    append: async () => undefined,
-    push: async () => undefined,
-    now: () => Date.now(),
-  });
-  const agent = { id: "agent-1234567", background: false, cwd: repo, metadata: { [A.ACCESS_META]: A.ACCESS_APPROVE } };
-  const edit = (id, filePath) => ({
-    id,
-    kind: "tool",
-    name: "Write",
-    detail: { type: "write", filePath },
-    actions: [
-      { id: "allow-once", behavior: "allow", label: "Allow once" },
-      { id: "deny", behavior: "deny", label: "Deny" },
-    ],
-  });
-
-  assert.equal(await approve.handle(agent, edit("r1", join(repo, "link", "secret.txt")), true), false, "an escaping symlink is left to you");
-  assert.equal(responses.length, 0);
-  assert.equal(await approve.handle(agent, edit("r2", join(repo, "inside.txt")), true), true, "a real file inside is still routine");
-  assert.equal(responses.length, 1);
-  assert.equal(responses[0].response.behavior, "allow");
-});
 
 // ── Hard checks: untracked files keep the same repo-relative base from a subfolder ─────────────
 test("hard checks read untracked files from the repository top when cwd is a subfolder", async (t) => {
@@ -185,94 +141,4 @@ test("windowPace ignores invalid, non-finite and past run-out times", () => {
   // A valid reported time before the reset is still shown.
   const good = new Date(now + 30 * 60_000).toISOString();
   assert.equal(Router.windowPace(w(good), now).runsOutAt, good);
-});
-
-// ── Tell: concurrent taps for one agent are serialized, so the list is queued once ─────────────
-test("ripple, breaking and affected Tell calls are serialized per agent", async (t) => {
-  if (!hasGit) return t.skip("git is not installed");
-  const repo = await makeRepo("faro-medium-tell-");
-  await mkdir(join(repo, "src"), { recursive: true });
-  await mkdir(join(repo, "tests"), { recursive: true });
-  await writeFile(join(repo, "src", "config.ts"), "export function parseConfig(path: string, opts: Opts) {\n  return read(path, opts);\n}\n");
-  await writeFile(join(repo, "src", "use.ts"), "import { parseConfig } from './config';\nexport const boot = () => parseConfig('a.json', {});\n");
-  await writeFile(join(repo, "src", "a.mjs"), "export const v = () => 1;\n");
-  await writeFile(join(repo, "tests", "a.test.mjs"), "import '../src/a.mjs';\n");
-  await writeFile(
-    join(repo, "openapi.yaml"),
-    "openapi: 3.0.0\npaths:\n  /a:\n    get:\n      responses:\n        '200': {description: x}\n",
-  );
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "base");
-  git(repo, "checkout", "-q", "-b", "feature");
-  // Three changes at once: a public function loses a parameter, an operation is removed, a module changes.
-  await writeFile(join(repo, "src", "config.ts"), "export function parseConfig(path: string) {\n  return read(path);\n}\n");
-  await writeFile(join(repo, "src", "a.mjs"), "export const v = () => 2;\n");
-  await writeFile(join(repo, "openapi.yaml"), "openapi: 3.0.0\npaths: {}\n");
-
-  const agents = new Map();
-  const fakeAgent = (id) => {
-    const state = { id, status: "running", metadata: {}, sent: [] };
-    agents.set(id, state);
-    return state;
-  };
-  const paseo = {
-    agents: {
-      ref: (id) => {
-        const state = () => agents.get(id);
-        return {
-          // A slow refresh makes two unserialized Tells overlap instead of happening to take turns.
-          refresh: async () => {
-            await new Promise((done) => setTimeout(done, 10));
-            return { agent: state() ? { id, status: state().status, metadata: state().metadata } : null };
-          },
-          current: () => {
-            const a = state();
-            return a ? { id: a.id, status: a.status, metadata: a.metadata } : null;
-          },
-          send: async (text) => void state().sent.push(text),
-          setMetadata: async (patch) => void Object.assign(state().metadata, patch),
-          timeline: { append: async () => undefined },
-        };
-      },
-    },
-  };
-  // Keep each module's handler map beside its registration.
-  const register = (fn, deps) => {
-    const handlers = new Map();
-    fn({ handle: (rpc, handler) => handlers.set(rpc.name, handler) }, deps);
-    return handlers;
-  };
-  const ripple = register(Ripple.registerRipple, { values: async () => ({ rippleTool: true }) });
-  const breaking = register(Breaking.registerBreaking, { values: async () => ({ breakingTool: true }) });
-  const affected = register(Affected.registerAffected, { values: async () => ({ affectedTool: true }) });
-
-  const pair = async (handlers, name, agentId) => {
-    fakeAgent(agentId);
-    const tell = handlers.get(name);
-    return Promise.all([
-      tell({ cwd: repo, agentId }, { paseo }),
-      tell({ cwd: repo, agentId }, { paseo }),
-    ]);
-  };
-
-  const rippleOut = await pair(ripple, "faro.ripple.tell", "ripple-lead");
-  assert.deepEqual(
-    rippleOut.map((r) => r.message).sort(),
-    ["Queued for when the turn ends.", "That is already queued for the agent."].sort(),
-  );
-  assert.equal(agents.get("ripple-lead").metadata["faro.queue"].items.length, 1, "the ripple list is queued once");
-
-  const breakingOut = await pair(breaking, "faro.breaking.tell", "breaking-lead");
-  assert.deepEqual(
-    breakingOut.map((r) => r.message).sort(),
-    ["Queued for when the turn ends.", "The agent already has this list."].sort(),
-  );
-  assert.equal(agents.get("breaking-lead").metadata["faro.queue"].items.length, 1, "the breaking list is queued once");
-
-  const affectedOut = await pair(affected, "faro.affected.tell", "affected-lead");
-  assert.deepEqual(
-    affectedOut.map((r) => r.message).sort(),
-    ["Queued for when the turn ends.", "That is already queued for the agent."].sort(),
-  );
-  assert.equal(agents.get("affected-lead").metadata["faro.queue"].items.length, 1, "the affected list is queued once");
 });

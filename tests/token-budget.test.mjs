@@ -95,7 +95,7 @@ test("mainNote keeps its contracts in every variant", () => {
 });
 
 test("ORCHESTRATOR_NOTE keeps its three loops, ideas and cross-lab review", () => {
-  for (const needle of ["Gate (loop 1)", "`attempt: 2`", "Strikes (loop 2)", "`attempt: 3`", "Rules (loop 3)", "`faro_note`", "`kind: explore`", "free model", "`kind: review`", "`avoid`"])
+  for (const needle of ["Gate (loop 1)", "`retry_of`", "Strikes (loop 2)", "escalates at two", "Rules (loop 3)", "`faro_note`", "`kind: explore`", "free model", "`kind: review`", "`avoid`"])
     assert.ok(ORCHESTRATOR_NOTE.includes(needle), needle);
 });
 

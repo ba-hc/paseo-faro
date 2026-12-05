@@ -8,7 +8,6 @@
 
 import type { Claim, PlanFollow, Sure } from "./proof";
 
-export const EVIDENCE_KIND = "faro-evidence";
 /** Written on the agent after each turn that changed files: `Evidence`, for Mission, the inbox and pushes. */
 export const EVIDENCE_META = "faro.evidence";
 

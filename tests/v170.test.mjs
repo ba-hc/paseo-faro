@@ -13,17 +13,11 @@ const { Claims, overlapsPath } = await load("/server/claims.ts");
 const { portFor } = await load("/server/bootstrap.ts");
 const { summarizeChecks, parsePrUrl, fixCiPrompt, reviewPrompt } = await load("/server/pr.ts");
 const { parseProjectConfig, insideRepo } = await load("/server/project.ts");
-const { diffLines, excerptAround, reviewMessage, editorUrl } = await load("/client/logic.ts");
 const { afterTurn, readQueue } = await load("/shared/queue.ts");
-const { issueKind, parseIssueUrl, issuePrompt } = await load("/server/intake.ts");
-const { subtree } = await load("/server/tree.ts");
-const { flowOf, projectOf } = await load("/server/spend.ts");
 const { isDue, localClock, schedulePrompt } = await load("/server/schedules.ts");
 const { webhookBody } = await load("/server/events.ts");
-const { captureLine } = await load("/server/visual.ts");
-const { handbackPrompt, snapshotTree } = await load("/server/handback.ts");
+const { snapshotTree } = await load("/server/handback.ts");
 const { autorunPrompt } = await load("/server/autorun.ts");
-const { parseElement, elementPrompt, structureDictation, bookmarklet, ELEMENT_TAG } = await load("/client/bridge.ts");
 const { faroSettings } = await load("/shared/contracts.ts");
 
 // 1. Plan checklist: order, [HUMAN] checkpoints, ticking keeps line endings.
@@ -132,27 +126,6 @@ const { faroSettings } = await load("/shared/contracts.ts");
   assert.ok(!insideRepo("a/../../b") && insideRepo("a/b.txt"));
 }
 
-// 7. Diff review: line numbers per side, excerpts, one message.
-{
-  const diff = ["diff --git a/x.ts b/x.ts", "--- a/x.ts", "+++ b/x.ts", "@@ -10,3 +10,4 @@ fn", " keep", "-old", "+new", "+added", " tail"].join("\n");
-  const lines = diffLines(diff);
-  const add = lines.find((l) => l.text === "+added");
-  assert.equal(add.newNo, 12);
-  assert.equal(lines.find((l) => l.text === "-old").oldNo, 11);
-  assert.equal(lines.find((l) => l.text === " tail").newNo, 13);
-  assert.equal(lines[1].kind, "meta");
-  const ex = excerptAround(lines, lines.indexOf(add), 1);
-  assert.equal(ex, "+new\n+added\n tail");
-  const msg = reviewMessage([
-    { path: "x.ts", line: 12, side: "new", excerpt: ex, note: "Name it clearly" },
-    { path: "x.ts", line: 11, side: "old", excerpt: "-old", note: "Why remove this?" },
-  ]);
-  assert.ok(msg.includes("### 1. x.ts:12") && msg.includes("### 2. x.ts:11 (removed line)") && msg.includes("Name it clearly"));
-  assert.equal(editorUrl("vscode", "C:\\work\\app\\a b.ts", 3), "vscode://file/C:/work/app/a%20b.ts:3");
-  assert.equal(editorUrl("cursor", "/home/me/app"), "cursor://file/home/me/app");
-  assert.equal(editorUrl("none", "/x"), null);
-}
-
 // 8. Follow-up queue.
 {
   const q = { items: ["one", "two"], paused: null };
@@ -161,40 +134,6 @@ const { faroSettings } = await load("/shared/contracts.ts");
   assert.equal(afterTurn(q, "failed", false).send, null);
   assert.equal(afterTurn({ items: ["x"], paused: "p" }, "completed", false).send, null, "paused stays paused");
   assert.deepEqual(readQueue({ "faro.queue": { items: ["a", 3, "b", "c", "d"], paused: 1 } }), { items: ["a", "b", "c"], paused: null });
-}
-
-// 9. Issue intake.
-{
-  assert.deepEqual(parseIssueUrl("https://github.com/acme/app/issues/9#issuecomment-1"), { owner: "acme", repo: "app", number: 9 });
-  assert.equal(parseIssueUrl("https://github.com/acme/app/pull/9"), null);
-  assert.equal(issueKind(["bug"], "x"), "debug");
-  assert.equal(issueKind(["enhancement"], "Polish the settings layout"), "ui");
-  assert.equal(issueKind([], "Add CSV export"), "build");
-  const brief = issuePrompt({ number: 9, url: "u", title: "Crash on save", body: "<!-- template -->Steps:\n\n\n\n1. Save", labels: ["bug"], comments: [{ author: "a", body: "same here" }] });
-  assert.ok(brief.includes("#9: Crash on save") && !brief.includes("template") && brief.includes("**a:** same here"));
-  assert.ok(!brief.includes("\n\n\n"), "blank runs collapse");
-}
-
-// 10. Agent tree: deepest first, seats under their chair, candidates under their judge.
-{
-  const node = (id, extra = {}) => ({ id, parent: null, status: "idle", pending: false, councilChair: null, swarm: null, judgeOf: null, ...extra });
-  const nodes = [node("cap"), node("w1", { parent: "cap" }), node("c1", { parent: "w1" }), node("chair", { councilChair: "chair" }), node("seat", { councilChair: "chair" }), node("judge", { judgeOf: "S" }), node("cand", { swarm: "S" }), node("other")];
-  assert.deepEqual(subtree(nodes, "cap").map((n) => n.id), ["c1", "w1", "cap"]);
-  assert.deepEqual(subtree(nodes, "chair").map((n) => n.id), ["seat", "chair"]);
-  assert.deepEqual(subtree(nodes, "judge").map((n) => n.id), ["cand", "judge"]);
-  assert.deepEqual(subtree(nodes, "nope"), []);
-}
-
-// 11. Spend attribution.
-{
-  assert.equal(flowOf({ metadata: { "faro.autorun": "/x" } }), "auto-run");
-  assert.equal(flowOf({ labels: { "faro/role": "critic" } }), "critic");
-  assert.equal(flowOf({ metadata: { "faro.delegatedBy": "a" } }), "delegated");
-  assert.equal(flowOf({ parentAgentId: "p" }), "thread");
-  assert.equal(flowOf({}), "chat");
-  assert.equal(projectOf("/work/app"), "app");
-  assert.equal(projectOf("/work/app/worktrees/feature"), "app");
-  assert.equal(projectOf("C:\\Users\\me\\.paseo\\worktrees\\app\\feature"), "app");
 }
 
 // 12. Schedules: due once a day, in the user's zone, with a two-hour catch-up.
@@ -216,34 +155,12 @@ const { faroSettings } = await load("/shared/contracts.ts");
   assert.equal(parsed.editor, "vscode");
 }
 
-// 13. Events, visual capture, handback, Auto-Run briefs.
+// 13. Events, Auto-Run briefs.
 {
   assert.ok("content" in webhookBody("https://discord.com/api/webhooks/1/x", { event: "onLimit", cwd: "/r", title: "t" }));
   assert.ok("text" in webhookBody("https://n8n.example.com/hook", { event: "onLimit", cwd: "/r", title: "t", detail: "d" }));
-  const cap = captureLine({ url: "http://localhost:{port}/app", capture: "npx playwright screenshot {url} {out}" }, "/r/.faro/shots/a.png", "4130");
-  assert.equal(cap.url, "http://localhost:4130/app");
-  assert.equal(cap.command, 'npx playwright screenshot "http://localhost:4130/app" "/r/.faro/shots/a.png"');
-  const hb = handbackPrompt("diff --git a/x b/x", ["new.ts"], "Keep the helper");
-  assert.ok(hb.includes("```diff") && hb.includes("New files: new.ts.") && hb.includes("Keep the helper") && hb.includes("don't revert"));
   const ar = autorunPrompt("- [ ] A\n- [ ] B", { line: 0, text: "A", done: false, human: false }, "npm test", "1 failing");
   assert.ok(ar.includes("## Your task\nA") && ar.includes("1 failing") && ar.includes("`npm test`"));
-}
-
-// 14. DOM bridge and dictation.
-{
-  const line = `${ELEMENT_TAG}${JSON.stringify({ url: "http://localhost:3000/", selector: "main > button.primary", component: "SaveButton < Toolbar", text: "Save", size: "80x32", note: "Make it red" })}`;
-  const el = parseElement(`look: ${line}`);
-  assert.equal(el.component, "SaveButton < Toolbar");
-  const brief = elementPrompt(el);
-  assert.ok(brief.startsWith("Make it red") && brief.includes("`main > button.primary`") && brief.includes("React: SaveButton"));
-  assert.equal(parseElement("FARO-ELEMENT {broken"), null);
-  assert.ok(bookmarklet().startsWith("javascript:"));
-  assert.ok(decodeURIComponent(bookmarklet()).includes("__reactFiber$"));
-  assert.equal(structureDictation("fix the login button"), "Fix the login button.");
-  const shaped = structureDictation("add a dark mode toggle. don't touch the API. make sure the tests pass");
-  assert.ok(shaped.startsWith("## Goal\nAdd a dark mode toggle."));
-  assert.ok(shaped.includes("## Limits\n- Don't touch the API"));
-  assert.ok(shaped.includes("## Done when\n- Make sure the tests pass"));
 }
 
 // 15. Handback snapshot in a real repo: hand edits since the turn show against it.

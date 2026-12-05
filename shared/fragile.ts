@@ -260,9 +260,6 @@ export function sortFiles<T extends { path: string; level: Level; score: number 
   return [...files].sort((a, b) => RANK[a.level] - RANK[b.level] || b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-/** The repository-wide top: the fragile files, the worst first. */
-export const topFragile = <T extends { path: string; level: Level; score: number }>(files: readonly T[], n = 5): T[] => sortFiles(files.filter((f) => f.level === "fragile")).slice(0, n);
-
 type Event = { t: number; fix: boolean; revert: boolean; author: string; subject: string };
 
 function statOf(path: string, events: Event[]): FragileStat {
@@ -344,27 +341,13 @@ export function buildFragile(commits: readonly LogCommit[], opts: { now: number;
 
 // ── Words ──────────────────────────────────────────────────────────────────────────────────────
 
-/** The English `line` and the fix subjects as the daemon sends them. */
-export const withLine = (f: FragileFile): FragileFile & { line: string } => ({ ...f, line: f.level === "calm" ? "" : lineOf(f) });
-
 /** A path as it goes into a sentence for an agent: one line, no invisible characters, secrets masked, 120 characters at most. */
 export function pathText(path: string): string {
   const clean = redactSecrets(cleanText(path));
   return clean.length > 120 ? `…${clean.slice(-119)}` : clean;
 }
 
-const fixes = (n: number): string => `${n} fix${n === 1 ? "" : "es"}`;
 const fixedWords = (n: number): string => (n === 1 ? "fixed once this year" : `fixed ${n} times this year`);
-
-/**
- * The note an agent gets when it opens in a repository with fragile files: the worst five, and what to do.
- * Null when there are none. Only paths and counts; no commit subject is in it.
- */
-export function noteText(files: readonly Pick<FragileFile, "path" | "level" | "score" | "fixes">[], n = 5): string | null {
-  const top = topFragile(files, n);
-  if (!top.length) return null;
-  return `Files that broke often after changes here: ${top.map((f) => `${pathText(f.path)} (${fixes(f.fixes)} this year)`).join(", ")}. When you change one, add or run a test that covers it.`;
-}
 
 /** "Touches 2 fragile files: src/auth.ts (fixed 9 times this year), ..." for the pull request. Null when none is fragile. */
 export function evidenceLine(files: readonly Pick<FragileFile, "path" | "level" | "score" | "fixes">[], shown = 3): string | null {

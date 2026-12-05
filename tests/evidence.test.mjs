@@ -187,30 +187,4 @@ assert.equal(E.notCoveredOf(null), null);
   assert.equal(ev.proofs.some((p) => p.kind === "shots"), true);
 }
 
-// ── Appending the card ──
-{
-  const calls = { meta: [], appended: [] };
-  const paseo = { agents: { ref: () => ({ setMetadata: async (m) => void calls.meta.push(m), timeline: { append: async (i) => void calls.appended.push(i) } }) } };
-  const entries = [
-    { item: { type: "tool_call", status: "completed", detail: { type: "edit", filePath: "a.ts" } } },
-    { item: { type: "tool_call", status: "completed", detail: { type: "shell", command: "npm test", exitCode: 0, output: "3 passed" } } },
-  ];
-  const ev = await S.recordEvidence(paseo, { id: "a1", background: false }, "turn-1", entries, true);
-  assert.equal(ev.verdict, "verified");
-  assert.equal(calls.meta.length, 1);
-  assert.equal(calls.appended.length, 1);
-  assert.equal(calls.appended[0].kind, "faro-evidence");
-  assert.equal(calls.appended[0].id, "evidence-turn-1");
-  assert.equal(calls.appended[0].data.turnId, "turn-1");
-  // Cards off: the metadata is still kept (Mission and pushes read it), no card is added.
-  calls.meta.length = 0;
-  calls.appended.length = 0;
-  await S.recordEvidence(paseo, { id: "a1", background: false }, "turn-2", entries, false);
-  assert.equal(calls.meta.length, 1);
-  assert.equal(calls.appended.length, 0);
-  // Background helpers and chat-only turns write nothing.
-  assert.equal(await S.recordEvidence(paseo, { id: "a1", background: true }, "t", entries, true), null);
-  assert.equal(await S.recordEvidence(paseo, { id: "a1", background: false }, "t", [], true), null);
-  assert.equal(calls.meta.length, 1);
-}
 console.log("evidence: all passed");

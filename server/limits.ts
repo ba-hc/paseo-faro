@@ -1,13 +1,12 @@
 import type { PaseoApi } from "./paseo";
 import { billingOf, costsExtra, type Billing } from "../shared/billing";
 import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND, LIMIT_META, LIMIT_OPEN_META, ROUTE_META, type FaroValues } from "../shared/contracts";
-import { KIND_LABEL, classify, gatewayOf, healthByProvider, laneLabel, pickConfig, subscriptionOf, vendorOf, type RouteRequest, type TaskKind } from "../shared/router";
+import { KIND_LABEL, classify, laneLabel, pickConfig, readQuota, vendorOf, type QuotaInfo, type RouteRequest, type TaskKind } from "../shared/router";
 import { costClass, freeTwins } from "../shared/prices";
-import { sourceMatches } from "../shared/accounts";
-import { DELEGATED_BY, markExhausted, readFleet, routeMeta, routeNow } from "./fleet";
+import { retryAfterMs } from "../shared/retry-after";
+import { DELEGATED_BY, exhaustKeyFor, markExhausted, providerBase, readFleet, routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
 import { firstRequest, latestExchange } from "./timeline";
-import { insights } from "./insights";
 
 /**
  * Provider errors that mean "this subscription is out of quota for now". Strong phrases are enough
@@ -30,8 +29,9 @@ export function isLimitError(message: string | null | undefined): boolean {
  * Where a thread that hit a quota limit goes next (1.23): an OpenCode model with a free twin goes
  * to the twin (same model, $0, no other gateway's quota); anything else to another vendor.
  */
-export function fallbackAsk(provider: string, model: string | null, vendor: string): Pick<RouteRequest, "twinOf" | "avoidVendors"> {
-  if (model && costClass(provider, model) !== "free" && costClass(provider, model) !== "plan" && freeTwins(model).length) return { twinOf: model };
+export function fallbackAsk(provider: string, model: string | null, vendor: string, base?: string | null): Pick<RouteRequest, "twinOf" | "avoidVendors"> {
+  const cls = costClass(provider, model, base);
+  if (model && cls !== "free" && cls !== "plan" && freeTwins(model).length) return { twinOf: model };
   return { avoidVendors: [vendor] };
 }
 
@@ -158,29 +158,31 @@ export function autoHandoffFor(mode: FaroValues["autoHandoff"] | undefined, agen
 }
 
 /**
- * The quota sources that belong to one provider: exact ids, or their pooled "provider:account" form.
- * `healthByProvider` folds accounts of one subscription together and keeps the healthiest, which is
- * right for routing but would give the wrong reset time for the account that actually ran out.
+ * Phrases that say the quota itself is gone, not that a request was refused for now. Only believed
+ * on their own when the usage reports have nothing to say about the provider.
  */
-function sourcesOf(quotas: Awaited<ReturnType<typeof readFleet>>["quotas"], provider: string) {
-  return quotas.filter((q) => sourceMatches(q.sourceId, provider));
-}
+const QUOTA_GONE =
+  /usage.?limit|limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) (?:your|the)|out of (?:credits|usage)|insufficient_quota|exceeded your (?:current )?quota|quota (?:exceeded|exhausted|reached) for/i;
 
-/** When the provider's tightest window resets, from Paseo's usage reports. */
-async function resetFor(paseo: PaseoApi, provider: string): Promise<string | null> {
-  try {
-    const fleet = await readFleet(paseo, true);
-    const now = Date.now();
-    const exact = sourcesOf(fleet.quotas, provider);
-    // No source of its own (a wrapper provider): fall back to its subscription pool.
-    const health = healthByProvider(exact.length ? exact : fleet.quotas, now).get(subscriptionOf(provider));
-    const at = resetTime(health?.resetsAt);
-    if (health?.resetsAt && at != null && at > now) return health.resetsAt;
-  } catch {
-    // No usage report: the card still offers a hand-off.
-  }
-  return null;
-}
+/** When Faro tries again after a passing rate limit that names no delay. */
+const RATE_RETRY_MS = 2 * 60_000;
+const RATE_RETRY_MIN_MS = 10_000;
+const RATE_RETRY_MAX_MS = 60 * 60_000;
+/** Passing rate limits in a row on one thread before Faro stops calling them passing. */
+const MAX_RATE_RETRIES = 3;
+/** What a limit that keeps coming back marks the provider out for: it is a guess, so a short one. */
+const STUCK_MARK_MS = 30 * 60_000;
+/** The resume timer waits this long past a reset; past a passing limit's retry-after, a few seconds. */
+const RESET_LEAD_MS = 60_000;
+const RATE_LEAD_MS = 5_000;
+
+/**
+ * What a limit error means. The quota is out only when the usage reports say the window that stops
+ * this provider is spent (shared/router.ts `readQuota`): then it waits for that window's reset.
+ * Otherwise it is a rate limit that will pass: it retries after the provider's own delay, or a couple
+ * of minutes, and marks nothing: a 429 while the week still has 20% must not bench a vendor for days.
+ */
+type LimitStop = { kind: "quota"; resetsAt: string | null; until?: number } | { kind: "rate"; retryAt: string };
 
 /** Plugins that already send "continue" after a reset. Faro sending it too would double the turn. */
 const RESUMERS: Array<[RegExp, string]> = [[/usage-auto-resume/i, "Usage Auto Resume"]];
@@ -281,8 +283,11 @@ export function paidRefusal(billing: Billing | null, policy: "ask" | "never" | "
   if (!costsExtra(billing)) return null;
   if (policy === "never") return "That model bills extra credits, and paid credits are off in Settings.";
   if (automatic) return policy === "allowed" ? null : "That model bills extra credits. Faro moves a thread onto it by itself only when Paid credits is Allowed.";
-  return policy === "ask" && !confirmed ? "That model bills extra credits. It needs your tap first." : null;
+  return policy === "ask" && !confirmed ? PAID_NEEDS_TAP : null;
 }
+
+/** The one refusal a second tap can answer: the card turns it into "Spend credits: X". */
+export const PAID_NEEDS_TAP = "That model bills extra credits. It needs your tap first.";
 
 /** What a hand-off did, for whoever logs it ("Continued on X, because Personal ran out"). */
 export type HandoffInfo = { paseo: PaseoApi; from: AgentLike; childId: string; lane: string; reason: HandoffReason; automatic: boolean; promptChars: number };
@@ -295,6 +300,8 @@ export class Limits {
   private patches = new Map<string, Promise<void>>();
   /** Limit failures being handled for one agent, so two hooks cannot open two cards or two resumes. */
   private handling = new Set<string>();
+  /** Passing rate limits in a row per thread; a completed turn ends the run. */
+  private rateHits = new Map<string, number>();
   private recovered = false;
   /** Card ids only need to be unique in one daemon run: a counter keeps two in one millisecond apart. */
   private cards = 0;
@@ -340,21 +347,22 @@ export class Limits {
     try {
       const vendor = vendorOf(current.provider, current.model ?? null);
       const kind = kindOf(current);
-      // 1.23: the whole gateway is out, not only this thread: every next route skips its paid lanes.
-      const gateway = gatewayOf(current.provider, current.model ?? null);
-      markExhausted(gateway, null);
-      const [resetsAt, alternative, resumedBy] = await Promise.all([
-        resetFor(paseo, current.provider),
-        routeNow(paseo, values, { kind, ...fallbackAsk(current.provider, current.model ?? null, vendor) })
+      const stop = await this.stopOf(paseo, current, message);
+      // 1.23: the whole gateway (or login) is out, not only this thread: every next route skips its
+      // paid lanes. A passing rate limit marks nothing.
+      if (stop.kind === "quota") markExhausted(exhaustKeyFor(current.provider, current.model ?? null), stop.until ?? resetTime(stop.resetsAt));
+      const resetsAt = stop.kind === "quota" ? stop.resetsAt : stop.retryAt;
+      const [alternative, resumedBy] = await Promise.all([
+        routeNow(paseo, values, { kind, ...fallbackAsk(current.provider, current.model ?? null, vendor, providerBase(current.provider)) })
           .then((r) => r.picks[0] ?? null)
           .catch(() => null),
         externalResumer(paseo),
       ]);
-      if (resetsAt) markExhausted(gateway, resetTime(resetsAt));
       // A newer episode or a turn of yours took over while the reads ran: it decides now.
       if (!holdsEpisode("limits", current.id)) return;
-      // With Usage Auto Resume on the host, it sends the "continue"; Faro only offers the hand-off.
-      const auto = !busy && !!values?.autoResume && !!resetsAt && !resumedBy;
+      // With Usage Auto Resume on the host, it sends the "continue" at a quota reset; Faro only
+      // offers the hand-off. It knows nothing of a passing rate limit, so Faro retries that itself.
+      const auto = !busy && !!values?.autoResume && !!resetsAt && (stop.kind === "rate" || !resumedBy);
       const at = new Date().toISOString();
       // Marked open before the card lands, so the card never reads as settled in between. The local
       // snapshot carries it too: the same-vendor hand-off links its child to this card.
@@ -373,7 +381,7 @@ export class Limits {
             resetsAt,
             alternative: alternative && alternative.score > -5 ? laneLabel(alternative) : null,
             autoResume: auto,
-            resumedBy,
+            resumedBy: stop.kind === "rate" ? null : resumedBy,
             at,
           },
         });
@@ -384,10 +392,11 @@ export class Limits {
       const vendorAvailable = !!alternative && alternative.score > -5 && alternative.lane.vendor !== vendor;
       // Inside its own vendor first (1.12 G): your other account on its own, or paid credits as the
       // last resort when Settings say Allowed. Nothing named, or the setting asks, and it is null.
-      if (!busy) {
+      // A passing rate limit moves nothing: switching accounts, and least of all spending credits, is for a spent quota.
+      if (!busy && stop.kind === "quota") {
         try {
           const { unattendedContinue } = await import("./accounts");
-          const same = await unattendedContinue(paseo, current, values, { vendorAvailable, pinned });
+          const same = await unattendedContinue(paseo, current, values, { vendorAvailable, pinned, still: () => holdsEpisode("limits", current.id) });
           if (same) {
             try {
               await this.afterHandoff?.({ paseo, from: current, childId: same.agentId, lane: same.lane, reason: "quota", automatic: true, promptChars: 0 });
@@ -411,7 +420,8 @@ export class Limits {
         }
       }
       // Unattended mode: continue on the other vendor now instead of waiting for the reset.
-      if (!busy && vendorAvailable && autoHandoffFor(values?.autoHandoff, current, pinned)) {
+      // The same-vendor try above may have awaited past a turn of yours: only the owner of the thread moves it.
+      if (!busy && stop.kind === "quota" && vendorAvailable && holdsEpisode("limits", current.id) && autoHandoffFor(values?.autoHandoff, current, pinned)) {
         try {
           const moved = await this.handoff(paseo, current, values, true);
           await this.notify({
@@ -430,22 +440,53 @@ export class Limits {
       }
       // A turn of yours started while the hand-offs were tried: its prompt is the newer answer.
       if (!holdsEpisode("limits", current.id)) return;
-      if (auto && resetsAt) await this.schedule(paseo, current.id, resetsAt);
+      if (auto && resetsAt) await this.schedule(paseo, current.id, resetsAt, true, stop.kind === "rate" ? RATE_LEAD_MS : RESET_LEAD_MS);
+      const other = alternative ? ` Or continue now on ${laneLabel(alternative)}.` : "";
       await this.notify({
         paseo,
         workspaceId: current.workspaceId,
-        title: `${current.title ?? "An agent"} ran out of quota`,
-        body: auto || resumedBy
-          ? `${resumedBy ? `${resumedBy} resumes it` : "Resumes on its own"} when the quota resets.${alternative ? ` Or continue now on ${laneLabel(alternative)}.` : ""}`
-          : alternative
-            ? `Continue on ${laneLabel(alternative)}.`
-            : "Open it to decide.",
+        title: `${current.title ?? "An agent"} ${stop.kind === "rate" ? "hit a rate limit" : "ran out of quota"}`,
+        body:
+          stop.kind === "rate" && auto
+            ? `Tries again on its own in a few minutes.${other}`
+            : auto || (stop.kind === "quota" && resumedBy)
+              ? `${resumedBy ? `${resumedBy} resumes it` : "Resumes on its own"} when the quota resets.${other}`
+              : alternative
+                ? `Continue on ${laneLabel(alternative)}.`
+                : "Open it to decide.",
         key: `limit:${current.id}`,
         agentId: current.id,
       }).catch(() => undefined);
     } finally {
       releaseEpisode("limits", current.id);
     }
+  }
+
+  /** Reads the usage reports now and decides whether this limit is a spent quota or a rate limit that will pass. */
+  private async stopOf(paseo: PaseoApi, agent: AgentLike, message: string): Promise<LimitStop> {
+    let quotas: QuotaInfo[] = [];
+    try {
+      quotas = (await readFleet(paseo, true)).quotas;
+    } catch {
+      // No usage report: the message alone decides.
+    }
+    const now = Date.now();
+    const read = readQuota(quotas, agent.provider, agent.model ?? null, now, providerBase(agent.provider));
+    if (read.state === "spent") return { kind: "quota", resetsAt: read.resetsAt };
+    // Nothing reports a window for it: a message that says the quota is gone is believed, a bare 429 is not.
+    if (read.state === "unknown" && QUOTA_GONE.test(message) && !/rate.?limit/i.test(message)) return { kind: "quota", resetsAt: null };
+    // The same refusal again and again with no turn completing in between is no longer passing.
+    const hits = (this.rateHits.get(agent.id) ?? 0) + 1;
+    if (this.rateHits.size > 500) this.rateHits.clear();
+    this.rateHits.set(agent.id, hits);
+    if (hits > MAX_RATE_RETRIES) return { kind: "quota", resetsAt: null, until: now + STUCK_MARK_MS };
+    const wait = Math.min(RATE_RETRY_MAX_MS, Math.max(RATE_RETRY_MIN_MS, retryAfterMs(message, now) ?? RATE_RETRY_MS));
+    return { kind: "rate", retryAt: new Date(now + wait).toISOString() };
+  }
+
+  /** A turn completed: its passing rate limits are over. */
+  completed(agentId: string): void {
+    this.rateHits.delete(agentId);
   }
 
   /** The failure hook's snapshot with the live model, effort, mode and status filled in. */
@@ -473,14 +514,14 @@ export class Limits {
   }
 
   /**
-   * Sends "continue" a minute after the reset. The time is also kept on the agent's metadata, so
-   * a daemon restart picks it up again in `recover`. An unparseable time schedules nothing.
+   * Sends "continue" a minute (`lead`) after the reset. The time is also kept on the agent's
+   * metadata, so a daemon restart picks it up again in `recover`. An unparseable time schedules nothing.
    */
-  async schedule(paseo: PaseoApi, agentId: string, resetsAt: string, persist = true): Promise<boolean> {
+  async schedule(paseo: PaseoApi, agentId: string, resetsAt: string, persist = true, lead = RESET_LEAD_MS): Promise<boolean> {
     this.clearTimer(agentId);
     const at = resetTime(resetsAt);
     if (at == null) return false;
-    const wait = Math.min(Math.max(0, at - Date.now() + 60_000), MAX_WAIT);
+    const wait = Math.min(Math.max(0, at - Date.now() + lead), MAX_WAIT);
     const epoch = (this.epochs.get(agentId) ?? 0) + 1;
     this.epochs.set(agentId, epoch);
     const timer = setTimeout(() => {
@@ -512,9 +553,11 @@ export class Limits {
       return;
     }
     await this.unmark(paseo, agentId);
+    // The mark's write awaited too: a turn of yours or a card tap may have cancelled the resume meanwhile.
+    if ((this.epochs.get(agentId) ?? 0) !== epoch || claimedByOther("limits", agentId)) return;
     await paseo.agents
       .ref(agentId)
-      .send("Your quota reset. Continue exactly where you left off.")
+      .send("The limit has lifted. Continue exactly where you left off.")
       .catch((error: unknown) => console.error("Faro: auto-resume failed:", error));
   }
 
@@ -590,6 +633,7 @@ export class Limits {
    */
   cancel(agentId: string, paseo?: PaseoApi | null): boolean {
     const had = this.clearTimer(agentId);
+    this.rateHits.delete(agentId);
     releaseEpisode("limits", agentId);
     if (paseo) void this.unmark(paseo, agentId);
     return had;
@@ -625,7 +669,7 @@ export class Limits {
     paseo: PaseoApi,
     input: { agentId: string; action: "handoff" | "resume" | "cancel"; confirmed?: boolean },
     values: FaroValues | null,
-  ): Promise<{ ok: boolean; agentId: string | null; message: string }> {
+  ): Promise<{ ok: boolean; agentId: string | null; message: string; confirm?: boolean }> {
     const { agentId, action } = input;
     if (action === "cancel") {
       const had = this.cancel(agentId, paseo);
@@ -658,7 +702,12 @@ export class Limits {
       false,
       "quota",
       !!input.confirmed,
-    );
+    ).catch((error: unknown) => {
+      // The one refusal a second tap can answer comes back as an answer, so the card can offer that tap.
+      if (error instanceof Error && error.message === PAID_NEEDS_TAP && !input.confirmed) return null;
+      throw error;
+    });
+    if (!result) return { ok: false, agentId: null, message: PAID_NEEDS_TAP, confirm: true };
     return { ok: true, agentId: result.agentId, message: `Handoff to ${result.lane}.` };
   }
 
@@ -683,7 +732,7 @@ export class Limits {
     // a lane that has run out since, leaving the new thread stuck at once.
     await readFleet(paseo, true).catch(() => undefined);
     const vendor = vendorOf(agent.provider, agent.model ?? null);
-    const result = await routeNow(paseo, values, { kind, ...(reason === "quota" ? fallbackAsk(agent.provider, agent.model ?? null, vendor) : { avoidVendors: [vendor] }) });
+    const result = await routeNow(paseo, values, { kind, ...(reason === "quota" ? fallbackAsk(agent.provider, agent.model ?? null, vendor, providerBase(agent.provider)) : { avoidVendors: [vendor] }) });
     const pick = result.picks[0];
     if (!pick || pick.score <= -5) throw new Error(result.blocked[0] ?? "No other provider has quota.");
     // Checked before anything is stopped or started, so a refusal changes nothing (the auto-resume stays armed).
@@ -738,8 +787,6 @@ export class Limits {
     } catch (error) {
       console.error("Faro: handoff card:", error);
     }
-    insights.record("handoffs");
-    if (automatic) insights.record("autoHandoffs");
     try {
       await this.afterHandoff?.({ paseo, from: agent, childId: child.id, lane, reason, automatic, promptChars: options.prompt.length });
     } catch (error) {
@@ -760,6 +807,7 @@ export class Limits {
     this.epochs.clear();
     this.patches.clear();
     this.handling.clear();
+    this.rateHits.clear();
     releaseEpisodes("limits");
     releaseMoves();
   }

@@ -367,41 +367,6 @@ export function validNpmName(name: string): boolean {
   return /^(?:@[A-Za-z0-9][A-Za-z0-9._~-]*\/)?[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(name);
 }
 
-export type RegistryAnswer = { exists: boolean | null; created: string | null; ageDays: number | null; fresh: boolean; repository: string | null; error: string | null };
-
-export const FRESH_DAYS = 30;
-
-/** Reads what `npm view <name> name time.created repository.url --json` printed (it prints JSON errors too). */
-export function parseNpmView(output: string, now = Date.now()): RegistryAnswer {
-  const none: RegistryAnswer = { exists: null, created: null, ageDays: null, fresh: false, repository: null, error: null };
-  const text = output.trim();
-  const from = text.indexOf("{");
-  const to = text.lastIndexOf("}");
-  let data: Record<string, unknown> | null = null;
-  if (from >= 0 && to > from) {
-    try {
-      const parsed = JSON.parse(text.slice(from, to + 1)) as unknown;
-      data = Array.isArray(parsed) ? ((parsed[0] as Record<string, unknown>) ?? null) : (parsed as Record<string, unknown>);
-    } catch {
-      data = null;
-    }
-  }
-  const errCode = (data?.error as { code?: unknown } | undefined)?.code;
-  if (errCode === "E404" || /\bE404\b|404 Not Found|is not in this registry/i.test(text)) return { ...none, exists: false };
-  if (!data || data.error) {
-    if (/ENOTFOUND|ETIMEDOUT|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network/i.test(text)) return { ...none, error: "Couldn't reach the registry." };
-    if (/not recognized|command not found|ENOENT/i.test(text)) return { ...none, error: "npm isn't installed on this host." };
-    return { ...none, error: "The registry didn't answer." };
-  }
-  const time = data["time.created"] ?? (data.time as { created?: unknown } | undefined)?.created;
-  const created = typeof time === "string" && !Number.isNaN(Date.parse(time)) ? time : null;
-  const repoRaw = data["repository.url"] ?? (data.repository as { url?: unknown } | string | undefined);
-  const repoValue = typeof repoRaw === "string" ? repoRaw : typeof (repoRaw as { url?: unknown } | undefined)?.url === "string" ? ((repoRaw as { url: string }).url) : null;
-  const repository = repoValue ? repoValue.replace(/^git\+/, "").replace(/\.git$/, "").slice(0, 200) : null;
-  const ageDays = created ? Math.max(0, Math.floor((now - Date.parse(created)) / 86_400_000)) : null;
-  return { exists: true, created, ageDays, fresh: ageDays !== null && ageDays < FRESH_DAYS, repository, error: null };
-}
-
 // ── The finding the panel shows ────────────────────────────────────────────────────────────────
 
 export type DepFinding = {

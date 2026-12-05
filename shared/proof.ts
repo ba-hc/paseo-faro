@@ -124,9 +124,6 @@ export function assumptionsOf(plan: string | null | undefined): string[] {
   return out.map((s) => s.replace(/(?:\*\*|__|`)/g, "").replace(/\s+/g, " ").trim().slice(0, 200)).filter((s) => s.length > 3).slice(0, 6);
 }
 
-/** What the agent hears when you mark an assumption not true: the request is denied with this. */
-export const notTrue = (assumption: string): string => `Not true: «${assumption}». Replan around it.`;
-
 // ── How closely the turn followed its plan (8.4e) ──────────────────────────────────────────────
 
 export type PlanFollow = { followed: number; total: number; /** Edited files the plan never names. */ outside: string[] };

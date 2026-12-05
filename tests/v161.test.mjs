@@ -8,8 +8,6 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 const { seatPool, seatsFor, readCouncil, COUNCIL_STATE_KEY } = await load("/shared/council.ts");
-const { readGuardDone } = await load("/shared/contracts.ts");
-const { presetName, samePreset } = await load("/client/logic.ts");
 const { fileDiff } = await load("/server/actions.ts");
 
 // 1. Council seats: Home previews exactly what the daemon runs.
@@ -53,27 +51,7 @@ const { fileDiff } = await load("/server/actions.ts");
   assert.deepEqual(junk.followUps, { captain: true });
 }
 
-// 3. Guard cards acted on: strings only, the last 20.
-{
-  assert.deepEqual(readGuardDone(null), []);
-  assert.deepEqual(readGuardDone(["a", 3, "b"]), ["a", "b"]);
-  const many = Array.from({ length: 25 }, (_, i) => `t${i}`);
-  assert.deepEqual(readGuardDone(many), many.slice(-20));
-}
-
-// 4. Presets keep the council's lens pack and quick round.
-{
-  const base = { mode: "council", choice: null, arenaIds: [], councilSize: 3, debate: false, isolate: false, planFirst: false };
-  const name = (x) => presetName(x, () => "Profile");
-  assert.equal(name({ ...base, councilPack: "security", quickCouncil: true }), "Council · 3 · security · quick");
-  assert.equal(name({ ...base, councilPack: "general", debate: true }), "Council · 3 · always rebut");
-  // Presets saved before 1.6.1 have no pack: they mean "general".
-  assert.equal(samePreset(base, { ...base, councilPack: "general", quickCouncil: false }), true);
-  assert.equal(samePreset(base, { ...base, councilPack: "product" }), false);
-  assert.equal(samePreset(base, { ...base, quickCouncil: true }), false);
-}
-
-// 5. A file's diff for the Overview panel: git only, changed files only.
+// 4. A file's diff for the Overview panel: git only, changed files only.
 {
   const dir = await mkdtemp(join(tmpdir(), "faro-diff-"));
   try {

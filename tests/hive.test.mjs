@@ -6,7 +6,6 @@ const load = (p) => import(pathToFileURL(root + p).href);
 const H = await load("/shared/hive.ts");
 const R = await load("/shared/router.ts");
 const { planSteps, planBatches, wavesOf } = await load("/shared/plan.ts");
-const { submitBlocker, presetName, samePreset } = await load("/client/logic.ts");
 
 // 1. The planner is told the size, where the plan goes, the step format and not to build.
 const plan = H.plannerPrompt("  Add CSV export to the clients page  ", 6);
@@ -136,19 +135,6 @@ assert.ok(cheap.picks.some((p) => p.reasons.some((r) => /cheap/.test(r))), "the 
 console.log("  cheap:", cheap.picks.map((p) => p.lane.modelLabel).join(", "), "| default:", dear.picks.map((p) => p.lane.modelLabel).join(", "));
 console.log("ok: cheap routing");
 
-// 9. Home: why Start waits in Swarm mode, and how a preset names it.
-const base = { mode: "hive", busy: false, prompt: "Add CSV export", slug: "", hasProject: true, auto: true, routePick: false, manual: false, routedCount: 0, arenaPicked: 0, routeLoading: true, hasGit: true };
-assert.equal(submitBlocker(base), null, "a swarm routes on the daemon: no model to wait for here");
-assert.equal(submitBlocker({ ...base, hasProject: false }), "Pick a project");
-assert.equal(submitBlocker({ ...base, prompt: "  " }), "Write a task");
-assert.equal(submitBlocker({ ...base, hasGit: false }), "A swarm needs a git project");
-const shape = { mode: "hive", choice: null, arenaIds: [], councilSize: 3, debate: false, isolate: true, planFirst: true, hiveSize: 6 };
-assert.equal(presetName(shape, () => null), "Swarm · 6 at once");
-assert.equal(presetName({ ...shape, hiveSize: undefined }, () => null), "Swarm · 4 at once");
-assert.equal(samePreset(shape, { ...shape, hiveSize: 6 }), true);
-assert.equal(samePreset(shape, { ...shape, hiveSize: 8 }), false);
-console.log("ok: home swarm");
-
 // 1.21: a swarm's spend, summed from its models' totals.
 assert.equal(H.hiveSpend([]), null);
 assert.equal(H.hiveSpend([null, { tokens: 0, usd: null }]), null, "nothing reported yet");
@@ -159,3 +145,29 @@ assert.deepEqual(H.laterSpend({ tokens: 3000, usd: 0.03 }, { tokens: 4000, usd: 
 assert.deepEqual(H.laterSpend(null, null), null);
 assert.equal(H.hiveView.parse({ id: "h", task: "t", state: "done", message: "", size: 2, workspaceId: "w", cwd: "c", branch: null, planner: { agentId: null, model: null, state: "ok" }, steps: [], check: null, final: null, startedAt: "", endedAt: null }).spend, null, "records from before read as no spend");
 console.log("ok: swarm spend");
+
+// Review fix: a glob or `.` in a step's files: counts as the folder it covers, in the overlap AND the scope checks.
+{
+  const { overlapPaths, scopeOf, stepsClash } = await load("/shared/plan.ts");
+  assert.deepEqual(["src/**", "src/*.ts", "src/a/**/x.ts", "src/foo*.ts", "**", "*", "*.ts", ".", "./", "src/", "src/a.ts"].map(scopeOf), ["src", "src", "src/a", "src", "", "", "", "", "", "src", "src/a.ts"]);
+  assert.equal(scopeOf("  "), null);
+  for (const whole of [".", "./", "*", "**"]) {
+    assert.ok(overlapPaths([whole], ["src/b.ts"]), `${whole} clashes with a file`);
+    assert.ok(stepsClash({ files: ["src/b.ts"] }, { files: [whole] }, true));
+    assert.deepEqual(H.outOfScope(["src/a.ts", "README.md"], [whole]), [], `${whole} is the whole repo: nothing is out of scope`);
+  }
+  assert.ok(overlapPaths(["src/**"], ["src/b.ts"]) && overlapPaths(["src/*.ts"], ["src/lib/x.ts"]), "a glob clashes with a file in its folder");
+  assert.ok(!overlapPaths(["src/**"], ["docs/b.md"]) && !overlapPaths(["src/*.ts"], ["srcs/b.ts"]), "and with nothing outside it");
+  assert.deepEqual(H.outOfScope(["src/a.ts", "src/lib/b.ts", "README.md"], ["src/**"]), ["README.md"]);
+  assert.deepEqual(H.outOfScope(["src/a.ts", "docs/x.md"], ["src/*.ts"]), ["docs/x.md"]);
+  assert.equal(planBatches([{ needs: [], files: ["src/**"] }, { needs: [], files: ["src/b.ts"] }, { needs: [], files: ["docs/x.md"] }], 3, { strict: true }).length, 2, "a glob step does not run beside a step in its folder");
+  console.log("ok: globs and . are compared by the folder they cover");
+}
+
+// A route folder like `app/[slug]/` is a name, not a glob, at the scope gate: it must not widen a step
+// to the whole `app/` folder (the clash check may still read it broadly: that only adds clashes).
+{
+  assert.deepEqual(H.outOfScope(["app/[slug]/page.tsx", "app/x/page.tsx"], ["app/[slug]/page.tsx"]), ["app/x/page.tsx"]);
+  assert.deepEqual(H.outOfScope(["app/[slug]/page.tsx", "app/[slug]/layout.tsx"], ["app/[slug]/"]), []);
+  assert.deepEqual(H.outOfScope(["src/a.ts", "docs/x.md"], ["src/*.ts"]), ["docs/x.md"], "a star is still a glob");
+}

@@ -14,7 +14,6 @@ import { latestExchange, recentItems } from "./timeline";
 import { contextOf } from "./limits";
 import { readPlan } from "./actions";
 import { checkCommand } from "./check";
-import { insights } from "./insights";
 
 /** The file older Faro versions used; still the default name when an agent id is unknown. */
 export const PROGRESS_FILE = ".faro/progress.md";
@@ -253,7 +252,6 @@ export class Restarts {
       ? await paseo.workspaces.ref(snap.workspaceId).agents.create(options)
       : await paseo.agents.create({ ...options, cwd: snap.cwd });
     this.pending.set(created.id, own);
-    insights.record("fastDistills");
     return created.id;
   }
 

@@ -67,7 +67,7 @@ export async function metaOfAgent(ctx, cwd, agentId, key) {
   return metadata ? (metadata[key] ?? null) : null;
 }
 
-/** Wait for a metadata write a hook makes after a turn (recap, evidence, profile, a snapshot). */
+/** Wait for a metadata write a hook makes after a turn (a recap, a snapshot). */
 export async function waitMeta(ctx, cwd, agentId, key, limitS = 60) {
   return ctx.poll(() => metaOfAgent(ctx, cwd, agentId, key), { everyS: 1, limitS });
 }

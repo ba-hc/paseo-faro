@@ -10,21 +10,18 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 const [
-  R, HV, CT, SP, RV, CP, SH, P, D, BT, BO, BP, HO, HC, SZ, PR, AF, FR, CV, CF, RP, MU,
-  LAB, PV, SHIP, ETA, TU, ASK, AC, HA, TR, MEM, TA, SA, EN, BE, EV, PF, MI, PIN,
-  TH, TK, SY, IS, OV, LS, SO, LG,
+  R, HV, CT, CP, SH, P, D, BT, HC, SZ, PR, AF, FR, CV, CF, MU,
+  LAB, SHIP, TU, AC, TR, MEM, TA, SA, BE, EV, PF, MI,
 ] = await Promise.all(
   [
-    "/shared/router.ts", "/shared/hive.ts", "/shared/contracts.ts", "/server/spend.ts", "/server/review.ts",
+    "/shared/router.ts", "/shared/hive.ts", "/shared/contracts.ts",
     "/server/capsule.ts", "/server/hardchecks.ts", "/shared/path.ts", "/shared/data.ts", "/shared/boot.ts",
-    "/shared/breaking-openapi.ts", "/shared/breaking-proto.ts", "/shared/house.ts", "/shared/hardchecks.ts",
+    "/shared/hardchecks.ts",
     "/shared/size.ts", "/shared/problems.ts", "/shared/affected.ts", "/shared/fragile.ts", "/shared/coverage.ts",
-    "/shared/conflicts.ts", "/shared/ripple.ts", "/shared/mutate.ts", "/shared/lab.ts", "/shared/provenance.ts",
-    "/shared/ship.ts", "/shared/eta.ts", "/shared/turns.ts", "/shared/contract-ask.ts", "/shared/accounts.ts",
-    "/shared/harvest.ts", "/shared/track.ts", "/shared/memory.ts", "/shared/taint.ts", "/shared/safety.ts",
-    "/shared/envs.ts", "/shared/bench.ts", "/shared/evidence.ts", "/shared/proof.ts", "/shared/mission.ts",
-    "/shared/pins.ts", "/client/themes.ts", "/client/tokens.ts", "/client/syntax.ts", "/client/island-state.ts",
-    "/client/overlays.ts", "/client/load-state.ts", "/client/sound.ts", "/client/logic.ts",
+    "/shared/conflicts.ts", "/shared/mutate.ts", "/shared/lab.ts",
+    "/shared/ship.ts", "/shared/turns.ts", "/shared/accounts.ts",
+    "/shared/track.ts", "/shared/memory.ts", "/shared/taint.ts", "/shared/safety.ts",
+    "/shared/bench.ts", "/shared/evidence.ts", "/shared/proof.ts", "/shared/mission.ts",
   ].map(load),
 );
 
@@ -45,47 +42,6 @@ function diffOne(path, added, { removed = [], status = "A", oldStart = 1, newSta
   return [`${head.join("\n")}\n${range}`, ...removed.map((l) => `-${l}`), ...added.map((l) => `+${l}`)].join("\n") + "\n";
 }
 const parseOne = (path, added, opts) => HC.parseDiff(diffOne(path, added, opts));
-
-// ── 1.19 Look: every theme reads, on every surface ─────────────────────────────────────────────
-{
-  const rgb = (hex) => {
-    const n = parseInt(hex.slice(1, 7), 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  };
-  const lum = (hex) =>
-    rgb(hex)
-      .map((v) => {
-        v /= 255;
-        return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-      })
-      .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
-  const contrast = (a, b) => {
-    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
-    return (x + 0.05) / (y + 0.05);
-  };
-  const TEXT_ON = ["background", "sidebar", "sidebarHover", "sidebarSelected", "raised", "control", "surface3", "surface4"];
-  const PLANES = ["background", "sidebar", "sidebarHover", "raised", "control"];
-  const RULES = [
-    ["foreground", 7, TEXT_ON],
-    ["mutedForeground", 4.5, TEXT_ON],
-    ["foregroundExtraMuted", 3, [...PLANES, "sidebarSelected"]],
-    ["accent", 4.5, ["background", "sidebar", "raised"]],
-    ["accent", 3, ["control", "surface3", "sidebarSelected"]],
-    ["ring", 3, ["background", "raised"]],
-  ];
-  test("1.19 Look: every theme's text clears WCAG AA on every surface it sits on", () => {
-    exhaustive("theme AA", TH.FARO_THEMES, (t) => {
-      for (const [token, min, surfaces] of RULES) {
-        for (const surface of surfaces) {
-          const got = contrast(t.colors[token], t.colors[surface]);
-          assert.ok(got >= min, `${t.key}: ${token} on ${surface} is ${got.toFixed(2)}, under ${min}:1`);
-        }
-      }
-      const ink = contrast(TK.inkOn(t.colors.accent), t.colors.accent);
-      assert.ok(ink >= 4.5, `${t.key}: ink on the accent is ${ink.toFixed(2)}, under 4.5:1`);
-    });
-  });
-}
 
 // ── 1.19 Tiers: "mini" inside gemini/minimax is not a cheap model ─────────────────────────────
 test("1.19 tiers: a Gemini or MiniMax name is not fast because of the 'mini' inside it", () => {
@@ -242,65 +198,7 @@ test("1.19 swarms: the ladder note names what came back", () => {
   );
 });
 
-// ── 1.19 Spend: a swarm's agents are booked as swarm ─────────────────────────────────────────
-test("1.19 spend: a hive agent is booked as swarm, never as chat", () => {
-  const roles = [null, "hive", "swarm", "judge", "critic", "captain", "council", "council-chair", "other"];
-  const markers = [null, "autorun", "schedule", "harvest", "councilId", "swarmId", "delegated", "roleMeta"];
-  const flow = (role, marker, parent) => {
-    const metadata = {};
-    if (marker === "autorun") metadata["faro.autorun"] = {};
-    if (marker === "schedule") metadata["faro.schedule"] = {};
-    if (marker === "harvest") metadata["faro.harvest"] = {};
-    if (marker === "councilId") metadata["faro.council.id"] = "c";
-    if (marker === "swarmId") metadata["faro.swarm.id"] = "s";
-    if (marker === "delegated") metadata["faro.delegatedBy"] = "a";
-    if (marker === "roleMeta") metadata["faro.role"] = role ?? "other";
-    const labels = role ? { "faro/role": role } : null;
-    const agent = { labels, metadata, parentAgentId: parent ? "p" : null };
-    if (marker === "autorun") return "auto-run";
-    if (marker === "schedule") return "schedule";
-    if (marker === "harvest") return "someday";
-    if (marker === "councilId" || role === "council" || role === "council-chair") return "council";
-    if (role === "hive") return "swarm";
-    if (marker === "swarmId" || role === "swarm" || role === "judge") return "arena";
-    if (role === "critic") return "critic";
-    if (role === "captain") return "captain";
-    if (marker === "delegated") return "delegated";
-    return parent ? "thread" : "chat";
-  };
-  exhaustive("flow precedence", product(roles, markers, [false, true]), ([role, marker, parent]) => {
-    const metadata = {};
-    if (marker === "autorun") metadata["faro.autorun"] = {};
-    if (marker === "schedule") metadata["faro.schedule"] = {};
-    if (marker === "harvest") metadata["faro.harvest"] = {};
-    if (marker === "councilId") metadata["faro.council.id"] = "c";
-    if (marker === "swarmId") metadata["faro.swarm.id"] = "s";
-    if (marker === "delegated") metadata["faro.delegatedBy"] = "a";
-    if (marker === "roleMeta") metadata["faro.role"] = role ?? "other";
-    const got = SP.flowOf({ labels: role ? { "faro/role": role } : null, metadata, parentAgentId: parent ? "p" : null });
-    assert.equal(got, flow(role, marker, parent), `${role}/${marker}/${parent}`);
-  });
-});
-
 // ── 1.18 Paths: a drive letter is refused on every system; Run uses its own system's rules ────
-test("1.18 paths: a review path is repo-relative on every system", () => {
-  forAll(
-    "safe review paths",
-    g.array(g.oneOf("src", "lib", "a.ts", "b c.txt", "é.ts"), 4),
-    (parts) => {
-      const path = ["src", ...parts].join("/");
-      assert.equal(RV.safePath(path), path);
-    },
-    { runs: 60, seed: 0x181001 },
-  );
-  forAll(
-    "unsafe review paths",
-    g.oneOf("C:/x", "c:\\x", "C:x", "/etc/passwd", "\\\\srv\\share\\a", "src/../x", "../x", "-rf", "a/../../b", "a\u0000b", "", "x".repeat(501)),
-    (path) => assert.equal(RV.safePath(path), null, JSON.stringify(path)),
-    { runs: 60, seed: 0x181002 },
-  );
-});
-
 test("1.18 Run: the agent's folder is judged by the terminal's own system", async () => {
   const cases = [];
   const r = rng(0x181003);
@@ -429,89 +327,6 @@ test("1.17 data: a seed warns, and a table this branch made cannot be lost", () 
     const found = D.findData(parseOne("db/migrations/001.down.sql", [`DROP TABLE ${table};`]));
     assert.deepEqual(found.map((f) => f.severity).filter((s) => s === "holds"), []);
   }, { runs: 30, seed: 0x171005 });
-});
-
-// ── 1.17 Breaking for clients: removals and reuse break, additions do not ────────────────────
-test("1.17 breaking: removing an operation or a required parameter breaks clients", () => {
-  const spec = (paths) => JSON.stringify({ openapi: "3.0.0", info: { title: "t", version: "1" }, paths });
-  const op = (params) => ({ parameters: params, responses: { 200: { description: "ok", content: { "application/json": { schema: { type: "object", properties: { id: { type: "string" } } } } } } } });
-  const build = (routes) => Object.fromEntries(routes.map(([path, method]) => [path, { [method]: op([]) }]));
-  forAll(
-    "removed OpenAPI operation",
-    g.record({ path: g.oneOf("/a", "/b", "/c", "/deep/x"), method: g.oneOf("get", "post", "delete"), extra: g.array(g.oneOf("/x", "/y", "/z"), 3) }),
-    ({ path, method, extra }) => {
-      const routes = [[path, method], ...extra.map((p, i) => [p, ["get", "post"][i % 2]])];
-      const unique = [...new Map(routes.map(([p, m]) => [`${p} ${m}`, [p, m]])).values()];
-      const kept = unique.filter(([p, m]) => !(p === path && m === method));
-      if (!kept.length) return true;
-      const before = spec(build(unique));
-      const after = spec(build(kept));
-      const found = BO.compareOpenApi("o.json", "o.json", before, after).findings.filter((f) => f.breaking);
-      assert.deepEqual(found.map((f) => `${f.pointer} ${f.kind}`), [`${method.toUpperCase()} ${path} op-removed`]);
-    },
-    { runs: 50, seed: 0x171010 },
-  );
-  forAll(
-    "parameter became required and an enum value went",
-    g.record({ name: ident(8, "p"), value: g.oneOf("a", "b", "c"), add: g.bool() }),
-    ({ name, value, add }) => {
-      const param = (required, values) => [{ name, in: "query", required, schema: { type: "string", enum: values } }];
-      const make = (required, values) => spec({ "/a": { get: op(param(required, values)) } });
-      const before = make(false, ["a", "b", "c"]);
-      const after = add ? make(true, ["a", "b", "c"]) : make(false, ["a", "b", "c"].filter((v) => v !== value));
-      const found = BO.compareOpenApi("o.json", "o.json", before, after).findings.filter((f) => f.breaking);
-      assert.equal(found.length, 1);
-      assert.equal(found[0].kind, add ? "param-now-required" : "param-enum-removed");
-    },
-    { runs: 50, seed: 0x171011 },
-  );
-});
-
-test("1.17 breaking: a proto number removed without reserving it, or reused, breaks", () => {
-  forAll(
-    "proto fields",
-    g.record({ message: ident(10, "M"), field: ident(10, "f"), other: ident(10, "o"), number: g.int(1, 500) }),
-    ({ message, field, other, number }) => {
-      const one = (before, after) => BP.compareProto([{ path: "a.proto", was: "a.proto", before, after }]).flatMap((f) => f.findings);
-      const removed = one(`message ${message} { string ${field} = ${number}; }`, `message ${message} { }`);
-      assert.equal(removed.filter((f) => f.breaking).length, 1);
-      assert.equal(removed.find((f) => f.breaking).kind, "proto-field-removed");
-      const reserved = one(`message ${message} { string ${field} = ${number}; }`, `message ${message} { reserved ${number}; }`);
-      assert.equal(reserved.filter((f) => f.breaking).length, 0);
-      const reused = one(`message ${message} { string ${field} = ${number}; }`, `message ${message} { int32 ${other} = ${number}; }`);
-      assert.equal(reused.filter((f) => f.breaking).length, 1);
-      assert.equal(reused.find((f) => f.breaking).kind, "proto-number-reused");
-      const added = one(`message ${message} { }`, `message ${message} { string ${field} = ${number}; }`);
-      assert.equal(added.filter((f) => f.breaking).length, 0);
-    },
-    { runs: 50, seed: 0x171012 },
-  );
-});
-
-// ── 1.17 House checks: only the added lines, and faro-allow opts out ──────────────────────────
-test("1.17 house checks: a rule reads added lines only and a line may opt out", () => {
-  forAll(
-    "house findings",
-    g.record({ lines: g.array(g.oneOf("TODO: x", "const todo = 1;", "fine", "faro-allow: todo", "// faro-allow: todo, other"), 8), path: g.oneOf("src/a.ts", "docs/a.ts", "lib/b.ts") }),
-    ({ lines, path }) => {
-      const file = parseOne(path, lines)[0];
-      const check = { name: "todo", message: "No TODOs", pattern: "TODO", flags: "i", paths: ["src/**"], exclude: [] };
-      const found = HO.runChecks([file], [check], { clock: () => 0 });
-      const expected = [];
-      lines.forEach((text, i) => {
-        if (!/todo/i.test(text) || /faro-allow:/i.test(text)) return;
-        if (i > 0 && /faro-allow:/i.test(lines[i - 1])) return;
-        if (path !== "src/a.ts") return;
-        expected.push(i + 1);
-      });
-      assert.deepEqual(found.map((f) => f.line), expected);
-    },
-    { runs: 70, seed: 0x171020 },
-  );
-  forAll("an invalid pattern finds nothing", g.oneOf("(a+)+", "(.*)*", "a".repeat(201)), (pattern) => {
-    const check = { name: "x", message: "x", pattern, flags: "", paths: [], exclude: [] };
-    assert.deepEqual(HO.runChecks([parseOne("src/a.ts", ["aaaa"])[0]], [check]), []);
-  }, { runs: 10, seed: 0x171021 });
 });
 
 // ── 1.17 Build size: hashed names pair, and totals add up ────────────────────────────────────
@@ -731,29 +546,6 @@ test("1.15 conflicts: a region keeps its two sides and swapping twice is the sam
   );
 });
 
-// ── 1.15 Callers not updated: a call that already fits is not stale ─────────────────────────
-test("1.15 ripple: a changed shape lists old calls and leaves fitting calls alone", () => {
-  const call = (name, args) => `${name}(${args});`;
-  forAll(
-    "a function gains a parameter",
-    g.record({ name: ident(10, "f"), extra: ident(8, "p"), n: g.int(1, 3) }),
-    ({ name, extra }) => {
-      const oldLine = `export function ${name}(a: string) {`;
-      const newLine = `export function ${name}(a: string, ${extra}: string) {`;
-      const file = parseOne("src/user.ts", [newLine], { status: "M", removed: [oldLine] })[0];
-      const symbols = RP.changedSymbols([file]);
-      const sym = symbols.find((s) => s.name === name);
-      assert.ok(sym, "the shape change is seen");
-      assert.equal(sym.how.kind, "more");
-      assert.equal(sym.how.n, 1);
-      const hit = { path: "src/caller.ts", line: 3, text: call(name, '"x"') };
-      assert.equal(RP.staleUses(sym, [hit]).total, 1);
-      assert.equal(RP.staleUses(sym, [{ ...hit, text: call(name, '"x", "y"') }]).total, 0);
-    },
-    { runs: 30, seed: 0x151020 },
-  );
-});
-
 // ── 1.14 Proof lab: one mutation, one line, and the file moved on is refused ───────────────
 test("1.14 mutate: every fault is on an added line, changes one line, and is refused if the file moved", () => {
   const sources = ["const x = a < b;", "const ok = true;", "if (ready) {", "const n = 10;", "const s = a && b;", "while (queue.length) {"];
@@ -828,25 +620,6 @@ test("1.14 proof: red fails and green passes is proven; either flip is flaky", (
   assert.deepEqual([flakes[0].tree, flakes[0].pass, flakes[0].fail], ["t1", iso(NOW - 4000), iso(NOW - 3000)]);
 });
 
-// ── 1.14 Provenance: a rebased or cherry-picked copy is still found ─────────────────────────
-test("1.14 provenance: a commit is found by hash, or by the same patch when it moved", () => {
-  forAll(
-    "provenance records",
-    g.record({ sha: g.map(g.string("0123456789abcdef", 38), (s) => `a${s.padEnd(39, "f")}`), patch: g.map(g.string("abcdef0123456789", 18), (s) => `p${s.padEnd(19, "0")}`), title: g.string("abc xyz", 12) }),
-    ({ sha, patch, title }) => {
-      const record = { v: 1, sha, patch, project: "p", at: iso(NOW), agentId: "a", thread: "t", title, kind: "build", provider: "claude", model: "opus", ask: "", said: "", next: "", files: [] };
-      const other = { ...record, sha: "f".repeat(40), patch: "other" };
-      const movedRecord = { ...record, sha: "d".repeat(40), patch };
-      assert.equal(PV.findProv([other, record], { sha: sha.slice(0, 8), project: "p" }).how, "sha");
-      const moved = PV.findProv([other, movedRecord], { sha: "e".repeat(40), patch, project: "p" });
-      assert.equal(moved.how, "patch");
-      assert.equal(moved.records[0].patch, patch);
-      assert.equal(PV.findProv([other], { sha: "e".repeat(40), patch, project: "q" }).how, null);
-    },
-    { runs: 40, seed: 0x141010 },
-  );
-});
-
 // ── 1.14 Checked by Faro: a pass counts only on these exact files, and a flip is flaky ──────
 test("1.14 ship: a check on other files is never a check on these files", () => {
   const run = (tree, ok, over = {}) => ({ tree, command: "npm test", ok, at: iso(NOW - 60_000), ms: 1, lab: false, ...over });
@@ -878,32 +651,6 @@ test("1.14 ship: a check on other files is never a check on these files", () => 
   assert.equal(SHIP.proofFresh(proof, [{ ...good, tree: "t2" }], "t1"), false);
   assert.equal(SHIP.proofFresh(proof, [{ ...good, command: "other" }], "t1"), false);
   assert.equal(SHIP.proofFresh(proof, [good], null), null);
-});
-
-// ── 1.14 ETA: five samples at least, waiting does not count, long is the long end ───────────
-test("1.14 eta: usual and long come from the durations you actually worked", () => {
-  forAll(
-    "duration sets",
-    g.array(g.oneOf(0, -5, 1000, 25_000, 40_000, 60_000, 90_000, 200_000, NaN), 10),
-    (durations) => {
-      const usable = durations.filter((d) => Number.isFinite(d) && d > 0).sort((a, b) => a - b);
-      const stats = ETA.etaStats(durations);
-      if (usable.length < ETA.ETA_MIN) assert.equal(stats, null);
-      else {
-        assert.equal(stats.n, usable.length);
-        assert.ok(stats.longMs >= stats.usualMs);
-        assert.ok(stats.longMs >= stats.usualMs * 1.5);
-      }
-    },
-    { runs: 60, seed: 0x141030 },
-  );
-  const eta = { startedAt: NOW - 100_000, usualMs: 60_000, longMs: 90_000, n: 6, waitedMs: 30_000 };
-  assert.equal(ETA.workedMs(eta, NOW), 70_000);
-  assert.equal(ETA.workedMs({ ...eta, waitedMs: 500_000 }, NOW), 0);
-  assert.equal(ETA.etaPhase(eta, false, NOW), null);
-  assert.equal(ETA.etaPhase({ ...eta, usualMs: 10_000 }, true, NOW), null);
-  assert.equal(ETA.etaPhase(eta, true, NOW), "usual");
-  assert.equal(ETA.etaPhase(eta, true, NOW + 100_000), "long");
 });
 
 // ── 1.12 Turns and budget: 80 % asks, 100 % stops, a jump past both stops ───────────────────
@@ -948,25 +695,6 @@ test("1.12 outage: the retry waits double, six times, then ask", () => {
   }, { runs: 40, seed: 0x121002 });
 });
 
-// ── 1.12 Questions: defaults never stand before push, merge, delete, migration or money ─────
-test("1.12 questions: a default may stand only when nothing irreversible is asked", () => {
-  const set = (question, taste = false) => ({
-    v: 1, at: iso(NOW), st: "open", qs: [{ k: "one", h: question, ...(taste ? { taste: true } : {}) }], vals: [null], waits: false, until: iso(NOW + 120_000),
-  });
-  const words = [
-    ["Which colour?", false], ["Shall I push the branch?", false], ["Merge #12?", false], ["Delete the file?", false],
-    ["Run the migration?", false], ["Publish the package?", false], ["Which note?", false], ["Use a paid API?", false],
-  ];
-  exhaustive("question defaults", words, ([text, may]) => assert.equal(ASK.mayDefault(set(text, text.startsWith("Which"))), may, text));
-  assert.equal(ASK.mayDefault(set("Which colour?", true)), false);
-  assert.equal(ASK.mayDefault({ ...set("Which colour?"), st: "ans" }), false);
-  forAll("default minutes", g.int(-5, 10), (n) => assert.ok([0, 2, 5].includes(ASK.afterMinutes(n))), { runs: 20, seed: 0x121010 });
-  assert.equal(ASK.afterMinutes(1), 2);
-  assert.equal(ASK.afterMinutes(3), 2);
-  assert.equal(ASK.afterMinutes(4), 5);
-  assert.equal(ASK.afterMinutes(0), 0);
-});
-
 // ── 1.12 Accounts: another account first; paid credits only with the setting and no free way ─
 test("1.12 accounts: paid credits are the last resort, never one setting alone", () => {
   const policies = {
@@ -986,36 +714,6 @@ test("1.12 accounts: paid credits are the last resort, never one setting alone",
     const ok = paid !== "never" && has && (paid !== "ask" || confirmed);
     assert.equal(paidRefusal === null, ok);
   });
-});
-
-// ── 1.13 Someday: one plan, two at once, six a day, and the oldest ready task ───────────────
-test("1.13 someday: the caps are six a day, two working and one per plan", () => {
-  forAll(
-    "harvest caps",
-    g.record({ running: g.array(g.nat(2), 3), today: g.nat(8), sub: g.oneOf("claude", "codex", "other") }),
-    ({ running, today, sub }) => {
-      const load = { running: Object.fromEntries(["claude", "codex", "other"].map((k, i) => [k, running[i] ?? 0])), startsToday: today };
-      const total = Object.values(load.running).reduce((a, b) => a + b, 0);
-      const want = today >= 6 ? "daily" : total >= 2 ? "total" : (load.running[sub] ?? 0) >= 1 ? "plan" : null;
-      const reason = HA.capReason(sub, load, 6);
-      assert.equal(reason === null, want === null);
-      if (want === "daily") assert.match(reason, /daily cap/);
-      if (want === "total") assert.match(reason, /already working/);
-      if (want === "plan") assert.match(reason, /this plan/);
-    },
-    { runs: 70, seed: 0x131010 },
-  );
-  forAll(
-    "next task",
-    g.array(g.record({ addedAt: g.int(0, 20), empty: g.bool(), tried: g.oneOf(-1, 0, 30, 120, 121, 400) }), 8),
-    (tasks) => {
-      const list = tasks.map((t, i) => ({ id: `t${i}`, cwd: t.empty ? "" : "/repo", addedAt: iso(NOW - 1_000_000 + t.addedAt * 1000), triedAt: t.tried < 0 ? undefined : iso(NOW - t.tried * 60_000) }));
-      const ready = list.filter((t) => t.cwd.trim() && (!t.triedAt || NOW - Date.parse(t.triedAt) >= 2 * 3_600_000));
-      const want = ready.sort((a, b) => (a.addedAt < b.addedAt ? -1 : 1))[0] ?? null;
-      assert.deepEqual(HA.nextTask(list, NOW), want);
-    },
-    { runs: 50, seed: 0x131011 },
-  );
 });
 
 // ── 1.13 Routing learn: after enough turns the nudge is at most two points ───────────────────
@@ -1141,32 +839,6 @@ test("1.13/1.17 safety: a literal invisible character is a finding, an escape is
   });
 });
 
-// ── 1.18 Settings the change needs: names only, values never ────────────────────────────────
-test("1.18 envs: reads are names only, and only a name still declared is left over", () => {
-  forAll(
-    "env names",
-    g.record({ name: g.string("ABCDEFGHIJKLMNOPQRSTUVWXYZ_", 18), value: g.string("abcdefghijklmnop 0123", 22) }),
-    ({ name, value }) => {
-      const env = ("FARO_" + (name || "X")).replace(/[^A-Z0-9_]/g, "_");
-      const text = `const k = process.env.${env}; // ${value}`;
-      const reads = EN.readEnvReads("src/a.ts", text);
-      assert.deepEqual(reads.map((r) => r.name), [env]);
-      for (const r of reads) {
-        assert.deepEqual(Object.keys(r).sort(), ["line", "mode", "name"]);
-        assert.equal("value" in r, false);
-      }
-    },
-    { runs: 60, seed: 0x181010 },
-  );
-  const decls = (names) => ({ kinds: ["example", "compose"], example: ".env.example", names: { example: new Set(names), compose: new Set(), docker: new Set(), ci: new Set(), k8s: new Set(), deploy: new Set(), docs: new Set() } });
-  forAll("gone names", g.array(g.string("ABCDEFGHIJKLMNOPQRSTUVWXYZ_", 12), 6), (names) => {
-    const set = new Set(names);
-    const view = EN.assemble({ added: [], gone: names, decls: decls([...set].filter((_, i) => i % 2 === 0)), base: null, at: "x" });
-    assert.deepEqual(view.gone.map((x) => x.name), [...set].filter((_, i) => i % 2 === 0).sort());
-    assert.equal(view.added.length, 0);
-  }, { runs: 40, seed: 0x181011 });
-});
-
 // ── 1.18 Benchmarks: only an interval past 5 % says slower or faster ────────────────────────
 test("1.18 bench: a claim needs three runs and an interval past the change gate", () => {
   forAll(
@@ -1246,281 +918,6 @@ test("1.12 mission: a linked task waits on a failure, and a pair expires after h
   const again = MI.notePair(pair, { a: "b", b: "a", files: ["y"] }, iso(NOW));
   assert.deepEqual(again[0].files, ["x", "y"]);
   assert.equal(again.length, 1);
-});
-
-// ── 1.12 Pins: up to 24, each inside its frame ──────────────────────────────────────────────
-test("1.12 pins: a frame keeps the 24 pins it can read, all inside the picture", () => {
-  const raw = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, frame: i % 2 ? "before" : "after", x: i % 3 === 0 ? -1 : 2, y: i % 5 === 0 ? 3 : -2, w: 0.2, h: 0.1, text: "x".repeat(600) }));
-  const pins = PIN.readPins(raw);
-  assert.equal(pins.length, 24);
-  for (const p of pins) {
-    assert.ok(["before", "after", "live"].includes(p.frame));
-    assert.ok(p.x >= 0 && p.x <= 1);
-    assert.ok(p.y >= 0 && p.y <= 1);
-    assert.ok(p.text.length <= 500);
-  }
-  forAll(
-    "shapes",
-    g.record({ x0: g.int(-20, 120), y0: g.int(-20, 120), x1: g.int(-20, 120), y1: g.int(-20, 120) }),
-    ({ x0, y0, x1, y1 }) => {
-      const s = PIN.shapeOf(x0 / 100, y0 / 100, x1 / 100, y1 / 100, 1000, 1000);
-      assert.ok(s.x >= 0 && s.x <= 1 && s.y >= 0 && s.y <= 1);
-      if (s.w !== undefined) {
-        assert.ok(s.w > 0 && s.h > 0);
-        assert.ok(s.x + s.w <= 1.000001 && s.y + s.h <= 1.000001);
-      }
-    },
-    { runs: 60, seed: 0x121050 },
-  );
-});
-
-// ── 1.12 Overlays: three toasts, five seconds each, held while you read ─────────────────────
-test("1.12 overlays: a fourth toast sends the oldest, and hovering holds the clock", () => {
-  forAll(
-    "toast stacks",
-    g.record({ size: g.nat(6), max: g.oneOf(1, 2, 3), next: g.string("abc", 4) }),
-    ({ size, max, next }) => {
-      const stack = Array.from({ length: size }, (_, i) => `t${i}`);
-      const { stack: kept, over } = OV.admit(stack, next, max);
-      assert.equal(kept.length, Math.min(size + 1, max));
-      assert.deepEqual(kept, [next, ...stack].slice(0, max));
-      assert.deepEqual(over, [next, ...stack].slice(max));
-    },
-    { runs: 60, seed: 0x121060 },
-  );
-  const half = 2500;
-  assert.equal(OV.timeLeft(half, null, NOW + 99_999), half);
-  assert.equal(OV.timeLeft(half, NOW, NOW + 1000), half - 1000);
-  assert.equal(OV.timeLeft(half, NOW, NOW + 99_999), 0);
-  assert.equal(IS.dwell({ id: "a", kind: "done", title: "x" }), 5200);
-  assert.equal(IS.dwell({ id: "a", kind: "done", title: "x", ttl: 99_999 }), 9000);
-});
-
-// ── 1.12 Status companion: counts, merging and one event at a time ──────────────────────────
-test("1.12 island: the summary says what needs you, what works and what you owe", () => {
-  forAll(
-    "island counts",
-    g.record({ needs: g.nat(8), working: g.nat(8), review: g.nat(5000) }),
-    ({ needs, working, review }) => {
-      const parts = IS.summaryParts({ needs, working, reviewLines: review }, (n) => String(n));
-      const text = parts.map((p) => p.text.replace("{n}", String(p.vars?.n ?? ""))).join(" · ");
-      if (needs > 0) assert.ok(text.startsWith(needs === 1 ? "1 needs you" : `${needs} need you`));
-      else if (working > 0) assert.ok(text.startsWith(`${working} working`));
-      else assert.ok(text.startsWith("All quiet"));
-      if (needs > 0 && working > 0) assert.match(text, new RegExp(` ${working} working`));
-      if (review > 0) assert.ok(text.endsWith(`${review} lines to review`));
-      else assert.doesNotMatch(text, /lines to review/);
-    },
-    { runs: 60, seed: 0x121070 },
-  );
-  assert.equal(IS.summaryGlyph({ needs: 2, failedFirst: true, working: 1 }), "bad");
-  assert.equal(IS.summaryGlyph({ needs: 2, failedFirst: false, working: 1 }), "wait");
-  assert.equal(IS.summaryGlyph({ needs: 0, failedFirst: true, working: 1 }), "run");
-  assert.equal(IS.summaryGlyph({ needs: 0, failedFirst: true, working: 0 }), "calm");
-});
-
-test("1.12 island: three finishes merge into one, and a duplicate is not news", () => {
-  const ev = (id, kind, count) => ({ id, kind, title: id, ...(count ? { count } : {}) });
-  forAll("island events", g.array(g.record({ id: g.map(g.string("abcdef", 3), (s) => `e${s}`), kind: g.oneOf("done", "ask", "ok") }), 6), (events) => {
-    let q = { current: null, waiting: [], held: false };
-    const sent = [];
-    for (const e of events) {
-      const before = JSON.stringify(q);
-      q = IS.enqueue(q, ev(e.id, e.kind));
-      if (JSON.stringify(q) !== before) sent.push(e);
-    }
-    assert.equal(new Set([q.current?.id, ...q.waiting.map((e) => e.id)].filter(Boolean)).size, [q.current, ...q.waiting].filter(Boolean).length);
-    assert.ok(q.waiting.filter((e) => e.kind === "done").length <= 2 || q.waiting.some((e) => e.title === "{n} threads finished"));
-    assert.equal(IS.behind(q), q.current && q.waiting.length ? q.waiting.length : null);
-    const first = q.current;
-    q = IS.advance(q);
-    if (first) assert.notEqual(q.current, first);
-  }, { runs: 50, seed: 0x121071 });
-
-  const done = (id, n) => ({ id, kind: "done", title: id, count: n });
-  const merged = IS.mergeDone([done("a", 1), done("b", 2), done("c", 3), { id: "ask", kind: "ask", title: "ask" }]);
-  assert.equal(merged.filter((e) => e.kind === "done").length, 1);
-  assert.equal(merged.find((e) => e.kind === "done").count, 6);
-  assert.deepEqual(IS.mergeDone([done("a", 1), done("b", 1)]).map((e) => e.id), ["a", "b"]);
-});
-
-test("1.12 island: an event shows when it may, and a hold keeps it up", () => {
-  forAll(
-    "island visibility",
-    g.record({ mode: g.oneOf("always", "needed", "off"), present: g.bool(), needs: g.nat(3), event: g.bool() }),
-    ({ mode, present, needs, event }) => {
-      const want = mode !== "off" && present && (event || mode === "always" || needs > 0);
-      assert.equal(IS.islandShows({ mode, present, needs, event }), want);
-      assert.equal(IS.takesEvents({ mode, present }), mode !== "off" && present);
-    },
-    { runs: 50, seed: 0x121072 },
-  );
-  const q = { current: { id: "a", kind: "done", title: "a" }, waiting: [], held: false };
-  const held = IS.hold(q, true);
-  assert.equal(held.held, true);
-  assert.equal(IS.hold(held, true), held);
-});
-
-// ── 1.12 Review load: 400 lines an hour, Done reviewing holds until it changes ──────────────
-test("1.12 review load: lines owed are additions and deletions until the same stat is reviewed", () => {
-  forAll(
-    "review stats",
-    g.record({ add: g.int(-5, 600), del: g.int(-5, 600), reviewed: g.bool() }),
-    ({ add, del, reviewed }) => {
-      const stat = { additions: add, deletions: del };
-      const mark = reviewed ? { key: LS.statKey(stat), at: iso(NOW) } : null;
-      const lines = Math.max(0, add) + Math.max(0, del);
-      assert.equal(LS.linesOwed(stat, mark), lines && reviewed ? 0 : lines);
-      assert.equal(LS.linesOwed(stat, { key: LS.statKey({ additions: add + 1, deletions: del }), at: iso(NOW) }), lines);
-    },
-    { runs: 60, seed: 0x121080 },
-  );
-  forAll("review time", g.nat(2000), (lines) => {
-    const t = LS.reviewTime(lines);
-    if (t.text === "~{n} min") {
-      assert.ok(t.n >= 5 && t.n % 5 === 0);
-      assert.ok(lines / LS.LINES_PER_HOUR < 0.75);
-    } else {
-      assert.ok(t.n >= 0.5);
-      assert.ok(lines / LS.LINES_PER_HOUR >= 0.75);
-    }
-  }, { runs: 60, seed: 0x121081 });
-});
-
-test("1.12 review brake: the brake starts at the threshold, and a queue keeps its newest twelve", () => {
-  forAll(
-    "braking",
-    g.record({ lines: g.nat(2000), threshold: g.oneOf(0, 300, 600, 1000, 1500), typed: g.bool(), queueOn: g.bool() }),
-    ({ lines, threshold, typed, queueOn }) => {
-      const want = threshold > 0 && lines >= threshold && (typed || queueOn);
-      assert.equal(LS.braking({ lines, threshold, typed, queueOn }), want);
-      assert.equal(LS.caughtUp(lines, threshold), threshold > 0 && lines < threshold);
-    },
-    { runs: 60, seed: 0x121082 },
-  );
-  let queue = [];
-  for (let i = 0; i < 20; i++) queue = LS.enqueueTask(queue, { id: `t${i}`, text: `x${i}`, at: iso(NOW + i) });
-  assert.equal(queue.length, LS.QUEUE_MAX);
-  assert.deepEqual(queue.map((q) => q.id), Array.from({ length: 12 }, (_, i) => `t${i + 8}`));
-  assert.deepEqual(LS.dropTask(queue, "t10").map((q) => q.id).includes("t10"), false);
-});
-
-test("1.12 since you looked: five minutes away and something moved", () => {
-  forAll(
-    "since cue",
-    g.record({ looked: g.oneOf(0, 60_000, 300_000, 600_000), now: g.oneOf(0, 60_000, 299_999, 300_000, 900_000), activity: g.oneOf(-1, 0, 60_000, 300_000, 900_000) }),
-    ({ looked, now, activity }) => {
-      const input = {
-        looked: looked ? { at: NOW - looked, stat: { additions: 10, deletions: 2 } } : null,
-        now: NOW + now,
-        activityAt: activity < 0 ? "not a date" : iso(NOW - activity),
-        stat: { additions: 20, deletions: 5 },
-        waits: null,
-        failed: null,
-        next: null,
-        working: false,
-      };
-      const cue = LS.sinceCue(input);
-      const away = looked + now;
-      const want = looked && away >= LS.AWAY_MS && activity >= 0 && looked > activity;
-      if (!want) assert.equal(cue, null);
-      else {
-        assert.ok(cue);
-        assert.equal(cue.away, away);
-        assert.ok(cue.changed === null || (cue.changed.add >= 0 && cue.changed.del >= 0));
-      }
-    },
-    { runs: 70, seed: 0x121083 },
-  );
-});
-
-// ── 1.12 Sounds: at most one per 12 s, quiet while focused, in the thread, at night, muted ───
-test("1.12 sounds: one verdict decides, in a fixed order, whether a tone plays", () => {
-  forAll(
-    "sound contexts",
-    g.record({ choice: g.oneOf("chime", "off"), settling: g.bool(), muted: g.bool(), focused: g.bool(), soundFocused: g.bool(), soundHere: g.bool(), here: g.bool(), night: g.bool(), gap: g.int(0, 15_000) }),
-    (v) => {
-      const c = {
-        choice: v.choice,
-        now: NOW,
-        settleUntil: v.settling ? NOW + 1000 : NOW,
-        muteUntil: v.muted ? NOW + 1000 : NOW,
-        focused: v.focused,
-        soundFocused: v.soundFocused,
-        soundHere: v.soundHere,
-        here: v.here,
-        night: v.night,
-        lastTone: NOW - v.gap,
-        spacingMs: 12_000,
-      };
-      const want =
-        v.choice === "off" ? "off" : v.settling ? "settling" : v.muted ? "muted" : v.focused && !v.soundFocused ? "focused" : v.focused && v.soundHere && v.here ? "here" : v.night ? "night" : v.gap < 12_000 ? "spaced" : "play";
-      assert.equal(SO.soundVerdict(c), want);
-    },
-    { runs: 100, seed: 0x121090 },
-  );
-  for (const [choice, ms] of [["1h", 3_600_000], ["2h", 7_200_000]]) assert.equal(SO.muteEnd(choice, NOW), NOW + ms);
-  assert.equal(SO.muteEnd("off", NOW), 0);
-  const morning = SO.muteEnd("morning", NOW);
-  assert.ok(morning > NOW && morning <= NOW + 86_400_000);
-  assert.equal(SO.muteNow("1h", NOW + 1, NOW), "1h");
-  assert.equal(SO.muteNow("1h", NOW - 1, NOW), "off");
-  const seen = new Set(["a"]);
-  const { added, next } = SO.newKeys(seen, ["a", "b", "c"], (k) => k !== "c");
-  assert.deepEqual(added, ["b"]);
-  assert.deepEqual([...next], ["a", "b", "c"]);
-});
-
-// ── 1.19 Diff colours: an answer that doesn't spell its lines is shown plain ────────────────
-test("1.19 syntax: a stale or wrong colour answer never changes a diff's text", () => {
-  const diff = [
-    "diff --git a/src/a.ts b/src/a.ts",
-    "--- a/src/a.ts",
-    "+++ b/src/a.ts",
-    "@@ -1,2 +1,2 @@",
-    " const a = 1;",
-    "-const b = 2;",
-    "+const b = 3;",
-    " const c = 4;",
-  ].join("\n");
-  const lines = LG.diffLines(diff);
-  const pieces = SY.diffPieces(lines, "src/a.ts");
-  assert.ok(pieces);
-  const proper = (salt) => ({
-    palette: ["#101010", "#202020", "#303030"],
-    pieces: pieces.texts.map((text, p) =>
-      text.split("\n").map((line, n) => {
-        const cut = Math.max(1, Math.floor(line.length / 2));
-        return [
-          [line.slice(0, cut), salt + p + n],
-          [line.slice(cut), salt + p + n + 1],
-        ].filter(([t]) => t.length > 0);
-      }),
-    ),
-  });
-  forAll(
-    "colour answers",
-    g.record({ salt: g.nat(2), mode: g.oneOf("proper", "wrong-text", "too-few-pieces", "no-pieces", "bad-code") }),
-    ({ salt, mode }) => {
-      let colours = proper(salt);
-      if (mode === "wrong-text") {
-        colours = { ...colours, pieces: colours.pieces.map((piece, p) => (p === 0 ? piece.map(() => [["WRONG", 0]]) : piece)) };
-      } else if (mode === "too-few-pieces") colours = { ...colours, pieces: colours.pieces.slice(0, 1) };
-      else if (mode === "no-pieces") colours = null;
-      else if (mode === "bad-code") colours = { ...colours, palette: ["#101010"], pieces: colours.pieces.map((piece) => piece.map((line) => line.map(([t]) => [t, 999]))) };
-      const segs = SY.diffSegments(lines, pieces, colours);
-      lines.forEach((l, i) => {
-        if (l.kind === "hunk" || l.kind === "meta") assert.equal(segs[i], null);
-        else {
-          const body = l.text.slice(1);
-          assert.equal(segs[i].map((s) => s.text).join(""), body, `line ${i + 1} keeps its text`);
-          const spelled = colours && colours.pieces.length === pieces.texts.length && colours.pieces.some((piece, p) => pieces.lines[p].includes(i) && piece[pieces.lines[p].indexOf(i)]?.map(([t]) => t).join("") === body);
-          if (!spelled) assert.equal(segs[i].some((s) => s.color), false, `line ${i + 1} is plain when the answer is wrong`);
-        }
-      });
-    },
-    { runs: 60, seed: 0x191020 },
-  );
 });
 
 // ── 1.12 One last law: the diff parser gives back every safe path and every added line ──────

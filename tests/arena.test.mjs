@@ -180,3 +180,64 @@ assert.equal(calls4[1].metadata[JUDGE_META.tier], "max");
 assert.equal(calls4[1].metadata[JUDGE_META.after], "agent-judge-1");
 assert.match(calls4[1].prompt, /wasn't sure/);
 console.log("ok: std judge, max on escalation");
+
+// Review fix: the pre-pass never picks a candidate whose turn failed, even when its partial change passes the check.
+{
+  const { readArena } = await import(pathToFileURL(root + "/server/arena.ts").href);
+  const { trustRepo, forgetTrust } = await import(pathToFileURL(root + "/server/trust.ts").href);
+  const { execFileSync } = await import("node:child_process");
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, dirname } = await import("node:path");
+  const git = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const tmp = mkdtempSync(join(tmpdir(), "faro-arena-"));
+  const repo = join(tmp, "repo");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  mkdirSync(join(repo, ".faro"), { recursive: true });
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "t@t");
+  git(repo, "config", "user.name", "t");
+  git(repo, "config", "core.autocrlf", "false");
+  writeFileSync(join(repo, "src", "keep.txt"), "keep\n");
+  writeFileSync(join(repo, ".faro", "check"), "node gate.mjs\n");
+  writeFileSync(
+    join(repo, "gate.mjs"),
+    [
+      'import { readdirSync, readFileSync } from "node:fs";',
+      'const bad = readdirSync("src").filter((f) => readFileSync("src/" + f, "utf8").includes("BAD"));',
+      'if (bad.length) { console.log("FAIL gate: src/" + bad[0] + " has the BAD marker"); console.log("1 failed, 0 passed"); process.exit(1); }',
+      'console.log("gate ok");',
+    ].join("\n") + "\n",
+  );
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "init");
+  await trustRepo(repo);
+  try {
+    const mkCand = (name, file, text) => {
+      const dir = join(tmp, name);
+      git(repo, "worktree", "add", "-q", "-b", `b-${name}`, dir, "HEAD");
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+      return dir;
+    };
+    // A and B finished and their change breaks the check; C's turn failed half-way and its partial change happens to pass.
+    const dA = mkCand("candA", "src/a.ts", "export const a = 'BAD';\n");
+    const dB = mkCand("candB", "src/b.ts", "export const b = 'BAD';\n");
+    const dC = mkCand("candC", "src/c.ts", "export const c = 1; // half of the work\n");
+    const cand = (id, cwd, state) => [id, { agentId: id, workspaceId: null, cwd, provider: "claude/x", model: null, title: id, state }];
+    const arena = { id: "sw-1", size: 3, prompt: "task", root: repo, projectId: null, title: "T", judged: false, candidates: new Map([cand("A", dA, "done"), cand("B", dB, "done"), cand("C", dC, "failed")]) };
+    const read = await readArena(arena);
+    assert.deepEqual(read.rows.map((r) => r.agentId), ["A", "B"], "the failed candidate is not a pre-pass row");
+    assert.deepEqual(read.candidates.map((c) => c.agentId), ["A", "B", "C"], "but the judge still reads it");
+    assert.equal(read.checks.length, 3);
+    assert.equal(arenaPrePass(read.rows), null, "A and B tie on a failing check: a judge, never the failed C");
+  } finally {
+    await forgetTrust(repo);
+    try {
+      rmSync(tmp, { recursive: true, force: true });
+    } catch {
+      // Windows may hold a worktree a moment longer.
+    }
+  }
+  console.log("ok: a failed candidate is left out of the pre-pass");
+}

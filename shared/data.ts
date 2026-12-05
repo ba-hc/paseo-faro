@@ -55,7 +55,6 @@ export type DataFinding = {
 
 /** What a kept decision's key starts with, as secrets' and hidden characters' do (`secret:`, `hidden:`). */
 export const KEY_DATA = "data:";
-export const isDataKey = (key: string): boolean => key.startsWith(KEY_DATA);
 
 /** The sentence for each kind, `{target}` filled in. The client translates these exact texts. */
 export const DATA_WORDS: Readonly<Record<DataKind, string>> = {

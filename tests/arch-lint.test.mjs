@@ -220,11 +220,9 @@ test("no hardcoded /home/<user> or C:\\Users\\ paths in shipped code", async () 
 
 // ── Client query hygiene ─────────────────────────────────────────────────────
 
-/** The panel's hooks and the analyzer cards in the Changes and Checks tabs (tests/cards.test.mjs) plus Review. */
-const ANALYZER_CARDS = ["review", "twice", "envs", "stack", "bench", "breaking", "house", "fragile", "size", "boot", "coverage", "problems", "affected", "ripple", "radar", "lab"];
-
-test("every useQuery in the panel and the analyzer cards sets staleTime", async () => {
-  const files = [...(await walk(join(root, "client", "panel"))), ...ANALYZER_CARDS.map((name) => join(root, "client", `${name}.tsx`))];
+// 2.0 reads through cached snapshots and useRpc; a useQuery added later must still set staleTime.
+test("every useQuery in client/ sets staleTime", async () => {
+  const files = await walk(join(root, "client"));
   const bad = [];
   let seen = 0;
   for (const file of files) {
@@ -237,8 +235,8 @@ test("every useQuery in the panel and the analyzer cards sets staleTime", async 
       if (!ok) bad.push(where(source, n));
     });
   }
-  assert.ok(seen >= ANALYZER_CARDS.length, `found ${seen} useQuery calls`);
-  assert.deepEqual(bad, [], "without staleTime every remount refetches: a panel switch re-runs the analyzer RPC");
+  assert.ok(files.length >= 10, `scanned ${files.length} client files (${seen} useQuery calls)`);
+  assert.deepEqual(bad, [], "without staleTime every remount refetches the RPC");
 });
 
 // ── Tool input bounds ────────────────────────────────────────────────────────
@@ -246,7 +244,6 @@ test("every useQuery in the panel and the analyzer cards sets staleTime", async 
 /** Unbounded inputs that are allowed, keyed `file tool field`, with the reason. Fix the code, then drop the entry. */
 const UNBOUNDED_INPUTS = new Map([
   ["server/fleet.ts faro_result agent", "an id or the checks alias, looked up in a map; an unknown value is answered with an error, never stored"],
-  ["server/contract-ask.ts faro_ask default", "the default answer; read only for the question it belongs to, which is bounded (5 questions, 8 options)"],
 ]);
 
 function toolName(call, source) {
@@ -325,7 +322,7 @@ test("every agent tool bounds its string and array inputs with .max()", async ()
     bad.push(...found.bad);
     for (const key of found.allowed) allowed.add(key);
   }
-  assert.ok(tools >= 15, `found ${tools} agent tools`);
+  assert.ok(tools >= 8, `found ${tools} agent tools`);
   assert.deepEqual(bad, [], "a model can send megabytes into a tool: bound every string and array, or name the exception above");
   // Not a failure: another change may bound one while this list still names it.
   for (const key of UNBOUNDED_INPUTS.keys()) if (!allowed.has(key)) console.log(`arch-lint: ${key} is bounded now; drop it from UNBOUNDED_INPUTS`);

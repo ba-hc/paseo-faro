@@ -17,7 +17,6 @@ const url = (rel) => pathToFileURL(join(root, rel)).href;
 const contractsShared = await import(url("shared/contracts.ts"));
 const hive = await import(url("shared/hive.ts"));
 const memory = await import(url("shared/memory-contracts.ts"));
-const contractRpc = await import(url("shared/contract-rpc.ts"));
 
 const contracts = {
   "faro.route": contractsShared.routeTask,
@@ -29,19 +28,15 @@ const contracts = {
   "faro.memory.note": memory.memoryNote,
   "faro.memory.stats": memory.memoryStats,
   "faro.restart": contractsShared.restartAgent,
-  "faro.trust": contractsShared.trustProject,
-  "faro.autorun": contractsShared.autorunAction,
-  "faro.contract.start": contractRpc.startContract,
 };
 
-const NAMES = ["routing", "hive", "arena", "memory", "restart", "contract-autorun"];
+const NAMES = ["routing", "hive", "arena", "memory", "restart"];
 const TITLES = {
   routing: "Picking a model",
   hive: "Swarm, plan to land",
   arena: "Arena, start to keep",
   memory: "Memory, kept and recalled",
   restart: "Restart fresh",
-  "contract-autorun": "Contract and drift",
 };
 
 const modules = {};
@@ -110,7 +105,6 @@ for (const [name, wrongPassed] of [
   ["arena", 3],
   ["memory", 1],
   ["restart", 1],
-  ["contract-autorun", 3],
 ]) {
   const flow = modules[name];
   for (const item of flow.items) {
@@ -145,7 +139,6 @@ const REFS = [
   { flow: "arena", base: "arena/base", ref: "arena/ref", hidden: "arena/hidden/arena.test.mjs", total: 6 },
   { flow: "memory", base: "memory/base", ref: "memory/ref", hidden: "memory/hidden/memory.test.mjs", total: 3 },
   { flow: "restart", base: "restart/base", ref: "restart/ref", hidden: "restart/hidden/restart.test.mjs", total: 3 },
-  { flow: "contract-autorun", base: "contract-autorun/base", ref: "contract-autorun/ref", hidden: "contract-autorun/hidden/contract.test.mjs", total: 6 },
 ];
 
 for (const spec of REFS) {

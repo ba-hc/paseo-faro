@@ -190,7 +190,8 @@ test("faro.limit-action refuses a paid lane unless the request says you confirme
   const ask = settings({ routeOverrides: { build: "codex/gpt-6.1-astra" }, accounts: [] });
   await limits.schedule(w.paseo, "a1", new Date(NOW + 3600_000).toISOString(), false);
   assert.equal(limits.scheduled("a1"), true);
-  await assert.rejects(() => limits.act(w.paseo, { agentId: "a1", action: "handoff" }, ask), /needs your tap first/);
+  // The refusal a second tap can answer comes back as an answer with `confirm`, so the card can offer that tap.
+  assert.deepEqual(await limits.act(w.paseo, { agentId: "a1", action: "handoff" }, ask), { ok: false, agentId: null, message: "That model bills extra credits. It needs your tap first.", confirm: true });
   assert.equal(w.log.created.length, 0, "nothing was started");
   assert.equal(limits.scheduled("a1"), true, "a refused tap changes nothing");
   assert.equal(w.log.meta.length, 0);

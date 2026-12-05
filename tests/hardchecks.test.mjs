@@ -185,28 +185,8 @@ for (const p of ["src/contest.ts", "src/latest.ts", "README.md", "src/testing-ut
   assert.equal(await S.findDuplicate("/r", "readGlassLevel", [], async () => { throw new Error("exit 1"); }), null);
 }
 
-// ── 5. Edited without reading first ──
+// ── 5. Paths relative to the folder ──
 {
-  const tool = (type, filePath, status = "completed") => ({ item: { type: "tool_call", status, detail: { type, filePath } } });
-  const cwd = "C:\\work\\app";
-  const entries = [
-    tool("read", "C:\\work\\app\\src\\a.ts"),
-    tool("edit", "C:\\work\\app\\src\\a.ts"),
-    tool("edit", "C:\\work\\app\\src\\b.ts"),
-    tool("edit", "C:\\work\\app\\src\\b.ts"),
-    tool("write", "C:\\work\\app\\src\\c.ts"),
-    tool("edit", "C:\\work\\app\\src\\c.ts"),
-    tool("edit", "C:\\work\\app\\src\\d.ts"),
-    tool("edit", "C:\\work\\app\\src\\e.ts", "failed"),
-    { item: { type: "assistant_message", text: "ok" } },
-  ];
-  const known = new Set(["src/d.ts"]);
-  const r = H.blindEdits(entries, known, cwd);
-  assert.deepEqual(r.blind, ["src/b.ts"]);
-  assert.deepEqual(new Set(r.reads), new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]));
-  // The record of earlier turns is tolerated when it's junk.
-  assert.deepEqual(H.readHardFacts({ [H.HARD_META]: { reads: ["a", 3, null], blind: "no", at: 5 } }), { reads: ["a"], blind: [], at: null });
-  assert.deepEqual(H.readHardFacts(null), { reads: [], blind: [], at: null });
   assert.equal(H.relPath("/r/x/a.ts", "/r/x"), "a.ts");
   assert.equal(H.relPath("/elsewhere/a.ts", "/r/x"), "/elsewhere/a.ts");
 }

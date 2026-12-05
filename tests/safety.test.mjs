@@ -11,7 +11,6 @@ const { isTrusted, trustRepo, resetTrust, allowCheck, allowedCheck } = await loa
 const { checkCommand, runnableCheck, runCheck, pendingRepoCommands, invalidateCheck } = await load("/server/check.ts");
 const { projectConfig, readProjectConfig } = await load("/server/project.ts");
 const guard = await load("/server/guard.ts");
-const { listWorktrees } = await load("/server/worktrees.ts");
 
 let hasGit = true;
 try {
@@ -222,40 +221,6 @@ if (hasGit) {
       await rm(repo, { recursive: true, force: true });
     }
     console.log("ok: rewind stays on its branch");
-  }
-
-  // 6. Worktree GC: a base branch git can't compare against is "not merged", never "0 ahead".
-  {
-    const repo = await temp("wt-gc");
-    const g = gitIn(repo);
-    try {
-      g("init", "-q", "-b", "feature");
-      await writeFile(join(repo, "a.txt"), "work only here\n");
-      g("add", ".");
-      g("commit", "-qm", "unpushed work");
-      // origin/HEAD points at a branch that was pruned: rev-list fails.
-      g("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone");
-      const paseo = {
-        workspaces: {
-          list: async () => ({
-            entries: [{ id: "w1", workspaceKind: "worktree", workspaceDirectory: repo, title: "feature", status: "idle", activityAt: "2026-01-01T00:00:00Z" }],
-            pageInfo: { hasMore: false },
-          }),
-        },
-      };
-      const [info] = await listWorktrees(paseo, Date.parse("2026-11-29T00:00:00Z"));
-      assert.equal(info.changed, 0);
-      assert.equal(info.merged, false, "unknown is not merged");
-      assert.equal(info.safe, false, "and never safe to archive");
-      // With a real base that holds the commit, it is merged.
-      g("update-ref", "refs/remotes/origin/gone", "HEAD");
-      const [again] = await listWorktrees(paseo, Date.parse("2026-11-29T00:00:00Z"));
-      assert.equal(again.merged, true);
-      assert.equal(again.safe, true);
-    } finally {
-      await rm(repo, { recursive: true, force: true });
-    }
-    console.log("ok: worktree GC keeps what it can't compare");
   }
 }
 

@@ -103,8 +103,7 @@
 // 96 route-sim    routeSimulate performs no filesystem writes                                        runtime fs monkeypatch           holds
 // 97 contracts    faroSettings defaults round-trip; parse(parse(x)) == parse(x)                      property 600                      holds
 // 98 contracts    faroSettings route globs obey the 200-char / 3-star bounds                          exhaustive defaults               holds
-// 99 contracts    faroAttention defaults round-trip and respect their bounds                         property 400                      holds
-// 100 contracts   ROUTE_PRESETS: 5 unique ids; every patch parses; prefsFromValues round-trips        exhaustive 5 presets              holds
+// 100 contracts   ROUTE_PRESETS: 7 unique ids; every patch parses; prefsFromValues round-trips        exhaustive 7 presets              holds
 // 101 queue       afterTurn advances once, pauses on failure/cancel and a paused queue absorbs       exhaustive outcomes / property    holds
 // 102 queue       moveItem is a permutation and out-of-range moves are no-ops                        property 500                      holds
 // 103 queue       readQueue/queueValue/kickedValue/queueKick round-trip                              property 500                      holds
@@ -129,7 +128,6 @@ const T = await load("/shared/token-pack.ts");
 const K = await load("/shared/worker.ts");
 const S = await load("/shared/route-sim.ts");
 const C = await load("/shared/contracts.ts");
-const A = await load("/shared/attention.ts");
 const Q = await load("/shared/queue.ts");
 const PRESETS = await load("/shared/route-presets.ts");
 
@@ -535,11 +533,13 @@ test("plan: paths, overlap and critic/applyFix", () => {
     ([a, b]) => {
       assert.equal(P.overlapPaths(a, b), P.overlapPaths(b, a));
       for (const x of a) if (P.planPath(x)) assert.ok(P.overlapPaths([x], [x]));
+      // `.` and `./` (a non-blank path with nothing left after planPath) are the whole repo since the review fix: they overlap any path.
+      const scope = (raw) => (!raw.trim() ? null : ((p) => (p === "." ? "" : p))(P.planPath(raw)));
       const direct = a.some((x) => {
-        const p = P.planPath(x);
+        const p = scope(x);
         return b.some((y) => {
-          const q = P.planPath(y);
-          return !!p && !!q && (p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`));
+          const q = scope(y);
+          return p !== null && q !== null && (p === "" || q === "" || p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`));
         });
       });
       assert.equal(P.overlapPaths(a, b), direct);
@@ -907,8 +907,8 @@ test("router: lanes, globs, ranking and picks", () => {
   );
 
   // route-presets round-trip and settings merge.
-  assert.equal(PRESETS.ROUTE_PRESETS.length, 5);
-  assert.equal(new Set(PRESETS.ROUTE_PRESETS.map((p) => p.id)).size, 5);
+  assert.equal(PRESETS.ROUTE_PRESETS.length, 7);
+  assert.equal(new Set(PRESETS.ROUTE_PRESETS.map((p) => p.id)).size, 7);
   for (const preset of PRESETS.ROUTE_PRESETS) {
     const parsed = C.faroSettings.schema.parse(preset.patch);
     assert.ok(parsed.routeBlocked.length <= 16);
@@ -1579,14 +1579,6 @@ test("contracts: defaults round-trip and preset/queue laws", () => {
   assert.equal(C.faroSettings.schema.safeParse({ routeBlocked: ["****"] }).success, false);
   assert.equal(C.faroSettings.schema.safeParse({ routeWorkhorses: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q"] }).success, false);
 
-  const attention = A.faroAttention.schema.parse({});
-  assert.deepEqual(A.faroAttention.schema.parse(attention), attention);
-  assert.equal(attention.motion, "full");
-  assert.equal(attention.brake, 600);
-  assert.deepEqual(attention.queue, []);
-  assert.equal(A.faroAttention.schema.safeParse({ brake: 5001 }).success, false);
-  assert.equal(A.faroAttention.schema.safeParse({ queue: Array.from({ length: 13 }, () => ({ id: "x", text: "t", at: "a" })) }).success, false);
-
   // Partial settings inputs are all fixed points of parse.
   const partialGen = g.record({
     routeStrategy: g.oneOf("balanced", "quality", "saver"),
@@ -1606,16 +1598,6 @@ test("contracts: defaults round-trip and preset/queue laws", () => {
       assert.deepEqual(C.faroSettings.schema.parse(parsed), parsed);
     },
     { runs: 600, seed: 0xb4c5d6 + 34 },
-  );
-
-  forAll(
-    "attention idempotence",
-    g.record({ motion: g.oneOf("full", "calm", "reduced"), soundNeeds: g.oneOf("chime", "knock", "off"), brake: g.nat(5000), island: g.oneOf("always", "needed", "off") }),
-    (partial) => {
-      const parsed = A.faroAttention.schema.parse(partial);
-      assert.deepEqual(A.faroAttention.schema.parse(parsed), parsed);
-    },
-    { runs: 400, seed: 0xc5d6e7 + 35 },
   );
 
   forAll(

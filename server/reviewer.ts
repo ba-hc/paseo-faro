@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { faroState } from "./state";
 import { normPath } from "../shared/path";
 import { compressCheckOutput } from "../shared/compress";
+import { commandBroke } from "../shared/vacuous";
 import {
   findingId,
   fingerprint,
@@ -420,7 +421,8 @@ const defaultExec: ReproExec = (cmd, args, opts) => {
 
 /**
  * Runs a finding's `repro_cmd` to see whether it shows the problem: `proven: true` when it fails (a
- * repro fails while the bug is there), false when it passes, null when it wasn't run. It runs only
+ * repro fails while the bug is there), false when it passes, null when it wasn't run or the command
+ * itself was broken (no such test file, a runner that found nothing). It runs only
  * when `trusted` is true and the command is a plain test or type-check invocation (no chaining,
  * pipes, redirects, expansion, eval flags or paths outside `cwd`), in `cwd`, for at most two minutes.
  */
@@ -441,6 +443,8 @@ export async function verifyReviewRepro(
     const proof = compressCheckOutput(`${run.stdout}\n${run.stderr}`, { maxChars: 600, maxLines: 16, runner: cmd }).text;
     if (run.timedOut) return { ...finding, proven: null, reason: `timed out after ${Math.round(timeoutMs / 1000)}s`, proof };
     if (run.code === null) return { ...finding, proven: null, reason: "it couldn't be started", proof };
+    // A non-zero exit shows the problem only when the command ran: a missing test file or a runner that found nothing exits non-zero too.
+    if (run.code !== 0 && commandBroke(`${run.stdout}\n${run.stderr}`, cmd)) return { ...finding, proven: null, reason: "the command itself failed", proof };
     return { ...finding, proven: run.code !== 0, reason: run.code !== 0 ? `exits ${run.code}: the problem shows` : "passes: the problem doesn't show", proof };
   } catch (error) {
     return { ...finding, proven: null, reason: `it couldn't be run: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };

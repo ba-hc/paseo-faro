@@ -127,28 +127,6 @@ const { inBatches } = await load("server/batch.ts");
 }
 console.log("ok: inBatches");
 
-// ── Insights counters ──
-const { insights } = await load("server/insights.ts");
-const { insightLine } = await load("shared/insights.ts");
-insights.reset();
-const now = Date.parse("2026-11-29T12:00:00Z");
-insights.record("delegations", 4, now);
-insights.record("workhorse", 3, now);
-insights.record("localChecks", 2, now - 86400_000);
-insights.record("localPasses", 1, now - 86400_000);
-insights.record("handoffs", 1, now - 10 * 86400_000);
-{
-  const week = insights.summary(7, now);
-  assert.equal(week.delegations, 4);
-  assert.equal(week.localChecks, 2);
-  assert.equal(week.handoffs, 0, "older than the window");
-  const line = insightLine(week);
-  assert.match(line, /75% of 4 delegations/);
-  assert.match(line, /2 checks without a model \(1 passed\)/);
-}
-insights.reset();
-console.log("ok: insights");
-
 // ── slugify lives in shared ──
 const { slugify } = await load("shared/slug.ts");
 assert.equal(slugify("Mi Proyecto Ñandú!"), "mi-proyecto-nandu");

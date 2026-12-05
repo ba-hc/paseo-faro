@@ -35,7 +35,7 @@ export function isStep(value: unknown): value is OnboardingStep {
 
 // ── Choices ───────────────────────────────────────────────────────────────────────────────────
 
-export const ROUTING_PRESETS = ["balanced", "saver", "free", "frontier"] as const;
+export const ROUTING_PRESETS = ["balanced", "neon", "saver", "free", "frontier"] as const;
 export type RoutingPreset = (typeof ROUTING_PRESETS)[number];
 export type Appearance = "light" | "dark" | "auto";
 /** Smooth plays every effect (the "full" Motion setting); Reduced keeps fades only. */
@@ -53,6 +53,7 @@ export type Density = FaroValues["density"];
 
 export const PRESET_COPY: Readonly<Record<RoutingPreset, { label: string; hint: string; icon: string }>> = {
   balanced: { label: "Balanced", hint: "Cheap models build, frontier models plan and review.", icon: "Scale" },
+  neon: { label: "Neon + Opus", hint: "Antigravity Neon leads; Opus 5.5 & Fable take hard jobs; DeepSeek & $0 swarms.", icon: "Cpu" },
   saver: { label: "Saver", hint: "Flash models first, a wider quota reserve, hand-offs on.", icon: "Coins" },
   free: { label: "All-Free", hint: "Only $0 OpenCode models; plans you pay for stay as they are.", icon: "Sparkle" },
   frontier: { label: "Frontier", hint: "The strongest model for every task, a thin reserve.", icon: "Rocket" },
@@ -69,7 +70,31 @@ export type PresetRouting = {
   notifyPace: boolean;
   crew: CrewChoice;
   cascade: CascadePosture;
+  /** Workhorse globs the preset writes; absent leaves the user's own. */
+  routeWorkhorses?: string[];
+  /** Per-kind pins the preset writes; absent leaves the user's own. */
+  routeOverrides?: FaroValues["routeOverrides"];
 };
+
+/**
+ * 1.26.1 "Neon + Opus": a Claude Team plan, Gemini AI Pro (Antigravity) and OpenCode Go/Free side by
+ * side. Gemini Neon plans and designs, Fable reviews, Opus at xhigh takes hard bugs; Opus/Sonnet,
+ * DeepSeek Flash (and its $0 twin) and Gemini Hydrogen carry builds. A pin whose CLI is missing
+ * (no `agy`) falls back to normal routing.
+ */
+export const NEON_OVERRIDES: Readonly<Record<string, string>> = {
+  plan: "antigravity*/*neon*",
+  ui: "antigravity*/*neon*",
+  review: "claude/claude-fable-*",
+  debug: "claude/claude-opus-*@xhigh",
+};
+export const NEON_WORKHORSES: readonly string[] = [
+  "claude/claude-opus-*@medium",
+  "claude/claude-sonnet-*@xhigh",
+  "opencode/opencode-go/deepseek-*-flash@max",
+  "opencode/opencode/deepseek-*-flash-free@max",
+  "antigravity*/*hydrogen*",
+];
 
 /**
  * What each preset means in settings. OpenCode spend never goes above "cheap" from a preset, even on
@@ -77,6 +102,19 @@ export type PresetRouting = {
  */
 export function presetRoutingValues(preset: RoutingPreset): PresetRouting {
   switch (preset) {
+    case "neon":
+      return {
+        routeStrategy: "balanced",
+        routeReserve: 10,
+        routeOpencode: "go",
+        routeSpend: "cheap",
+        autoHandoff: "all",
+        notifyPace: true,
+        crew: "orchestrator",
+        cascade: "balanced",
+        routeOverrides: { ...NEON_OVERRIDES },
+        routeWorkhorses: [...NEON_WORKHORSES],
+      };
     case "saver":
       return { routeStrategy: "saver", routeReserve: 20, routeOpencode: "go", routeSpend: "cheap", autoHandoff: "all", notifyPace: true, crew: "orchestrator", cascade: "fast-first" };
     case "free":
@@ -90,8 +128,10 @@ export function presetRoutingValues(preset: RoutingPreset): PresetRouting {
 }
 
 /** The preset today's settings look most like, so the wizard opens on what you already have. */
-export function presetFromValues(values: Pick<FaroValues, "routeStrategy" | "routeSpend">): RoutingPreset {
+export function presetFromValues(values: Pick<FaroValues, "routeStrategy" | "routeSpend"> & { routeOverrides?: FaroValues["routeOverrides"] }): RoutingPreset {
   if (values.routeSpend === "free") return "free";
+  // Neon pins planning on Gemini Neon; nothing else writes that.
+  if (values.routeStrategy !== "quality" && values.routeSpend !== "any" && values.routeOverrides?.plan === NEON_OVERRIDES.plan) return "neon";
   if (values.routeStrategy === "quality") return "frontier";
   if (values.routeStrategy === "saver") return "saver";
   return "balanced";
@@ -136,6 +176,7 @@ export type OnboardingValues = Pick<
   | "genUi"
   | "routeStrategy"
   | "routeSpend"
+  | "routeOverrides"
   | "notifyPace"
   | "autoChecks"
   | "density"
@@ -157,7 +198,7 @@ export type OnboardingDevice = {
 export function defaultOnboardingDraft(values: Partial<OnboardingValues> | null | undefined, device: OnboardingDevice | null | undefined = {}): OnboardingDraft {
   const v = values ?? {};
   const d = device ?? {};
-  const preset = presetFromValues({ routeStrategy: v.routeStrategy ?? "balanced", routeSpend: v.routeSpend ?? "cheap" });
+  const preset = presetFromValues({ routeStrategy: v.routeStrategy ?? "balanced", routeSpend: v.routeSpend ?? "cheap", routeOverrides: v.routeOverrides });
   return {
     themeFamily: d.themeFamily ?? null,
     appearance: d.appearance ?? "auto",
@@ -198,6 +239,8 @@ export type SettingsPatch = Partial<
     | "routeOpencode"
     | "routeSpend"
     | "autoHandoff"
+    | "routeWorkhorses"
+    | "routeOverrides"
     | "notifyPace"
     | "autoRoute"
     | "autoChecks"
@@ -287,6 +330,11 @@ export function onboardingPatch(draft: OnboardingDraft): OnboardingPatch {
     autoResume: draft.watchdog,
     outage: draft.watchdog ? "retry" : "off",
   };
+  // Only Neon carries its own pins and workhorses; the other presets leave the user's as they are.
+  if (draft.preset === "neon") {
+    if (p.routeWorkhorses) settings.routeWorkhorses = [...p.routeWorkhorses];
+    if (p.routeOverrides) settings.routeOverrides = { ...p.routeOverrides };
+  }
   return {
     settings,
     device: { language: draft.language },

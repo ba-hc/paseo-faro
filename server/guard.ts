@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { normPath } from "../shared/path";
+import { recordUntracked } from "./created";
 import { git } from "./git";
 
 /**
@@ -122,14 +123,6 @@ export class Thrash {
   }
 }
 
-/** What the steer buttons send. Short, so they read as the user's own nudge. */
-export const STEERS = {
-  premise:
-    "Stop patching. The last three turns changed the same files and the same check is still red, so the approach is wrong, not the details. Question the premise: re-read the failing output from scratch, list what you assumed, test the weakest assumption first, and only then change code.",
-  rethink:
-    "Pause here and don't edit anything yet. Write down what you have tried, why each attempt failed, and two different ways forward with their risks. Then ask me which one to take.",
-} as const;
-
 // ── Workhorse in trouble ───────────────────────────────────────────────────────────────────────
 
 export type WorkerStatus = "DONE" | "DONE_WITH_CONCERNS" | "NEEDS_CONTEXT" | "BLOCKED";
@@ -187,23 +180,16 @@ export function overlaps(mine: Touch, others: Iterable<Touch>, windowMs = TOUCH_
   return out;
 }
 
-export function coordinatePrompt(others: ReadonlyArray<{ title: string; files: readonly string[] }>): string {
-  const lines = others.map((o) => `- "${o.title}": ${o.files.slice(0, 8).join(", ")}`);
-  return [
-    "Another agent in this folder edited the same files during your last turn:",
-    ...lines,
-    "Before editing them again, re-read them from disk, keep its changes, and add a line to plan.md saying which files you own from now on.",
-  ].join("\n");
-}
-
 // ── Checkpoints ────────────────────────────────────────────────────────────────────────────────
 
 /**
  * The tree before a turn: HEAD plus, when the tree was dirty, a dangling stash commit holding it,
  * and the branch that was checked out (null on a detached HEAD). `branch` is undefined only on a
- * checkpoint an older Faro wrote, which can't say which branch it was taken on.
+ * checkpoint an older Faro wrote, which can't say which branch it was taken on. `untracked` is the
+ * blob that lists the untracked, non-ignored files there were (see created.ts): without it a restore
+ * can't tell which files the turn created.
  */
-export type Checkpoint = { at: string; head: string; stash: string | null; cwd: string; branch?: string | null };
+export type Checkpoint = { at: string; head: string; stash: string | null; cwd: string; branch?: string | null; untracked?: string };
 
 /** A branch name as `git symbolic-ref --short` prints it; anything else isn't trusted from metadata. */
 const BRANCH = /^(?!-)(?!.*\.\.)[\w./@+-]{1,200}$/;
@@ -214,7 +200,14 @@ export function readCheckpoint(value: unknown): Checkpoint | null {
   if (typeof v.at !== "string" || typeof v.head !== "string" || typeof v.cwd !== "string") return null;
   if (!/^[0-9a-f]{7,40}$/i.test(v.head) || (v.stash != null && !/^[0-9a-f]{7,40}$/i.test(v.stash))) return null;
   if (v.branch != null && (typeof v.branch !== "string" || !BRANCH.test(v.branch))) return null;
-  return { at: v.at, head: v.head, stash: v.stash ?? null, cwd: v.cwd, ...(v.branch !== undefined ? { branch: v.branch } : {}) };
+  return {
+    at: v.at,
+    head: v.head,
+    stash: v.stash ?? null,
+    cwd: v.cwd,
+    ...(v.branch !== undefined ? { branch: v.branch } : {}),
+    ...(typeof v.untracked === "string" && /^[0-9a-f]{7,40}$/i.test(v.untracked) ? { untracked: v.untracked } : {}),
+  };
 }
 
 /** The checked-out branch, or null on a detached HEAD. */
@@ -225,16 +218,19 @@ export async function currentBranch(cwd: string): Promise<string | null> {
 
 /**
  * `git stash create` writes a commit for the dirty tree without touching it, the index or the
- * stash list: invisible until a rewind needs it. Untracked files are not in it.
+ * stash list: invisible until a rewind needs it. Untracked files are not in it; their names are
+ * listed alongside (unless `untracked` is false, as for an undo point), to tell later which files a
+ * turn created.
  */
-export async function takeCheckpoint(cwd: string, at = new Date().toISOString()): Promise<Checkpoint | null> {
+export async function takeCheckpoint(cwd: string, at = new Date().toISOString(), opts: { untracked?: boolean } = {}): Promise<Checkpoint | null> {
   if (!isAbsolute(cwd)) return null;
   try {
     const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
     if (!head) return null;
     const branch = await currentBranch(cwd);
-    const stash = (await git(cwd, ["stash", "create", "Faro checkpoint"])).trim() || null;
-    return { at, head, stash, cwd, branch };
+    // Together: the list is bounded to 1.5 s, and a turn start never waits for the two one after the other.
+    const [made, untracked] = await Promise.all([git(cwd, ["stash", "create", "Faro checkpoint"]), opts.untracked === false ? null : recordUntracked(cwd)]);
+    return { at, head, stash: made.trim() || null, cwd, branch, ...(untracked ? { untracked } : {}) };
   } catch {
     return null;
   }
@@ -243,7 +239,8 @@ export async function takeCheckpoint(cwd: string, at = new Date().toISOString())
 /**
  * Puts tracked files back as they were before the turn. What is there now is first saved as a
  * real stash entry ("Faro: before rewind"), so a rewind is itself undoable with `git stash pop`;
- * commits the turn made stay reachable from the reflog. Files the turn created stay put.
+ * commits the turn made stay reachable from the reflog. Files the turn created stay put here;
+ * `Rewinds.restore` moves them out when asked (see created.ts).
  */
 export async function rewindTo(cp: Checkpoint): Promise<string> {
   // `reset --hard` moves whatever branch is checked out: rewinding on another branch would point
@@ -302,12 +299,14 @@ export async function pinCheckpoint(cp: Checkpoint, name: string): Promise<void>
   const base = `refs/faro/ckpt/${refPart(name)}`;
   await git(cp.cwd, ["update-ref", `${base}/head`, cp.head]);
   if (cp.stash) await git(cp.cwd, ["update-ref", `${base}/stash`, cp.stash]);
+  // The list of untracked files is a blob: a ref to it keeps it, like the commits.
+  if (cp.untracked) await git(cp.cwd, ["update-ref", `${base}/untracked`, cp.untracked]).catch((error) => console.error("Faro: pin untracked list:", error));
 }
 
 /** Lets go of what `pinCheckpoint` kept. */
 export async function unpinCheckpoint(cwd: string, name: string): Promise<void> {
   const base = `refs/faro/ckpt/${refPart(name)}`;
-  for (const part of ["head", "stash"]) await git(cwd, ["update-ref", "-d", `${base}/${part}`]).catch(() => undefined);
+  for (const part of ["head", "stash", "untracked"]) await git(cwd, ["update-ref", "-d", `${base}/${part}`]).catch(() => undefined);
 }
 
 /** Commits made since `head`, which a restore to it moves the branch back over. Zero when git can't say. */
@@ -346,7 +345,7 @@ export async function checkpointAlive(cp: Checkpoint): Promise<boolean> {
  * the same, and what is there then is saved as a stash first).
  */
 export async function rewindWithUndo(cp: Checkpoint): Promise<{ message: string; undo: Checkpoint | null }> {
-  const undo = await takeCheckpoint(cp.cwd);
+  const undo = await takeCheckpoint(cp.cwd, undefined, { untracked: false });
   const message = await rewindTo(cp);
   return { message, undo };
 }

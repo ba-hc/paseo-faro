@@ -23,7 +23,7 @@ model judge**: every score is computed by code from fixtures with known answers.
 - `plain`: the same job done by one `opencode run --agent build -m opencode-go/deepseek-v4.1-flash#max --format json --auto`
   in the same kind of folder, with the task tool disabled
   (`OPENCODE_CONFIG_CONTENT='{"agent":{"build":{"tools":{"task":false},"permission":{"task":"deny"}}}}'`, `PASEO_HOME` unset).
-  When the Faro flow answers a question (council, review, critic, analyzers), the plain arm gets the same
+  When the Faro flow answers a question (council, routing), the plain arm gets the same
   question as a prompt and must answer in the same machine-readable format.
 
 ## Flow module (`bench/flows/flows/<id>.mjs`, ESM, no dependencies beyond Node built-ins)
@@ -31,7 +31,7 @@ model judge**: every score is computed by code from fixtures with known answers.
 ```js
 export default {
   id: "council",                       // unique, kebab-case, = file name
-  title: "Council rounds",             // the FLOWS.md heading it covers
+  title: "Council rounds",             // the heading it covers, in docs/FLOWS.md or docs/archive/FLOWS-1.x.md
   kind: "quality",                     // "quality": both arms, scored. "smoke": faro arm only, asserted.
   limitS: 600,                         // per arm per item, at most 900
   items: [{ id: "q1", /* any data */ }],

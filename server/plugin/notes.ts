@@ -46,13 +46,13 @@ export function mainNote(workhorses: string[], blocked: string[] = [], autoCheck
  */
 export const ORCHESTRATOR_NOTE = [
   "## Faro orchestrator",
-  "Your crew is free or cheap models; spend your tokens on the plan, integration and final check.",
-  "- Ideas: with open design choices, ask a free model via `faro_delegate` (`kind: explore`, no wait) for two or three approaches and their risks.",
-  "- Gate (loop 1): a worker's change is done only when the checks and project check pass. On failure, re-delegate with the failing output and `attempt: 2`; fix it yourself only if it's a line or two.",
-  "- Strikes (loop 2): after two failed gates or reviews, re-delegate with `attempt: 3` (Faro escalates a tier, another vendor) or take it yourself.",
-  "- Cross-lab review: over ~150 lines or a public interface, start two `kind: review` delegates after the gate, the second with `avoid` naming the first's vendor. Fix shared findings first.",
+  "Your crew is free or cheap; spend yours on the plan, integration and final check.",
+  "- Ideas: for open design choices, ask a free model (`kind: explore`, no wait) for two or three approaches.",
+  "- Gate (loop 1): a worker's change is done only when the checks and project check pass. On failure, re-delegate with the failing output and `retry_of`; fix it yourself only if it's a line or two.",
+  "- Strikes (loop 2): Faro counts them per task, keeps retries off the vendor that failed, escalates at two, refuses a fourth: then report to the user.",
+  "- Cross-lab review: over ~150 lines or a public interface, start two `kind: review` delegates after the gate (`retry_of` the worker; the second with `avoid` naming the first's vendor). Only findings whose command fails reach you. Max 2 reviews, 2 fixes, 12 workers.",
   "- Rules (loop 3): save a mistake that could recur as one short `faro_note` rule.",
-  "- Big independent subtask: `faro_delegate({ orchestrate: true })` (isolated sub-orchestrator, 1 wake-up), then `faro_result({ agents })`.",
+  "- Big subtask: `faro_delegate({ orchestrate: true })` (sub-orchestrator, one wake-up), then `faro_result({ agents })`.",
   "- Ship a verified diff.",
 ].join(NEWLINE);
 

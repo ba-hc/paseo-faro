@@ -4,7 +4,6 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (p) => import(pathToFileURL(root + p).href);
 
 const { billingOf, costsExtra, BILLING_BADGE, BILLING_HINT } = await load("/shared/billing.ts");
-const { effortBars, snapStop, vendorsOf, bubbledPress } = await load("/client/logic.ts");
 
 const lane = (provider, model, tier = "max", modelLabel = "") => ({ provider, model, modelLabel, tier });
 
@@ -44,44 +43,6 @@ const lane = (provider, model, tier = "max", modelLabel = "") => ({ provider, mo
     assert.ok(BILLING_BADGE[k] && BILLING_HINT[k], k);
     assert.doesNotMatch(BILLING_BADGE[k] + BILLING_HINT[k], /[$€£]|\d/, `${k} names no figure`);
   }
-}
-
-// 5. Effort bars: lowest lights one, highest lights all, none without a choice.
-{
-  const five = ["low", "medium", "high", "xhigh", "max"];
-  assert.deepEqual(five.map((e) => effortBars(five, e)), [1, 2, 3, 3, 4]);
-  assert.deepEqual(["low", "high"].map((e) => effortBars(["low", "high"], e)), [1, 4]);
-  assert.equal(effortBars(["medium"], "medium"), 0, "a single option is no choice");
-  assert.equal(effortBars(five, null), 0);
-  assert.equal(effortBars(five, "turbo"), 0, "an effort the model doesn't list");
-  assert.equal(effortBars(five, "max", 3), 3);
-}
-
-// 6. The slider snaps to the nearest stop and never leaves the track.
-{
-  assert.equal(snapStop(0, 5), 0);
-  assert.equal(snapStop(1, 5), 4);
-  assert.equal(snapStop(0.49, 5), 2);
-  assert.equal(snapStop(0.12, 5), 0);
-  assert.equal(snapStop(0.13, 5), 1);
-  assert.equal(snapStop(-3, 5), 0);
-  assert.equal(snapStop(7, 5), 4);
-  assert.equal(snapStop(Number.NaN, 5), 0);
-  assert.equal(snapStop(0.9, 1), 0);
-}
-
-// 7. Vendor chips: each vendor once, in list order.
-{
-  assert.deepEqual(vendorsOf(["anthropic", "openai", "anthropic", "", "opencode", "openai"]), ["anthropic", "openai", "opencode"]);
-  assert.deepEqual(vendorsOf([]), []);
-}
-
-// 8. A row ignores only the press that came with its inner button's click.
-{
-  assert.equal(bubbledPress(1_000, 0), false, "no inner press recorded");
-  assert.equal(bubbledPress(1_050, 1_000), true);
-  assert.equal(bubbledPress(1_200, 1_000), false, "a later click is the user's own");
-  assert.equal(bubbledPress(900, 1_000), false, "clock went backwards");
 }
 
 console.log("v192: ok");

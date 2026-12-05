@@ -23,10 +23,8 @@ const Hive = await load("/shared/hive.ts");
 const Arena = await load("/server/arena.ts");
 const Router = await load("/shared/router.ts");
 const Track = await load("/shared/track.ts");
-const Spend = await load("/server/spend.ts");
 const Turns = await load("/server/turns.ts");
 const Token = await load("/shared/token-pack.ts");
-const TokenPack = await load("/server/token-pack.ts");
 const Fleet = await load("/server/fleet.ts");
 const Roles = await load("/server/roles.ts");
 const Notes = await load("/server/plugin/notes.ts");
@@ -34,18 +32,12 @@ const Worker = await load("/shared/worker.ts");
 const Backoff = await load("/server/swarm/backoff.ts");
 const Limits = await load("/server/limits.ts");
 const Accounts = await load("/shared/accounts.ts");
-const ApproveShared = await load("/shared/approve.ts");
-const Approve = await load("/server/approve.ts");
 const Trust = await load("/server/trust.ts");
 const Lab = await load("/server/lab.ts");
-const ProblemsServer = await load("/server/problems.ts");
 const Hard = await load("/server/hardchecks.ts");
 const Actions = await load("/server/actions.ts");
-const Ship = await load("/server/ship.ts");
-const Visual = await load("/server/visual.ts");
 const Handoff = await load("/server/handoff.ts");
 const Pr = await load("/server/pr.ts");
-const MissionPr = await load("/server/mission-pr.ts");
 const Problems = await load("/shared/problems.ts");
 const House = await load("/shared/house.ts");
 const Conflicts = await load("/shared/conflicts.ts");
@@ -53,11 +45,7 @@ const Git = await load("/server/git.ts");
 const Twice = await load("/shared/twice.ts");
 const faroState = (await load("/server/state.ts")).faroState;
 const Contracts = await load("/shared/contracts.ts");
-const PinContracts = await load("/shared/pin-contracts.ts");
-const I18n = await load("/server/i18n-pack.ts");
 
-const PACK = TokenPack.DEFAULT_TOKEN_PACK;
-const HAIKU = Token.specFor(PACK, "claude-haiku-5-5");
 
 // ── Helpers ────────────────────────────────────────────────────────────────────────────────────
 const made = [];
@@ -675,59 +663,6 @@ test("1.21 roles: every worker role is a worker, with no main-agent tools", () =
   assert.equal(Contracts.WORKER_ROLES.has(Contracts.ROLE_CAPTAIN), false);
 });
 
-test("1.21 spend: every hive and arena agent is booked under its own flow", () => {
-  const agents = g.record({
-    role: g.oneOf(null, "hive", "swarm", "judge", "council", "council-chair", "critic", "captain", "other"),
-    autorun: g.bool(),
-    schedule: g.bool(),
-    harvest: g.bool(),
-    councilId: g.bool(),
-    swarmId: g.bool(),
-    delegatedBy: g.bool(),
-    parent: g.bool(),
-    inLabels: g.bool(),
-  });
-  forAll(
-    "flowOf",
-    agents,
-    (a) => {
-      const metadata = {
-        ...(a.autorun ? { "faro.autorun": {} } : {}),
-        ...(a.schedule ? { "faro.schedule": {} } : {}),
-        ...(a.harvest ? { "faro.harvest": {} } : {}),
-        ...(a.councilId ? { "faro.council.id": "c1" } : {}),
-        ...(a.swarmId ? { "faro.swarm.id": "s1" } : {}),
-        ...(a.delegatedBy ? { "faro.delegatedBy": "lead" } : {}),
-        ...(!a.inLabels && a.role ? { "faro.role": a.role } : {}),
-      };
-      const labels = a.inLabels && a.role ? { "faro/role": a.role } : null;
-      const want = a.autorun
-        ? "auto-run"
-        : a.schedule
-          ? "schedule"
-          : a.harvest
-            ? "someday"
-            : a.councilId || a.role === "council" || a.role === "council-chair"
-              ? "council"
-              : a.role === "hive"
-                ? "swarm"
-                : a.swarmId || a.role === "swarm" || a.role === "judge"
-                  ? "arena"
-                  : a.role === "critic"
-                    ? "critic"
-                    : a.role === "captain"
-                      ? "captain"
-                      : a.delegatedBy
-                        ? "delegated"
-                        : a.parent
-                          ? "thread"
-                          : "chat";
-      assert.equal(Spend.flowOf({ metadata, labels, parentAgentId: a.parent ? "p" : null }), want);
-    },
-    { runs: 160, seed: 121004 },
-  );
-});
-
 test("1.21 track: only a changed, verified turn counts as verified; learned nudges stay bounded", () => {
   forAll(
     "signalOfVerdict",
@@ -777,52 +712,6 @@ test("1.21 turns: every Haiku spelling gets a compact window at or below 90K", (
     },
     { runs: 120, seed: 121007 },
   );
-});
-
-test("1.21 token: Haiku bills 5x only when the input side passes 100K, cache reads included", () => {
-  const usage = g.record({
-    input: g.int(0, 200_000),
-    output: g.int(0, 200_000),
-    cacheRead: g.int(0, 200_000),
-    cacheWrite5m: g.int(0, 200_000),
-    cacheWrite1h: g.int(0, 200_000),
-  });
-  forAll(
-    "priceUsage",
-    usage,
-    (u) => {
-      const price = Token.priceUsage(HAIKU, u);
-      const inputSide = u.input + u.cacheRead + u.cacheWrite5m + u.cacheWrite1h;
-      assert.equal(price.inputTokens, inputSide);
-      assert.equal(price.tokens, inputSide + u.output);
-      assert.equal(price.longContext, inputSide > 100_000);
-      assert.equal(price.multiplier, inputSide > 100_000 ? 5 : 1);
-      assert.equal(price.usd, Token.priceUsage(HAIKU, u).usd);
-      const sum = price.input + price.output + price.cacheRead + price.cacheWrite5m + price.cacheWrite1h;
-      assert.ok(Math.abs(sum - price.usd) < 1e-9, `${sum} != ${price.usd}`);
-      for (const key of ["input", "output", "cacheRead", "cacheWrite5m", "cacheWrite1h"]) assert.ok(price[key] >= 0, key);
-    },
-    { runs: 180, seed: 121008 },
-  );
-  const free = Token.specFor(PACK, "minimax:free");
-  assert.ok(free);
-  const priced = Token.priceUsage(free, { input: 999, output: 999, cacheRead: 999 });
-  assert.equal(priced.usd, 0);
-  assert.equal(priced.free, true);
-  assert.equal(Token.priceUsage(null, { input: 10 }).usd, null);
-});
-
-test("1.21 token: compaction takes the tighter of the configured window and the model's own", () => {
-  const configs = [0, 1_000, 50_000, 90_000, 100_000, 200_000, 500_000];
-  const models = ["claude-haiku-5-5", "claude-sonnet-5-5", "unknown-model"];
-  exhaustive("compactionWindow", product(models, configs), ([name, configured]) => {
-    const spec = Token.specFor(PACK, name);
-    const cap = spec ? Number(spec.compactAt ?? 0) : 0;
-    const want = configured > 0 && cap > 0 ? Math.min(configured, cap) : cap || configured;
-    assert.equal(Token.compactionWindow(spec, configured), want);
-    if (spec && cap > 0) assert.ok(Token.compactionWindow(spec, configured) <= cap);
-  });
-  assert.equal(Token.compactionWindow(HAIKU, 200_000), 90_000);
 });
 
 test("1.21 token: the offline estimate is deterministic, never negative, and grows with text", () => {
@@ -1037,83 +926,6 @@ test("1.23 routing: a review ignores one busy agent on a plan but not two", () =
   });
 });
 
-// ── 1.23 roadmap: approvals pause rather than loop, and only a confident judge is obeyed ───────
-
-test("1.23 approvals: three blocks pause, an approval resets the streak, and the log keeps 30", () => {
-  const sequences = g.array(g.oneOf("ok", "no", "ask"), 40);
-  forAll(
-    "record",
-    sequences,
-    (seq) => {
-      let state = ApproveShared.EMPTY;
-      let blocks = 0;
-      let paused = false;
-      for (let i = 0; i < seq.length; i++) {
-        const v = seq[i];
-        const entry = { req: String(i), at: "", cmd: "cmd", v, r: 0, why: "", by: "rules", card: "" };
-        const { next, pausedNow } = ApproveShared.record(state, entry);
-        blocks = v === "no" ? blocks + 1 : v === "ok" ? 0 : blocks;
-        const nowPaused = paused || blocks >= ApproveShared.PAUSE_AFTER;
-        assert.deepEqual({ blocks, paused: nowPaused }, { blocks: next.blocks, paused: next.paused });
-        assert.equal(pausedNow, nowPaused && !paused);
-        paused = nowPaused;
-        assert.equal(next.log.length, Math.min(i + 1, ApproveShared.LOG_MAX));
-        assert.deepEqual(next.log.at(-1), entry);
-        assert.equal(state.log.length, Math.min(i, ApproveShared.LOG_MAX), "record does not mutate the old state");
-        state = next;
-      }
-    },
-    { runs: 100, seed: 123005 },
-  );
-});
-
-test("1.23 approvals: a judge is obeyed only when it is sure, and unsure or silent asks you", () => {
-  const cases = [
-    null,
-    { choice: "approve", confidence: null },
-    { choice: "approve", confidence: 0.5 },
-    { choice: "approve", confidence: 0.75 },
-    { choice: "approve", confidence: 1 },
-    { choice: "block", confidence: 0.9 },
-    { choice: "block", confidence: 0.2 },
-    { choice: "ask", confidence: 1 },
-  ];
-  exhaustive("fromJudge", cases, (answer) => {
-    const out = ApproveShared.fromJudge(answer);
-    if (!answer) return assert.equal(out.v, "ask");
-    const sure = (answer.confidence ?? 1) >= 0.75;
-    const want = answer.choice === "approve" && sure ? "ok" : answer.choice === "block" && sure ? "no" : "ask";
-    assert.equal(out.v, want);
-    assert.ok([0, 1, 2].includes(out.r));
-  });
-});
-
-test("1.23 approvals: an edit inside the project is routine, one outside or on a secrets file is not", () => {
-  const child = g.array(g.oneOf("src", "lib", "feature.ts", "a.test.ts"), 3);
-  forAll(
-    "triage inside",
-    child,
-    (parts) => {
-      const file = `./${parts.join("/")}`;
-      assert.equal(ApproveShared.triage({ file, cwd: "/repo", command: null }).v, "ok", file);
-      assert.equal(ApproveShared.triage({ file: file.replace(/\//g, "\\"), cwd: "/repo", command: null }).v, "ok", file);
-    },
-    { runs: 80, seed: 123006 },
-  );
-  forAll(
-    "triage outside",
-    child,
-    (parts) => {
-      const file = parts.join("/");
-      for (const outside of [`../${file}`, `/other/${file}`, `../../${file}`]) assert.equal(ApproveShared.triage({ file: outside, cwd: "/repo", command: null }).v, "ask", outside);
-      assert.equal(ApproveShared.triage({ file: ".env", cwd: "/repo", command: null }).v, "ask");
-      assert.equal(ApproveShared.triage({ file: null, cwd: "/repo", command: null }).v, "ask");
-    },
-    { runs: 80, seed: 123007 },
-  );
-  assert.equal(ApproveShared.triage({ file: "C:\\Repo\\src\\a.ts", cwd: "C:\\Repo", command: null }).v, "ok");
-  assert.equal(ApproveShared.triage({ file: "c:\\repo\\SRC\\a.ts", cwd: "C:\\Repo", command: null }).v, "ok");
-});
 // ── F1/F2: hashes, plan paths, PATH lists and enterprise PR URLs ───────────────────────────────
 
 test("F1 trust: CRLF and LF command files hash the same, and the order of files does not matter", () => {
@@ -1167,31 +979,6 @@ test("F3 planPath: normalization is idempotent, folds separators and case, and o
     { runs: 120, seed: 124002 },
   );
   assert.equal(Plan.planPath("./src\\Feature.ts/"), process.platform === "win32" ? "src/feature.ts" : "src/Feature.ts");
-});
-
-test("F2 paths: pathDirs keeps quoted separators and root drives intact", () => {
-  const win = g.array(g.record({ dir: g.oneOf("C:\\Program Files\\nodejs", "C:\\", "C:\\Tools", "D:\\plain path", "E:\\space dir"), quote: g.bool(), pad: g.bool() }), 4);
-  forAll(
-    "pathDirs win32",
-    win,
-    (entries) => {
-      const raw = entries.map((e) => (e.quote ? `"${e.dir}"` : e.dir) + (e.pad ? " " : "")).join(";");
-      assert.deepEqual(ProblemsServer.pathDirs(raw, true), entries.map((e) => e.dir));
-    },
-    { runs: 80, seed: 124003 },
-  );
-  assert.deepEqual(ProblemsServer.pathDirs('"D:\\a;b";C:\\', true), ["D:\\a;b", "C:\\"]);
-  const posix = g.array(g.record({ dir: g.oneOf("/opt/a", "/opt/b c", "/space dir", "/"), quote: g.bool() }), 4);
-  forAll(
-    "pathDirs posix",
-    posix,
-    (entries) => {
-      const raw = entries.map((e) => (e.quote ? `"${e.dir}"` : e.dir)).join(":");
-      assert.deepEqual(ProblemsServer.pathDirs(raw, false), entries.map((e) => e.dir));
-    },
-    { runs: 80, seed: 124004 },
-  );
-  assert.deepEqual(ProblemsServer.pathDirs(`"/a:b":/opt/c`, false), ["/a:b", "/opt/c"]);
 });
 
 test("F2 pr: any http(s) PR URL on any host parses, and keeps owner, repo and number", () => {
@@ -1311,24 +1098,6 @@ test("F3 globs: compileGlob matches like a linear matcher and refuses more than 
       assert.equal(Router.matchesGlob("a/b/c", glob), false);
     },
     { runs: 60, seed: 124007 },
-  );
-});
-
-test("F3 memory: capNewest keeps the newest per repository and in total, in order", () => {
-  const entries = Array.from({ length: 20 }, (_, i) => ({ repo: ["a", "b", "c"][i % 3], id: i }));
-  forAll(
-    "capNewest",
-    g.record({ perRepo: g.int(0, 3), total: g.int(0, 6) }),
-    ({ perRepo, total }) => {
-      const kept = House.capNewest(entries, perRepo, total);
-      assert.deepEqual(kept, entries.filter((e) => kept.some((k) => k.id === e.id)), "order is preserved");
-      assert.ok(kept.length <= total);
-      for (const repo of ["a", "b", "c"]) assert.ok(kept.filter((x) => x.repo === repo).length <= perRepo);
-      const perRepoCounts = ["a", "b", "c"].map((repo) => entries.filter((x) => x.repo === repo).length);
-      assert.equal(kept.length, Math.min(total, perRepoCounts.reduce((n, c) => n + Math.min(c, perRepo), 0)));
-      if (perRepo === 0 || total === 0) assert.deepEqual(kept, []);
-    },
-    { runs: 80, seed: 124008 },
   );
 });
 
@@ -1531,70 +1300,6 @@ test("F3 twice: k-grams cover every start and winnow keeps every window's rightm
 });
 // ── F2: a broken optional read never breaks the whole gather, and one agent's cards never clobber ─
 
-test("F2 ship: any optional reader that throws or rejects leaves its line out, never the gather", async () => {
-  const keys = ["coverage", "boot", "problems", "size", "bench"];
-  const resultKeys = { coverage: "cover", boot: "boot", problems: "problems", size: "size", bench: "bench" };
-  await forAllAsync(
-    "gatherShip optional readers",
-    g.record({ mask: g.int(0, 31), mode: g.int(0, 31) }),
-    async ({ mask, mode }) => {
-      const io = {
-        now: () => 1,
-        tree: async () => null,
-        runs: () => [],
-        hard: async () => null,
-        agent: async () => null,
-        threads: async () => [],
-        radar: async () => null,
-      };
-      keys.forEach((key, i) => {
-        if (!(mask & (1 << i))) return;
-        if (!(mode & (1 << i))) return void (io[key] = () => ({ ok: key }));
-        io[key] = (i + mode) % 2 ? () => { throw new Error(key); } : () => Promise.reject(new Error(key));
-      });
-      const facts = await Ship.gatherShip(io, { cwd: "/x" });
-      keys.forEach((key, i) => {
-        if (!(mask & (1 << i))) return assert.equal(facts[resultKeys[key]], null);
-        if (mode & (1 << i)) assert.equal(facts[resultKeys[key]], null, key);
-        else assert.deepEqual(facts[resultKeys[key]], { ok: key });
-      });
-    },
-    { runs: 14, seed: 125001 },
-  );
-});
-
-test("F2 visual: concurrent cards keep every live frame and every set of pins", async () => {
-  await forAllAsync(
-    "visual metadata locks",
-    g.int(2, 6),
-    async (count) => {
-      const agent = { id: `agent-${count}-${Math.random().toString(36).slice(2)}`, metadata: {} };
-      const delay = 3;
-      const paseo = {
-        agents: {
-          ref: () => ({
-            refresh: async () => {
-              await delay > 0 ? new Promise((r) => setTimeout(r, delay)) : undefined;
-              return { agent: clone(agent) };
-            },
-            current: () => clone(agent),
-            setMetadata: async (patch) => {
-              await new Promise((r) => setTimeout(r, delay));
-              Object.assign(agent.metadata, clone(patch));
-            },
-          }),
-        },
-      };
-      const pin = (id) => ({ id, frame: "after", x: 0.5, y: 0.5, text: id });
-      await Promise.all(Array.from({ length: count }, (_, i) => Visual.setPins(paseo, agent.id, `c${i}`, [pin(`p${i}`)])));
-      const pins = agent.metadata[PinContracts.VISUAL_PINS_META];
-      assert.equal(Object.keys(pins).length, count);
-      for (let i = 0; i < count; i++) assert.equal(pins[`c${i}`].length, 1);
-    },
-    { runs: 4, seed: 125002 },
-  );
-});
-
 test("F2 handoff: a second tap is refused before the first await and the reservation clears", async () => {
   await forAllAsync(
     "handoff reservation",
@@ -1678,42 +1383,6 @@ test("F2 pr: two transient reads do not stop a watch, the third does, and a good
   );
 });
 
-test("F2 mission: a transient git failure is asked again, not cached as 'no PR'", async () => {
-  await forAllAsync(
-    "CardPrs transient failure",
-    g.nat(4),
-    async (failures) => {
-      let branches = 0;
-      const now = 1_000_000;
-      const cards = new MissionPr.CardPrs({
-        branchOf: async () => {
-          branches++;
-          if (branches <= failures) throw new Error("index.lock");
-          return "main";
-        },
-        read: async () => {
-          throw new Error("gh should not be asked for main");
-        },
-        now: () => now,
-      });
-      const cwd = `/w-${failures}-${Math.random()}`;
-      for (let i = 0; i < failures; i++) {
-        const view = cards.lookup([{ cwd }]);
-        assert.equal(view.pending, 1);
-        await settle();
-        assert.equal(view.prs[cwd], undefined, "a failed read is not a cached answer");
-      }
-      const good = cards.lookup([{ cwd }]);
-      assert.equal(good.pending, 1);
-      await settle();
-      const settled = cards.lookup([{ cwd }]);
-      assert.equal(settled.pending, 0);
-      assert.equal(settled.prs[cwd], null);
-      assert.equal(branches, failures + 1);
-    },
-    { runs: 5, seed: 125005 },
-  );
-});
 // ── F1: a failed git read is not a clean tree, and the scope stays repo-relative ───────────────
 
 test("F1 git: dirtyPathsOrNull tells a failed read from a clean tree", async () => {
@@ -1769,53 +1438,6 @@ async function linkWorld(prefix) {
   const linked = await canLink(outside, join(repo, "link"), process.platform === "win32" ? "junction" : "dir");
   return { repo, outside, linked };
 }
-const approveWorld = () => {
-  const responses = [];
-  const deps = {
-    judge: async () => null,
-    respond: async (agentId, requestId, response) => void responses.push({ agentId, requestId, response }),
-    setMeta: async () => undefined,
-    append: async () => undefined,
-    push: async () => undefined,
-    now: () => Date.now(),
-  };
-  return { responses, approve: new Approve.ApproveForMe(deps) };
-};
-const approveAgent = (cwd) => ({ id: "agent-1234567", background: false, cwd, metadata: { [ApproveShared.ACCESS_META]: ApproveShared.ACCESS_APPROVE } });
-const editRequest = (id, filePath) => ({
-  id,
-  kind: "tool",
-  name: "Write",
-  detail: { type: "write", filePath },
-  actions: [
-    { id: "allow-once", behavior: "allow", label: "Allow once" },
-    { id: "deny", behavior: "deny", label: "Deny" },
-  ],
-});
-
-test("F1 approve: a repo symlink that leads outside is left to you, a real inside file is routine", async (t) => {
-  if (!hasGit) return t.skip("git is not installed");
-  const { repo, outside, linked } = await linkWorld("faro-prop-approve-");
-  if (!linked) return t.skip("symlinks are not available here");
-  const { responses, approve } = approveWorld();
-  const agent = approveAgent(repo);
-  await forAllAsync(
-    "approve escaping symlink",
-    g.oneOf("secret.txt", "token.txt", "id_rsa", "a/b.txt"),
-    async (name) => {
-      await mkdir(join(outside, name, ".."), { recursive: true });
-      await writeFile(join(outside, name), "TOKEN=secret\n");
-      assert.equal(await approve.handle(agent, editRequest(`r-${name}`, join(repo, "link", name)), true), false);
-    },
-    { runs: 2, seed: 126003 },
-  );
-  assert.equal(responses.length, 0);
-  await writeFile(join(repo, "inside.txt"), "hello\n");
-  assert.equal(await approve.handle(agent, editRequest("r-inside", join(repo, "inside.txt")), true), true);
-  assert.equal(responses.length, 1);
-  assert.equal(responses[0].response.behavior, "allow");
-});
-
 test("F1 actions: fileDiff masks an untracked symlink instead of reading its target", async (t) => {
   if (!hasGit) return t.skip("git is not installed");
   const { repo, outside, linked } = await linkWorld("faro-prop-diff-");
@@ -2041,16 +1663,6 @@ test("1.21 turns: the Claude provider set follows the daemon's extends chain", a
   assert.equal(set.has("codex-lb"), false);
   assert.equal(set.has("plain"), false);
   for (const name of ["claude-orq", "claude-lean"]) assert.ok(set.has(`claude/${name}`.split("/")[0]));
-});
-
-test("F4 i18n: the daemon's Spanish pack round-trips and keeps the same version", () => {
-  const pack = I18n.esPack();
-  const encoded = I18n.esPackBase64();
-  const decoded = I18n.decodeEsPack(encoded);
-  assert.deepEqual(decoded, pack);
-  assert.equal(decoded.version, pack.version);
-  assert.ok(Object.keys(pack.strings).length > 100);
-  assert.deepEqual(I18n.decodeEsPack(I18n.esPackBase64()), pack);
 });
 
 test("1.23 prefs: a blocked lane is dropped from workhorses and per-kind pins too", () => {

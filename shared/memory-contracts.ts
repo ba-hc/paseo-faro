@@ -109,6 +109,18 @@ export const memoryDismissSuggestion = defineRpc({
   output: z.object({ ok: z.boolean() }),
 });
 
+/**
+ * "Add to rules" (Loop 3): writes one suggestion into the repo's `.faro/config.json`, the file that is injected into
+ * agents, through the same path as an accepted House Check (so the file is trusted again in the same step), and
+ * stops offering it. Only a sentence `faro.memory.suggestions` offers for this folder's project is written; `message`
+ * says what happened, or why nothing did (an untrusted or changed `.faro` file, a worktree that uses its main checkout's).
+ */
+export const memoryAcceptRule = defineRpc({
+  name: "faro.memory.accept-rule",
+  input: z.object({ cwd: z.string().min(1).max(500), text: z.string().min(1).max(400) }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
 /** A note from you for the next agent in a project (it reads it with `faro_recall`). */
 export const memoryNote = defineRpc({
   name: "faro.memory.note",

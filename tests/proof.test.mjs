@@ -57,7 +57,6 @@ const S = await load("/server/evidence.ts");
   assert.deepEqual(P.assumptionsOf("No assumptions here, just steps.\n- one\n- two"), []);
   assert.deepEqual(P.assumptionsOf(null), []);
   assert.equal(P.assumptionsOf(Array.from({ length: 12 }, (_, i) => `Assumes: thing ${i} holds`).join("\n")).length, 6);
-  assert.equal(P.notTrue("it exists"), "Not true: «it exists». Replan around it.");
 }
 
 // ── How closely the plan was followed ──

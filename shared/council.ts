@@ -269,29 +269,6 @@ export function shifted(member: CouncilMember): boolean {
   return changedMind(a, b);
 }
 
-/** A file name for an ADR: lower case, ASCII, dashes, at most 50 characters. */
-export function adrSlug(title: string): string {
-  const slug = title
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 50)
-    .replace(/-+$/g, "");
-  return slug || "decision";
-}
-
-/** The next ADR number after the files already in the folder ("0007-foo.md" → 8). */
-export function nextAdrNumber(files: readonly string[]): number {
-  let max = 0;
-  for (const f of files) {
-    const m = /^(\d{1,5})-.+\.md$/i.exec(f);
-    if (m) max = Math.max(max, Number(m[1]));
-  }
-  return max + 1;
-}
-
 /** The ADR's title: the chair's "Decision:" line, else the question's first line. */
 export function adrTitle(question: string, decision: string): string {
   const line = stanceOf(decision, "Decision|Decisión").stance ?? question.split(NEWLINE)[0]!;
@@ -299,31 +276,3 @@ export function adrTitle(question: string, decision: string): string {
 }
 
 const NEWLINE = "\n";
-
-/** A Michael Nygard style ADR from a council: the question as context, the chair's answer as the decision. */
-export function adrMarkdown(n: number, state: Pick<CouncilState, "question" | "members" | "chair">, decision: string, date: string): string {
-  const seats = state.members.map((m) => `- ${m.lens.split(":")[0]} (${m.lane})`).join(NEWLINE);
-  return [
-    `# ${String(n).padStart(4, "0")}. ${adrTitle(state.question, decision)}`,
-    "",
-    `Date: ${date}`,
-    "",
-    "Status: Accepted",
-    "",
-    "## Context",
-    "",
-    state.question,
-    "",
-    "## Decision",
-    "",
-    decision.trim(),
-    "",
-    "## How it was decided",
-    "",
-    `A Faro council of ${state.members.length} models from different vendors, chaired by ${state.chair}:`,
-    "",
-    seats,
-    "",
-  ].join(NEWLINE);
-}
-

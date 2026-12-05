@@ -10,7 +10,6 @@ const load = (p) => import(pathToFileURL(root + p).href);
 const { closingQuestion, unverifiedClaim } = await load("/shared/recap.ts");
 const { classify, classifyDetail } = await load("/shared/router.ts");
 const { digestOf } = await load("/server/digest.ts");
-const { flowOf } = await load("/server/spend.ts");
 const { verifyClaim, parseWorkerResult } = await load("/shared/worker.ts");
 const { fileDiff } = await load("/server/actions.ts");
 
@@ -100,9 +99,6 @@ if (hasGit) {
   assert.match(d.body, /3 uncommitted on its branch, check fails/);
   assert.match(d.title, /1 failed/);
   assert.equal(d.body.split("\n").filter((l) => l.includes("Nightly")).length, 2, "a run not yet checked isn't listed");
-  assert.equal(flowOf({ metadata: { "faro.schedule": { id: "s1" } } }), "schedule");
-  assert.equal(flowOf({ metadata: { "faro.autorun": "/work/app" } }), "auto-run");
-  assert.equal(flowOf({ labels: { "faro/role": "hive" } }), "swarm", "a swarm's agents are not booked as chat");
   console.log("ok: schedules in the digest");
 }
 

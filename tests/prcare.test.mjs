@@ -704,6 +704,43 @@ const prStatus = (o = {}) => ({
     /archived/,
   );
 }
+// ── prStatus: "there is no PR" is asked before "gh isn't signed in", and only gh's own words say signed out ──
+{
+  const says = (stderr, extra = {}) => async () => ({ ok: false, stdout: "", stderr, missing: false, ...extra });
+  const read = (stderr, extra) => P.prStatus("/r", says(stderr, extra));
+  // No PR for the branch, whatever the branch is called: "login" and "auth" in a name are not an auth problem.
+  for (const branch of ["main", "feat/add-login-page", "fix/author-name", "auth-rewrite", "login"]) {
+    const s = await read(`no pull requests found for branch "${branch}"`);
+    assert.deepEqual([s.available, s.reason, s.pr], [true, null, null], branch);
+  }
+  // No remote to hold one: gh's own line ends with "gh auth login", but it is no sign-in problem.
+  for (const err of [
+    "no git remotes found",
+    "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`",
+    "fatal: not a git repository (or any of the parent directories): .git",
+  ]) {
+    const s = await read(err);
+    assert.deepEqual([s.available, s.reason], [true, null], err);
+  }
+  // Signed out, said the way gh says it.
+  for (const err of [
+    "You are not logged into any GitHub hosts. To log in, run: gh auth login",
+    "To get started with GitHub CLI, please run:  gh auth login",
+    "HTTP 401: Bad credentials (https://api.github.com/graphql)",
+    "authentication required",
+  ]) {
+    const s = await read(err);
+    assert.equal(s.available, false, err);
+    assert.equal(s.reason, "gh isn't signed in: run gh auth login on the host.", err);
+  }
+  // Anything else is said as gh said it; a missing gh is its own answer.
+  const down = await read("error connecting to api.github.com\ncheck your internet connection");
+  assert.deepEqual([down.available, down.reason], [false, "error connecting to api.github.com"]);
+  const none = await read("", { missing: true });
+  assert.equal(none.available, false);
+  assert.match(none.reason, /GitHub CLI/);
+}
+
 faroState.set("prCare", {});
 faroState.set("prWatch", {});
 console.log("prcare: all passed");

@@ -50,6 +50,15 @@ import {
 
 /** After Merge when ready merges, the thread archives this long later unless you undo it: archiving can't be undone from the plugin. */
 export const ARCHIVE_GRACE_MS = 60_000;
+/** Wakes that only bring review comments, counted from when the care was turned on: past this the thread isn't woken again and you are told (turn the care off and on to start over). */
+export const COMMENT_WAKE_CAP = 10;
+/** Logins that GitHub's GraphQL gives for apps without a "[bot]" suffix. */
+const BOT_LOGINS = new Set(["claude", "codecov", "codecov-commenter", "codeflash-ai", "coderabbitai", "copilot", "copilot-pull-request-reviewer", "cursor", "deepsource-autofix", "dependabot", "ellipsis-dev", "gemini-code-assist", "github-actions", "graphite-app", "greptile-apps", "chatgpt-codex-connector", "linear", "mentatbot", "netlify", "qodo-merge-pro", "renovate", "sonarcloud", "sonarqubecloud", "sourcery-ai", "vercel"]);
+/** Whether a review comment's author is a bot: a CI app, an AI reviewer, a dependency updater. Bots don't wake a thread by default. */
+export function isBotAuthor(login: string): boolean {
+  const name = login.trim().toLowerCase();
+  return /\[bot\]$|[-_]bot$|^bot[-_]/.test(name) || BOT_LOGINS.has(name);
+}
 /** A tick is the minute timer's; a PR is read at most this often unless asked. */
 const MIN_GAP_MS = 100_000;
 const STORE = "prCare";
@@ -69,6 +78,10 @@ type Care = {
   turnAt: string | null;
   /** CI fix wakes since CI last passed: capped, so a fix that can't work doesn't loop. */
   wakes: number;
+  /** Timer wakes since CI last passed, capped the same way but apart from `wakes`: a nudge about an open comment must not use up the fixes a later red CI is owed. Absent on a care saved before this. */
+  timerWakes?: number;
+  /** Wakes that only brought review comments since the care was turned on, capped at `COMMENT_WAKE_CAP` (one more once the cap's push went out). Absent on a care saved before 2.0. */
+  commentWakes?: number;
   merged: boolean;
   archiveAt: number | null;
   /** The reason the last merge attempt was held, so it is said once. */
@@ -98,16 +111,29 @@ export type CareDeps = {
   decided?: (agentId: string, what: string) => void;
 };
 
+/** A look's read of GitHub or of the thread may take this long: the looks and turns of all repos run one at a time, and one hung call must not hold them for ever. */
+export const CARE_CALL_MS = 30_000;
+
+/** `job`, or a rejection once `ms` has passed (the job itself is left to finish or fail on its own). */
+function within<T>(job: Promise<T>, what: string, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took more than ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`)), ms);
+  });
+  return Promise.race([job, late]).finally(() => clearTimeout(timer));
+}
+
 /** The real dependencies, made from one call's Paseo API. */
-export function careDeps(paseo: PaseoApi, extra: { push: CareDeps["push"]; wakeCap: () => number; queue: FixDeps["queue"]; decided?: CareDeps["decided"] }): CareDeps {
+export function careDeps(paseo: PaseoApi, extra: { push: CareDeps["push"]; wakeCap: () => number; queue: FixDeps["queue"]; decided?: CareDeps["decided"]; callMs?: number }): CareDeps {
+  const ms = extra.callMs ?? CARE_CALL_MS;
   return {
     ...(extra.decided ? { decided: extra.decided } : {}),
-    status: prStatus,
+    status: (cwd) => within(prStatus(cwd), "the PR read", ms),
     excerpts: (cwd, head) => jobExcerpts(cwd, head),
     fix: {
       agent: async (agentId) => {
         const ref = paseo.agents.ref(agentId);
-        await ref.refresh();
+        await within(ref.refresh(), "the thread read", ms);
         const snap = ref.current();
         return snap ? { status: snap.status, metadata: (snap.metadata ?? null) as Record<string, unknown> | null, archived: !!(snap as { archivedAt?: string | null }).archivedAt } : null;
       },
@@ -177,11 +203,18 @@ export class PrCare {
   /**
    * Whether this care is still the one saved for its folder. Turning the care off (or on again for
    * another thread) replaces or removes it; an await that finishes afterwards must not write it back.
+   * When it is, `care` also takes the settings as saved now: you change them while a look or a turn
+   * waits on GitHub, and what it writes (or merges by) afterwards must not be the copy it read before.
    */
   private isCurrent(care: Care): boolean {
     const now = this.all()[normPath(care.cwd)];
     if (!now) return false;
-    return care.token ? now.token === care.token : now.startedAt === care.startedAt && now.agentId === care.agentId;
+    if (!(care.token ? now.token === care.token : now.startedAt === care.startedAt && now.agentId === care.agentId)) return false;
+    care.settings = now.settings;
+    // What `set` clears with a switch turned off.
+    if (!care.settings.autoMerge) care.held = null;
+    if (!care.settings.archiveOnMerge) care.archiveAt = null;
+    return true;
   }
 
   /** Saves only while this care still owns its folder; false when it was stopped or replaced meanwhile. */
@@ -195,6 +228,28 @@ export class PrCare {
   view(cwd: string): CareState | null {
     const care = this.all()[normPath(cwd)];
     return care ? { agentId: care.agentId, settings: care.settings, merged: care.merged, archiveAt: care.archiveAt ? iso(care.archiveAt) : null, held: care.held, checkedAt: care.lastTickAt ? iso(care.lastTickAt) : null } : null;
+  }
+
+  /**
+   * 2.0, Home's decisions: the PRs under care that wait on you, from the last look (no call to GitHub). Ready to merge
+   * with Merge when ready off; a merge Merge when ready held back; or red with nobody fixing it, because that event
+   * doesn't wake the agent or its wakes ran out (`cap` CI wakes, COMMENT_WAKE_CAP comment wakes).
+   */
+  waiting(cap: number): Array<{ cwd: string; agentId: string; number: number; state: "ready" | "held" | "red"; failed: string[]; threads: number; held: string | null }> {
+    const out: Array<{ cwd: string; agentId: string; number: number; state: "ready" | "held" | "red"; failed: string[]; threads: number; held: string | null }> = [];
+    for (const care of Object.values(this.all())) {
+      const pr = care.seen;
+      if (!pr || care.merged || pr.state !== "OPEN") continue;
+      const threads = pr.threadsKnown ? pr.threads.length : 0;
+      const ciStuck = pr.checks === "fail" && (care.settings.modes.ci === "ignore" || care.wakes >= cap);
+      const commentsStuck = threads > 0 && (care.settings.modes.review === "ignore" || (care.commentWakes ?? 0) >= COMMENT_WAKE_CAP);
+      const base = { cwd: care.cwd, agentId: care.agentId, number: pr.number, failed: pr.failed.slice(0, 8), threads };
+      if (ciStuck || commentsStuck) out.push({ ...base, state: "red", held: null });
+      else if (care.settings.autoMerge && care.held) out.push({ ...base, state: "held", held: care.held });
+      else if (!care.settings.autoMerge && pr.threadsKnown && !threads && (pr.checks === "pass" || pr.checks === "none") && !pr.draft && pr.mergeable === "MERGEABLE" && pr.review !== "CHANGES_REQUESTED")
+        out.push({ ...base, state: "ready", held: null });
+    }
+    return out;
   }
 
   /** Turn the care on for this folder's PR. Merge when ready and Archive on merge start off. */
@@ -211,6 +266,7 @@ export class PrCare {
       timerAt: deps.now(),
       turnAt: null,
       wakes: 0,
+      commentWakes: 0,
       merged: false,
       archiveAt: null,
       held: null,
@@ -399,7 +455,10 @@ export class PrCare {
     }
     const mode = modeFor(event, care.settings.modes);
     if (isQuiet(event)) {
-      if (event.kind === "ci") care.wakes = 0;
+      if (event.kind === "ci") {
+        care.wakes = 0;
+        care.timerWakes = 0;
+      }
       if (mode !== "ignore") await card(event.kind === "ci" ? "ci-passed" : "approved", "ok", { n }, null);
       return false;
     }
@@ -409,20 +468,36 @@ export class PrCare {
     const code = event.kind === "ci" ? "ci-failed" : event.kind === "review" ? (event.fresh.length ? "review-comments" : "changes-requested") : "timer";
     const vars: Record<string, string | number> = event.kind === "review" && event.fresh.length ? { n, k: event.fresh.length } : { n, what };
     const tone = event.kind === "timer" ? "note" : "bad";
-    if (mode === "context") {
+    // A bot's comments (an AI reviewer, a CI app) don't wake the thread: they are kept for its next turn, and "Fix" in the panel still sends them.
+    // A person asking for changes (a new decision) is not a bot's comment, whoever else commented with it.
+    const bots = new Set(status.threads.filter((t) => isBotAuthor(t.author)).map(threadKey));
+    const botsOnly = event.kind === "review" && event.fresh.length > 0 && event.fresh.every((k) => bots.has(k)) && !(snap.review === "CHANGES_REQUESTED" && care.seen?.review !== "CHANGES_REQUESTED");
+    if (mode === "context" || botsOnly) {
       if (!this.isCurrent(care)) return false;
       await this.keepContext(deps, care, eventText(code, vars).slice(0, 300), code, vars);
       await card(code, tone, vars, "context");
       return false;
     }
-    // React. A timer only wakes the thread when something is open and nothing is running.
-    if (event.kind === "timer" && ((snap.checks !== "fail" && snap.threads.length === 0) || agentBusy)) {
+    // React. A timer only wakes the thread when something is open (a bot's comment alone isn't) and nothing is running.
+    if (event.kind === "timer" && ((snap.checks !== "fail" && status.threads.every((t) => bots.has(threadKey(t)))) || agentBusy)) {
       await card(code, "note", vars, null);
       return false;
     }
-    if (event.kind !== "review" && care.wakes >= Math.max(1, deps.wakeCap())) {
-      await card("capped", "warn", { n, k: care.wakes }, "you");
-      await deps.push(`PR #${n} is still red`, `${care.wakes} fixes tried and it still needs you.`, `care:${care.cwd}:capped:${snap.head}`, care.agentId).catch(() => undefined);
+    // The timer's wakes and CI's are counted apart, each against the same cap.
+    const tried = event.kind === "timer" ? (care.timerWakes ?? 0) : care.wakes;
+    if (event.kind !== "review" && tried >= Math.max(1, deps.wakeCap())) {
+      await card("capped", "warn", { n, k: tried }, "you");
+      await deps.push(`PR #${n} is still red`, `${tried} fixes tried and it still needs you.`, `care:${care.cwd}:capped:${snap.head}`, care.agentId).catch(() => undefined);
+      return false;
+    }
+    const commentWakes = care.commentWakes ?? 0;
+    if (event.kind === "review" && commentWakes >= COMMENT_WAKE_CAP) {
+      await card("comments-capped", "warn", { n, k: COMMENT_WAKE_CAP }, "you");
+      // One push, the first time; comments after that only leave the card.
+      if (commentWakes === COMMENT_WAKE_CAP) {
+        care.commentWakes = commentWakes + 1;
+        await deps.push(`PR #${n} keeps getting comments`, `${COMMENT_WAKE_CAP} wakes for review comments and it still needs you.`, `care:${care.cwd}:comments-capped`, care.agentId).catch(() => undefined);
+      }
       return false;
     }
     const parts = await this.partsFor(deps, care, status, snap, event);
@@ -433,7 +508,9 @@ export class PrCare {
       return false;
     }
     const sent = await sendFix(care.agentId, parts, deps.fix);
-    if (event.kind !== "review") care.wakes++;
+    if (event.kind === "review") care.commentWakes = (care.commentWakes ?? 0) + 1;
+    else if (event.kind === "timer") care.timerWakes = (care.timerWakes ?? 0) + 1;
+    else care.wakes++;
     await card(code, tone, vars, sent.queued ? "queued" : "woke");
     return sent.queued;
   }

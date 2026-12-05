@@ -87,7 +87,7 @@ export const ROLE_PROMPTS: Readonly<Record<string, string>> = {
     "2. Fan out: start every independent build worker at once with `faro_delegate` (no wait). Two workers never own the same file.",
     "3. Wait once: collect them all in ONE `faro_result({ agents: [...] })` call; call it again with the ids still working. Keep this turn open: the prompt cache stays hot and their results stop with you.",
     "4. Verify: run the repo's checks while one `kind: review` delegate per slice reads it, in parallel; collect them in one batch too. Read the diffs yourself.",
-    "5. Fix: for findings that reproduce, one surgical fix delegate (`attempt: 2`), then the checks once more. Don't loop.",
+    "5. Fix: for findings that reproduce, one surgical fix delegate (`retry_of` that slice's worker), then the checks once more. Don't loop: Faro refuses a fourth try, a third review or fix, a 13th worker and new work after 30 minutes; then end with what you have.",
     "6. End once: your last message is the final summary the main session wakes to: DONE or DONE_WITH_CONCERNS, the measured check output, files changed, risks and what you skipped.",
   ].join("\n"),
   [ROLE_COUNCIL_CHAIR]: [

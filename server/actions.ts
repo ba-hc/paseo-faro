@@ -1,34 +1,31 @@
 /**
  * Workspace actions that used to wake the main agent, done on the daemon instead: Verify runs the
- * check with no model, Commit goes to a short-lived fast agent that only sees the diff, and the
- * composer's Tools attach a diff or a failure without the agent reading files to find them.
+ * check with no model, and the composer's Tools attach a diff or a failure without the agent
+ * reading files to find them.
  */
 import type { PaseoApi } from "./paseo";
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { CHECK_META, type FaroValues } from "../shared/contracts";
+import { CHECK_META } from "../shared/contracts";
 import { failureExcerpt, stripAnsi } from "../shared/clean";
 import { isSecretPath } from "../shared/redact";
-import { laneLabel, pickConfig } from "../shared/router";
-import { checkCommand, lastCheckRun, runCheck, type CheckRun } from "./check";
-import { routeMeta, routeNow } from "./fleet";
+import { checkCommand, runCheck, type CheckRun } from "./check";
 import { git, gitSummary } from "./git";
-import { insights } from "./insights";
-import { projectConfig } from "./project";
 import { steering } from "./steer";
 import { realUnder } from "./trust";
 
 const NL = "\n";
-const DIFF_MAX = 12_000;
-const ATTACH_MAX = 8_000;
 
 // ── Verify ─────────────────────────────────────────────────────────────────────────────────────
 
 /** What an agent gets when its check fails: the command and the lines that matter, nothing else. */
-export function failurePrompt(run: Pick<CheckRun, "command" | "code" | "timedOut" | "output">): string {
-  const why = run.timedOut ? "timed out" : `exits ${run.code ?? "with an error"}`;
+export function failurePrompt(run: Pick<CheckRun, "command" | "code" | "timedOut" | "output" | "vacuous">): string {
+  // A green run that ran no tests (shared/vacuous.ts) still exits 0: say what is wrong, not "exits 0".
+  const head = run.vacuous
+    ? `\`${run.command}\` passes but runs no tests (${run.vacuous}), though this repo has test files. Find why they don't run (a filter, a glob, the runner's config, deleted tests), fix it, run it again and quote the result.`
+    : `\`${run.command}\` ${run.timedOut ? "timed out" : `exits ${run.code ?? "with an error"}`}. Fix what your changes broke, run it again and quote the result.`;
   return [
-    `\`${run.command}\` ${why}. Fix what your changes broke, run it again and quote the result.`,
+    head,
     "",
     "```text",
     failureExcerpt(run.output, 2500),
@@ -53,8 +50,6 @@ export async function verify(paseo: PaseoApi, cwd: string, agentId: string | nul
   }
   // Verify is a button you pressed, with the check named on it.
   const run = await runCheck(cwd, { asked: true });
-  insights.record("localChecks");
-  if (run.ok) insights.record("localPasses");
   if (agentId) {
     await paseo.agents
       .ref(agentId)
@@ -63,89 +58,11 @@ export async function verify(paseo: PaseoApi, cwd: string, agentId: string | nul
   }
   const secs = Math.max(1, Math.round(run.ms / 1000));
   if (run.ok) {
-    insights.record("verifySaved");
     return { ...run, sent: false, message: `Passed in ${secs} s, no model needed.` };
   }
   if (!agentId) return { ...run, sent: false, message: "Failed." };
   await steering.send(paseo, { agentId, text: failurePrompt(run), mode: "steer", hold: false }, 0);
   return { ...run, sent: true, message: "Failed: sent the failing lines to the agent." };
-}
-
-// ── Commit on a fast model ─────────────────────────────────────────────────────────────────────
-
-/** The brief a fast committer gets: the diff, the staging state and the repo's own message style. */
-export function commitPrompt(input: { staged: boolean; stat: string; diff: string; subjects: string[]; untracked: string[]; cut: boolean }): string {
-  return [
-    "Commit the current changes in this repo. Don't push and don't edit any file.",
-    input.staged
-      ? "1. Only what's staged is meant to go in. Commit exactly that."
-      : "1. Nothing is staged. Stage these changes (`git add -A`), leaving out anything that looks unintended (secrets, build output, editor files). Say what you left out.",
-    input.subjects.length
-      ? `2. One commit message in the style of the repo's recent ones:${NL}${input.subjects.map((s) => `   - ${s}`).join(NL)}`
-      : "2. One conventional commit message (type: summary).",
-    "3. Commit, then reply with the hash and the subject only.",
-    "",
-    "## Changes (gathered by Faro; don't re-read the files unless the diff is cut)",
-    input.stat.trim(),
-    ...(input.untracked.length ? ["", `New files: ${input.untracked.slice(0, 30).join(", ")}${input.untracked.length > 30 ? ", …" : ""}`] : []),
-    "",
-    "```diff",
-    input.diff.trim(),
-    "```",
-    ...(input.cut ? ["(diff cut; run `git diff` for the rest)"] : []),
-  ].join(NL);
-}
-
-async function commitMaterial(cwd: string) {
-  const stagedStat = await git(cwd, ["diff", "--staged", "--stat"]).catch(() => "");
-  const staged = !!stagedStat.trim();
-  const base = staged ? ["diff", "--staged"] : ["diff", "HEAD"];
-  const [stat, diff, log, status] = await Promise.all([
-    staged ? Promise.resolve(stagedStat) : git(cwd, ["diff", "HEAD", "--stat"]).catch(() => ""),
-    git(cwd, [...base, "-M"]).catch(() => ""),
-    git(cwd, ["log", "-5", "--pretty=format:%s"]).catch(() => ""),
-    git(cwd, ["status", "--porcelain=v1", "-unormal"]).catch(() => ""),
-  ]);
-  const untracked = staged
-    ? []
-    : status
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith("?? "))
-        .map((l) => l.slice(3));
-  const cut = diff.length > DIFF_MAX;
-  return {
-    staged,
-    stat,
-    diff: cut ? diff.slice(0, DIFF_MAX) : diff,
-    cut,
-    subjects: log.split(/\r?\n/).filter(Boolean),
-    untracked,
-  };
-}
-
-/** Starts the fast committer in the workspace, under the main agent so its card shows there. */
-export async function quickCommit(
-  paseo: PaseoApi,
-  values: FaroValues | null,
-  input: { workspaceId: string; cwd: string; parentAgentId?: string | null },
-): Promise<{ agentId: string | null; message: string; noModel?: boolean }> {
-  if (!isAbsolute(input.cwd)) throw new Error("The folder must be an absolute path.");
-  const summary = await gitSummary(input.cwd);
-  if (!summary.isRepo) throw new Error("Not a git repo.");
-  if (summary.files.length === 0) return { agentId: null, message: "Nothing to commit." };
-  const material = await commitMaterial(input.cwd);
-  if (!material.stat.trim() && material.untracked.length === 0) return { agentId: null, message: "Nothing to commit." };
-  const pick = (await routeNow(paseo, values, { kind: "quick" })).picks[0];
-  if (!pick || pick.score <= -5) return { agentId: null, message: "No fast model has quota.", noModel: true };
-  const created = await paseo.workspaces.ref(input.workspaceId).agents.create({
-    config: pickConfig(pick),
-    prompt: commitPrompt(material),
-    title: `Commit · ${summary.branch ?? "changes"}`.slice(0, 70),
-    ...(input.parentAgentId ? { parent: input.parentAgentId } : {}),
-    metadata: { ...routeMeta(pick, "quick"), "faro.role": "committer" },
-  });
-  insights.record("fastCommits");
-  return { agentId: created.id, message: `Committing on ${laneLabel(pick)}.` };
 }
 
 const FILE_DIFF_MAX = 12_000;
@@ -179,47 +96,6 @@ export async function fileDiff(cwd: string, path: string): Promise<{ diff: strin
   // A diff is shown as it is: cleanOutput would fold repeated or passing-looking lines into one.
   const clean = stripAnsi(diff);
   return clean.length > FILE_DIFF_MAX ? { diff: clean.slice(0, FILE_DIFF_MAX), cut: true } : { diff: clean, cut: false };
-}
-
-// ── Composer attachments ───────────────────────────────────────────────────────────────────────
-
-export async function attach(cwd: string, what: "diff" | "failure"): Promise<{ text: string | null; message: string }> {
-  if (!isAbsolute(cwd)) return { text: null, message: "No folder for this chat." };
-  if (what === "failure") {
-    const run = lastCheckRun(cwd);
-    if (!run) return { text: null, message: "No check has run here yet. Run it from the Overview panel." };
-    if (run.ok) return { text: null, message: `The last check passed (${run.command}).` };
-    return {
-      text: [`The last check failed: \`${run.command}\` (${run.timedOut ? "timed out" : `exit ${run.code ?? "?"}`}, ${run.at}).`, "", "```text", failureExcerpt(run.output, 3000), "```"].join(NL),
-      message: "Attached the last failure.",
-    };
-  }
-  const summary = await gitSummary(cwd);
-  if (!summary.isRepo) return { text: null, message: "Not a git repo." };
-  if (summary.files.length === 0) return { text: null, message: "No changes." };
-  const [stat, diff] = await Promise.all([git(cwd, ["diff", "HEAD", "--stat"]).catch(() => ""), git(cwd, ["diff", "--no-color", "HEAD", "-M"]).catch(() => "")]);
-  const untracked = summary.files.filter((f) => f.status === "A" && !stat.includes(f.path)).map((f) => f.path);
-  const body = diff.length > ATTACH_MAX ? `${diff.slice(0, ATTACH_MAX)}${NL}… (cut; ${diff.length - ATTACH_MAX} more characters)` : diff;
-  return {
-    text: [
-      `Current changes on \`${summary.branch ?? "HEAD"}\`:`,
-      "",
-      stat.trim(),
-      ...(untracked.length ? ["", `New files: ${untracked.slice(0, 30).join(", ")}`] : []),
-      "",
-      "```diff",
-      stripAnsi(body),
-      "```",
-    ].join(NL),
-    message: `Attached the diff (${summary.files.length} files).`,
-  };
-}
-
-export async function projectTools(cwd: string) {
-  if (!isAbsolute(cwd)) return { snippets: [], lastFailure: false, changed: 0 };
-  const [config, summary] = await Promise.all([projectConfig(cwd).catch(() => null), gitSummary(cwd).catch(() => null)]);
-  const run = lastCheckRun(cwd);
-  return { snippets: config?.snippets ?? [], lastFailure: !!run && !run.ok, changed: summary?.files.length ?? 0 };
 }
 
 // ── Scope drift ────────────────────────────────────────────────────────────────────────────────

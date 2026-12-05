@@ -1,6 +1,5 @@
 // 1.26 A1: the setup wizard. The pure model (shared/onboarding.ts), the three settings it adds and their
-// backward compatibility, and static rules for its screens: React Native only, no node:/server imports,
-// staleTime on every query, every string in Spanish.
+// backward compatibility, and the static rule that the model stays pure (no node:, server/ or client/ imports).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -12,9 +11,6 @@ const read = (p) => readFile(root + p, "utf8");
 
 const O = await load("/shared/onboarding.ts");
 const C = await load("/shared/contracts.ts");
-const { ES_HOME } = await load("/client/i18n/home.ts");
-const { ES_SETTINGS } = await load("/client/i18n/settings.ts");
-const { sourceStrings } = await load("/client/i18n/pack.ts");
 
 const defaults = () => C.faroSettings.schema.parse({});
 
@@ -211,9 +207,6 @@ test("readinessSummary: chips from the doctor and the fleet, unknown when nothin
 
 // ── Static rules ──────────────────────────────────────────────────────────────────────────────
 
-const SCREENS = ["/client/onboarding.tsx", "/client/onboarding-steps.tsx"];
-const HTML_TAG = /<(div|span|p|a|button|input|img|section|header|footer|ul|li|h[1-6]|label|form|svg)[\s>/]/;
-
 test("shared/onboarding.ts is pure: no node:, server/ or client/ imports", async () => {
   const text = await read("/shared/onboarding.ts");
   const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
@@ -223,79 +216,4 @@ test("shared/onboarding.ts is pure: no node:, server/ or client/ imports", async
     assert.ok(!/(^|\/)client\//.test(spec) && !spec.startsWith("../client"), spec);
   }
   assert.ok(!/\brequire\(/.test(text));
-});
-
-test("the wizard's screens use React Native only: no HTML tags, no node: or server/ imports", async () => {
-  for (const file of SCREENS) {
-    const text = await read(file);
-    assert.ok(!HTML_TAG.test(text), `${file} renders an HTML tag`);
-    for (const m of text.matchAll(/from\s+"([^"]+)"/g)) {
-      assert.ok(!m[1].startsWith("node:"), `${file}: ${m[1]}`);
-      assert.ok(!m[1].includes("server/"), `${file}: ${m[1]}`);
-    }
-    assert.match(text, /from "react-native"/);
-  }
-});
-
-test("every useQuery in the wizard sets staleTime", async () => {
-  for (const file of SCREENS) {
-    const text = await read(file);
-    const calls = text.split("useQuery(").slice(1);
-    for (const call of calls) {
-      const body = call.slice(0, call.indexOf("});") + 1);
-      assert.match(body, /staleTime:\s*30_000/, `${file}: a useQuery without staleTime`);
-    }
-  }
-  const screen = await read("/client/onboarding.tsx");
-  assert.ok(screen.includes("readFleet") && screen.includes("runDoctor"), "the wizard reads the fleet and the doctor");
-});
-
-test("the screen, its Command Center item and /onboarding are registered; Home and Settings open it", async () => {
-  const main = await read("/client/main.tsx");
-  assert.match(main, /addScreen\(\{ id: "onboarding"/);
-  assert.match(main, /addCommandCenterItem\(\{\s*id: "onboarding"/);
-  assert.match(main, /addSlashCommand\(\{\s*name: "onboarding"/);
-  const home = await read("/client/home.tsx");
-  assert.match(home, /onboarded === false/);
-  assert.match(home, /openOnboarding\(/);
-  const settings = await read("/client/settings.tsx");
-  assert.match(settings, /patch\(\{ genUi \}\)/);
-  assert.match(settings, /patch\(\{ chatCompact \}\)/);
-  assert.match(settings, /openOnboarding\(/);
-});
-
-test("every string of the wizard, the banner and the new settings has its Spanish", async () => {
-  const ES = { ...ES_HOME, ...ES_SETTINGS };
-  // The daemon's pack carries them too.
-  const pack = sourceStrings();
-  const keys = new Set();
-  const CALL = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
-  for (const file of [...SCREENS, "/client/home.tsx", "/client/settings.tsx"]) {
-    const text = await read(file);
-    for (const m of text.matchAll(CALL)) keys.add(JSON.parse(`"${m[1]}"`));
-  }
-  // Strings that live in tables and go through t() where they render.
-  for (const s of Object.values(O.STEP_TITLE)) keys.add(s);
-  for (const p of Object.values(O.PRESET_COPY)) {
-    keys.add(p.label);
-    keys.add(p.hint);
-  }
-  for (const chip of O.readinessSummary({}).chips) keys.add(chip.label);
-  const TABLE = /(?:title|subtitle|label|hint|word): "((?:[^"\\]|\\.)*)"/g;
-  for (const file of SCREENS) {
-    const text = await read(file);
-    for (const m of text.matchAll(TABLE)) keys.add(JSON.parse(`"${m[1]}"`));
-  }
-  keys.delete("ES");
-  keys.delete("EN");
-  const missing = [...keys].filter((k) => !(k in ES) && !(k in pack));
-  assert.deepEqual(missing, [], "every new string has a Spanish entry");
-  // The onboarding strings themselves are in the two files this release owns.
-  for (const k of ["Set up Faro", "Open setup", "Start using Faro", "Skip setup", "Orchestrator 3-Layer", "All-Free"]) assert.ok(k in ES_HOME, k);
-  for (const k of ["Inline Generative UI", "Compact ChatGPT-Web Chat", "Run Onboarding Wizard"]) assert.ok(k in ES_SETTINGS, k);
-  // Placeholders survive translation.
-  for (const k of keys) {
-    const es = ES[k] ?? pack[k];
-    assert.deepEqual((es.match(/\{\w+\}/g) ?? []).sort(), (k.match(/\{\w+\}/g) ?? []).sort(), k);
-  }
 });

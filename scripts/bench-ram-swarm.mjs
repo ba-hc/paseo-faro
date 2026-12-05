@@ -1,5 +1,5 @@
 // 1.27 RAM swarm bench: one real repository, then 20 linked worktrees of it queried through affected,
-// cochange, twice and gitCommonDir. Proves the indexes are shared per `${commonDir}@${head}` (O(1) in the
+// cochange and gitCommonDir. Proves the indexes are shared per `${commonDir}@${head}` (O(1) in the
 // number of worktrees) and that nothing is limited: no RAM cap, no WorktreePool dispose, no throttle.
 //
 //   node --no-warnings --import ./tests/register.mjs scripts/bench-ram-swarm.mjs [--json] [--worktrees N]
@@ -51,7 +51,7 @@ async function put(dir, rel, text) {
   await writeFile(full, text);
 }
 
-/** A module with enough distinct code to fingerprint (twice) and imports to graph (affected). */
+/** A module with imports to graph (affected). */
 function moduleText(i, n) {
   const deps = [1, 2, 3].map((k) => (i + k) % n).filter((d) => d !== i);
   const imports = deps.map((d) => `import { f${d} } from "./m${d}.mjs";`).join("\n");
@@ -71,7 +71,7 @@ export const NAME_${i} = "module-${i}";
 `;
 }
 
-/** One distinctive file: the shape twice's similarTo finds (the generated modules all share one shape, too common to count). */
+/** One distinctive file among the generated modules, which all share one shape. */
 const UNIQUE = [
   "export async function reconcileLedger(entries, opts = {}) {",
   "  const seen = new Map();",
@@ -115,7 +115,6 @@ async function makeRepo(dir, files) {
 }
 
 /** A query for `similarTo`: the distinctive file, lightly renamed, so the shared corpus is built and searched. */
-const probe = () => UNIQUE.replace(/reconcileLedger/g, "settleBooks").replace(/bucket/g, "acc");
 
 /**
  * Builds a repository with `files` modules and `worktrees` linked worktrees at its HEAD, queries the first
@@ -128,11 +127,9 @@ export async function benchRamSwarm(opts = {}) {
   const Git = await mod("server/git.ts");
   const Affected = await mod("server/affected.ts");
   const Cochange = await mod("server/cochange.ts");
-  const Twice = await mod("server/twice.ts");
   const Ram = await mod("server/ram-guard.ts");
   Affected.resetAffected();
   Cochange.resetCoHistory();
-  Twice.resetTwice();
   Git.resetCommonDirs();
 
   const base = await mkdtemp(join(tmpdir(), "faro-swarm-"));
@@ -148,24 +145,22 @@ export async function benchRamSwarm(opts = {}) {
       dirs.push(wt);
     }
     const setupMs = performance.now() - t0;
-    const code = probe();
     const changes = [{ status: "M", path: `src/m${Math.floor(files / 3)}.mjs` }];
 
     const query = async (cwd) => {
-      const [answer, history, similar, common] = await Promise.all([
+      const [answer, history, common] = await Promise.all([
         Affected.computeAffected(cwd, changes),
         Cochange.readCoHistory(cwd),
-        Twice.similarTo(cwd, { code }),
         Git.gitCommonDir(cwd),
       ]);
-      return { tests: answer.tests.length, commits: history?.index ? 1 : 0, head: history?.head ?? null, similar: similar.found.length, problem: similar.problem, common };
+      return { tests: answer.tests.length, commits: history?.index ? 1 : 0, head: history?.head ?? null, common };
     };
 
     const before = await settle(gc);
     const q0 = performance.now();
     const first = await query(dirs[0]);
     const firstMs = performance.now() - q0;
-    // Twice similarTo again on the same worktree: the steady state (code paths warm) before measuring the rest.
+    // The same worktree again: the steady state (code paths warm) before measuring the rest.
     await query(dirs[0]);
     const one = await settle(gc);
 
@@ -193,16 +188,13 @@ export async function benchRamSwarm(opts = {}) {
       perExtraWorktreeMs: round(restMs / extra, 1),
       answers: {
         tests: first.tests,
-        similar: first.similar,
-        problem: first.problem,
-        sameAnswers: rest.every((r) => r.tests === first.tests && r.similar === first.similar && r.head === first.head),
+        sameAnswers: rest.every((r) => r.tests === first.tests && r.head === first.head),
       },
       sharing: {
         distinctCommonDirs: commons.size,
         distinctHeads: heads.size,
         affected: Affected.affectedCacheStats(),
         cochangeHistories: Cochange.coHistoryCount(),
-        twice: Twice.twiceCorpusStats(),
       },
       memory: {
         indexHeapMB: round((one.heapUsed - before.heapUsed) / MB),
@@ -226,9 +218,8 @@ export async function benchRamSwarm(opts = {}) {
         result.sharing.distinctCommonDirs === 1 &&
         result.sharing.affected.bases === 1 &&
         result.sharing.affected.own === 0 &&
-        result.sharing.cochangeHistories === 1 &&
-        result.sharing.twice.corpora === 1,
-      answers: result.answers.sameAnswers && result.answers.tests > 0 && result.answers.similar > 0,
+        result.sharing.cochangeHistories === 1,
+      answers: result.answers.sameAnswers && result.answers.tests > 0,
       perWorktree: result.memory.deltaHeapPerExtraWorktreeMB < SWARM_BUDGETS.deltaHeapPerExtraWorktreeMB,
       total: result.memory.extraHeapMB < SWARM_BUDGETS.totalExtraHeapMB,
       noLimits: result.limits.artificial === 0,
@@ -238,7 +229,6 @@ export async function benchRamSwarm(opts = {}) {
   } finally {
     Affected.resetAffected();
     Cochange.resetCoHistory();
-    Twice.resetTwice();
     Git.resetCommonDirs();
     try {
       git(base.endsWith("repo") ? base : join(base, "repo"), "worktree", "prune");
@@ -256,7 +246,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   else {
     const m = result.memory;
     console.log(`swarm        ${result.worktrees} worktrees x ${result.files} files (setup ${result.setupMs} ms; first ${result.firstWorktreeMs} ms, then ${result.perExtraWorktreeMs} ms each)`);
-    console.log(`shared       common dirs ${result.sharing.distinctCommonDirs}, affected bases ${result.sharing.affected.bases} (own ${result.sharing.affected.own}), cochange ${result.sharing.cochangeHistories}, twice corpora ${result.sharing.twice.corpora} (${round(result.sharing.twice.bytes / MB)} MB typed)`);
+    console.log(`shared       common dirs ${result.sharing.distinctCommonDirs}, affected bases ${result.sharing.affected.bases} (own ${result.sharing.affected.own}), cochange ${result.sharing.cochangeHistories}`);
     console.log(`heap         index ${m.indexHeapMB} MB; +${m.extraHeapMB} MB for ${result.worktrees - 1} more worktrees = ${m.deltaHeapPerExtraWorktreeMB} MB each; rss ${m.rssOneMB} → ${m.rssAllMB} MB`);
     console.log(`limits       artificial ${result.limits.artificial}, refused ${result.limits.worktreesRefused}`);
     console.log(result.ok ? "ok" : `FAILED ${JSON.stringify(result.checks)}`);

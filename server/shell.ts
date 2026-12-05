@@ -8,7 +8,7 @@ import { cleanOutput } from "../shared/clean";
 import { safeCommand } from "./trust";
 
 /** `stopped` is set (to true) only when an abort signal ended the run. */
-export type ShellRun = { command: string; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean; stopped?: boolean };
+export type ShellRun = { command: string; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean; stopped?: boolean; raw?: string };
 
 const KEEP = 128 * 1024;
 const TAIL = 4000;
@@ -37,12 +37,13 @@ function killTree(pid: number | undefined, win: boolean): void {
 /**
  * Runs `command` in `cwd`. Refuses anything `safeCommand` refuses (multi-line, backticks, control characters).
  * An abort `signal` ends the run at once: the process tree is killed the way a timeout kills it, and the
- * answer is "Stopped." with `stopped` set.
+ * answer is "Stopped." with `stopped` set. `withRaw` also returns the output as the process wrote it (up to
+ * `keep` bytes): `output` has its runs of passing lines folded, which hides a test runner's summary.
  */
 export async function runShell(
   cwd: string,
   command: string,
-  options: { timeoutMs?: number; env?: Record<string, string>; keep?: number; tail?: number; signal?: AbortSignal } = {},
+  options: { timeoutMs?: number; env?: Record<string, string>; keep?: number; tail?: number; signal?: AbortSignal; withRaw?: boolean } = {},
 ): Promise<ShellRun> {
   const keep = options.keep ?? KEEP;
   const tail = options.tail ?? TAIL;
@@ -86,7 +87,7 @@ export async function runShell(
       const output = clean.length > tail ? `…\n${clean.slice(-tail)}` : clean;
       const ok = code === 0 && !timedOut && !failure && !stopping;
       const text = stopping ? "Stopped." : output.trim() || failure || (ok ? "(no output)" : `Exited with code ${code ?? "?"}`);
-      done({ command: line, ok, code: stopping ? null : code, output: text, ms: Date.now() - started, timedOut: timedOut && !stopping, ...(stopping ? { stopped: true } : {}) });
+      done({ command: line, ok, code: stopping ? null : code, output: text, ms: Date.now() - started, timedOut: timedOut && !stopping, ...(stopping ? { stopped: true } : {}), ...(options.withRaw ? { raw } : {}) });
     };
     const timer = setTimeout(() => {
       killTree(child.pid, win);

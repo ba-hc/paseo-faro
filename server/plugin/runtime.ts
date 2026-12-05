@@ -129,7 +129,7 @@ export function createRuntime(ctx: FaroContext, services: FaroServices) {
     try {
       const prefs = prefsOf(current);
       // Models only, no quotas: a new agent's prompt never waits for the daemon's slow usage read.
-      return currentLanes(usableLanes(await readProviders(paseo), prefs))
+      return currentLanes(usableLanes(await readProviders(paseo), prefs), prefs.workhorses)
         .filter((l) => isWorkhorse(l, prefs.workhorses))
         .map((l) => {
           const effort = horseEffort(l, prefs.workhorses);

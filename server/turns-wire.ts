@@ -18,7 +18,8 @@ import { Outages, ownFlow } from "./outage";
 import { BRANCH_PROMPT, Rewinds } from "./rewind";
 import { Budgets, UsageMeter } from "./spend";
 import { claudeProviders } from "./turns";
-import { TurnClock, appendUsage, wantsUsage } from "./usage";
+import { TurnClock, appendUsage, billedOf, wantsUsage } from "./usage";
+import { crewKind, laneName, statsLog } from "./stats";
 
 export type TurnsWireDeps = {
   values: () => Promise<FaroValues | null>;
@@ -27,7 +28,7 @@ export type TurnsWireDeps = {
   /** A push for Faro's own notices, with the agent it opens. */
   push: (title: string, body: string, key: string, agentId: string | null) => Promise<void>;
   limits: Limits;
-  /** The latest API from any hook or RPC, for the clock that re-arms the waiting tries after a restart. */
+  /** An API for the clock that re-arms the waiting tries after a restart: the latest from a hook or RPC, else the boot connection. */
   paseo: () => PaseoApi | null;
 };
 
@@ -114,8 +115,8 @@ export function registerTurns(server: PluginServerContext, deps: TurnsWireDeps):
   // ── RPCs ──
   server.handle(budgetAct, async ({ agentId, action }, { paseo }) => budgets.act(paseo, agentId, action));
   server.handle(turnsList, async ({ agentId }, { paseo }) => rewinds.list(paseo, agentId));
-  server.handle(turnRestore, async ({ agentId, turnId, action, force }, { paseo }) => {
-    const result = await rewinds.restore(paseo, agentId, turnId, action, !!force);
+  server.handle(turnRestore, async ({ agentId, turnId, action, force, removeCreated }, { paseo }) => {
+    const result = await rewinds.restore(paseo, agentId, turnId, action, !!force, !!removeCreated);
     // 1.13: putting a turn's files back says it went wrong, for "What worked for you"; Undo takes that back.
     if (result.ok) {
       if (action === "restore") track.mark(agentId, "restored");
@@ -161,10 +162,24 @@ export function registerTurns(server: PluginServerContext, deps: TurnsWireDeps):
           const disjoint = (await claudeProviders(paseo)).has(agent.provider.split("/")[0] ?? agent.provider);
           const spend = await meter.read(paseo, agent, disjoint);
           if (!spend) return;
+          statsLog.record({
+            at: Date.now(),
+            agent: agent.id,
+            lane: laneName(agent, spend.model),
+            vendor: vendorOf(agent.provider, spend.model),
+            tokens: spend.tokens,
+            usd: spend.usd,
+            secs: startedAt === null ? null : Math.round((Date.now() - startedAt) / 1000),
+            billed: billedOf(agent.provider, spend.model),
+            crew: crewKind(agent),
+            ok: true,
+          });
           // Councils, arenas and critics draw their own cards; a line under each of their answers would be noise.
           if (wantsUsage(current) && !ownFlow(hook)) await appendUsage(paseo, { id: agent.id, provider: agent.provider, model: spend.model }, turnId, spend, startedAt);
           await budgets.record(paseo, hook, spend);
         })().catch((error) => console.error("Faro: usage:", error));
+      } else if (outcome.kind === "failed") {
+        statsLog.record({ at: Date.now(), agent: agent.id, lane: laneName(agent, null), vendor: vendorOf(agent.provider, null), tokens: 0, usd: null, secs: startedAt === null ? null : Math.round((Date.now() - startedAt) / 1000), billed: billedOf(agent.provider, null), crew: crewKind(agent), ok: false });
       } else if (outcome.kind === "canceled") {
         // Stopping the turn also ends a queued outage try: its timer goes, and so does the mark a
         // restart would otherwise wake into a "continue" you cancelled.

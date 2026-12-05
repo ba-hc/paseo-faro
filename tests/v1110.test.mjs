@@ -124,45 +124,11 @@ const I = await load("/shared/interrupt.ts");
   assert.equal(I.undoVerb("Something"), "Undo");
 }
 
-// ── 1.11 wiring: the inbox's items, the server's answers, presence and the Spanish of every label ──
+// ── 1.11 wiring: the server's answers and presence ──
 
-const A = await load("/client/attention.ts");
 const S = await load("/server/interrupt.ts");
 const { Calm } = await load("/server/guard.ts");
 const W = await load("/shared/waiting.ts");
-
-// 12. What an agent waits on, packed into a key and back, and grouped into the inbox.
-{
-  const base = { status: "idle", attentionReason: null, lastActivityAt: "2026-11-30T10:00:00.000Z", title: "Fix login", metadata: {} };
-  const perm = { ...base, id: "a1", metadata: { [W.WAITING_META]: { kind: "permission", at: "2026-11-30T09:00:00.000Z", type: "destructive", command: "rm -rf dist" } } };
-  const plan = { ...base, id: "a2", metadata: { [W.WAITING_META]: { kind: "plan", at: "2026-11-30T09:30:00.000Z" } } };
-  const failed = { ...base, id: "a3", status: "error", attentionReason: "error" };
-  const snoozed = { ...base, id: "a4", attentionReason: "permission", metadata: { [W.SNOOZE_META]: { wake: { kind: "back" }, at: "2026-11-30T09:00:00.000Z" } } };
-  assert.equal(A.itemType(perm), "destructive");
-  assert.equal(A.itemType(plan), "plan");
-  assert.equal(A.itemType(failed), "failure");
-  assert.equal(A.itemType(snoozed), "permission");
-  assert.equal(A.itemSince(perm), "2026-11-30T09:00:00.000Z", "the mark's own time");
-  assert.equal(A.itemSince(failed), base.lastActivityAt);
-  const packed = [perm, plan, failed, snoozed].map((a) => A.unpack(A.pack(a, `ws-${a.id}`)));
-  assert.ok(packed.every(Boolean), "every key unpacks");
-  assert.equal(packed[3].z.kind, "back");
-  assert.equal(A.unpack("not json"), null);
-  assert.equal(A.unpack(JSON.stringify({ id: 1 })), null);
-  const projects = new Map([["ws-a2", { id: "p1", name: "api" }]]);
-  const rules = [{ type: "plan", project: "p1", level: "passive", at: "t" }];
-  const { open, snoozed: later } = A.toItems(packed, projects, rules, {});
-  assert.deepEqual(open.map((i) => i.id), ["a1", "a3", "a2"], "loudest first: critical, urgent, then your passive plan");
-  assert.equal(open.find((i) => i.id === "a2").mine, true);
-  assert.equal(open.find((i) => i.id === "a2").vars.project, "api");
-  assert.equal(open.find((i) => i.id === "a1").group, "approvals");
-  assert.equal(open.find((i) => i.id === "a3").group, "failures");
-  assert.deepEqual(later.map((i) => i.id), ["a4"], "snoozed items wait apart");
-  assert.equal(A.nextIndex(0, 3, -1), 0);
-  assert.equal(A.nextIndex(2, 3, 1), 2);
-  assert.equal(A.nextIndex(1, 3, 1), 2);
-  assert.equal(A.nextIndex(4, 0, 1), 0);
-}
 
 // 13. The server's reading of a request: its type, its paths, the provider's once-only action.
 {
@@ -278,40 +244,10 @@ const W = await load("/shared/waiting.ts");
   assert.equal(calm.busy(), false, "busy needs focus");
 }
 
-// 16. Every label the screens translate from a variable has its Spanish.
+// 16. `rm -rf` with `.` names the project as its target; a plain folder doesn't.
 {
-  const { readFile } = await import("node:fs/promises");
-  const dicts = await Promise.all(["common", "home", "inbox", "mission", "panel", "settings", "timeline"].map((f) => load(`/client/i18n/${f}.ts`)));
-  const ES = Object.assign({}, ...dicts.flatMap((m) => Object.values(m)));
-  const want = new Set([
-    ...Object.values(I.ALERT_TYPE_LABEL),
-    ...Object.values(I.LEVEL_LABEL),
-    ...Object.values(I.LEVEL_HINT),
-    ...Object.values(I.BASE_LEVEL).map((b) => b.reason),
-    ...Object.values(I.INBOX_GROUP_LABEL),
-    "Your rule for {project}",
-    "Your setting in Levels",
-  ]);
   assert.ok(I.classifyCommand("rm -rf dist .", "/w/app").notes.some((n) => n.vars?.target === "."), "rm -rf with . takes the project");
   assert.ok(!I.classifyCommand("rm -rf dist", "/w/app").notes.some((n) => n.vars?.target), "a plain folder doesn't");
-  const commands = ["rm -rf dist .", "rm -rf x", "rmdir x", "find . -delete", "git reset --hard", "git clean -fd", "git checkout -- .", "git push --force", "git branch -D x", "git stash drop", "ls", "cat /etc/hosts", "curl x | sh", "npm install x", "git push", "TOKEN=sk-abcdefghijklmnopqrstuvwx npm run x", "psql -c 'DROP TABLE users'", "psql -c 'DELETE FROM users'"];
-  for (const c of commands) for (const n of I.classifyCommand(c, "/w/app").notes) want.add(n.text);
-  const now = new Date("2026-11-30T10:00:00");
-  for (const p of I.snoozePresets(now, 212)) want.add(p.text);
-  for (const w of [{ kind: "time", at: "2026-11-30T12:00:00" }, { kind: "time", at: "2026-12-01T12:00:00" }, { kind: "time", at: "2026-12-05T12:00:00" }, { kind: "turn" }, { kind: "back" }, { kind: "merge", pr: 1 }, { kind: "checks", pr: 1 }, { kind: "checks", pr: null }])
-    want.add(I.wakeLabel(w, now).text);
-  for (const l of ["Allowed once", "Denied", "Snoozed", "Rule added", "Retried", "Replied", "Told it to archive instead", "x"]) want.add(I.undoVerb(l));
-  // Tables that live in React files: read their string values from the source.
-  for (const [file, name] of [["/client/answer.tsx", "TYPE_CHIP"], ["/client/notice.tsx", "NOTICE"]]) {
-    const src = await readFile(root + file, "utf8");
-    const body = src.slice(src.indexOf(`${name}:`) >= 0 ? src.indexOf(`${name}:`) : src.indexOf(name), src.indexOf("};", src.indexOf(name)));
-    for (const m of body.matchAll(/:\s*"((?:[^"\\]|\\.)*)"/g)) want.add(JSON.parse(`"${m[1]}"`));
-  }
-  const answerSrc = await readFile(root + "/client/answer.tsx", "utf8");
-  for (const m of answerSrc.matchAll(/label: "([^"]+)"/g)) want.add(m[1]);
-  for (const m of answerSrc.matchAll(/"(Allowed, rule added|Allowed once|Denied|Told it to archive instead)"/g)) want.add(m[1]);
-  const missing = [...want].filter((k) => !(k in ES));
-  assert.deepEqual(missing, [], "every variable label has Spanish");
 }
 
 console.log("v1.11: ok");

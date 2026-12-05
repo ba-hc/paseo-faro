@@ -34,16 +34,6 @@ test("contribute defers wasm and the RAM guard, and its cleanup cancels and disp
   assert.doesNotMatch(src.slice(0, src.indexOf("const deferred")), /initWasm\(\)/, "no wasm start before the deferral");
 });
 
-test("parseGenUi fits the 180 Hz frame: prose < 0.1 ms p95, table + widgets < 1 ms p95", async () => {
-  const g = await B.benchGenUi(300);
-  const { FRAME_BUDGET_MS } = await import(pathToFileURL(join(root, "client/ui/depth.ts")).href).catch(() => ({ FRAME_BUDGET_MS: 5.55 }));
-  assert.equal(g.plain.widgets, 0, "plain prose gives no card");
-  assert.ok(g.plain.p95Ms < B.BUDGETS.genuiPlainP95Ms, `plain p95 ${g.plain.p95Ms} ms`);
-  assert.ok(g.complex.widgets >= 4, `complex card has ${g.complex.widgets} widgets (${g.complex.kinds})`);
-  assert.ok(g.complex.p95Ms < B.BUDGETS.genuiComplexP95Ms, `complex p95 ${g.complex.p95Ms} ms`);
-  assert.ok(g.complex.p95Ms < FRAME_BUDGET_MS, `inside the ${FRAME_BUDGET_MS} ms frame`);
-});
-
 test("RamGuard telemetry: soft cleaners past the 160 MB mark, hard ones and gc past 200 MB, unref'd timer, clean dispose", async () => {
   const { RamGuard, RAM_SOFT_MB, RAM_HARD_MB } = await mod("server/ram-guard.ts");
   assert.equal(RAM_SOFT_MB, 160);
@@ -134,9 +124,9 @@ test("contribute registers only idle cleaners: no worktree-pool dispose, no suba
   assert.ok(ram.length > 0 && ram.includes("new RamGuard()"));
   assert.doesNotMatch(ram, /worktreePool/, "the RAM telemetry never touches the worktree pool");
   assert.doesNotMatch(ram, /"hard"/, "no cleaner waits on a hard limit");
-  assert.doesNotMatch(ram, /trimSyntaxCache\(true/, "a highlighter in use is never forced out");
+  assert.doesNotMatch(ram, /syntax/i, "the highlighter has no cleaner: nothing fills its cache");
   assert.doesNotMatch(ram, /resetInterrogate|resetBlastRadius|invalidateGitCache\(/, "no live cache is wiped by the telemetry");
-  for (const name of ["git-stale", "syntax-idle", "track-flush"]) assert.match(ram, new RegExp(`"${name}"[\\s\\S]*?"idle"`));
+  for (const name of ["git-stale", "track-flush"]) assert.match(ram, new RegExp(`"${name}"[\\s\\S]*?"idle"`));
   // The pool is disposed only on unload, after the guard is gone.
   const unload = src.slice(src.indexOf("return async () => {"), src.indexOf("function startRamGuard"));
   assert.match(unload, /guard\?\.dispose\(\)[\s\S]*worktreePool\.dispose\(\)/);
@@ -156,7 +146,7 @@ test("the module-level guard: registerEvictor / checkRam / disposeRamGuard", asy
   R.disposeRamGuard();
 });
 
-test("the RAM guard's evictors trim the Shiki cache: idle or forced, the highlighter goes", async () => {
+test("the Shiki cache trims: idle or forced, the highlighter goes", async () => {
   const S = await mod("server/syntax.ts");
   const out = S.colourPieces("tsx", false, ["const a: number = 1;"]);
   assert.ok(out.pieces[0], "coloured");
@@ -175,17 +165,15 @@ test("the shipped server bundle stays under 200 MB resident after activation", {
   if (live === null) return; // bundle not built: covered by tests/bundle.test.mjs
   assert.ok(!live.error, live.error);
   assert.ok(live.rssMB < B.BUDGETS.rssMB, `bundle RSS ${live.rssMB} MB (node baseline ${live.baselineRssMB} MB)`);
-  assert.ok(live.activateMs < 50, `bundle activation ${live.activateMs} ms`);
+  // 1.26.1: the same shared 2-vCPU contention as the p50 budget above; uncontended keeps 50 ms.
+  const activateBudget = process.env.CI ? 150 : 50;
+  assert.ok(live.activateMs < activateBudget, `bundle activation ${live.activateMs} ms over ${activateBudget} ms`);
 });
 
-test("180 Hz CSS: no steps(), no box-shadow transitions, content-visibility, still + reduced-motion rules", async () => {
-  const css = await B.benchCss();
-  assert.equal(css.motionHz, 180);
-  assert.equal(css.stepsAnimations, 0);
-  assert.equal(css.hotBoxShadowTransitions, 0);
-  assert.ok(css.contentVisibilityAuto > 0);
-  assert.ok(css.stillRules > 0);
-  assert.equal(css.reducedMotionBlock, true);
+test("the 2.0 client draws no motion, shadow, blur or gradient", async () => {
+  const still = await B.benchStill();
+  assert.ok(still.files >= 10, `scanned ${still.files} client files`);
+  assert.deepEqual(still.found, []);
 });
 
 test("compressToolOutput saves >= 75% of the tokens and keeps every error, file:line, count and exit code", async () => {

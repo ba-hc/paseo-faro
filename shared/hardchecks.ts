@@ -17,7 +17,6 @@ import type { CoNote } from "./cochange";
 import type { DataFinding } from "./data";
 import { plural as count, squash as norm } from "./util";
 
-export const HARD_META = "faro.hardfacts";
 
 // ── A unified diff, per file ───────────────────────────────────────────────────────────────────
 
@@ -266,10 +265,7 @@ export function newHelpers(files: readonly FileDiff[], max = 8): Array<{ name: s
   return out.slice(0, max);
 }
 
-// ── 5. Edited without reading first ────────────────────────────────────────────────────────────
-
-type Detail = { type?: string; filePath?: string };
-type Entry = { item: { type: string; status?: string; detail?: Detail | Record<string, unknown> } };
+// ── 5. Paths relative to the folder ───────────────────────────────────────────────
 
 /** A path as the repo knows it: relative to `cwd` when inside it, forward slashes. */
 export function relPath(path: string, cwd: string): string {
@@ -281,38 +277,7 @@ export function relPath(path: string, cwd: string): string {
   return inside ? p.slice(base.length + 1) : p;
 }
 
-/**
- * Files the turn edited that neither it nor an earlier turn of the same thread had read. `known`
- * is what earlier turns read; the second result is that set grown by this turn. Only edits of an
- * existing file count: a file the agent wrote from scratch has nothing to read.
- */
-export function blindEdits(entries: readonly Entry[], known: ReadonlySet<string>, cwd: string, cap = 300): { blind: string[]; reads: string[] } {
-  const reads = new Set(known);
-  const blind: string[] = [];
-  for (const { item } of entries) {
-    if (item.type !== "tool_call" || !item.detail || item.status === "failed") continue;
-    const d = item.detail as Detail;
-    if (typeof d.filePath !== "string") continue;
-    const path = relPath(d.filePath, cwd);
-    if (d.type === "read" || d.type === "write") reads.add(path);
-    else if (d.type === "edit" && !reads.has(path) && !blind.includes(path)) {
-      blind.push(path);
-      reads.add(path);
-    }
-  }
-  return { blind, reads: [...reads].slice(-cap) };
-}
-
-/** What the daemon keeps on the agent between turns. Tolerates anything. */
-export type HardFacts = { reads: string[]; blind: string[]; at: string | null };
-
-export function readHardFacts(metadata: Readonly<Record<string, unknown>> | null | undefined): HardFacts {
-  const raw = metadata?.[HARD_META] as Partial<HardFacts> | null | undefined;
-  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 300) : []);
-  return { reads: list(raw?.reads), blind: list(raw?.blind), at: typeof raw?.at === "string" ? raw.at : null };
-}
-
-// ── What the panel shows ───────────────────────────────────────────────────────────────────────
+// ── What the panel shows ──────────────────────────────────────────────────────────────────────
 
 export type Kept = { reason: string; at: string };
 
