@@ -1,7 +1,7 @@
 {
   "id": "faro",
   "name": "Faro",
-  "media": [],
+  "media": ["docs/screenshots/home.png", "docs/screenshots/new-thread.png", "docs/screenshots/home-light.png"],
   "requirements": {
     "paseo": ">=0.18.0"
   }

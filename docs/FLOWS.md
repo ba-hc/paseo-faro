@@ -113,6 +113,8 @@ flowchart TD
   WT --> PL["Planner writes .faro/swarm.md"]
   WT --> CK[Project check on your branch]
   CK -->|red| STOP[Stop before any worker]
+  PL -->|"quota out"| PH["New planner: the free twin, or the best lane with quota"]
+  PH --> LINT
   PL --> LINT[Plan lint, one fix round]
   LINT --> ROLL[Steps start as their needs merge]
   ROLL --> STEP[Cheap model per step, own worktree]
@@ -135,7 +137,9 @@ flowchart TD
 
 Escalation is capped at 30 % of the steps and the frontier rung at 10 % (at least one each). The frontier rung comes only after an escalation that missed, and it is skipped when no frontier lane passes the spend rule. Both the escalation and the frontier rung read the swarm's spend afresh and are skipped once its budget is reached. A step's files may name a folder glob (`src/**`) or `.`: they count as that folder, or the whole repo, for the scope gate and for which steps may run side by side. A worker that commits its own work is judged on its diff from the step's start, and the merge takes that commit even if the worker switched branch, unless its branch holds commits from another branch (one started from `main`, say): those are refused before the merge, whatever the scope. Retry also re-runs the steps that were skipped because a step they need failed. A lane that fails two steps of a swarm, and more than it merges, gets no new step of that swarm while another lane can take it; a provider limit never counts against it. At every gate, a check that exits 0 but ran no tests is not green when the repo has test files; a repo with no tests yet is unchanged. The review runs only when every step merged and the check passed on the whole, the swarm has two steps or more, Faro may run the project's check and the diff is not empty. Its reviewer sees only the diff and the goal, and where Faro may not run the repo's own code (no trusted `.faro` files and no allowed check) no repro command runs, so nothing is auto-fixed. A fixer that commits its own fix is judged like one that leaves it uncommitted. The done note ends with one clause, like "Review (GPT-6.2 Astra): 3 found, 1 reproduced, fixed."
 
-Home lists a running swarm under Working, on its planner's row, while the workers build in their own workspaces (they get no rows of their own): steps done and total, Stop, and each step with its diff. A swarm that ended with failed steps keeps its line under Done, with Retry. A step whose OpenCode Go model runs out of quota moves to the same model's free twin first, then to another vendor at the same tier.
+Home lists a running swarm under Working, on its planner's row, while the workers build in their own workspaces (they get no rows of their own): steps done and total, Stop, and each step with its diff. A swarm that ended with failed steps keeps its line under Done, with Retry. A step whose OpenCode Go model runs out of quota moves to the same model's free twin first, then to another vendor at the same tier. A planner whose quota runs out hands the plan to a new planner on the same model's free twin, or else on the best lane with quota, instead of the swarm failing; a passing rate limit still waits and continues on the same model.
+
+![A swarm on Home: steps done, each step's model and state, and one step's diff](screenshots/home.png)
 
 ## Arena
 
@@ -217,7 +221,7 @@ flowchart TD
   OS -->|handoff| OH[Continue on another vendor at once]
 ```
 
-An OpenCode Go model that runs out of quota goes to its free twin (`opencode-go/deepseek-v4.1-flash` to `opencode/deepseek-v4.1-flash-free`): the same model at no cost, so it counts as an alternative for the automatic hand-off even though the vendor doesn't change. A hand-off from a thread in full access keeps full access on the new model, a custom provider counting as the one it extends (`claude-orq` as Claude). A drained quota is read from the plan's usage report, so a bare 429 while the window still has room never benches a vendor; with no report for the plan, a message that says the quota is gone counts as drained and a bare 429 does not. A hand-off onto a model that bills extra credits needs your second tap when `paidCredits` is `ask` (the default), happens on its own only when it is `allowed`, and is refused when it is `never`.
+An OpenCode Go model that runs out of quota goes to its free twin (`opencode-go/deepseek-v4.1-flash` to `opencode/deepseek-v4.1-flash-free`): the same model at no cost, so it counts as an alternative for the automatic hand-off even though the vendor doesn't change. A hand-off from a thread in full access keeps full access on the new model, a custom provider counting as the one it extends (`claude-orq` as Claude). A drained quota is read from the plan's usage report, so a bare 429 while the window still has room never benches a vendor; with no report for the plan, a message that says the quota is gone (OpenCode Go's "limit is used up", "usage limit reached") counts as drained and a bare 429 does not. A hand-off onto a model that bills extra credits needs your second tap when `paidCredits` is `ask` (the default), happens on its own only when it is `allowed`, and is refused when it is `never`.
 
 ## Add project
 
