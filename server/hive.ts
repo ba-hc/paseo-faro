@@ -74,7 +74,7 @@ import {
 import { doomedSteps, planSteps, rollOrder, rollingStarts, wavesOf, type PlanStep } from "../shared/plan";
 import { releaseOwner, claimFiles, type Ownership } from "../shared/ownership";
 import { costClass, isFreeTwin, spendAllows } from "../shared/prices";
-import { pickConfig, type Pick } from "../shared/router";
+import { laneLabel, pickConfig, type Pick } from "../shared/router";
 import { knownRun } from "../shared/together";
 import { trackLane } from "../shared/track";
 import { readUsageTotals } from "../shared/turns";
@@ -86,7 +86,7 @@ import { COMMIT_TIMEOUT_MS, git, parseNumstat } from "./git";
 import { readHardChecks } from "./hardchecks";
 import { reviewSwarm, type ReviewHost } from "./hive-review";
 import { runsOf, treeOf } from "./lab";
-import { isLimitError } from "./limits";
+import { isLimitError, quotaGone } from "./limits";
 import { faroState } from "./state";
 import { backoffDelay, isRateLimitFailure, microOutcome, microPlan, nextRateLimitAction, BACKOFF_MAX_MS, RETRY_AFTER_CAP_MS } from "./swarm/backoff";
 import { SwarmBudget } from "./swarm/budget";
@@ -955,7 +955,7 @@ export class Hives {
     this.ended.delete(id);
     this.budgetOf(id);
     this.aborters.set(id, new AbortController());
-    void this.run(paseo, values, id, planner.id)
+    void this.run(paseo, values, id, planner.id, planPick)
       .catch((error: unknown) => {
         const text = error instanceof Error ? error.message : String(error);
         // Stop may archive a planner whose wait then rejects: the user's stop wins over the error.
@@ -997,7 +997,7 @@ export class Hives {
     return { ok: false, flaky: false, output: failureExcerpt(second.output || first.output, 1200) };
   }
 
-  private async run(paseo: PaseoApi, values: FaroValues | null, id: string, plannerId: string): Promise<void> {
+  private async run(paseo: PaseoApi, values: FaroValues | null, id: string, plannerId: string, planPick: Pick | null = null): Promise<void> {
     const h0 = this.all()[id]!;
     const stopped = this.stopSignal(id).then(() => ({ status: "stopped" }) as TurnEnd);
     const stop = () => this.finish(id, "stopped", "Stopped. The worktrees are still there.");
@@ -1007,11 +1007,32 @@ export class Hives {
     const baseSha = (await git(h0.cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim() || null;
 
     // 1. The plan.
-    const planner = paseo.agents.ref(plannerId) as unknown as Handle;
+    let planner = paseo.agents.ref(plannerId) as unknown as Handle;
     let done = await Promise.race([planner.waitForFinish(PLANNER_WAIT_MS), stopped]);
     if (this.stops.has(id)) return stop();
-    // A quota limit before the plan exists is not a bad plan: let the planner continue after a cooldown.
-    for (let tries = 0; done.status !== "idle" && done.status !== "stopped" && isLimitError(done.error) && tries < (this.clock.limitTries ?? LIMIT_RETRIES); tries++) {
+    // A quota limit before the plan exists is not a bad plan. A passing rate limit: the planner
+    // continues after a cooldown. A spent quota, or one still refusing after the cooldowns (2.0.2):
+    // the plan moves to the model's free twin or the best other lane with quota, instead of the swarm
+    // failing on a gateway that stays shut until its reset.
+    let planLane = planPick;
+    const plannersTried = new Set(planPick ? [planPick.lane.key] : []);
+    for (let tries = 0; done.status !== "idle" && done.status !== "stopped" && isLimitError(done.error); ) {
+      if (quotaGone(done.error) || tries >= (this.clock.limitTries ?? LIMIT_RETRIES)) {
+        if (planLane) markLaneExhausted(planLane, done.error ?? null, this.nowMs());
+        const next = this.clock.crossVendorFallback !== false && planLane ? await this.plannerHop(paseo, values, id, planLane, plannersTried).catch(() => null) : null;
+        if (!next) break;
+        if (this.stops.has(id)) {
+          await next.handle.archive().catch(() => undefined);
+          return stop();
+        }
+        planner = next.handle;
+        planLane = next.pick;
+        tries = 0;
+        done = await Promise.race([planner.waitForFinish(PLANNER_WAIT_MS), stopped]);
+        if (this.stops.has(id)) return stop();
+        continue;
+      }
+      tries++;
       this.patch(id, { message: "The planner's provider is rate-limited: waiting for the quota to cool down." });
       if (await this.coolDown(id)) return stop();
       done = await Promise.race([
@@ -1345,6 +1366,44 @@ export class Hives {
     // The pick differs from the usual one only because the usual one was benched.
     const kept = usual && usual.lane.key !== pick.lane.key ? `Kept off ${usual.lane.model ?? usual.lane.provider}: it failed ${record?.get(usual.lane.key)?.fail ?? 0} steps in this swarm.` : null;
     return { pick, kept };
+  }
+
+  /**
+   * A new planner when the one planning ran out of quota (2.0.2): the model's free twin first, then
+   * the best lane the router has with quota left, never one already tried. The spent gateway is
+   * marked before this runs, so its lanes rank under the line. The old planner is archived and the
+   * new one gets the same brief in the swarm's own workspace; its mark follows (put → markPlanner).
+   */
+  private async plannerHop(paseo: PaseoApi, values: FaroValues | null, id: string, failed: Pick, tried: Set<string>): Promise<{ handle: Handle; pick: Pick } | null> {
+    const h = this.all()[id];
+    const ws = this.stepSpaces.get(`${id}:swarm`);
+    if (!h || !ws) return null;
+    const twinOf = failed.lane.model ?? undefined;
+    const r = await routeNow(paseo, values, { kind: "plan", cheap: true, count: 6, ...(twinOf ? { twinOf } : {}) }, h.root ?? h.cwd, { fresh: true }, undefined, this.nowMs()).catch(() => null);
+    if (!r) return null;
+    const open = (p: Pick): boolean => p.score > -5 && p.lane.key !== failed.lane.key && !tried.has(p.lane.key);
+    const pick = r.ranked.find((p) => open(p) && isFreeTwin(twinOf, p.lane.model)) ?? r.ranked.find(open) ?? null;
+    if (!pick) return null;
+    tried.add(pick.lane.key);
+    const title = h.task.split("\n")[0]!.slice(0, 54);
+    const made = await ws.agents.create({
+      config: pickConfig(pick),
+      prompt: plannerPrompt(h.task, h.size),
+      title: `⬡ Plan · ${title}`.slice(0, 70),
+      labels: { [LABEL_ROLE]: ROLE_HIVE },
+      metadata: { ...routeMeta(pick, "plan"), [HIVE_META]: { id, role: "planner" } },
+    });
+    const old = h.planner.agentId;
+    if (old) {
+      this.crew.get(id)?.delete(old);
+      await Promise.resolve((paseo.agents.ref(old) as unknown as Handle).archive()).catch(() => undefined);
+    }
+    this.patch(id, (x) => ({
+      planner: { ...x.planner, agentId: made.id, model: pick.lane.model ?? pick.lane.provider, vendor: pick.lane.vendor, state: "run" },
+      message: `The planner's provider ran out of quota: planning on ${laneLabel(pick)} instead.`,
+    }));
+    this.join(id, made.id, null);
+    return { handle: paseo.agents.ref(made.id) as unknown as Handle, pick };
   }
 
   /**

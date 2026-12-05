@@ -191,8 +191,9 @@ export function registerTurnAfterHook(
         .then((current) => {
           const hive = agent.metadata?.[HIVE_META] as { role?: string; rung?: string } | undefined;
           // A configured hand-off may take a swarm step across vendors at the same rung; otherwise a
-          // hive worker stays pinned and its own ladder decides.
-          const hivePinned = !!hive && !(current?.autoHandoff && current.autoHandoff !== "off");
+          // hive worker stays pinned and its own ladder decides. The planner always stays: the swarm
+          // moves its plan to another lane itself (2.0.2), and a hand-off would plan it twice.
+          const hivePinned = !!hive && (hive.role === "planner" || !(current?.autoHandoff && current.autoHandoff !== "off"));
           return services.limits.onLimit(paseo, agent, outcome.error.message, current, typeof agent.metadata?.[SWARM_META.id] === "string" || hivePinned);
         })
         .catch((error) => console.error("Faro: limit:", error));
