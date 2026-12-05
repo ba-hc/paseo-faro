@@ -117,6 +117,9 @@ test("a subagent on OpenCode Go out of quota continues on its free twin on its o
 test("a swarm step on OpenCode Go out of quota hops to the free twin, not to another vendor", async () => {
   const repo = await tmp("faro-201-repo-");
   git(repo, "init", "-q", "-b", "main");
+  // The swarm commits in this repo with plain git: a runner with no global identity needs one here.
+  git(repo, "config", "user.email", "t@t");
+  git(repo, "config", "user.name", "t");
   await writeFile(join(repo, "README.md"), "# t\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
