@@ -24,6 +24,6 @@ export default {
 
   // Exercised by `run.mjs --dry`; parses the input with the real zod contract without a daemon.
   async dry(ctx) {
-    await ctx.rpc("faro.bench.state", { cwd: "." });
+    await ctx.rpc("faro.pr", { cwd: "." });
   },
 };

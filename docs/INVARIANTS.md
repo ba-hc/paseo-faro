@@ -1,7 +1,7 @@
 # Formal invariants of `shared/*`
 
 This table lists the laws `shared/*` relies on and how each one is proved. Every row names the test in
-`tests/invariants-formal.test.mjs` that checks it. The older suite `tests/inv-shared.test.mjs` (rows 1–103) still
+`tests/invariants-formal.test.mjs` that checks it. The older suite `tests/inv-shared.test.mjs` (rows 1–103 except 99, which went with `shared/attention.ts`) still
 covers the per-module laws it lists. This file adds the cross-cutting families: totality, idempotence, bounds,
 DAG soundness, security non-bypass, symmetry, and linear time.
 
@@ -24,9 +24,9 @@ surrogates, RTL and zero-width marks, U+2028, combining marks, ZWJ emoji, `__pro
 
 | # | Invariant | Module | Formal statement | Proof method |
 |---|---|---|---|---|
-| F1.1 | String functions are total | 58 functions across plan, router, prices, redact, util, path, token-pack, interrupt, taint, house, recap, compress, problems, affected, twice, mutate, safety, conflicts, memory | ∀ s ∈ NASTY ∪ Fuzz: f(s) returns (no throw) | Exhaustive NASTY × 58; Property 150 × 58 |
+| F1.1 | String functions are total | 54 functions across plan, router, prices, redact, util, path, token-pack, interrupt, taint, house, recap, compress, problems, affected, twice, mutate, safety, conflicts, memory | ∀ s ∈ NASTY ∪ Fuzz: f(s) returns (no throw) | Exhaustive NASTY × 54; Property 150 × 54 |
 | F1.2 | Numeric arguments are total; schedulers terminate | hive, track, plan, dag, queue, util | ∀ n ∈ NUMS: `escalationsAllowed(n)` ∈ ℕ; `planBatches(S, n)` partitions S; `rollingSchedule` / `barrierSchedule` halt; `moveItem` is a permutation | Exhaustive NUMS; **CE fixed** (`planBatches(S, NaN)` looped forever; a NaN duration never ended `rollingSchedule`) |
-| F1.3 | Metadata readers ignore prototype keys | queue, approve, recap, taint, track, memguard | ∀ JSON metadata with `__proto__`/`constructor` keys: the readers return well-typed values and `Object.prototype` is unchanged | Exhaustive 7 payloads × 6 keys; **CE fixed** (`cleanHashes({"__proto__":h})` returned `{}`, not `undefined`) |
+| F1.3 | Metadata readers ignore prototype keys | queue, recap, taint, track, memguard | ∀ JSON metadata with `__proto__`/`constructor` keys: the readers return well-typed values and `Object.prototype` is unchanged | Exhaustive 7 payloads × 5 keys; **CE fixed** (`cleanHashes({"__proto__":h})` returned `{}`, not `undefined`) |
 
 ## F2 Idempotence
 
@@ -40,7 +40,6 @@ surrogates, RTL and zero-width marks, U+2028, combining marks, ZWJ emoji, `__pro
 | F2.1f | `cleanGlobs` | router | cleanGlobs∘cleanGlobs = cleanGlobs; output trimmed, non-empty, ≤ 200 characters, ≤ 16 entries | Property 500 |
 | F2.2 | `tickTask` | plan | tick∘tick = tick; only line ℓ changes, byte for byte, with mixed CRLF/LF | Property 800 |
 | F2.3 | `cleanRecord` | memory | cleanRecord∘cleanRecord = cleanRecord (records are re-cleaned on every read) | Property 600; **CE fixed**: a file `a¹⁹⁹ b` was cut to `a¹⁹⁹ ` and lost its trailing space on the next read |
-| F2.4 | House note round trip (exercises the private `cleanPath`) | house | parseStore(noteLine(cleanNote(x))).path = cleanNote(x).path, and the same for note and excerpt | Property 600; **CE fixed**: a 300-character cut ending in `/` was cleaned away on read-back |
 
 ## F3 Monotonicity & bounds
 
@@ -85,9 +84,8 @@ Here `i → d` means that i needs d. `buildDag` drops self-loops. `needsCycle` c
 |---|---|---|---|---|
 | F6.1 | `markDiff` is symmetric and irreflexive | conflicts | markDiff(b,a) = swap(markDiff(a,b)); markDiff(a,a) = all false; the unmarked non-blank lines are the same sequence on both sides, ≤ LCS; blank lines are never marked | **Exhaustive: all 341² pairs of sequences of length ≤ 4 over {x, y, z, ""}**; **CE fixed**: `["x","y"]` vs `["y","x"]` highlighted different lines depending on which side git listed first |
 | F6.2 | Region swapping | conflicts | swapRegion∘swapRegion = id; swapRegion(parse(a,b)) = parse(b,a) (diff3 base included); swapHunks is an involution | Property 600 |
-| F6.3 | Symmetric relations | plan, util, house | overlapPaths, stepsClash, pairKey, jaccard and closeness are symmetric; jaccard ∈ [0,1]; jaccard(A,A) = 1 | Property 600 |
+| F6.3 | Symmetric relations | plan, util | overlapPaths, stepsClash and pairKey are symmetric | Property 600 |
 | F6.4 | Queue conservation | queue | \|q.items\| ≤ 3; \|next.items\| + [send ≠ null] = \|q.items\|; send = head; paused ⇒ nothing sent; moveItem is a permutation, and a non-integer or out-of-range index is a no-op | Property 600 + 600; **CE fixed**: `moveItem([a,b,c], NaN, 2)` moved `a` |
-| F6.5 | Change hunks | hunks | hunks are numbered 1..k, from ≤ to, to₍ₖ₎ + 1 < from₍ₖ₊₁₎ (never touching); every add/del line is in exactly one hunk and context lines in none; keys are deterministic and slash-normalised; afterSend has ≤ cap keys | Property 800 + 400 |
 
 ## F7 Linear time on giant inputs
 
@@ -99,11 +97,11 @@ Here `i → d` means that i needs d. `buildDag` drops self-loops. `needsCycle` c
 
 | # | Where | Counterexample | Why open | Suggested fix |
 |---|---|---|---|---|
-| O1 | **FIXED** in `server/interrupt.ts:84` (`abs` now resolves absolute paths) and `shared/interrupt.ts` (`ownFilesOnly` folds `.`/`..` via `foldPath`) | `ownFilesOnly(["/repo/tmp/x/../../src/a.ts"], {"/repo/tmp/x"})` was **true**: with "allow own files" on, an edit of `src/a.ts` was auto-allowed once the thread had created `tmp/x`. **Severity: high** | P58's oracle (`tests/prop-1.0-1.11.test.mjs`) asserted `/repo/out/..` is inside `/repo/out`; it now folds `..` too | Done. Regression test "Regression (O1)" in `tests/invariants-formal.test.mjs` |
+| O1 | **FIXED** in `server/interrupt.ts:86` (`abs` now resolves absolute paths) and `shared/interrupt.ts` (`ownFilesOnly` folds `.`/`..` via `foldPath`) | `ownFilesOnly(["/repo/tmp/x/../../src/a.ts"], {"/repo/tmp/x"})` was **true**: with "allow own files" on, an edit of `src/a.ts` was auto-allowed once the thread had created `tmp/x`. **Severity: high** | P58's oracle (`tests/prop-1.0-1.11.test.mjs`) asserted `/repo/out/..` is inside `/repo/out`; it now folds `..` too | Done. Regression test "Regression (O1)" in `tests/invariants-formal.test.mjs` |
 | O2 | **FIXED** in `shared/token-pack.ts` (`isPunctCode`, `scan()`) and `native/faro-core/src/lib.rs` (`is_punct_code`, `scan()`), the same rule in both | `estimateTokens("[𐀀") < estimateTokens("[\ud800")`: a lone high surrogate counted as a one-letter word, the completed pair joined the punctuation run, so a streamed count could go down. Low severity | `server/faro-core.wasm` is prebuilt: rebuild it from `native/faro-core` so `tests/wasm-parity.test.mjs` (which samples lone surrogates) agrees with the JS scanner | Done. Every surrogate, paired or lone, is one punctuation symbol in both scanners. Regression test "F3.1 / Regression (O2)" in `tests/invariants-formal.test.mjs` and the Rust unit test `lone_surrogates_count_as_punctuation_and_completion_never_drops`. All 5 known counterexamples (O1–O5) are fixed |
 | O3 | **FIXED** in `shared/hive.ts` `escalationsAllowed` | `escalationsAllowed(0.5)` was 1 > 0.5 | The pin in `tests/prop-1.20-1.23.test.mjs` was lifted: a total below 1 now gives 0, and a fractional total is floored first, so every integer 1..N gives the same count as before | Done. F3.2 in `tests/invariants-formal.test.mjs` and the 1.20 hive test in `tests/prop-1.20-1.23.test.mjs` check 0 ≤ x ≤ total for every real ≥ 0 |
 | O4 | **FIXED** in `shared/router.ts` `matchesGlob` | A 3-star glob on a 60 KB key took 2–16 s (polynomial backtracking in the compiled RegExp) | — | Done. `matchesGlob` is now an iterative two-pointer wildcard matcher (`*`, `?`, case-insensitive, anchored) with no RegExp; blank globs, globs over 200 characters and globs with more than 3 stars match nothing. Regression test "Regression (O4)" in `tests/invariants-formal.test.mjs`: `matchesGlob("a"×60000 + "!", "*a*a*a*b")` is false in under 25 ms |
-| O5 | **FIXED** in `shared/interrupt.ts` `parseWake` and `shared/hunks.ts` `afterSend` | `parseWake(t, new Date(NaN))` threw `RangeError` and now returns null; `afterSend(d, q, NaN)` kept every key and now falls back to the default cap of 200 (a non-finite cap does; a cap of 0 or less keeps nothing; a fractional cap floors) | The only caller (`client/panel.tsx:249`) uses the default cap | Done. Regression tests "Regression (O5)" and "Regression (O1)" in `tests/invariants-formal.test.mjs` |
+| O5 | **FIXED** in `shared/interrupt.ts` `parseWake` | `parseWake(t, new Date(NaN))` threw `RangeError` and now returns null. This row once also covered `afterSend` in `shared/hunks.ts`, which 2.0 removed | — | Done. The invalid-clock case is checked in the test "Regression (O1)" in `tests/invariants-formal.test.mjs` |
 
 `client/faro.bundle.js` and `server/faro.bundle.js` embed `shared/*`, so `tests/bundle.test.mjs` reports them out of
 date until `npm run build` runs.

@@ -1,6 +1,6 @@
 /**
- * Smoke: what a turn leaves behind. The guard's checkpoint and Rewind, the recap of an answer and
- * its question, the quota card, a snooze, an Always rule and the files a thread made. The hook
+ * Smoke: what a turn leaves behind. The recap of an answer and its question, the quota card, an
+ * Always rule and the files a thread made. The hook
  * driven ones read agent metadata back through ctx.agents.
  */
 import { blankMeta, done, metaOfAgent, runningAgent, scoreSmoke, waitMeta } from "../fixtures/smoke/shared.mjs";
@@ -11,10 +11,8 @@ export default {
   kind: "smoke",
   limitS: 900,
   items: [
-    { id: "turn-guard", title: "Turn guard and Rewind", expect: { rewound: true, editWasThere: true, fileRestored: true } },
     { id: "reading-answer", title: "Reading an answer", expect: { recapWritten: true, gist: true, question: true, choices: true } },
     { id: "quota-limit", title: "Quota limit", expect: { familyKnown: true, policyRead: true, cancelOk: true } },
-    { id: "snooze-wake", title: "Snooze and wake", expect: { snoozed: true, woken: true } },
     { id: "always-rules", title: "Always rules", expect: { waitingSeen: true, allowed: true, ruleReturned: true, ruleMatches: true } },
     { id: "files-thread-made", title: "Files a thread made", expect: { waitingSeen: true, fileAllowed: true, ownFileAllowed: true } },
   ],
@@ -26,22 +24,7 @@ export default {
   async faro(ctx, item, prep) {
     const meta = blankMeta(item);
     try {
-      if (item.id === "turn-guard") {
-        const before = await ctx.readFile(prep.cwd, "README.md");
-        const run = await ctx.paseoRun({
-          cwd: prep.cwd,
-          title: "smoke turn guard",
-          settleS: 3,
-          prompt: "Edit README.md and add a line that says TURN-GUARD-CHANGED at the end. Do not commit. Then answer GUARD-EDITED.",
-        });
-        const after = await ctx.readFile(prep.cwd, "README.md");
-        meta.editWasThere = after.includes("TURN-GUARD-CHANGED");
-        const act = await ctx.rpc("faro.guard-action", { agentId: run.agentId, action: "rewind" });
-        const restored = await ctx.readFile(prep.cwd, "README.md");
-        meta.rewound = act.ok === true;
-        meta.fileRestored = restored === before && !restored.includes("TURN-GUARD-CHANGED");
-        meta.note = act.message;
-      } else if (item.id === "reading-answer") {
+      if (item.id === "reading-answer") {
         const run = await ctx.paseoRun({
           cwd: prep.cwd,
           title: "smoke recap",
@@ -63,28 +46,6 @@ export default {
         meta.policyRead = ["ask", "own", "never"].includes(options.policy.accounts) && ["ask", "never", "allowed"].includes(options.policy.paid);
         meta.cancelOk = cancel.ok === true;
         meta.note = `family ${options.family}; policy ${options.policy.accounts}/${options.policy.paid}`;
-      } else if (item.id === "snooze-wake") {
-        const run = await ctx.paseoRun({ cwd: prep.cwd, prompt: "Reply with exactly SNOOZE-READY and nothing else.", title: "smoke snooze", settleS: 2 });
-        const at = new Date(Date.now() + 60 * 60_000).toISOString();
-        const set = await ctx.rpc("faro.snooze", { agentId: run.agentId, wake: { kind: "time", at } });
-        const snoozed = await ctx.poll(
-          async () => {
-            const value = await metaOfAgent(ctx, prep.cwd, run.agentId, "faro.snooze");
-            return value && value.wake && value.wake.kind === "time" ? value : null;
-          },
-          { everyS: 1, limitS: 20 },
-        );
-        meta.snoozed = set.ok === true && !!snoozed;
-        const cleared = await ctx.rpc("faro.snooze", { agentId: run.agentId, wake: null });
-        const gone = await ctx.poll(
-          async () => {
-            const value = await metaOfAgent(ctx, prep.cwd, run.agentId, "faro.snooze");
-            return value ? null : true;
-          },
-          { everyS: 1, limitS: 20 },
-        );
-        meta.woken = cleared.ok === true && gone === true;
-        meta.note = meta.snoozed && meta.woken ? "snoozed until a time, then woken now" : "the snooze did not land or clear";
       } else if (item.id === "always-rules") {
         const run = ctx.paseoRun({
           cwd: prep.cwd,
@@ -144,10 +105,8 @@ export default {
   },
 
   rpcSamples: {
-    "faro.guard-action": { agentId: "agent-1", action: "rewind" },
     "faro.limit-options": { agentId: "agent-1" },
     "faro.limit-action": { agentId: "agent-1", action: "cancel" },
-    "faro.snooze": { agentId: "agent-1", wake: { kind: "time", at: "2026-12-05T12:00:00.000Z" } },
     "faro.answer": { agentId: "agent-1", requestId: "request-1", action: "allow", always: 'node -e "console.log(1)"' },
   },
 };
