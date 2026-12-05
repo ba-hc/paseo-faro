@@ -193,6 +193,11 @@ const ES: Record<string, string> = {
   "The provider is back.": "El proveedor ha vuelto.",
   "The provider is down; Faro retries or hands on.": "El proveedor está caído; Faro reintenta o traspasa.",
   "Delegated to {who}": "Delegado a {who}",
+  "Rule of Two: this turn read untrusted content, touched a secret and sent data out, without asking. Look at what it did.":
+    "Rule of Two: este turno leyó contenido no fiable, tocó un secreto y envió datos fuera, sin preguntar. Revisa lo que hizo.",
+  "Untrusted content": "Contenido no fiable",
+  Secrets: "Secretos",
+  "Sends data out": "Envía datos fuera",
   "Switched to {who}": "Cambiado a {who}",
   "Quota limit": "Límite de cuota",
   "now": "ahora",

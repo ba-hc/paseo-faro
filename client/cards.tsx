@@ -1,7 +1,8 @@
 /**
  * The few cards Faro adds to a chat, each one quiet line: a delegated thread, a quota limit (with
  * resume and hand off), a model switch, a loop warning, a council or arena step, an answer's options,
- * the turn's time and tokens, an outage, a hand-off. Kinds older versions wrote are drawn as nothing.
+ * the turn's time and tokens, an outage, a hand-off, a Rule of Two warning. Kinds older versions
+ * wrote are drawn as nothing.
  */
 import { useAgent, usePaseo, useRpc, type PluginClientContext, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { useRef, useState } from "react";
@@ -10,6 +11,7 @@ import { z } from "zod";
 import { ARENA_KIND, CHOICES_KIND, COUNCIL_KIND, COUNCIL_STEP_KIND, DELEGATION_KIND, GUARD_KIND, LIMIT_KIND, arenaCard, arenaJudge, type ArenaWhy, choicesCard, councilCard, councilStep, delegationCard, guardCard, limitAction, limitCard } from "../shared/contracts";
 import { HANDOFF_KIND, OUTAGE_KIND, SWITCH_KIND, USAGE_KIND, handoffCard, outageAct, outageCard, readOutage, switchCard, usageCard } from "../shared/turns";
 import { readRecap } from "../shared/recap";
+import { LEG_LABEL, TAINT_KIND, type Leg } from "../shared/taint";
 import { ago, t } from "./i18n";
 import { Btn, Ico, T, alpha, type C } from "./kit";
 
@@ -277,6 +279,33 @@ function Handoff({ theme, item }: PluginTimelineItemProps<z.output<typeof handof
   return <Line c={theme.colors} icon="ArrowRightLeft">{`${t("Handed on")} · ${item.data.goal}`}</Line>;
 }
 
+const LEG_ICON: Readonly<Record<Leg, string>> = { untrusted: "Globe", secrets: "KeyRound", egress: "Send" };
+/** What server/taint.ts writes: when the three were complete, and each leg in plain words (secrets masked). */
+export const taintCard = z.object({ at: z.string(), legs: z.array(z.object({ leg: z.enum(["untrusted", "secrets", "egress"]), what: z.string() })) });
+
+/**
+ * Rule of Two (2.0.1, silenced in 2.0.0): a full-access turn read untrusted content, touched a
+ * secret and sent data out without asking, so nothing held it back. It stays as a record of the turn.
+ */
+function Taint({ theme, item }: PluginTimelineItemProps<z.output<typeof taintCard>>) {
+  const c = theme.colors;
+  return (
+    <View accessibilityRole="alert" style={{ paddingVertical: 2 }}>
+      <Line c={c} icon="ShieldAlert" tone={c.statusDanger}>
+        {t("Rule of Two: this turn read untrusted content, touched a secret and sent data out, without asking. Look at what it did.")}
+      </Line>
+      {item.data.legs.map((l) => (
+        <View key={l.leg} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 23, paddingVertical: 1 }}>
+          <Ico name={LEG_ICON[l.leg]} size={12} color={c.foregroundMuted} />
+          <T c={c} size="tiny" muted lines={1} style={{ flexShrink: 1 }}>
+            {`${t(LEG_LABEL[l.leg])} · ${l.what}`}
+          </T>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 /** Kinds older Faro versions wrote into threads; drawn as nothing so old threads stay clean. */
 const SILENT_KINDS = [
   "faro-compaction",
@@ -291,7 +320,6 @@ const SILENT_KINDS = [
   "faro-pins",
   "faro-pr-event",
   "faro-prwait",
-  "faro-taint",
   "faro-approvals",
   "faro-restored",
   "faro-branch",
@@ -311,6 +339,7 @@ export function addCards(client: PluginClientContext): Array<() => void | Promis
     client.addTimelineRenderer({ kind: USAGE_KIND, version: 1, schema: usageCard, Component: Usage }),
     client.addTimelineRenderer({ kind: OUTAGE_KIND, version: 1, schema: outageCard, Component: Outage }),
     client.addTimelineRenderer({ kind: HANDOFF_KIND, version: 1, schema: handoffCard, Component: Handoff }),
+    client.addTimelineRenderer({ kind: TAINT_KIND, version: 1, schema: taintCard, Component: Taint }),
     ...SILENT_KINDS.map((kind) => client.addTimelineRenderer({ kind, version: 1, schema: z.unknown(), Component: Silent })),
     client.addTimelineRenderer({ kind: DELEGATION_KIND, version: 1, schema: delegationCard, Component: Delegation }),
     client.addTimelineRenderer({ kind: LIMIT_KIND, version: 1, schema: limitCard, Component: Limit }),

