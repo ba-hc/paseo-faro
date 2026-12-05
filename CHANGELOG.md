@@ -13,6 +13,7 @@ Found by running a real swarm on 2.0.1 with OpenCode Go's weekly limit spent: Fa
 - `docs/FLOWS.md`: the Swarm diagram has the planner's hop; the Quota limit text names Go's message.
 - `OVERVIEW.md`: the first mode is called Single, as in the app, and the limit line says what happens by default.
 
+## 2.0.1 — 2026-12-05
 
 Four fixes found while checking 2.0.0 as a daily driver: the automatic hand-off when OpenCode Go runs out, the Rule of Two card, a swarm you can see and steer while it builds, and full access on custom providers.
 

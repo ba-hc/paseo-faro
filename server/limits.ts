@@ -15,7 +15,7 @@ import { firstRequest, latestExchange } from "./timeline";
  */
 const STRONG =
   /usage.?limit|rate.?limit(?:ed)?\b|too many requests|limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) (?:your|the)|out of (?:credits|usage)|insufficient_quota|exceeded your (?:current )?quota|quota (?:exceeded|exhausted|reached) for|(?:limit|quota) (?:is |has been )?used up/i;
-const WEAK =[/\b429\b/, /\bquota\b/i, /try again (?:at|in)\b/i, /resets? (?:at|in)\b/i];
+const WEAK = [/\b429\b/, /\bquota\b/i, /try again (?:at|in)\b/i, /resets? (?:at|in)\b/i];
 /** Error text from code under test, not from the provider. */
 const PROJECT = /QuotaExceededError|DOMException|localStorage|sessionStorage|IndexedDB|AssertionError|expect(?:ed)?\(|\bat \S+ \(\S+:\d+:\d+\)/;
 
