@@ -14,7 +14,7 @@ import { laneLabel, pickConfig, type TaskKind } from "../shared/router";
 import { HANDOFF_KIND, handoffPromptFrom, type handoffPrepare } from "../shared/turns";
 import type { z } from "zod";
 import { readPlan } from "./actions";
-import { routeMeta, routeNow } from "./fleet";
+import { modeBaseOf, routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
 import { contextOf, paidRefusal } from "./limits";
 
@@ -152,8 +152,8 @@ export class Handoffs {
       const refusal = paidRefusal(billingOf(pick.lane), values?.paidCredits ?? "ask", false, values?.paidCredits === "allowed");
       if (refusal) return { ok: false, message: refusal, agentId: null };
       const picked = pickConfig(pick);
-      const fromBase = snap.provider.split("/")[0] ?? snap.provider;
-      const toBase = picked.provider.split("/")[0] ?? picked.provider;
+      const fromBase = modeBaseOf(snap.provider);
+      const toBase = modeBaseOf(picked.provider);
       // A full-access chat stays full access on another vendor; other modes don't translate.
       const bypass = !!snap.currentModeId && snap.currentModeId === BYPASS_MODES[fromBase] && BYPASS_MODES[toBase];
       config = { ...picked, ...(bypass ? { modeId: BYPASS_MODES[toBase] } : {}) };

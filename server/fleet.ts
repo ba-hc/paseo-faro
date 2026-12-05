@@ -47,7 +47,7 @@ import { parseWorkerResult, verifyClaim, type Verified } from "../shared/worker"
 import { lastCheckRun, mayRunRepoCode, runCheck } from "./check";
 import { dirtyPaths, git, gitHead, gitSummary, parseNumstat } from "./git";
 import { changedSinceSnapshot, readSnapshot } from "./handback";
-import { START_TREE_META } from "../shared/contracts";
+import { ASK_MODES, BYPASS_MODES, START_TREE_META, modeBase } from "../shared/contracts";
 import { latestExchange } from "./timeline";
 import { steering } from "./steer";
 import { projectConfig, type ProjectConfig } from "./project";
@@ -198,6 +198,22 @@ async function providerBases(paseo: PaseoApi): Promise<ReadonlyMap<string, strin
 /** The provider a custom one extends, from the last config read; undefined for a built-in or when unknown. */
 export function providerBase(provider: string): string | undefined {
   return bases?.map.get(provider);
+}
+
+/** The provider whose modes apply to `provider` ("claude-orq/claude-sonnet-5-5" → "claude"), from the last config read (2.0.1). */
+export function modeBaseOf(provider: string): string {
+  const head = provider.split("/")[0] ?? provider;
+  return modeBase(head, providerBase(head));
+}
+
+/**
+ * What the custom provider of `provider` extends, read now when no config read has happened yet (a
+ * new agent right after a daemon start): at most two seconds, and only for a provider Faro doesn't know.
+ */
+export async function providerBaseNow(paseo: PaseoApi, provider: string): Promise<string | undefined> {
+  const head = provider.split("/")[0] ?? provider;
+  if (Object.prototype.hasOwnProperty.call(BYPASS_MODES, head) || Object.prototype.hasOwnProperty.call(ASK_MODES, head)) return undefined;
+  return (await providerBases(paseo).catch(() => NO_BASES)).get(head);
 }
 
 /** The provider catalogue. Right after a daemon start, providers are still finding their models: wait once. */

@@ -4,7 +4,7 @@ import { BYPASS_MODES, DELEGATION_KIND, HANDOFF_TO_META, LABEL_ROLE, LIMIT_KIND,
 import { KIND_LABEL, classify, laneLabel, pickConfig, readQuota, vendorOf, type QuotaInfo, type RouteRequest, type TaskKind } from "../shared/router";
 import { costClass, freeTwins, isFreeTwin } from "../shared/prices";
 import { retryAfterMs } from "../shared/retry-after";
-import { DELEGATED_BY, exhaustKeyFor, markExhausted, providerBase, readFleet, routeMeta, routeNow } from "./fleet";
+import { DELEGATED_BY, exhaustKeyFor, markExhausted, modeBaseOf, providerBase, readFleet, routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
 import { firstRequest, latestExchange } from "./timeline";
 
@@ -746,9 +746,10 @@ export class Limits {
     const [ctx, git] = await Promise.all([contextOf(paseo, agent.id), gitSummary(agent.cwd).catch(() => null)]);
     const files = (git?.files ?? []).map((f) => `${f.status} ${f.path}`);
     const config = pickConfig(pick);
-    // A full-access chat stays full access on the new vendor; other modes don't translate.
-    const fromBase = agent.provider.split("/")[0] ?? agent.provider;
-    const toBase = config.provider.split("/")[0] ?? config.provider;
+    // A full-access chat stays full access on the new vendor; other modes don't translate. A custom
+    // provider counts as the one it extends (2.0.1: "claude-orq" in bypass carries bypass over).
+    const fromBase = modeBaseOf(agent.provider);
+    const toBase = modeBaseOf(config.provider);
     const bypass = !!agent.modeId && agent.modeId === BYPASS_MODES[fromBase] && BYPASS_MODES[toBase];
     const role = agent.labels?.[LABEL_ROLE];
     const delegatedBy = agent.metadata[DELEGATED_BY];

@@ -2,6 +2,7 @@
 // swarm on Home in v2-0-1-client.test.mjs).
 // 1. A thread or swarm step on OpenCode Go that runs out of quota moves to the same model's free twin.
 // 3. A swarm's planner carries its swarm's state, and a worker's mark finds its swarm by id.
+// 4. Custom providers ("claude-orq", "codex-lean") take the modes of the provider they extend.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -251,4 +252,44 @@ test("a swarm a restart ended brings its planner's mark up to date at the next r
   hives.remember(paseo);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(marks.length, 1, "once caught up, a read writes nothing");
+});
+
+// 4. Custom providers take the modes of the one they extend: "claude-orq" and "codex-lean" on the VPS.
+test("startMode: a custom provider starts in its base's full access, and a reader in its base's ask mode", () => {
+  const { startMode, modeBase } = Contracts;
+  assert.equal(modeBase("claude-orq/claude-sonnet-5-5", "claude"), "claude");
+  assert.equal(modeBase("claude/claude-sonnet-5-5", "codex"), "claude", "a built-in is its own base");
+  assert.equal(modeBase("claude-orq", null), "claude-orq", "unknown base: left as it is");
+  assert.equal(startMode("claude-orq", null, undefined, true, "claude"), "bypassPermissions");
+  assert.equal(startMode("claude-orq", "default", undefined, true, "claude"), "bypassPermissions", "Claude's 'nothing picked' counts as none for its children too");
+  assert.equal(startMode("codex-lean", null, undefined, true, "codex"), "full-access");
+  assert.equal(startMode("codex-lean", null, undefined, false, "codex"), undefined, "only with Full access by default on");
+  assert.equal(startMode("claude-orq", null, Contracts.ROLE_JUDGE, true, "claude"), "default", "a judge on a custom Claude still asks");
+  assert.equal(startMode("claude-orq", null, undefined, true), undefined, "a provider Faro can't place is left alone");
+});
+
+test("the create hook and the hand-offs resolve a custom provider from the daemon config", async () => {
+  const { registerLifecycleHooks } = await load("/server/hooks/lifecycle.ts");
+  const hooks = new Map();
+  const ctx = { server: { addHook: (name, fn) => (hooks.set(name, fn), () => undefined) }, valuesOrNull: async () => ({ bypassByDefault: true }) };
+  registerLifecycleHooks(ctx, { bootstrap: { created: async () => undefined, archived: async () => undefined } });
+  const providers = { "claude-orq": { extends: "claude" }, "codex-lean": { extends: "codex" }, "orq-deep": { extends: "claude-orq" } };
+  const paseo = {
+    config: { get: async () => ({ config: { agents: { providers } } }) },
+    providers: { snapshot: async () => ({ entries: [] }), waitForReady: async () => ({ entries: [] }), listUsage: async () => ({ providers: [] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+  Fleet.invalidateFleet();
+  const create = hooks.get("agent.create.before");
+  const modeFor = async (provider, extra = {}) => (await create({ request: { config: { provider, cwd: "", ...extra }, metadata: {} } }, { paseo })).config.modeId;
+  assert.equal(await modeFor("claude-orq/claude-sonnet-5-5"), "bypassPermissions", "read on the first create after a start");
+  assert.equal(await modeFor("codex-lean"), "full-access");
+  assert.equal(await modeFor("orq-deep"), "bypassPermissions", "a custom provider of a custom provider reaches the built-in");
+  assert.equal(await modeFor("claude"), "bypassPermissions");
+  assert.equal(await modeFor("claude-orq", { modeId: "plan" }), "plan", "a mode you picked stays");
+  // The hand-offs read the same bases (limits.ts and handoff.ts): bypass on claude-orq carries over to codex-lean.
+  assert.equal(Fleet.modeBaseOf("claude-orq/claude-sonnet-5-5"), "claude");
+  assert.equal(Fleet.modeBaseOf("codex-lean/gpt-6.2-sol"), "codex");
+  assert.equal(Fleet.modeBaseOf("opencode/opencode-go/deepseek-v4.1-flash"), "opencode");
+  assert.equal(Fleet.modeBaseOf("unknown-wrapper/x"), "unknown-wrapper");
 });
