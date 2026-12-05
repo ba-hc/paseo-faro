@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.2 — 2026-12-05
+
+Found by running a real swarm on 2.0.1 with OpenCode Go's weekly limit spent: Faro did not recognize Go's own words for it, and the swarm's planner had nowhere to go.
+
+### Fixes
+- **OpenCode Go's "limit is used up" is a quota limit** (`server/limits.ts`). Go answers a spent weekly limit with "Your OpenCode Go limit is used up. Extra usage is on, but your balance is empty…". None of Faro's phrases matched it, so the turn read as an ordinary failure: no limit card, no hand-off to the free twin, and the gateway was never marked spent, so the next route picked Go again. "Limit/quota is used up" now counts as a spent quota, and 2.0.1's hand-off to the free twin fires on the real message.
+- **A swarm's planner moves to a lane with quota** (`server/hive.ts`, `server/hooks/turn-after.ts`). A planner cut by a quota limit used to wait two short cooldowns on the same gateway and then fail the whole swarm. Now a spent quota (or a limit still refusing after the cooldowns) marks the gateway spent and hands the plan to a new planner on the same model's free twin, or else on the best lane the router has with quota; the old planner is archived and Home follows the new one. A passing rate limit still waits and continues on the same model. The planner thread is never handed off by the general limit handler, which would plan the swarm twice.
+
+### Docs
+- New screenshots of 2.0.2 in `docs/screenshots/` (Home with a swarm's steps and a step's diff, New thread, the modes, the model picker, Faro Light), shown in the README and listed as the plugin's `media`. The 1.x screenshots, which no page showed any more, are gone.
+- `docs/FLOWS.md`: the Swarm diagram has the planner's hop; the Quota limit text names Go's message.
+- `OVERVIEW.md`: the first mode is called Single, as in the app, and the limit line says what happens by default.
+
 ## 2.0.1 — 2026-12-05
 
 Four fixes found while checking 2.0.0 as a daily driver: the automatic hand-off when OpenCode Go runs out, the Rule of Two card, a swarm you can see and steer while it builds, and full access on custom providers.

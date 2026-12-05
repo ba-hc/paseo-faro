@@ -14,7 +14,7 @@ import { firstRequest, latestExchange } from "./timeline";
  * project's own error that merely mentions a quota or prints a 429 isn't taken for the provider's.
  */
 const STRONG =
-  /usage.?limit|rate.?limit(?:ed)?\b|too many requests|limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) (?:your|the)|out of (?:credits|usage)|insufficient_quota|exceeded your (?:current )?quota|quota (?:exceeded|exhausted|reached) for/i;
+  /usage.?limit|rate.?limit(?:ed)?\b|too many requests|limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) (?:your|the)|out of (?:credits|usage)|insufficient_quota|exceeded your (?:current )?quota|quota (?:exceeded|exhausted|reached) for|(?:limit|quota) (?:is |has been )?used up/i;
 const WEAK = [/\b429\b/, /\bquota\b/i, /try again (?:at|in)\b/i, /resets? (?:at|in)\b/i];
 /** Error text from code under test, not from the provider. */
 const PROJECT = /QuotaExceededError|DOMException|localStorage|sessionStorage|IndexedDB|AssertionError|expect(?:ed)?\(|\bat \S+ \(\S+:\d+:\d+\)/;
@@ -159,10 +159,20 @@ export function autoHandoffFor(mode: FaroValues["autoHandoff"] | undefined, agen
 
 /**
  * Phrases that say the quota itself is gone, not that a request was refused for now. Only believed
- * on their own when the usage reports have nothing to say about the provider.
+ * on their own when the usage reports have nothing to say about the provider. OpenCode Go's own
+ * words are "Your OpenCode Go limit is used up" (2.0.2: before, Faro took them for no limit at all).
  */
 const QUOTA_GONE =
-  /usage.?limit|limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) (?:your|the)|out of (?:credits|usage)|insufficient_quota|exceeded your (?:current )?quota|quota (?:exceeded|exhausted|reached) for/i;
+  /usage.?limit|limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) (?:your|the)|out of (?:credits|usage)|insufficient_quota|exceeded your (?:current )?quota|quota (?:exceeded|exhausted|reached) for|(?:limit|quota) (?:is |has been )?used up/i;
+
+/**
+ * Whether a limit error says the quota itself is gone, not a passing rate limit. A swarm's planner
+ * moves to another lane on it at once, instead of waiting out cooldowns on a gateway that stays shut
+ * until its reset (2.0.2).
+ */
+export function quotaGone(message: string | null | undefined): boolean {
+  return !!message && isLimitError(message) && QUOTA_GONE.test(message) && !/rate.?limit/i.test(message);
+}
 
 /** When Faro tries again after a passing rate limit that names no delay. */
 const RATE_RETRY_MS = 2 * 60_000;
