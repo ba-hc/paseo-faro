@@ -1,6 +1,7 @@
 /**
- * Review: one workspace panel that closes the loop once an agent has finished. Four sections, each
- * hidden while it has nothing to show: the pull request on one line (with Fix, Merge and the two care
+ * Review: one workspace panel that closes the loop once an agent has finished. Five sections, each
+ * hidden while it has nothing to show: what waits for your trust (a detected check or the repo's `.faro`
+ * files, 2.0.3), the pull request on one line (with Fix, Merge and the two care
  * switches), what pstack's last Interrogate found, rules worth keeping (Loop 3: lessons two threads of this
  * project raised, added to `.faro/config.json` only when you press Add), and the changed files with line
  * comments that are sent together as one message ("the batch is the send"). Nothing polls but the PR
@@ -12,7 +13,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { z } from "zod";
 import { memoryAcceptRule, memoryDismissSuggestion, memorySuggestions, type suggestionSchema } from "../shared/memory-contracts";
-import { CREW_META, routeTask } from "../shared/contracts";
+import { CREW_META, approveTrust, readTrust, routeTask } from "../shared/contracts";
 import { interrogateRead, interrogateRun } from "../shared/pstack";
 import { careAction, fixPr, mergePrHeld, prStrip } from "../shared/review-contracts";
 import { fmtDate, getClient, isTopLevel, useEvery } from "./data";
@@ -83,7 +84,7 @@ const FACT: Record<PrFact, () => string> = {
 
 // ── The panel ─────────────────────────────────────────────────────────────────────────────────
 
-type Seen = Partial<Record<"pr" | "findings" | "rules" | "changes", boolean>>;
+type Seen = Partial<Record<"trust" | "pr" | "findings" | "rules" | "changes", boolean>>;
 
 export function ReviewPanel({ theme, host, workspaceId, tab, layout }: PluginWorkspacePanelProps) {
   const c = theme.colors;
@@ -186,7 +187,8 @@ export function ReviewPanel({ theme, host, workspaceId, tab, layout }: PluginWor
   }, [agentRef, settle, agentName]);
 
   const compact = layout.compact;
-  const empty = seen.pr === false && seen.findings === false && seen.rules === false && seen.changes === false;
+  // A repo that waits for your trust is never "nothing to review": the strip waits too.
+  const empty = seen.trust === false && seen.pr === false && seen.findings === false && seen.rules === false && seen.changes === false;
 
   // The header's two actions: an agent for a workspace that has none, and pstack's Interrogate on the diff.
   const route = useRpc(routeTask);
@@ -268,6 +270,7 @@ export function ReviewPanel({ theme, host, workspaceId, tab, layout }: PluginWor
 
         {cwd ? (
           <>
+            <TrustStrip c={c} cwd={cwd} version={version} report={report} />
             <PrStrip c={c} cwd={cwd} agentId={agentRef?.id ?? null} version={version} report={report} />
             <Findings c={c} cwd={cwd} version={version} agentName={agentName} deliver={deliver} report={report} />
             <Rules c={c} cwd={cwd} version={version} report={report} />
@@ -313,6 +316,132 @@ function Toggle({ c, label, on, onPress, title, disabled }: { c: C; label: strin
         {label}
       </T>
     </Pressable>
+  );
+}
+
+// ── 0. What waits for your trust (2.0.3) ──────────────────────────────────────────────────────
+
+type TrustRead = z.output<(typeof readTrust)["output"]>;
+
+/**
+ * A fresh clone runs none of its own code until you say so: a check Faro detected (`npm test` from package.json)
+ * waits for **Allow check**, and the repo's `.faro` files wait for **Trust**, with **Inspect** showing every byte the
+ * trust covers. Hidden when nothing waits; read on mount, on a refresh and after an answer, never on a timer.
+ */
+export function TrustStrip({ c, cwd, version, report }: { c: C; cwd: string; version: number; report: (key: "trust", shown: boolean | undefined) => void }) {
+  const read = useCall<{ cwd: string }, TrustRead>(readTrust);
+  const approve = useCall<{ cwd: string; hash?: string; allowCheck?: string }, { ok: boolean; message: string }>(approveTrust);
+  const [data, setData] = useState<TrustRead | undefined>(undefined);
+  const [again, setAgain] = useState(0);
+  const [inspect, setInspect] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Note | null>(null);
+
+  useEffect(() => {
+    setData(undefined);
+    setInspect(false);
+    setNote(null);
+  }, [cwd]);
+  useEffect(() => {
+    let live = true;
+    void read({ cwd })
+      .then((r) => void (live && setData(r)))
+      .catch(() => void (live && setData((last) => last ?? { pending: null, files: [], hash: null })));
+    return () => {
+      live = false;
+    };
+  }, [read, cwd, version, again]);
+
+  const pending = data?.pending ?? null;
+  const shown = data === undefined ? undefined : pending !== null;
+  useEffect(() => report("trust", shown), [shown, report]);
+  if (!shown || !pending) return null;
+
+  const answer = async (input: { hash?: string; allowCheck?: string }) => {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await approve({ cwd, ...input });
+      setNote({ text: t(r.message), bad: !r.ok });
+      if (r.ok) setInspect(false);
+    } catch (error) {
+      setNote({ text: errorText(error), bad: true });
+    } finally {
+      setBusy(false);
+      setAgain((v) => v + 1);
+    }
+  };
+
+  const noteLine = note ? (
+    <T c={c} size="small" muted={!note.bad} color={note.bad ? c.statusDanger : undefined} selectable>
+      {note.text}
+    </T>
+  ) : null;
+
+  if (pending.detected) {
+    return (
+      <Card c={c} pad={12} style={{ gap: 6 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <Ico name="ShieldQuestion" size={14} color={c.foregroundMuted} />
+          <T c={c} weight="500" mono lines={1} style={{ flexShrink: 1 }}>
+            {pending.check ?? ""}
+          </T>
+          <T c={c} size="small" muted lines={1} style={{ flexShrink: 1 }}>
+            {pending.detected}
+          </T>
+          <View style={{ flex: 1 }} />
+          <Btn c={c} compact kind="soft" icon="Check" label={t("Allow check")} disabled={busy || !pending.check} onPress={() => pending.check && void answer({ allowCheck: pending.check })} />
+        </View>
+        <T c={c} size="small" muted>
+          {t("Faro found this check but runs none of the repo's own code until you allow it. Allowing it turns on Swarm checks and review verification here.")}
+        </T>
+        {noteLine}
+      </Card>
+    );
+  }
+
+  const tooBig = pending.tooBig ?? [];
+  const lines = [pending.check ? `check: ${pending.check}` : null, pending.fullCheck ? `fullCheck: ${pending.fullCheck}` : null, ...(pending.commands ?? [])].filter((x): x is string => !!x);
+  const names = data?.files.map((f) => f.path) ?? [];
+  return (
+    <Card c={c} pad={12} style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Ico name="ShieldQuestion" size={14} color={c.foregroundMuted} />
+        <T c={c} weight="500" lines={1} style={{ flexShrink: 1 }}>
+          {names.length ? names.join(", ") : t("This repo's .faro files")}
+        </T>
+        <View style={{ flex: 1 }} />
+        <Btn c={c} compact label={inspect ? t("Hide") : t("Inspect")} icon={inspect ? "ChevronUp" : "ChevronDown"} disabled={!data?.files.length} onPress={() => setInspect((v) => !v)} />
+        <Btn c={c} compact kind="soft" icon="Check" label={t("Trust")} disabled={busy || tooBig.length > 0 || !data?.hash} onPress={() => data?.hash && void answer({ hash: data.hash })} />
+      </View>
+      <T c={c} size="small" muted>
+        {t("Faro runs none of these commands until you trust the files. Trust covers exactly what Inspect shows.")}
+      </T>
+      {lines.map((line) => (
+        <T key={line} c={c} size="small" mono lines={1} selectable>
+          {line}
+        </T>
+      ))}
+      {tooBig.length ? (
+        <T c={c} size="small" color={c.statusWarning}>
+          {t("{files} is over 64 KB; Faro won't trust it. Shorten it first.", { files: tooBig.join(", ") })}
+        </T>
+      ) : null}
+      {inspect
+        ? data?.files.map((f) => (
+            <View key={f.path} style={{ gap: 2, borderTopWidth: 1, borderTopColor: hairline(c), paddingTop: 6 }}>
+              <T c={c} size="small" muted>
+                {f.cut ? `${f.path} · ${t("first 64 KB")}` : f.path}
+              </T>
+              <T c={c} size="small" mono selectable>
+                {f.text}
+              </T>
+            </View>
+          ))
+        : null}
+      {noteLine}
+    </Card>
   );
 }
 

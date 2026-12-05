@@ -8,7 +8,7 @@ import { Bootstrap } from "../bootstrap";
 import { Claims, claimTools } from "../claims";
 import { Councils } from "../council";
 import { Digests } from "../digest";
-import { criticFindings, routingTools } from "../fleet";
+import { criticFindings, restoreExhausted, routingTools } from "../fleet";
 import { Calm } from "../guard";
 import { Guards } from "../guards";
 import { Interrupts } from "../interrupt";
@@ -29,6 +29,8 @@ export function createServices(ctx: FaroContext) {
   // Which repos' .faro/check and .faro/config.json you trusted, by content hash. Kept out of the repo.
   void enableTrust(join(ctx.faroHome, "faro-trust.json"));
   void faroState.enable(join(ctx.faroHome, "faro-state.json"));
+  // 2.0.3: quota stops marked before a restart still hold until they run out.
+  void faroState.loaded.then(() => restoreExhausted()).catch(() => undefined);
 
   // ── Interrupt less: levels, what a request runs, Always rules, the thread's own files, snoozes ──
   const presenceNow = () => ({ focused: calm.focused(), busy: calm.busy() });

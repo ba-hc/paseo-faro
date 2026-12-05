@@ -7,6 +7,24 @@
 import { cleanOutput } from "../shared/clean";
 import { safeCommand } from "./trust";
 
+/** Where Homebrew puts `gh`, `git` and friends on Apple silicon and on Intel Macs. */
+const MAC_TOOL_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/**
+ * The environment with Homebrew's folders on PATH (2.0.3). Paseo Desktop opened from Finder or the
+ * Dock gets launchd's bare PATH (/usr/bin:/bin:/usr/sbin:/sbin), so `gh` and Homebrew tools look
+ * missing. On macOS the two folders are appended when absent (never twice, never ahead of yours);
+ * every other platform gets the environment back unchanged.
+ */
+export function withToolPath<E extends Record<string, string | undefined>>(env: E, platform: NodeJS.Platform = process.platform): E {
+  if (platform !== "darwin") return env;
+  const path = env.PATH ?? "";
+  const parts = path.split(":").filter(Boolean);
+  const missing = MAC_TOOL_DIRS.filter((dir) => !parts.includes(dir));
+  if (!missing.length) return env;
+  return { ...env, PATH: [...parts, ...missing].join(":") };
+}
+
 /** `stopped` is set (to true) only when an abort signal ended the run. */
 export type ShellRun = { command: string; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean; stopped?: boolean; raw?: string };
 
@@ -63,7 +81,7 @@ export async function runShell(
       shell: true,
       detached: !win,
       windowsHide: true,
-      env: { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1", ...options.env },
+      env: withToolPath({ ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1", ...options.env }),
     });
     let raw = "";
     const add = (chunk: Buffer) => {
@@ -126,7 +144,7 @@ export const GH_MISSING = "The GitHub CLI (gh) isn't installed on this host.";
 export async function gh(cwd: string, args: string[], timeoutMs = 20_000): Promise<{ ok: boolean; stdout: string; stderr: string; missing: boolean }> {
   const { execFile } = await import("node:child_process");
   return await new Promise((done) => {
-    execFile("gh", args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } }, (error, stdout, stderr) => {
+    execFile("gh", args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: withToolPath({ ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" }) }, (error, stdout, stderr) => {
       const missing = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
       const message = error instanceof Error ? error.message : "";
       done({ ok: !error, stdout: String(stdout ?? ""), stderr: missing ? GH_MISSING : String(stderr || message), missing });

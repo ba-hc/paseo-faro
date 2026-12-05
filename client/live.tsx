@@ -20,6 +20,8 @@ import { NO_CURSOR, ignoreKey, keyAction, resolveCursor, stepCursor, type Cursor
 import { ArchivedRow, PressRow, tnum, useSeenVersion, useUndoArchive } from "./thread-ui";
 
 const DAY = 24 * 3600 * 1000;
+/** How long Hold to allow must be held (2.0.3), as on the permission card. */
+export const HOLD_MS = 600;
 export const last = (a: PluginAgentSnapshot) => activityOf(a);
 export const byLast = (a: PluginAgentSnapshot, b: PluginAgentSnapshot) => last(b) - last(a);
 
@@ -202,6 +204,15 @@ export const NeedsRow = memo(function NeedsRow({ c, agentRef, open, active, reg 
   const inflight = useRef(false);
   const slot = useRowSlot(reg, agentRef.key);
   const node = useRef<unknown>(null);
+  // Press and hold (2.0.3): the timer while a hold is in progress, cleared on release and when the row goes.
+  const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (hold.current) clearTimeout(hold.current);
+      hold.current = null;
+    },
+    [],
+  );
   if (!a) {
     slot.current = null;
     return null;
@@ -224,13 +235,32 @@ export const NeedsRow = memo(function NeedsRow({ c, agentRef, open, active, reg 
       setBusy(false);
     }
   };
-  const permissionId = view.waiting?.kind === "permission" || view.waiting?.kind === "plan" ? view.waiting.id : undefined;
+  // Only a permission is answered from Home: a plan is refused from a card (server/interrupt.ts), so it keeps Open alone.
+  const permissionId = view.waiting?.kind === "permission" ? view.waiting.id : undefined;
+  // A command that can't be undone, or the Rule of Two's third leg: the daemon wants a hold, so one tap or key never allows it.
+  const needsHold = !!permissionId && (view.waiting?.risk === "destructive" || view.waiting?.type === "destructive" || !!view.waiting?.taint);
   const choices = !view.waiting && view.recap?.choices?.length ? view.recap.choices.slice(0, 4) : null;
   // Sent and not yet closed by the agent: the answer is in, and a second tap or digit would send it again.
   const recapAt = view.recap?.at ?? null;
   const choiceSent = !!choices && sentAt !== null && sentAt === recapAt;
-  const decide = (action: "allow" | "deny") => {
-    if (permissionId) void act(() => answer({ agentId: a.id, requestId: permissionId, action }));
+  const decide = (action: "allow" | "deny", held = false) => {
+    if (!permissionId) return;
+    if (action === "allow" && needsHold && !held) return;
+    void act(() => answer({ agentId: a.id, requestId: permissionId, action, ...(held ? { held: true } : {}) }));
+  };
+  const holdStart = () => {
+    if (hold.current || busy) return;
+    hold.current = setTimeout(() => {
+      hold.current = null;
+      decide("allow", true);
+    }, HOLD_MS);
+  };
+  const holdEnd = () => {
+    // Released before the hold completed: nothing is sent.
+    if (!hold.current) return;
+    clearTimeout(hold.current);
+    hold.current = null;
+    toast.show(t("Press and hold to allow."));
   };
   const pick = (letter: string) => {
     if (choiceSent) return;
@@ -245,7 +275,11 @@ export const NeedsRow = memo(function NeedsRow({ c, agentRef, open, active, reg 
     node,
     run: (action) => {
       if (action.type === "open") open(agentRef);
-      else if (action.type === "allow" || action.type === "deny") decide(action.type);
+      else if (action.type === "allow") {
+        // `a` never allows what needs a hold; `d` still denies and Enter opens.
+        if (needsHold) toast.show(t("Press and hold to allow."));
+        else decide("allow");
+      } else if (action.type === "deny") decide("deny");
       else if (action.type === "pick" && choices?.[action.index]) pick(choices[action.index]!.letter);
     },
   };
@@ -270,7 +304,11 @@ export const NeedsRow = memo(function NeedsRow({ c, agentRef, open, active, reg 
       <View style={{ flexDirection: "row", gap: 6, paddingLeft: 11, flexWrap: "wrap" }}>
         {permissionId ? (
           <>
-            <Btn c={c} compact kind="primary" label={t("Allow")} disabled={busy} onPress={() => decide("allow")} />
+            {needsHold ? (
+              <Btn c={c} compact kind="primary" icon="Hand" label={t("Hold to allow")} title={t("Press and hold to allow.")} disabled={busy} onPressIn={holdStart} onPressOut={holdEnd} />
+            ) : (
+              <Btn c={c} compact kind="primary" label={t("Allow")} disabled={busy} onPress={() => decide("allow")} />
+            )}
             <Btn c={c} compact kind="outline" label={t("Deny")} disabled={busy} onPress={() => decide("deny")} />
           </>
         ) : null}

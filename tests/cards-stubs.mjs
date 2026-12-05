@@ -169,6 +169,9 @@ export const client = {
   useWorkspace: () => null,
   useWorkspaces: () => [],
   usePaseo: nothing,
+  // The Review panel's (tests/v2-0-3.test.mjs loads it for its trust strip).
+  useTabState: (_tab, _schema, init) => [init, () => undefined],
+  openExternalUrl: () => undefined,
 };
 
 export const ui = {

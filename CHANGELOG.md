@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.3 — 2026-12-05
+
+The gaps left for a daily driver and for a fresh install on macOS: a new repo could not be trusted from the 2.0 app, Single mode had no checkpoints, Orchestrator ignored Auto checks, quota stops were forgotten on a restart, and Paseo Desktop opened from Finder could not find `gh`.
+
+### Fixes
+- **Trust a repo from the Review panel** (`faro.repo.trust.read` and `faro.repo.trust.approve` in `shared/contracts.ts`, `server/rpc/core.ts`, `TrustStrip` in `client/review.tsx`). 2.0 dropped the Overview panel's trust card, so a fresh clone's detected check (`npm test` from `package.json`) or its `.faro` files could not be approved anywhere: Swarm checks and review verification stayed off. The Review panel now opens with a quiet strip when something waits. A detected check shows its command and source with **Allow check**; the daemon allows it only if it is still exactly the check it detected, never a command the client names. Untrusted `.faro` files list their commands, **Inspect** shows every byte the trust hash covers, and **Trust** trusts them only while they still hash to what was shown (a file over 64 KB can't be trusted, and says so). A repo that waits for trust never reads "Nothing to review". The copy that sent you to "Overview" now names the Review panel.
+- **Checkpoints in Single mode** (`server/hooks/turn-before.ts`). Since 1.24 a Single agent took no checkpoint, so `/rewind` had nothing to offer. Every top-level thread in a git repo takes one again (bounded by the same 3 s wait, off with Checkpoints); a plain chat in the chats folder takes none.
+- **Orchestrator follows Auto checks** (`server/hooks/turn-before.ts`, `server/hooks/open.ts`). Orchestrator started a checks track even with Auto checks off, and its note said Faro would. Both now follow the setting: off, the lead's note tells it to start the checks itself.
+- **Quota stops survive a restart** (`server/fleet.ts`, `server/state.ts`, `server/plugin/services.ts`). A real quota stop is kept in `faro-state.json` until its reset and loaded again when the daemon starts, so the next task doesn't go straight back to a spent gateway. A swarm's soft 429 hint stays in memory.
+- **The Limit card settles** (`client/cards.tsx`). Its buttons now go once the agent ran again, a newer limit opened, or the thread was handed off, as the Outage card's do; before the agent's snapshot loads the card stays live.
+- **Checkpoint and PR lines in the chat** (`client/cards.tsx`). `faro-restored`, `faro-branch`, `faro-prwait` and `faro-pr-event` were drawn as nothing since 2.0.0. Each is one quiet line again: a restored or undone turn, the branch a thread came from or went to, a PR waiting on checks, and each PR event (CI passed or failed, a review, a merge, a close, a timer check), in English or Spanish.
+- **Home's permission rows match what the daemon accepts** (`client/live.tsx`, `client/kit.tsx`). A plan, which the daemon refuses from a card, keeps only **Open**. A command that can't be undone, or a request that completes the Rule of Two, shows **Hold to allow** (600 ms) instead of Allow, and `a` no longer allows it; a tap says to hold. `d` still denies and Enter opens.
+- **Homebrew tools on macOS** (`withToolPath` in `server/shell.ts`, `run` in `server/faro.ts`, `server/projects.ts`). Paseo Desktop opened from Finder or the Dock gets launchd's bare PATH, so `gh` looked missing. `gh`, repo commands and `git` now run with `/opt/homebrew/bin` and `/usr/local/bin` appended to PATH on macOS when absent.
+
+### Docs
+- `docs/FLOWS.md`: checkpoints in every mode, the checks track and Auto checks, quota stops kept across a restart, and Hold to allow on Home.
+
 ## 2.0.2 — 2026-12-05
 
 Found by running a real swarm on 2.0.1 with OpenCode Go's weekly limit spent: Faro did not recognize Go's own words for it, and the swarm's planner had nowhere to go.

@@ -669,6 +669,20 @@ export const gitFile = z.object({
 });
 export type GitFile = z.output<typeof gitFile>;
 
+/**
+ * What waits for your OK: the repo's .faro/check or .faro/config.json while you haven't trusted
+ * them (every command they hold in `commands`), or a check Faro detected (`detected`: where).
+ */
+export const untrustedSchema = z.object({
+  check: z.string().nullable(),
+  fullCheck: z.string().nullable(),
+  rules: z.number(),
+  snippets: z.number(),
+  commands: z.array(z.string()).optional(),
+  tooBig: z.array(z.string()).optional(),
+  detected: z.string().nullable().optional(),
+});
+
 export const gitSummary = defineRpc({
   name: "faro.git-summary",
   input: z.object({ cwd: z.string() }),
@@ -691,23 +705,33 @@ export const gitSummary = defineRpc({
       .object({ sensitive: z.array(z.string()), unplanned: z.array(z.string()), planned: z.number() })
       .nullable()
       .optional(),
-    /**
-     * What waits for your OK: the repo's .faro/check or .faro/config.json while you haven't trusted
-     * them (every command they hold in `commands`), or a check Faro detected (`detected`: where).
-     */
-    untrusted: z
-      .object({
-        check: z.string().nullable(),
-        fullCheck: z.string().nullable(),
-        rules: z.number(),
-        snippets: z.number(),
-        commands: z.array(z.string()).optional(),
-        tooBig: z.array(z.string()).optional(),
-        detected: z.string().nullable().optional(),
-      })
-      .nullable()
-      .optional(),
+    /** What waits for your OK (see `untrustedSchema`). */
+    untrusted: untrustedSchema.nullable().optional(),
   }),
+});
+
+/**
+ * 2.0.3: the Review panel's trust strip. `pending` is what waits for your OK (as in `gitSummary`), `files` the exact
+ * bytes the trust `hash` covers, so the Trust tap trusts only what was shown.
+ */
+export const readTrust = defineRpc({
+  name: "faro.repo.trust.read",
+  input: z.object({ cwd: z.string() }),
+  output: z.object({
+    pending: untrustedSchema.nullable(),
+    files: z.array(z.object({ path: z.string(), text: z.string(), cut: z.boolean() })),
+    hash: z.string().nullable(),
+  }),
+});
+
+/**
+ * Trust the repo's `.faro` files while they still hash to `hash`, or allow the check Faro detected (`allowCheck` must
+ * be exactly the detected command: the daemon never runs a command a client names).
+ */
+export const approveTrust = defineRpc({
+  name: "faro.repo.trust.approve",
+  input: z.object({ cwd: z.string(), hash: z.string().max(128).optional(), allowCheck: z.string().max(400).optional() }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
 });
 
 /** Evidence of the latest local check on an agent: `{ ok, command, ms, at }`. */

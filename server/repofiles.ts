@@ -1,5 +1,5 @@
 /**
- * The repo's own `.faro` files from the Overview panel: what the trust card would trust, shown
+ * The repo's own `.faro` files from the Review panel: what the trust card would trust, shown
  * before you tap Trust, and "Configure repo", which writes a starting `.faro/config.json` with the
  * check Faro already found and trusts it in the same step. Nothing here overwrites a file.
  */
@@ -102,7 +102,7 @@ export async function ruleTarget(cwd: string): Promise<RuleTarget> {
   if (!state.trusted) {
     if (!existing) return { ok: false, why: "This repo has a .faro/check you haven't trusted. Inspect and trust it first." };
     const was = await trustedHash(cwd);
-    return { ok: false, why: was && was !== state.hash ? "The .faro files in this repo changed since you trusted them. Review them in Overview and trust them again first." : "The .faro files in this repo aren't trusted yet. Trust them in Overview first." };
+    return { ok: false, why: was && was !== state.hash ? "The .faro files in this repo changed since you trusted them. Review them in the Review panel and trust them again first." : "The .faro files in this repo aren't trusted yet. Trust them in the Review panel first." };
   }
   return { ok: true, existing, before: state.files };
 }
@@ -142,7 +142,7 @@ export async function addRuleToConfig(cwd: string, add: { rule: string; check: P
   invalidateCheck(cwd);
   return {
     ok: true,
-    message: trusted ? "Added to .faro/config.json and trusted it." : "Added to .faro/config.json, but Faro couldn't trust the file because it changed again. Review it in Overview.",
+    message: trusted ? "Added to .faro/config.json and trusted it." : "Added to .faro/config.json, but Faro couldn't trust the file because it changed again. Review it in the Review panel.",
     trusted: !!trusted,
     rule: edit.rule,
     check: edit.check,

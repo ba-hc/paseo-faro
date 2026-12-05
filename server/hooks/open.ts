@@ -76,7 +76,7 @@ export function registerOpenHook(ctx: FaroContext, services: FaroServices, runti
     // skips delegated agents): it runs the checks and reviews itself, in parallel.
     const worker = !orchestrator && (delegated || (!!role && WORKER_ROLES.has(role)));
     // 1.23: Home's mode. Single agent gets no crew tools at all; Orchestrator gets them even when
-    // the routing tools are off in settings, and always the checks track.
+    // the routing tools are off in settings; the checks track follows Auto checks (2.0.3).
     const crew = worker || plainChat || orchestrator ? null : (crewOf(request.metadata) ?? crewOf(request.labels));
     // 1.24: Single agent is the plain model with the lite discipline: no crew tools, no project tools,
     // none of their reads (wants(), git rev-list), so it costs nothing over Claude Code on its own.
@@ -113,7 +113,7 @@ export function registerOpenHook(ctx: FaroContext, services: FaroServices, runti
     if (current?.routeTools && delegated && !orchestrator) extra.push(WORKER_NOTE);
     // 1.24: whether `faro_inspect` will be there (the same rule as below), so the lead's note names it only then.
     const inspectOn = inProject && !!current?.contextTool;
-    if (withTools && !orchestrator) extra.push(mainNote(await horsesP, current?.routeBlocked, current?.autoChecks === true || crew === "orchestrator", inspectOn));
+    if (withTools && !orchestrator) extra.push(mainNote(await horsesP, current?.routeBlocked, current?.autoChecks === true, inspectOn));
     if (withTools && crew === "orchestrator") extra.push(ORCHESTRATOR_NOTE);
     if (solo && interactive) extra.push(SOLO_NOTE);
     // Claims for everyone who edits in a project: the lead and its subagents alike.

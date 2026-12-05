@@ -103,6 +103,8 @@ flowchart TD
   C -->|green| R["Result back to the lead, one wake-up, measured footer"]
 ```
 
+The checks track starts on its own only while **Auto checks** is on, in Orchestrator as for any lead (2.0.3); with it off the lead's note tells it to start one itself.
+
 The daemon keeps the count, not the model. A try that hit a rate limit, a quota stop or an outage is not a strike, and neither is a red check that names none of the worker's own files. A retry after a strike starts with what the daemon saw: the tail of its own check run or the blocker, and the files changed, so the lead pastes nothing. Caps: 2 fix and 2 review delegates and 6 write tries per task; for an isolated orchestrator also 12 workers and 30 minutes from its first worker. The wake-up ends with a footer Faro measures itself: the last project check it saw, the diff's files and lines, and workers started, retried (how many repaired), escalated and refused, findings reproduced and dropped, wall time.
 
 ## Swarm
@@ -184,14 +186,14 @@ flowchart TD
   T -->|no| AA{Always rule or own files?}
   AA -->|yes| OK[Answered for you]
   AA -->|no| W[Waiting mark on the agent]
-  W --> MC["Home: Allow / Deny"]
+  W --> MC["Home: Allow / Deny; Hold to allow for a destructive or Rule of Two request; a plan: Open"]
   W --> SB["Sidebar: amber dot, the command as second line"]
   W --> PUSH{Level, quiet hours, presence}
   PUSH -->|breaks through| N[Push]
   F[Turn ends on a question] --> REC[Recap with lettered options]
   REC --> MC
   REC --> BTN[Option buttons in the chat]
-  MC --> KEY["Keys, web with a mouse or trackpad: j/k move, a allow, d deny, 1-9 answer, Enter open"]
+  MC --> KEY["Keys, web with a mouse or trackpad: j/k move, a allow (never what needs a hold), d deny, 1-9 answer, Enter open"]
 ```
 
 A full-access agent asks nothing, so the rule of two can't hold it back: when one turn reads untrusted content, touches a secret and sends data out, Faro leaves a Rule of Two card in the chat with each of the three, and pushes a notice when your notification settings let it through.
@@ -221,7 +223,7 @@ flowchart TD
   OS -->|handoff| OH[Continue on another vendor at once]
 ```
 
-An OpenCode Go model that runs out of quota goes to its free twin (`opencode-go/deepseek-v4.1-flash` to `opencode/deepseek-v4.1-flash-free`): the same model at no cost, so it counts as an alternative for the automatic hand-off even though the vendor doesn't change. A hand-off from a thread in full access keeps full access on the new model, a custom provider counting as the one it extends (`claude-orq` as Claude). A drained quota is read from the plan's usage report, so a bare 429 while the window still has room never benches a vendor; with no report for the plan, a message that says the quota is gone (OpenCode Go's "limit is used up", "usage limit reached") counts as drained and a bare 429 does not. A hand-off onto a model that bills extra credits needs your second tap when `paidCredits` is `ask` (the default), happens on its own only when it is `allowed`, and is refused when it is `never`.
+A quota stop (not a passing 429) is kept in Faro's state file, so a daemon restart doesn't route the next task back to the spent login before the reset (2.0.3). An OpenCode Go model that runs out of quota goes to its free twin (`opencode-go/deepseek-v4.1-flash` to `opencode/deepseek-v4.1-flash-free`): the same model at no cost, so it counts as an alternative for the automatic hand-off even though the vendor doesn't change. A hand-off from a thread in full access keeps full access on the new model, a custom provider counting as the one it extends (`claude-orq` as Claude). A drained quota is read from the plan's usage report, so a bare 429 while the window still has room never benches a vendor; with no report for the plan, a message that says the quota is gone (OpenCode Go's "limit is used up", "usage limit reached") counts as drained and a bare 429 does not. A hand-off onto a model that bills extra credits needs your second tap when `paidCredits` is `ask` (the default), happens on its own only when it is `allowed`, and is refused when it is `never`.
 
 ## Add project
 
@@ -289,4 +291,4 @@ flowchart LR
   BR --> NOTE["Note file .faro/branch.md: what was asked so far"]
 ```
 
-Files the turn created stay put unless you tick the box on the armed row: the checkpoint keeps the untracked files from before the turn, and those that appeared since are moved into `.git/faro/trash`, never deleted outright. Undo puts them back, never over an existing file. If another agent works in the same folder, the first Restore is refused and one more tap forces it. The branched thread does not have the old conversation: you write its first message.
+Every mode takes the checkpoint, Single included (2.0.3); a plain chat in the chats folder takes none. Files the turn created stay put unless you tick the box on the armed row: the checkpoint keeps the untracked files from before the turn, and those that appeared since are moved into `.git/faro/trash`, never deleted outright. Undo puts them back, never over an existing file. If another agent works in the same folder, the first Restore is refused and one more tap forces it. The branched thread does not have the old conversation: you write its first message.

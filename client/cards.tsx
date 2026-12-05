@@ -1,15 +1,16 @@
 /**
  * The few cards Faro adds to a chat, each one quiet line: a delegated thread, a quota limit (with
  * resume and hand off), a model switch, a loop warning, a council or arena step, an answer's options,
- * the turn's time and tokens, an outage, a hand-off, a Rule of Two warning. Kinds older versions
- * wrote are drawn as nothing.
+ * the turn's time and tokens, an outage, a hand-off, a Rule of Two warning, a restore or branch from a
+ * checkpoint, a PR waiting on checks or a PR event. Kinds older versions wrote are drawn as nothing.
  */
 import { useAgent, usePaseo, useRpc, type PluginClientContext, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { useRef, useState } from "react";
 import { View } from "react-native";
 import { z } from "zod";
-import { ARENA_KIND, CHOICES_KIND, COUNCIL_KIND, COUNCIL_STEP_KIND, DELEGATION_KIND, GUARD_KIND, LIMIT_KIND, arenaCard, arenaJudge, type ArenaWhy, choicesCard, councilCard, councilStep, delegationCard, guardCard, limitAction, limitCard } from "../shared/contracts";
-import { HANDOFF_KIND, OUTAGE_KIND, SWITCH_KIND, USAGE_KIND, handoffCard, outageAct, outageCard, readOutage, switchCard, usageCard } from "../shared/turns";
+import { ARENA_KIND, CHOICES_KIND, COUNCIL_KIND, COUNCIL_STEP_KIND, DELEGATION_KIND, GUARD_KIND, HANDOFF_TO_META, LIMIT_KIND, LIMIT_OPEN_META, arenaCard, arenaJudge, type ArenaWhy, choicesCard, councilCard, councilStep, delegationCard, guardCard, limitAction, limitCard } from "../shared/contracts";
+import { BRANCH_KIND, HANDOFF_KIND, OUTAGE_KIND, RESTORED_KIND, SWITCH_KIND, USAGE_KIND, branchCard, handoffCard, outageAct, outageCard, readOutage, restoredCard, switchCard, usageCard } from "../shared/turns";
+import { PR_EVENT_KIND, WAIT_KIND } from "../shared/review-contracts";
 import { readRecap } from "../shared/recap";
 import { LEG_LABEL, TAINT_KIND, type Leg } from "../shared/taint";
 import { ago, t } from "./i18n";
@@ -50,9 +51,14 @@ const said = (message: string): string => {
   return moved ? t("Continued on {lane}.", { lane: moved }) : t(message);
 };
 
-function Limit({ theme, item }: PluginTimelineItemProps<z.output<typeof limitCard>>) {
+function Limit({ theme, item, agentId }: PluginTimelineItemProps<z.output<typeof limitCard>>) {
   const c = theme.colors;
   const act = useRpc(limitAction);
+  const d = item.data;
+  // 2.0.3: the buttons live while this episode is still open on the agent (the next turn clears the mark, a hand-off
+  // answers it). Until the agent's snapshot is loaded the card stays live, as before.
+  const snap = useAgent(agentId ?? d.agentId, (a) => ({ open: a.metadata[LIMIT_OPEN_META], handoff: a.metadata[HANDOFF_TO_META] }));
+  const live = snap === null || (!snap.handoff && typeof snap.open === "string" && (!d.at || snap.open === d.at));
   // An answer that worked ends the card's buttons; one that failed keeps them, with the reason.
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +66,6 @@ function Limit({ theme, item }: PluginTimelineItemProps<z.output<typeof limitCar
   // The daemon said this hand-off bills extra credits and needs your tap: the next tap confirms it.
   const [confirm, setConfirm] = useState(false);
   const inflight = useRef(false);
-  const d = item.data;
   // One action at a time: a second tap while one is in flight would resume twice, or resume and hand off.
   const run = (action: "handoff" | "resume") => {
     if (inflight.current) return;
@@ -87,7 +92,7 @@ function Limit({ theme, item }: PluginTimelineItemProps<z.output<typeof limitCar
       icon="Gauge"
       tone={c.statusWarning}
       actions={
-        done ? null : (
+        done || !live ? null : (
           <>
             {d.alternative ? (
               <Btn c={c} compact label={confirm ? t("Spend credits: {who}", { who: d.alternative }) : d.alternative} icon="ArrowRightLeft" disabled={busy} onPress={() => void run("handoff")} />
@@ -306,6 +311,90 @@ function Taint({ theme, item }: PluginTimelineItemProps<z.output<typeof taintCar
   );
 }
 
+/** Where a checkpoint put the files back (or the restore was undone): one quiet line. */
+function Restored({ theme, item }: PluginTimelineItemProps<z.output<typeof restoredCard>>) {
+  const d = item.data;
+  const text = d.undone
+    ? t("Restore undone")
+    : d.turn == null
+      ? t("Files restored")
+      : d.files > 0
+        ? t("Restored turn {n} · {files} files", { n: d.turn, files: d.files })
+        : t("Restored turn {n}", { n: d.turn });
+  return <Line c={theme.colors} icon={d.undone ? "Undo2" : "History"}>{text}</Line>;
+}
+
+/** "Branched from turn N" on the new thread, "Branched to turn N" on the old one. */
+function Branch({ theme, item }: PluginTimelineItemProps<z.output<typeof branchCard>>) {
+  const d = item.data;
+  const head = d.dir === "from" ? t("Branched from turn {n}", { n: d.turn }) : t("Branched to turn {n}", { n: d.turn });
+  return <Line c={theme.colors} icon="GitBranch">{[head, d.title, d.branch].filter(Boolean).join(" · ")}</Line>;
+}
+
+/** What server/watchpr.ts writes when a turn ends waiting on the PR: its number and the turn. */
+export const prWaitCard = z.object({ pr: z.number().optional(), turnAt: z.string().optional() }).passthrough();
+
+/** The turn ended with the thread waiting on its PR's checks. */
+function PrWait({ theme, item }: PluginTimelineItemProps<z.output<typeof prWaitCard>>) {
+  const n = item.data?.pr;
+  return <Line c={theme.colors} icon="Clock">{typeof n === "number" ? t("Waiting for checks on #{n}", { n }) : t("Waiting for checks")}</Line>;
+}
+
+/** What server/watchpr.ts and server/pr-wire.ts write for a PR event: `{ at, tone, code, vars, how }`. */
+export const prEventCard = z
+  .object({
+    tone: z.string().optional(),
+    code: z.string().optional(),
+    vars: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+    how: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+/** Each PR event's line by `code`, as English keys (`t()` translates); `{n}` the PR, `{what}`, `{k}` and `{why}` its details. */
+const PR_LINES: Readonly<Record<string, string>> = {
+  "ci-passed": "All checks passed on #{n}",
+  "ci-failed": "CI failed on #{n}: {what}",
+  approved: "Approved #{n}",
+  "review-comments": "New review comments on #{n}",
+  "changes-requested": "Changes requested on #{n}",
+  merged: "Merged #{n}",
+  "merged-anyway": "Merged #{n} anyway",
+  closed: "#{n} was closed",
+  "archive-soon": "Merged #{n}; this thread archives soon",
+  timer: "Checked #{n}: {what}",
+  hold: "Merge held on #{n}",
+  capped: "PR #{n} is still red after {k} fixes",
+  "comments-capped": "PR #{n} keeps getting comments",
+  "fix-asked": "Asked for a fix on #{n}: {what}",
+  "fix-asked-many": "Asked for {k} fixes on #{n}",
+  "fix-asked-comment": "Asked for a fix on #{n}",
+};
+const PR_HOW: Readonly<Record<string, string>> = { woke: "the thread is on it", queued: "queued for the thread", context: "kept for the next turn", you: "needs you" };
+const PR_TONE: Readonly<Record<string, string>> = { ok: "CircleCheck", bad: "CircleX", warn: "TriangleAlert", note: "GitPullRequest" };
+
+/** The line for a PR event (exported for tests); an unknown code still says which PR. */
+export function prEventText(data: { code?: string; vars?: Readonly<Record<string, string | number>>; how?: string | null }): string {
+  const vars = data.vars ?? {};
+  const n = vars.n ?? "?";
+  const key = data.code ? PR_LINES[data.code] : undefined;
+  const fill: Record<string, string | number> = { what: "", k: "", why: "", ...vars, n };
+  const head = key ? t(key, fill).replace(/:\s*$/, "") : t("Update on #{n}", { n });
+  const how = data.how ? PR_HOW[data.how] : undefined;
+  return how ? `${head} · ${t(how)}` : head;
+}
+
+/** A line about the PR the thread looks after: CI, a review, a merge. */
+function PrEvent({ theme, item }: PluginTimelineItemProps<z.output<typeof prEventCard>>) {
+  const c = theme.colors;
+  const d = item.data ?? {};
+  const tone = d.tone === "ok" ? c.statusSuccess : d.tone === "bad" ? c.statusDanger : d.tone === "warn" ? c.statusWarning : undefined;
+  return (
+    <Line c={c} icon={PR_TONE[d.tone ?? ""] ?? "GitPullRequest"} tone={tone}>
+      {prEventText(d)}
+    </Line>
+  );
+}
+
 /** Kinds older Faro versions wrote into threads; drawn as nothing so old threads stay clean. */
 const SILENT_KINDS = [
   "faro-compaction",
@@ -318,11 +407,7 @@ const SILENT_KINDS = [
   "faro-bisect",
   "faro-mutate",
   "faro-pins",
-  "faro-pr-event",
-  "faro-prwait",
   "faro-approvals",
-  "faro-restored",
-  "faro-branch",
   "faro-budget",
   "faro-contract",
   "faro-milestone",
@@ -340,6 +425,10 @@ export function addCards(client: PluginClientContext): Array<() => void | Promis
     client.addTimelineRenderer({ kind: OUTAGE_KIND, version: 1, schema: outageCard, Component: Outage }),
     client.addTimelineRenderer({ kind: HANDOFF_KIND, version: 1, schema: handoffCard, Component: Handoff }),
     client.addTimelineRenderer({ kind: TAINT_KIND, version: 1, schema: taintCard, Component: Taint }),
+    client.addTimelineRenderer({ kind: RESTORED_KIND, version: 1, schema: restoredCard, Component: Restored }),
+    client.addTimelineRenderer({ kind: BRANCH_KIND, version: 1, schema: branchCard, Component: Branch }),
+    client.addTimelineRenderer({ kind: WAIT_KIND, version: 1, schema: prWaitCard, Component: PrWait }),
+    client.addTimelineRenderer({ kind: PR_EVENT_KIND, version: 1, schema: prEventCard, Component: PrEvent }),
     ...SILENT_KINDS.map((kind) => client.addTimelineRenderer({ kind, version: 1, schema: z.unknown(), Component: Silent })),
     client.addTimelineRenderer({ kind: DELEGATION_KIND, version: 1, schema: delegationCard, Component: Delegation }),
     client.addTimelineRenderer({ kind: LIMIT_KIND, version: 1, schema: limitCard, Component: Limit }),
