@@ -500,8 +500,9 @@ const commitsItself = ({ step, dir }) => {
   assert.deepEqual(ok.h.steps.map((s) => [s.state, s.rung]), [["ok", "first"]]);
   assert.deepEqual(ok.workers.map((w) => w.rung), ["first"], "no repair or escalation for work that was done");
   assert.ok(existsSync(join(ok.h.cwd, "src/s0.ts")), "and it reached the swarm's worktree");
-  // The commit step has nothing left to commit and must not fail on that.
-  assert.equal(git(ok.h.cwd, "log", "--format=%s", "--no-merges", "-1"), "worker commit");
+  // The commit step has nothing left to commit and must not fail on that. The worker's commit is on the
+  // swarm's branch; not "the newest", since commits made in the same second sort by parent order.
+  assert.ok(git(ok.h.cwd, "log", "--format=%s").split("\n").includes("worker commit"), "the worker's own commit is on the swarm's branch");
   const empty = await swarm({
     snapshot: [CLAUDE],
     work: ({ dir }) => {

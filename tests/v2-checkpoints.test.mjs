@@ -101,7 +101,7 @@ test("only the newest read of the list may be used: a slow answer for the thread
 });
 
 test("the screen guards its read, and a refused restore may be forced for a short while only", async () => {
-  const src = await readFile(join(root, "client/checkpoints.tsx"), "utf8");
+  const src = (await readFile(join(root, "client/checkpoints.tsx"), "utf8")).replaceAll("\r\n", "\n");
   assert.match(src, /const mine = reads\.start\(\);\n\s+if \(!agentId\) return;/, "every read, even for no thread, outdates the one in flight");
   assert.match(src, /if \(!alive\.current \|\| !reads\.isNewest\(mine\)\) return;/);
   assert.match(src, /if \(alive\.current && reads\.isNewest\(mine\)\) setError/);
@@ -124,7 +124,7 @@ test("listSignature changes when a turn begins or ages out, and not when a turn 
 // ── The screen and where it is registered ────────────────────────────────────────────────────
 
 test("the screen asks the server's three turn RPCs with the agent and the turn", async () => {
-  const src = await readFile(join(root, "client/checkpoints.tsx"), "utf8");
+  const src = (await readFile(join(root, "client/checkpoints.tsx"), "utf8")).replaceAll("\r\n", "\n");
   for (const rpc of ["turnsList", "turnRestore", "turnBranch"]) assert.match(src, new RegExp(`useRpc\\(${rpc}\\)`), rpc);
   assert.match(src, /restore\(\{ agentId, turnId: turn\.id, action: "restore"/);
   assert.match(src, /action: "undo"/);
@@ -134,7 +134,7 @@ test("the screen asks the server's three turn RPCs with the agent and the turn",
 });
 
 test("a prompt is put back only into an empty composer, never over a draft", async () => {
-  const src = await readFile(join(root, "client/checkpoints.tsx"), "utf8");
+  const src = (await readFile(join(root, "client/checkpoints.tsx"), "utf8")).replaceAll("\r\n", "\n");
   assert.match(src, /composer\.prompt\.trim\(\)\) return false/);
 });
 
