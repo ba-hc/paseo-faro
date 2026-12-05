@@ -13,7 +13,7 @@ const { gitSummary, sharedGitSummary, excludeScratch } = await load("/server/git
 const { portFor, freePortFor } = await load("/server/bootstrap.ts");
 const { Calm } = await load("/server/guard.ts");
 const { pushTitle, pushBody } = await load("/shared/push-i18n.ts");
-const { readProfiles, captainHome } = await load("/server/faro.ts");
+const { readProfiles } = await load("/server/faro.ts");
 
 let hasGit = true;
 try {
@@ -148,16 +148,8 @@ if (hasGit) {
   const r = await readProfiles(paseo(list));
   assert.deepEqual(r.profiles.map((p) => p.id), ["fast", "main", "lead"], "tagged helpers are hidden");
   assert.equal(r.defaultId, "main");
-  assert.equal(r.captainId, "lead");
   const plain = await readProfiles(paseo(list.slice(0, 1)));
   assert.equal(plain.defaultId, "fast", "no tag: the first profile");
-  assert.equal(plain.captainId, null);
-  const home = await captainHome(paseo(list), { chatsDir: join(tmpdir(), "faro-chats-test", "Chats") });
-  assert.equal(home.profile?.id, "lead");
-  assert.equal(home.pinned, true);
-  const routed = await captainHome(paseo(list.slice(0, 2)), { chatsDir: join(tmpdir(), "faro-chats-test", "Chats") });
-  assert.equal(routed.pinned, false, "no captain profile: the captain is routed");
-  await rm(join(tmpdir(), "faro-chats-test"), { recursive: true, force: true });
   console.log("ok: profile tags");
 }
 

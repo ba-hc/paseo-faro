@@ -3,7 +3,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const load = (p) => import(pathToFileURL(root + p).href);
 const L = await load("/shared/lab.ts");
-const C = await load("/shared/lab-contracts.ts");
 
 const probe = (ok, extra = {}) => ({ ok, timedOut: false, ms: 1200, output: ok ? "ok" : "not ok 1 - fails", ...extra });
 
@@ -282,46 +281,8 @@ const probe = (ok, extra = {}) => ({ ok, timedOut: false, ms: 1200, output: ok ?
   assert.deepEqual(L.readRuns({ "/a": "x", "/b": [null, 3, { tree: 1 }, run({ lab: true }), run({ lab: "yes" })] }), { "/b": [run({ lab: true }), run({})] });
 }
 
-// ── The result schemas accept what the daemon stores ──
+// ── Meta keys, and the setting that turns the proof on ──
 {
-  const side = (ok) => ({ first: probe(ok), again: null, flaky: false, timedOut: false, ok });
-  const { verdict, why } = L.proofVerdict(side(true), side(true));
-  const record = {
-    at: "2026-12-01T10:00:00.000Z",
-    scope: "turn",
-    turn: 7,
-    turnId: "t7",
-    base: "abc123def456",
-    command: "npm test",
-    verdict,
-    why,
-    tests: ["tests/a.test.ts"],
-    testsTotal: 1,
-    changed: 2,
-    red: { ok: true, secs: 3, flaky: false },
-    green: { ok: true, secs: 4, flaky: false },
-    redTail: "ok 1",
-    greenTail: "",
-    flakyBefore: false,
-    canTell: true,
-  };
-  assert.deepEqual(C.proofRecord.parse(record), record);
-  assert.equal(C.proofRecord.safeParse({ ...record, verdict: "wat" }).success, false);
-  assert.equal(C.proofRecord.safeParse({ ...record, tests: Array(13).fill("a") }).success, false, "the card shows at most 12 test files");
-  const bisect = {
-    at: "2026-12-01T10:00:00.000Z",
-    command: "npm test",
-    outcome: "broke",
-    why: "It passes just before that turn and fails right after it.",
-    turns: 7,
-    turn: { n: 7, id: "t7", prompt: "make login faster", at: "2026-12-01T09:00:00.000Z", before: "aaa", after: "now" },
-    tail: "FAIL",
-    stat: " a | 1 +",
-    probes: 8,
-    untracked: 2,
-  };
-  assert.deepEqual(C.bisectRecord.parse(bisect), bisect);
-  assert.deepEqual(C.bisectRecord.parse({ ...bisect, outcome: "passes-now", turn: null }).turn, null);
   assert.equal(L.PROOF_META, "faro.lab.proof");
   assert.equal(L.BISECT_META, "faro.lab.bisect");
   assert.deepEqual([L.PROOF_KIND, L.BISECT_KIND], ["faro-proof", "faro-bisect"]);
@@ -367,22 +328,6 @@ const probe = (ok, extra = {}) => ({ ok, timedOut: false, ms: 1200, output: ok ?
   for (const v of ["bites", "fails-first", "no-mutants", "flaky", "inconclusive", "no-check"]) assert.equal(L.mutateTell({ ...record, verdict: v }), null, v);
   assert.equal(L.mutateTell({ ...record, slips: [] }), null, "nothing to list");
 
-  // The result schema accepts what the daemon stores, and no more than the card can show.
-  assert.deepEqual(C.mutateRecord.parse(record), record);
-  assert.equal(C.mutateRecord.safeParse({ ...record, verdict: "wat" }).success, false);
-  assert.equal(C.mutateRecord.safeParse({ ...record, slips: Array(13).fill(slips[0]) }).success, false, "the card lists at most 12");
-  assert.equal(C.mutateRecord.safeParse({ ...record, slips: [{ ...slips[0], line: 0 }] }).success, false);
-  assert.deepEqual(C.mutateRecord.parse({ ...record, turn: null, turnId: null, verdict: "no-mutants", slips: [], canTell: false }).slips, []);
-  // The state and the job know the probe; an older daemon's state, with no `mutate`, still reads.
-  const job = { kind: "mutate", startedAt: "2026-12-01T10:00:00.000Z", step: { code: "mutant", n: 2, of: 6 }, stopping: false };
-  assert.equal(C.labJob.parse(job).kind, "mutate");
-  const state = { check: null, turns: 0, job: null, proof: null, bisect: null, flaky: null, runs: 0 };
-  assert.equal(C.labState.output.parse(state).mutate, undefined);
-  assert.equal(C.labState.output.parse({ ...state, mutate: record }).mutate.verdict, "some");
-  assert.equal(C.labMutate.name, "faro.lab.mutate");
-  assert.equal(C.labMutate.input.safeParse({ cwd: "/a", agentId: null, scope: "branch" }).success, true);
-  assert.equal(C.labMutate.input.safeParse({ cwd: "/a", scope: "everything" }).success, false);
-  assert.equal(C.labTell.input.safeParse({ agentId: "A", kind: "mutate" }).success, true);
   // The setting: six by default, three to twelve.
   const { faroSettings: settings } = await load("/shared/contracts.ts");
   assert.equal(settings.schema.parse({}).labMutants, 6);

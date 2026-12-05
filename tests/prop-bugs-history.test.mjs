@@ -18,7 +18,6 @@ const load = (p) => import(pathToFileURL(root + p).href);
 
 // ── Modules under test ─────────────────────────────────────────────────────────────────────────
 const I = await load("/shared/interrupt.ts");
-const ApproveShared = await load("/shared/approve.ts");
 const Trust = await load("/server/trust.ts");
 const House = await load("/shared/house.ts");
 const Router = await load("/shared/router.ts");
@@ -31,7 +30,6 @@ const Hive = await load("/shared/hive.ts");
 const Plan = await load("/shared/plan.ts");
 const Token = await load("/shared/token-pack.ts");
 const Problems = await load("/shared/problems.ts");
-const Yaml = await load("/shared/breaking-yaml.ts");
 const { GreenState, isPostGreenLoop } = await load("/server/guards.ts");
 const Lab = await load("/server/lab.ts");
 const Guard = await load("/server/guard.ts");
@@ -40,10 +38,6 @@ const Compress = await load("/shared/compress.ts");
 const MemGuard = await load("/shared/memguard.ts");
 const Flight = await load("/shared/flight.ts");
 const Track = await load("/shared/track.ts");
-const SideWindow = await load("/client/sidebar/window.ts");
-const MissionWindow = await load("/client/mission/window.ts");
-const Prov = await load("/shared/provenance.ts");
-const Bridge = await load("/client/bridge.ts");
 const Check = await load("/server/check.ts");
 const PathMod = await load("/shared/path.ts");
 
@@ -130,28 +124,6 @@ test("H02 Always: an exact rule covers itself only when single-line and safe; a 
   run("broadPattern leading dash", flag, ({ prog, flag: f, rest }) => {
     const dash = f.startsWith("-") ? f : `-${f}`;
     assert.equal(I.broadPattern(`${prog} ${dash}${rest}`), null);
-  });
-});
-
-// ── 2. Path traversal in approvals: `..`, drive-relative `C:foo`, UNC `\\server` ───────────────
-
-test("H03 approvals: an edit that climbs out, names a drive-relative path or a UNC share is never routine", () => {
-  const gen = g.record({ parts: g.array(g.oneOf("src", "lib", "a.ts", "deep", "x.md"), 4), ups: g.int(1, 4), kind: g.oneOf("dotdot", "drive", "unc", "abs", "mixed") });
-  run("triage traversal", gen, ({ parts, ups, kind }) => {
-    const rest = parts.length ? parts.join("/") : "a.ts";
-    const file = {
-      dotdot: `${"../".repeat(ups)}${rest}`,
-      drive: `C:${rest}`,
-      unc: `\\\\server\\share\\${rest.replace(/\//g, "\\")}`,
-      abs: `D:\\other\\${rest}`,
-      mixed: `src/${"../".repeat(ups + 1)}${rest}`,
-    }[kind];
-    for (const cwd of ["C:\\Repo", "/repo"]) assert.equal(ApproveShared.triage({ file, cwd, command: null }).v, "ask", `${file} in ${cwd}`);
-    // The same path kept inside the project is routine, either slash, any case on Windows.
-    assert.equal(ApproveShared.triage({ file: `C:\\Repo\\${rest.replace(/\//g, "\\")}`, cwd: "C:\\Repo", command: null }).v, "ok");
-    assert.equal(ApproveShared.triage({ file: `c:/repo/${rest}`, cwd: "C:\\Repo", command: null }).v, "ok");
-    assert.equal(ApproveShared.triage({ file: `src/../${rest}`, cwd: "/repo", command: null }).v, "ok");
-    assert.equal(ApproveShared.triage({ file: `C:\\Repo-evil\\${rest}`, cwd: "C:\\Repo", command: null }).v, "ask", "a sibling with the same prefix");
   });
 });
 
@@ -305,19 +277,20 @@ test("H09 globs: more than three star runs or 200 characters never compile, and 
 });
 
 test("H10 house patterns: nested and overlapping repeats like (a|aa)+ are refused, accepted ones run fast", () => {
+  const compiled = (p) => (House.checkPattern(p).ok ? new RegExp(p) : null);
   const hostile = ["(a|aa)+", "(a|aa)*$", "(a+)+", "(.*)*", "(\\w+\\s?)*", "(a|a)*", "(\\w|\\d)+", "(x+x+)+y", "^(a?){20}a{20}$"];
   exhaustive("hostile patterns", hostile, (p) => {
-    const re = House.compilePattern(p);
+    const re = compiled(p);
     if (re === null) return true;
     const { ms } = timed(() => re.test("a".repeat(40) + "!"));
     assert.ok(ms < 100, `${p} accepted and took ${ms} ms`);
   });
-  assert.equal(House.compilePattern("(a|aa)+"), null);
+  assert.equal(compiled("(a|aa)+"), null);
   const safe = g.record({ word: word("abcdefgh", 10), cls: g.oneOf("\\w{1,20}", "[a-z]+", "\\d{3}", "foo", "TODO") });
   run("safe patterns run linear", safe, ({ word: w, cls }) => {
-    const re = House.compilePattern(`${w}${cls}`);
+    const re = compiled(`${w}${cls}`);
     assert.ok(re, `${w}${cls}`);
-    const { ms } = timed(() => re.test("a".repeat(House.MAX_LINE) + "!"));
+    const { ms } = timed(() => re.test("a".repeat(2000) + "!"));
     assert.ok(ms < 100);
   });
 });
@@ -417,7 +390,8 @@ test("H15 routing: a model out of quota goes to its free twin; an exhausted gate
     for (const p of res.ranked) {
       const free = Prices.costClass("opencode", p.lane.model) === "free";
       const out = Router.gatewayOf("opencode", p.lane.model) === gw;
-      assert.equal(p.scoreParts.some((s) => s.key === "quota" && s.points === -12), !free && out, p.lane.key);
+      // A marked gateway is out: a hard penalty (no pin or bonus lifts it over -5), not the old -12.
+      assert.equal(p.scoreParts.some((s) => s.key === "quota" && s.points <= -30), !free && out, p.lane.key);
       assert.equal(p.scoreParts.some((s) => s.key === "twin"), twins.includes(p.lane.model), p.lane.key);
     }
     assert.ok(twins.includes(res.picks[0].lane.model), `picked ${res.picks[0].lane.model}`);
@@ -483,9 +457,9 @@ test("H18 estimateTokens: never negative, and appending text never lowers the co
   exhaustive("estimateTokens empty", ["", null, undefined, 42], (v) => Token.estimateTokens(v).tokens === 0);
 });
 
-// ── 13. matchProblems and the YAML reader scale linearly ───────────────────────────────────────
+// ── 13. matchProblems scales linearly ───────────────────────────────────────
 
-test("H19 matchProblems and parseYaml: large inputs answer well under a second", () => {
+test("H19 matchProblems: large inputs answer well under a second", () => {
   const gen = g.record({ n: g.int(500, 2500), shift: g.int(0, 30), paths: g.int(1, 40) });
   run("matchProblems scale", gen, ({ n, shift, paths }) => {
     const mk = (k, off) => ({ path: `src/f${k % paths}.ts`, line: (k % 500) + 1 + off, message: `m${k % 7}`, severity: "error", tool: "tsc" });
@@ -495,21 +469,6 @@ test("H19 matchProblems and parseYaml: large inputs answer well under a second",
     assert.ok(ms < 1000, `${n} problems: ${ms.toFixed(0)} ms`);
     assert.equal(out.fresh.length + out.kept, now.length);
     assert.equal(out.fixed.length + out.kept, base.length);
-  }, 100);
-  const ygen = g.record({ keys: g.int(200, 2000), depth: g.int(1, 6), list: g.bool() });
-  run("parseYaml scale", ygen, ({ keys, depth, list }) => {
-    const lines = ["openapi: 3.0.0", "paths:"];
-    for (let k = 0; k < keys; k++) {
-      lines.push(`  /p${k}:`);
-      let ind = "    ";
-      for (let d = 0; d < depth; d++) {
-        lines.push(`${ind}${list ? "- " : ""}k${d}: v${k}`);
-        ind += "  ";
-      }
-    }
-    const { out, ms } = timed(() => Yaml.parseYaml(lines.join("\n")));
-    assert.ok(ms < 1000, `${lines.length} lines: ${ms.toFixed(0)} ms`);
-    assert.ok(typeof out.ok === "boolean");
   }, 100);
 });
 
@@ -673,27 +632,6 @@ test("H28 bandit: trackTable nudges and the router's track points stay within ±
 
 // ── 22. Windowed rows: cap, active row kept, stable signature ──────────────────────────────────
 
-test("H29 windowSlice and shownSignature: capped, keeps the active row, and the signature follows keys only", () => {
-  const gen = g.record({ n: g.int(0, 140), limit: g.oneOf(-3, 0, 0.5, 1, 2, 50, 51, 200), active: g.oneOf(null, 0, 1, 49, 50, 99, 139, 999) });
-  run("windowSlice", gen, ({ n, limit, active }) => {
-    const items = Array.from({ length: n }, (_, i) => ({ id: `k${i}` }));
-    const key = (x) => x.id;
-    const activeKey = active === null ? null : `k${active}`;
-    for (const W of [SideWindow, MissionWindow]) {
-      const w = W.windowSlice(items, limit, key, activeKey);
-      const cap = Math.max(1, Math.floor(limit));
-      assert.ok(w.slice.length <= Math.max(cap, 0) && w.slice.length <= n);
-      assert.equal(w.remaining, n - w.slice.length);
-      assert.equal(w.truncated, n > cap);
-      if (activeKey && active < n) assert.ok(w.slice.some((x) => x.id === activeKey), "active row is shown");
-      assert.equal(new Set(w.slice.map(key)).size, w.slice.length, "no row twice");
-    }
-    const s = SideWindow.windowSlice(items, limit, key, activeKey).slice;
-    assert.equal(SideWindow.shownSignature(s, key), SideWindow.shownSignature(s.map((x) => ({ ...x })), key), "same keys, new objects, same signature");
-    if (s.length > 1) assert.notEqual(SideWindow.shownSignature(s, key), SideWindow.shownSignature([...s].reverse(), key));
-  });
-});
-
 // ── 23. Swarm escalations and weakened tests ───────────────────────────────────────────────────
 
 test("H30 escalationsAllowed and stepHolds: bounded share, and loosened tests always hold", () => {
@@ -718,48 +656,6 @@ test("H30 escalationsAllowed and stepHolds: bounded share, and loosened tests al
 });
 
 // ── 24. /why arguments, dictation, the bookmarklet and element prompts ─────────────────────────
-
-test("H31 parseWhyArg: path:line round-trips, a drive letter is never a line, quotes are dropped", () => {
-  const gen = g.record({ path: g.oneOf("src/a.ts", "C:\\work\\a.ts", "a b/c.ts", "x.md", "C"), line: g.int(1, 99999), form: g.oneOf("colon", "colcol", "hash", "range", "none"), quote: g.oneOf("", '"', "'", "`") });
-  run("parseWhyArg", gen, ({ path, line, form, quote }) => {
-    const body = { colon: `${path}:${line}`, colcol: `${path}:${line}:7`, hash: `${path}#L${line}`, range: `${path}#L${line}-L${line + 3}`, none: path }[form];
-    const out = Prov.parseWhyArg(`${quote}${body}${quote}`);
-    if (form === "none") assert.deepEqual(out, { path, line: null });
-    else if (path.length === 1 && (form === "colon" || form === "colcol")) assert.deepEqual(out, { path: body, line: null }, "C:12 is a drive, never a line");
-    else assert.deepEqual(out, { path, line });
-  });
-  exhaustive("why bad lines", ["a.ts:0", "a.ts:#L0", "a.ts:99999999999"], (s) => Prov.parseWhyArg(s).line === null);
-});
-
-test("H32 structureDictation, bookmarklet and elementPrompt: rules go to Limits, nothing breaks the brief", () => {
-  const sentence = g.oneOf("fix the login page.", "don't touch the API.", "never add deps.", "no new dependencies.", "no spinner shows.", "make sure tests pass.", "nunca borres datos.", "no toques el css.", "the button is blue.");
-  run("structureDictation", g.array(sentence, 6), (ss) => {
-    const raw = ss.join(" ");
-    const out = Bridge.structureDictation(raw);
-    if (!raw.trim()) return assert.equal(out, "");
-    const limits = ss.filter((s) => Bridge.isLimit(s));
-    if (limits.length) {
-      assert.match(out, /## Limits/);
-      for (const l of limits) assert.ok(out.includes(l.charAt(0).toUpperCase() + l.slice(1).replace(/\.$/, "")), l);
-    }
-    assert.ok(!/no spinner shows/i.test(out.split("## Limits")[1] ?? ""), "a bug report stays in the goal");
-    assert.equal(Bridge.structureDictation(raw), out, "deterministic");
-  });
-  const bm = Bridge.bookmarklet();
-  assert.ok(bm.startsWith("javascript:"));
-  assert.ok(!/[\s]/.test(bm), "no raw whitespace in the URL");
-  assert.doesNotThrow(() => decodeURIComponent(bm.slice("javascript:".length)));
-  const field = g.string("ab`<>\"'\n#*|é ", 30);
-  run("elementPrompt", g.record({ selector: field, note: field, text: field, component: field, url: field }), (e) => {
-    const parsed = Bridge.parseElement(`${Bridge.ELEMENT_TAG}${JSON.stringify({ ...e, size: "10x10" })}`);
-    assert.ok(parsed);
-    const p = Bridge.elementPrompt(parsed);
-    assert.ok(p.includes(`- Selector: \`${parsed.selector}\``));
-    assert.ok(p.startsWith(parsed.note.trim() || "Change this element:"));
-    assert.ok(p.endsWith("Find the component that renders it before editing, and check the page after."));
-  });
-  exhaustive("parseElement junk", ["", "FARO-ELEMENT ", "FARO-ELEMENT {", 'FARO-ELEMENT {"selector":1}', "nothing"], (t) => Bridge.parseElement(t) === null);
-});
 
 // ── 25. Watcher detection in check.ts ──────────────────────────────────────────────────────────
 

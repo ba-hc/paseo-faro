@@ -162,9 +162,9 @@ function lines(text) {
     assert.equal(typeof plugin.mainNote, "function");
     assert.match(plugin.mainNote(["claude/claude-sonnet-*"]), /model: "haiku"/);
     cleanups = plugin.default(host);
-    assert.ok(handlers.size >= 54, `registered ${handlers.size} RPCs`);
+    assert.ok(handlers.size >= 50, `registered ${handlers.size} RPCs`);
     assert.ok(hooks.length >= 13, `registered ${hooks.length} hooks`);
-    for (const name of ["faro.profiles", "faro.route", "faro.guard-action", "faro.arena.judge", "faro.track.table", "faro.taint.reset"]) {
+    for (const name of ["faro.route", "faro.arena.judge", "faro.answer", "faro.council", "faro.presence", "faro.limit-continue"]) {
       assert.ok(handlers.has(name), `missing RPC ${name}`);
     }
     for (const name of ["agent.create.before", "agent.open.before", "agent.turn.before", "agent.turn.after", "agent.permission.before", "agent.archive.after"]) {

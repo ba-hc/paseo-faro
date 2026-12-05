@@ -11,7 +11,7 @@ import example from "../bench/flows/flows/_example.mjs";
 import * as lib from "../bench/flows/lib.mjs";
 import * as report from "../bench/flows/report.mjs";
 import * as run from "../bench/flows/run.mjs";
-import { benchState } from "../shared/bench-contracts.ts";
+import { readPr } from "../shared/contracts.ts";
 
 async function tempDir(prefix) {
   return mkdtemp(join(tmpdir(), `faro-flowbench-${prefix}-`));
@@ -31,7 +31,11 @@ test("the example flow has the contract's shape", async () => {
   for (const name of ["setup", "faro", "score", "dry"]) assert.equal(typeof example[name], "function", name);
   assert.deepEqual(run.validateFlow(example, "_example.mjs"), []);
   assert.equal(example.title, "Starting work");
-  const docs = await readFile(new URL("../docs/FLOWS.md", import.meta.url), "utf8");
+  // The title is a 1.x heading: it may sit in the 2.0 FLOWS.md or in the archived 1.x file.
+  const docs = [
+    await readFile(new URL("../docs/FLOWS.md", import.meta.url), "utf8"),
+    await readFile(new URL("../docs/archive/FLOWS-1.x.md", import.meta.url), "utf8"),
+  ].join("\n");
   assert.match(docs, new RegExp(`^#{2,3} ${example.title}$`, "m"));
 });
 
@@ -123,20 +127,20 @@ test("loadFlows skips underscored files, loads by name, and reports bad modules"
 // ── Real RPC schemas ────────────────────────────────────────────────────────
 
 test("the runner parses RPC inputs with the real shared zod schemas", async () => {
-  assert.equal(benchState.name, "faro.bench.state");
-  assert.equal(benchState.input.parse({ cwd: "/tmp/job" }).cwd, "/tmp/job");
-  assert.throws(() => benchState.input.parse({}), /cwd|invalid/i);
+  assert.equal(readPr.name, "faro.pr");
+  assert.equal(readPr.input.parse({ cwd: "/tmp/job" }).cwd, "/tmp/job");
+  assert.throws(() => readPr.input.parse({}), /cwd|invalid/i);
 
   const contracts = await lib.loadRpcContracts();
   assert.ok(contracts.size >= 54, `only ${contracts.size} contracts`);
-  assert.ok(contracts.has("faro.bench.state"));
-  assert.deepEqual(lib.validateRpcInput("faro.bench.state", { cwd: "/tmp/job" }, contracts), { cwd: "/tmp/job" });
-  assert.throws(() => lib.validateRpcInput("faro.bench.state", {}, contracts));
+  assert.ok(contracts.has("faro.pr"));
+  assert.deepEqual(lib.validateRpcInput("faro.pr", { cwd: "/tmp/job" }, contracts), { cwd: "/tmp/job" });
+  assert.throws(() => lib.validateRpcInput("faro.pr", {}, contracts));
   assert.throws(() => lib.validateRpcInput("faro.not-a-real-rpc", {}, contracts), /unknown RPC/);
 
   const ctx = lib.createDryCtx({ flow: "_example" });
   await example.dry(ctx);
-  await assert.rejects(async () => ctx.rpc("faro.bench.state", {}));
+  await assert.rejects(async () => ctx.rpc("faro.pr", {}));
   await assert.rejects(async () => ctx.rpc("faro.not-a-real-rpc", { cwd: "." }), /unknown RPC/);
   await assert.rejects(async () => ctx.workdir("x"), /not available/);
 });

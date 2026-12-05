@@ -215,6 +215,9 @@ assert.equal(notes.get("opencode/opencode/gemini-4-neon").payPerUse, true, "Zen 
 assert.equal(notes.get("opencode/opencode-go/glm-5.3").payPerUse, false, "Go is a subscription");
 const offered = R.currentLanes(R.lanesOf(real)).map((l) => l.key);
 assert.ok(offered.includes("claude/claude-opus-5-5") && !offered.includes("claude/claude-opus-5") && !offered.some((k) => k.includes("free") || k.includes("[1m]")));
+const chosen = R.currentLanes(R.lanesOf(real), ["opencode/opencode/seaglass-*-free@max", "claude/claude-opus-*"]).map((l) => l.key);
+assert.ok(chosen.includes("opencode/opencode/seaglass-alpha-free"), "a free lane listed as a workhorse is offered");
+assert.ok(!chosen.includes("claude/claude-opus-5"), "an older generation stays out, workhorse or not");
 r = R.route(real, q, prefs(), { kind: "plan", now: NOW });
 assert.equal(r.picks[0].lane.key, "claude/claude-opus-5-5", "newest Opus, whatever the catalogue order");
 r = R.route(real, q, prefs(), { kind: "debug", now: NOW });

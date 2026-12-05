@@ -16,8 +16,6 @@ const { readFleet, invalidateFleet, routeNow } = await load("/server/fleet.ts");
 const { hashCommandFiles } = await load("/server/trust.ts");
 const { planPath, overlapPaths } = await load("/shared/plan.ts");
 const { readHardChecks } = await load("/server/hardchecks.ts");
-const { ApproveForMe } = await load("/server/approve.ts");
-const { ACCESS_META, ACCESS_APPROVE } = await load("/shared/approve.ts");
 const { fileDiff } = await load("/server/actions.ts");
 const { gitSummary } = await load("/server/git.ts");
 const Lab = await load("/server/lab.ts");
@@ -188,52 +186,6 @@ test("hard checks read untracked files from the repo top, not from the cwd spell
   const paths = h.secrets.map((s) => s.path);
   assert.deepEqual(paths, ["sub/secret.ts"], "the path is the repo-relative one git diff uses");
   assert.equal(h.files, 1);
-});
-
-// ── Approve: an inside symlink that points out is not an inside edit ─────────────────────────
-
-function approveWorld() {
-  const responses = [];
-  const deps = {
-    judge: async () => null,
-    respond: async (agentId, requestId, response) => void responses.push({ agentId, requestId, response }),
-    setMeta: async () => undefined,
-    append: async () => undefined,
-    push: async () => undefined,
-    now: () => Date.now(),
-  };
-  return { responses, approve: new ApproveForMe(deps) };
-}
-const approveAgent = (cwd) => ({ id: "agent-1234567", background: false, cwd, metadata: { [ACCESS_META]: ACCESS_APPROVE } });
-const editRequest = (id, filePath) => ({
-  id,
-  kind: "tool",
-  name: "Write",
-  detail: { type: "write", filePath },
-  actions: [
-    { id: "allow-once", behavior: "allow", label: "Allow once" },
-    { id: "deny", behavior: "deny", label: "Deny" },
-  ],
-});
-
-test("approve asks when a repo symlink leads outside the project", async (t) => {
-  const repo = await makeRepo();
-  const outside = await tmp("faro-high-outside-");
-  await writeFile(join(outside, "secret.txt"), "TOKEN=secret\n");
-  if (!(await canLink(outside, join(repo, "link"), process.platform === "win32" ? "junction" : "dir"))) {
-    t.skip("symlinks are not available here");
-    return;
-  }
-  await writeFile(join(repo, "inside.txt"), "hello\n");
-
-  const { responses, approve } = approveWorld();
-  const agent = approveAgent(repo);
-  assert.equal(await approve.handle(agent, editRequest("r1", join(repo, "link", "secret.txt")), true), false, "an escaping symlink is left to you");
-  assert.equal(responses.length, 0);
-
-  assert.equal(await approve.handle(agent, editRequest("r2", join(repo, "inside.txt")), true), true, "a real file inside is still routine");
-  assert.equal(responses.length, 1);
-  assert.equal(responses[0].response.behavior, "allow");
 });
 
 // ── Actions: an untracked symlink is masked, not followed ─────────────────────────────────────

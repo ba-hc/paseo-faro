@@ -68,8 +68,9 @@ for (const preset of P.ROUTE_PRESETS) {
   }
 }
 
-// 2. Presets count = 6 and produce measurable routing diffs when switching to save-claude / no-claude-delegates.
-assert.equal(P.ROUTE_PRESETS.length, 6);
+// 2. Presets count = 7 ("Every subscription" first, 2.0) and produce measurable routing diffs when switching to save-claude / no-claude-delegates.
+assert.equal(P.ROUTE_PRESETS.length, 7);
+assert.equal(P.ROUTE_PRESETS[0].id, "all-subs");
 const before = S.simulateMatrix(providers, quotas, basePrefs, now);
 const noClaude = P.ROUTE_PRESETS.find((p) => p.id === "no-claude-delegates");
 const after = S.simulateMatrix(providers, quotas, P.prefsFromValues({ ...{

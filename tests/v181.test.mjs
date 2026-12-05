@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,10 +10,8 @@ const load = (p) => import(pathToFileURL(root + p).href);
 const { moveItem, queueValue, kickedValue, queueKick, readQueue } = await load("/shared/queue.ts");
 const { queueAct, onQueueTurn, markTurnEnding } = await load("/server/queue.ts");
 const { QUEUE_META } = await load("/shared/contracts.ts");
-const { isLimit, structureDictation } = await load("/client/bridge.ts");
 const { Schedules, SCHEDULE_RETRY_MS, localClock } = await load("/server/schedules.ts");
 const { stageTask, isCommitSecret } = await load("/server/autorun.ts");
-const { answers, pruneShots } = await load("/server/visual.ts");
 
 let hasGit = true;
 try {
@@ -110,16 +107,6 @@ try {
   console.log("ok: queue kick");
 }
 
-// 3. Dictation: a sentence that describes the bug stays in the goal; rules go under Limits.
-{
-  for (const s of ["No spinner shows", "No files changed after saving", "No errors in the console", "Nothing happens on click", "Notice the gap"]) assert.equal(isLimit(s), false, s);
-  for (const s of ["Don't touch the API", "Do not add deps", "Never use any", "Avoid new files", "Without breaking the tests", "No new dependencies", "No changes to the schema", "No toques el API", "No cambies los tests", "Nunca uses any", "Sin romper nada", "No añadas dependencias"]) assert.equal(isLimit(s), true, s);
-  const shaped = structureDictation("the save button is broken. no spinner shows. don't touch the API");
-  assert.ok(shaped.startsWith("## Goal\nThe save button is broken. No spinner shows."), shaped);
-  assert.ok(shaped.includes("## Limits\n- Don't touch the API"));
-  console.log("ok: dictation limits");
-}
-
 // 4. Schedules: the day is marked only once the agent started; a failed start retries in 10 minutes.
 {
   const now = Date.parse("2026-11-30T09:00:30Z");
@@ -205,52 +192,6 @@ if (hasGit) {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}
-
-// 6. Before/after: screenshots are pruned, and a preview that isn't up is noticed in a second.
-{
-  const dir = await mkdtemp(join(tmpdir(), "faro-shots-"));
-  try {
-    const now = Date.now();
-    for (let i = 0; i < 45; i++) {
-      const f = join(dir, `s${i}.png`);
-      await writeFile(f, "png");
-      const at = new Date(now - i * 60_000);
-      await utimes(f, at, at);
-    }
-    const old = join(dir, "ancient.png");
-    await writeFile(old, "png");
-    const then = new Date(now - 20 * 24 * 60 * 60_000);
-    await utimes(old, then, then);
-    await writeFile(join(dir, "notes.txt"), "kept");
-    const gone = await pruneShots(dir, now);
-    assert.equal(gone, 6);
-    const left = await readdir(dir);
-    assert.equal(left.filter((n) => n.endsWith(".png")).length, 40);
-    assert.ok(left.includes("s0.png") && !left.includes("s44.png") && !left.includes("ancient.png") && left.includes("notes.txt"));
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-
-  const server = createServer((req, res) => {
-    res.statusCode = req.method === "HEAD" ? 405 : 200;
-    res.end();
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const port = server.address().port;
-  assert.equal(await answers(`http://127.0.0.1:${port}/`), true, "any status counts");
-  await new Promise((done) => server.close(done));
-  const started = Date.now();
-  assert.equal(await answers(`http://127.0.0.1:${port}/`, 1500), false);
-  assert.ok(Date.now() - started < 3000);
-  assert.equal(await answers("file:///tmp/x.html"), true, "non-http is left to the capture");
-  // Up but busy (a dev server compiling the route): it accepts the connection, so it answers.
-  const slow = createServer(() => undefined);
-  await new Promise((done) => slow.listen(0, "127.0.0.1", done));
-  assert.equal(await answers(`http://127.0.0.1:${slow.address().port}/`, 500), true, "a slow server still answers");
-  slow.closeAllConnections?.();
-  await new Promise((done) => slow.close(done));
-  console.log("ok: shots");
 }
 
 console.log("v1.8.1: all passed");

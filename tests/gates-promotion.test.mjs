@@ -1,14 +1,8 @@
-// Faro 1.24 gates: the fast diff-hunk mutation gate, the deterministic UI audit, and lessons promoted to House Checks.
+// Faro 1.24 gates: the deterministic UI audit, and lessons promoted to House Checks. (The fast diff-hunk mutation gate went with the lab.)
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const load = (p) => import(pathToFileURL(root + p).href);
-const Mutate = await load("/server/lab-mutate.ts");
-const LabWire = await load("/server/lab-wire.ts");
 const Visual = await load("/server/visual.ts");
 const House = await load("/server/house.ts");
 const SharedHouse = await load("/shared/house.ts");
@@ -191,95 +185,6 @@ const MemoryWire = await load("/server/memory-wire.ts");
   // Its source runs on its own, as the browser gets it.
   const standalone = new Function("document", "window", `return (${Visual.domAudit.toString()})(document, window);`);
   assert.deepEqual(standalone(fakeDoc(bad, 420), { innerWidth: 375 }), { overflowPx: 45, unlabeledInputs: 3, brokenAriaInvalid: 3 });
-}
-
-// ── mutateDiffHunks ──
-let hasGit = true;
-try {
-  execFileSync("git", ["--version"], { stdio: "ignore" });
-} catch {
-  hasGit = false;
-}
-const made = [];
-const git = (cwd, ...args) => execFileSync("git", ["-c", "core.autocrlf=false", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }).trim();
-const put = async (repo, rel, text) => {
-  const file = join(repo, ...rel.split("/"));
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, text);
-};
-const makeRepo = async (files) => {
-  const repo = await mkdtemp(join(tmpdir(), "faro-hunks-"));
-  made.push(repo);
-  git(repo, "init", "-q", "-b", "main");
-  for (const [rel, text] of Object.entries(files)) await put(repo, rel, text);
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-  return repo;
-};
-
-try {
-  if (hasGit) {
-    // Line 1 is old (and has a `<` that could be broken); lines 2-4 are new.
-    const repo = await makeRepo({ "src/calc.js": "exports.small = (n) => n < 10;\n" });
-    const CALC = "exports.small = (n) => n < 10;\nexports.adult = (age) => age >= 18;\nexports.same = (a, b) => a === b;\nexports.big = (n) => n > 100;\n";
-    await put(repo, "src/calc.js", CALC);
-    // The test checks `same` (kills its fault) and calls `adult` only where the flip makes no difference (it survives).
-    await put(repo, "tests/calc.test.js", 'const c = require("../src/calc");\nconst assert = require("assert");\nassert.strictEqual(c.same(1, 1), true);\nassert.strictEqual(c.same(1, 2), false);\nassert.strictEqual(c.adult(30), true);\n');
-    const status = git(repo, "status", "--porcelain");
-    const lines = (await Mutate.changedLinesOf(repo)).filter((l) => l.path === "src/calc.js");
-    assert.deepEqual(lines.map((l) => l.line), [2, 3, 4], "only what the change added");
-    // Only lines 2 and 3 are named: line 4 (also new) and line 1 (old) must not be touched.
-    const named = lines.filter((l) => l.line !== 4);
-    const r = await Mutate.mutateDiffHunks(repo, named, { testCmd: "node tests/calc.test.js", floorMs: 30_000 });
-    assert.deepEqual(r.mutants.map((m) => [m.path, m.line, m.op]), [["src/calc.js", 2, "compare"], ["src/calc.js", 3, "equal"]]);
-    assert.deepEqual([r.tested, r.killed, r.survived, r.broke, r.untried], [2, 1, 1, 0, 0], JSON.stringify(r));
-    assert.deepEqual(r.mutants.map((m) => m.end), ["survived", "killed"]);
-    assert.equal(r.source, "caller");
-    assert.equal(r.reason, null);
-    // The working tree is exactly as it was, and the throwaway copy is gone.
-    assert.equal(git(repo, "status", "--porcelain"), status);
-    assert.equal(await readFile(join(repo, "src", "calc.js"), "utf8"), CALC);
-    assert.equal(git(repo, "worktree", "list").split(/\r?\n/).length, 1);
-
-    // Stale text: a line whose text isn't what the caller saw is left alone.
-    const stale = await Mutate.mutateDiffHunks(repo, [{ path: "src/calc.js", line: 2, text: "something else" }], { testCmd: "node tests/calc.test.js" });
-    assert.deepEqual([stale.tested, stale.mutants.length, stale.reason !== null], [0, 0, true]);
-    // Unsafe or non-source paths never reach the disk.
-    const unsafe = await Mutate.mutateDiffHunks(repo, [{ path: "../x.js", line: 1 }, { path: "tests/calc.test.js", line: 3 }, { path: "README.md", line: 1 }], { testCmd: "node tests/calc.test.js" });
-    assert.equal(unsafe.mutants.length, 0);
-    // No command and no affected search: nothing runs, every fault untried.
-    const none = await Mutate.mutateDiffHunks(repo, named, { runAffectedFirst: false });
-    assert.deepEqual([none.tested, none.untried, none.command], [0, 2, null]);
-    assert.match(none.reason, /no test command/);
-    // A check that is red first proves nothing.
-    const red = await Mutate.mutateDiffHunks(repo, named, { testCmd: 'node -e "process.exit(1)"' });
-    assert.deepEqual([red.tested, red.untried], [0, 2]);
-    assert.equal(git(repo, "status", "--porcelain"), status);
-
-    // The affected tests are found and run when no command is given.
-    await put(repo, "package.json", JSON.stringify({ name: "x", private: true, scripts: { test: "node --test" } }));
-    await put(repo, "tests/calc.test.js", 'const test = require("node:test");\nconst c = require("../src/calc");\nconst assert = require("assert");\ntest("same", () => { assert.strictEqual(c.same(1, 1), true); assert.strictEqual(c.same(1, 2), false); });\n');
-    const auto = await Mutate.mutateDiffHunks(repo, [{ path: "src/calc.js", line: 3 }], { floorMs: 30_000 });
-    console.log(`# affected branch: ${auto.source}`);
-    if (auto.source === "affected") {
-      assert.match(auto.command, /calc\.test\.js/);
-      assert.deepEqual([auto.tested, auto.killed], [1, 1], JSON.stringify(auto));
-    } else {
-      // A machine where the runner isn't detected says why instead of running everything.
-      assert.equal(auto.tested, 0);
-      assert.ok(auto.reason);
-    }
-
-    // The lab wire's helper: the lines the folder adds, and an absolute folder only.
-    await assert.rejects(LabWire.diffHunkGate("relative/dir"), /absolute/);
-    const wired = await LabWire.diffHunkGate(repo, undefined, { testCmd: "node --test tests/calc.test.js", maxMutants: 1, floorMs: 30_000 });
-    assert.equal(wired.mutants.length, 1);
-    assert.equal(git(repo, "status", "--porcelain").includes("calc.js"), true);
-  } else {
-    console.log("# git missing: mutateDiffHunks checks skipped");
-  }
-} finally {
-  for (const dir of made) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
 }
 
 console.log("gates-promotion: ok");

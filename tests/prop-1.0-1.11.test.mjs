@@ -16,7 +16,6 @@ const load = (p) => import(pathToFileURL(root + p).href);
 const I = await load("/shared/interrupt.ts");
 const Recap = await load("/shared/recap.ts");
 const Done = await load("/server/done.ts");
-const NextWait = await load("/shared/nextwait.ts");
 const Waiting = await load("/shared/waiting.ts");
 const Digest = await load("/server/digest.ts");
 const Router = await load("/shared/router.ts");
@@ -30,19 +29,16 @@ const Clean = await load("/shared/clean.ts");
 const Actions = await load("/server/actions.ts");
 const Slug = await load("/shared/slug.ts");
 const Council = await load("/shared/council.ts");
-const Logic = await load("/client/logic.ts");
 const Check = await load("/server/check.ts");
 const Plan = await load("/shared/plan.ts");
 const RepoFiles = await load("/server/repofiles.ts");
 const Queue = await load("/shared/queue.ts");
 const AutoRun = await load("/server/autorun.ts");
-const Bridge = await load("/client/bridge.ts");
 const Trust = await load("/server/trust.ts");
 const Pr = await load("/server/pr.ts");
 const Handback = await load("/server/handback.ts");
 const Bootstrap = await load("/server/bootstrap.ts");
 const Push = await load("/shared/push-i18n.ts");
-const Tokens = await load("/client/tokens.ts");
 const Schedules = await load("/server/schedules.ts");
 const Events = await load("/server/events.ts");
 const Project = await load("/server/project.ts");
@@ -139,22 +135,6 @@ test("P03 quietFinish: every grouped or helper finish stays quiet", () => {
     if (m === "role-swarm") metadata["faro.role"] = Contracts.ROLE_SWARM;
     const agent = { background: m === "background", parentAgentId: m === "parent" ? "p" : null, metadata };
     assert.equal(Done.quietFinish(agent), m !== "none", m);
-  });
-});
-
-// 1.0.0 "Next agent waiting: Ctrl+Shift+. or /next."
-test("P04 nextAfter: the next waiting agent skips answered and hidden ones", () => {
-  const state = g.record({
-    n: g.int(0, 6),
-    answeredAt: g.int(-1, 5),
-    hiddenMask: g.int(0, 63),
-  });
-  run("nextAfter", state, ({ n, answeredAt, hiddenMask }) => {
-    const queue = Array.from({ length: n }, (_, i) => ({ id: `a${i}` }));
-    const answered = answeredAt >= 0 && answeredAt < n ? `a${answeredAt}` : "";
-    const hidden = new Set(queue.filter((_, i) => i < 6 && (hiddenMask & (1 << i)) !== 0).map((a) => a.id));
-    const expected = queue.find((a) => a.id !== answered && !hidden.has(a.id)) ?? null;
-    assert.deepEqual(NextWait.nextAfter(queue, answered, hidden), expected);
   });
 });
 
@@ -609,35 +589,6 @@ test("P26 seatsFor and seatPool: same picks, same repeats, user choices only whi
   });
 });
 
-// 1.6.1 "Presets keep the council's lens pack and quick round."
-test("P27 presetName and samePreset: pack and quick round are part of the identity", () => {
-  const state = g.record({
-    mode: g.oneOf("chat", "project", "swarm", "council"),
-    size: g.int(2, 4),
-    pack: g.oneOf("general", "security", "architecture", "product"),
-    quick: g.bool(),
-    debate: g.bool(),
-    ids: g.array(g.oneOf("a", "b", "c"), 4),
-  });
-  run("preset", state, ({ mode, size, pack, quick, debate, ids }) => {
-    const base = { mode, choice: null, arenaIds: ids, councilSize: size, debate, isolate: false, planFirst: false, councilPack: pack, quickCouncil: quick };
-    const name = Logic.presetName(base, () => "Profile");
-    assert.ok(name.length <= 60);
-    if (mode === "council") {
-      assert.ok(name.includes(String(size)));
-      if (quick) assert.ok(name.includes("quick"));
-      assert.equal(Logic.samePreset(base, { ...base, councilPack: pack === "general" ? undefined : pack }), true);
-      if (!quick) assert.equal(Logic.samePreset(base, { ...base, quickCouncil: true }), false);
-      if (pack !== "general") assert.equal(Logic.samePreset(base, { ...base, councilPack: "general" }), false);
-    }
-    assert.equal(Logic.samePreset(base, base), true);
-  });
-  assert.equal(Logic.samePreset(
-    { mode: "council", choice: null, arenaIds: [], councilSize: 3, debate: false, isolate: false, planFirst: false },
-    { mode: "council", choice: null, arenaIds: [], councilSize: 3, debate: false, isolate: false, planFirst: false, councilPack: "general", quickCouncil: false },
-  ), true, "presets saved before 1.6.1 have no pack");
-});
-
 // 1.6.0 "Lens packs: General, Security, Architecture, Product. Lenses rotate across seats per council."
 test("P28 seatLenses: deterministic rotation, always from the chosen pack", () => {
   const state = g.record({ pack: g.oneOf(...Council.COUNCIL_PACK_KEYS), size: g.int(0, 8), seed: g.string("abc019", 12) });
@@ -776,25 +727,6 @@ test("P33 isCommitSecret: data files stay out, code named after secrets goes in"
   });
 });
 
-// 1.8.1 "A sentence that describes the bug ('No spinner shows') stays in the goal; only rules go under Limits."
-test("P34 isLimit and structureDictation: bug reports stay goals, rules go to Limits", () => {
-  const bug = g.record({ thing: g.oneOf("spinner", "files", "errors", "data", "toast"), verb: g.oneOf("shows", "changed", "appears", "happens") });
-  run("isLimit bug", bug, ({ thing, verb }) => {
-    assert.equal(Bridge.isLimit(`No ${thing} ${verb}`), false);
-    assert.equal(Bridge.isLimit(`No ${thing} ${verb} after saving`), false);
-  });
-  for (const rule of ["Don't touch the API", "Do not add deps", "Never use any", "Avoid new files", "Without breaking the tests", "No new dependencies", "No toques el API", "No cambies los tests", "Sin romper nada"]) {
-    assert.equal(Bridge.isLimit(rule), true, rule);
-  }
-  run("structureDictation", bug, ({ thing, verb }) => {
-    const shaped = Bridge.structureDictation(`no ${thing} ${verb}. don't touch the API`);
-    assert.ok(shaped.startsWith("## Goal"), shaped);
-    assert.match(shaped, new RegExp(`No ${thing} ${verb}\\.`));
-    assert.ok(shaped.includes("## Limits"));
-    assert.ok(shaped.includes("- Don't touch the API"));
-  });
-});
-
 // ── 1.9.0 / 1.9.1 ───────────────────────────────────────────────────────────────────────────
 
 // 1.9.0 "Trust is decided on the bytes that are then used: one read, hashed and parsed."
@@ -874,36 +806,6 @@ test("P39 changedMind and shifted: symmetric, failed rounds never count, votes t
       else assert.equal(got, false);
     }
     assert.equal(Council.shifted({ id: "m", lens: "l", lane: "l", vendor: "v", rounds: [a, b] }), got);
-  });
-});
-
-// 1.9.1 "File diffs show exactly what git prints: repeated or passing-looking lines were folded into one."
-test("P40 diffLines: every line kept verbatim, numbered per side, hunk after hunk", () => {
-  const line = g.record({ prefix: g.oneOf(" ", "+", "-"), text: g.string("abc XYZ019 .", 20) });
-  const hunk = g.record({ old: g.int(1, 60), new: g.int(1, 60), body: g.array(line, 10) });
-  run("diffLines", hunk, ({ old, new: fresh, body }) => {
-    const diff = ["diff --git a/x b/x", "--- a/x", "+++ b/x", `@@ -${old} +${fresh} @@`, ...body.map((l) => l.prefix + l.text)].join("\n");
-    const got = Logic.diffLines(diff);
-    assert.equal(got.length, 4 + body.length);
-    assert.deepEqual(got.map((l) => l.text), diff.split("\n"));
-    let o = old;
-    let n = fresh;
-    body.forEach((l, i) => {
-      const parsed = got[4 + i];
-      assert.equal(parsed.hunk, 0);
-      if (l.prefix === " ") {
-        assert.deepEqual([parsed.kind, parsed.oldNo, parsed.newNo], ["ctx", o, n]);
-        o++;
-        n++;
-      } else if (l.prefix === "+") {
-        assert.deepEqual([parsed.kind, parsed.oldNo, parsed.newNo], ["add", null, n]);
-        n++;
-      } else {
-        assert.deepEqual([parsed.kind, parsed.oldNo, parsed.newNo], ["del", o, null]);
-        o++;
-      }
-    });
-    for (const l of got.slice(0, 4)) assert.equal(l.kind, l.text.startsWith("@@") ? "hunk" : "meta");
   });
 });
 
@@ -1021,87 +923,7 @@ test("P46 pushBody and pushTitle: English is identity, Spanish keeps lines and s
   assert.equal(Push.pushTitle("es", "2 agents finished"), "2 agentes terminaron");
 });
 
-// 1.3.1 "Colours in rgb() or short hex work in tints, tiles and chips, for themes that aren't Faro's."
-test("P47 channels, alpha and isLight: 3/4/6/8-digit hex and rgb()/rgba() all resolve", () => {
-  const color = g.record({ r: g.int(0, 255), g: g.int(0, 255), b: g.int(0, 255) });
-  run("channels hex", color, ({ r, g: gg, b }) => {
-    const hex = (n) => n.toString(16).padStart(2, "0");
-    const full = `#${hex(r)}${hex(gg)}${hex(b)}`;
-    assert.deepEqual(Tokens.channels(full), [r, gg, b]);
-    assert.deepEqual(Tokens.channels(full.toUpperCase()), [r, gg, b]);
-    assert.deepEqual(Tokens.channels(`${full}80`), [r, gg, b], "an alpha pair is ignored");
-    assert.deepEqual(Tokens.channels(`rgb(${r}, ${gg}, ${b})`), [r, gg, b]);
-    assert.deepEqual(Tokens.channels(`rgba(${r} ${gg} ${b} / 0.4)`), [r, gg, b]);
-    assert.equal(Tokens.alpha(full, 0.5), `rgba(${r}, ${gg}, ${b}, 0.5)`);
-    const luminance = (0.2126 * r + 0.7152 * gg + 0.0722 * b) / 255;
-    assert.equal(Tokens.isLight(full), luminance > 0.5);
-  });
-  assert.equal(Tokens.channels("not a colour"), null);
-  assert.equal(Tokens.alpha("not a colour", 0.2), "not a colour");
-  assert.equal(Tokens.isLight("#fff"), true);
-  assert.equal(Tokens.isLight("#000"), false);
-});
-
 // ── 1.9.2 / 1.10.0 ───────────────────────────────────────────────────────────────────────────
-
-// 1.9.2 "The effort on a slider… snaps and commits when you let go."
-test("P48 snapStop: clamped, rounded to the nearest stop, never off the track", () => {
-  const state = g.record({ fraction: g.int(-200, 200), stops: g.int(-2, 10) });
-  run("snapStop", state, ({ fraction, stops }) => {
-    const f = fraction / 100;
-    const got = Logic.snapStop(f, stops);
-    const expected = stops < 2 || !Number.isFinite(f) ? 0 : Math.round(Math.min(1, Math.max(0, f)) * (stops - 1));
-    assert.equal(got, expected);
-    if (stops >= 2) assert.ok(got >= 0 && got <= stops - 1);
-  });
-});
-
-// 1.9.2 "The effort as four rising bars."
-test("P49 effortBars: the lowest lights one, the highest lights all, a single option none", () => {
-  const state = g.record({ n: g.int(0, 6), index: g.int(-1, 6), bars: g.int(0, 6) });
-  run("effortBars", state, ({ n, index, bars }) => {
-    const options = Array.from({ length: n }, (_, i) => `e${i}`);
-    const value = index >= 0 && index < n ? `e${index}` : "none";
-    const got = Logic.effortBars(options, value, bars);
-    if (n < 2 || bars < 1 || !(index >= 0 && index < n)) return assert.equal(got, 0);
-    assert.equal(got, 1 + Math.round((index / (n - 1)) * (bars - 1)));
-  });
-});
-
-// 1.9.2 "The sidebar's guard… only drops the press that came with the same click now."
-test("P50 bubbledPress: only a press within the same click is ignored", () => {
-  const state = g.record({ now: g.int(0, 100000), at: g.int(-10, 100000) });
-  run("bubbledPress", state, ({ now, at }) => {
-    assert.equal(Logic.bubbledPress(now, at), at > 0 && now - at >= 0 && now - at < 120);
-  });
-});
-
-// 1.10.0 "Dated build numbers are dropped from model names ('Sonnet 4.5 20250929' is 'Sonnet 4.5')."
-test("P51 tidyName: a trailing date or build stamp goes, a name that is only a stamp stays", () => {
-  const state = g.record({ base: g.string("abc XYZ.", 24), stamp: g.oneOf("20250929", "2026-08-01", "1017", "0905"), sep: g.oneOf(" ", "-") });
-  run("tidyName", state, ({ base, stamp, sep }) => {
-    const trimmed = base.trim();
-    if (!trimmed) return assert.equal(Logic.tidyName(stamp), stamp);
-    assert.equal(Logic.tidyName(`${trimmed}${sep}${stamp}`), trimmed, `${trimmed}${sep}${stamp}`);
-  });
-  assert.equal(Logic.tidyName("20250929"), "20250929");
-  assert.equal(Logic.tidyName("  "), "");
-  assert.equal(Logic.tidyName("GPT-4o"), "GPT-4o");
-});
-
-// 1.9.0 "The model pill matches dated and build-suffixed ids (deepseek-v4.1-flash-1017)."
-test("P52 modelStem: a build or date suffix is not part of the model's identity", () => {
-  const state = g.record({ base: g.string("abc.xyz", 20), stamp: g.oneOf("20250929", "2026-08-01", "1017", "0905"), kind: g.oneOf("-", ":") });
-  run("modelStem", state, ({ base, stamp, kind }) => {
-    const trimmed = base.trim();
-    if (!trimmed || /\d$/.test(trimmed)) return;
-    assert.equal(Logic.modelStem(`${trimmed}${kind}${stamp}`), Logic.modelStem(trimmed), `${trimmed}${kind}${stamp}`);
-  });
-  assert.equal(Logic.modelStem("deepseek-v4.1-flash-1017"), "deepseek-v4.1-flash");
-  assert.equal(Logic.modelStem("claude-3-5-sonnet-20241022"), "claude-3-5-sonnet");
-  assert.equal(Logic.modelStem("claude-opus-5-5"), "claude-opus-5-5", "a short version stays");
-  assert.equal(Logic.modelStem("openai/gpt-5:latest"), "gpt-5");
-});
 
 // ── 1.11.0 ───────────────────────────────────────────────────────────────────────────────────
 
@@ -1555,20 +1377,6 @@ test("P72 readCouncil: mode, pack, nonce and follow-ups survive; junk is dropped
   });
 });
 
-// 1.7.0 "Open in editor (VS Code, Cursor, Windsurf, Zed)."
-test("P73 editorUrl: a scheme, an absolute path with its spaces escaped, and the line", () => {
-  const state = g.record({ scheme: g.oneOf("vscode", "cursor", "windsurf", "zed"), dir: g.oneOf("C:\\work\\app", "/home/me/app"), file: g.string("abc XYZ019.ts", 20), line: g.int(0, 5000) });
-  run("editorUrl", state, ({ scheme, dir, file, line }) => {
-    const path = `${dir}/${file}`;
-    const url = Logic.editorUrl(scheme, path, line || null);
-    assert.ok(url.startsWith(`${scheme}://file`));
-    assert.ok(!url.includes("\\") && !url.includes(" "), url);
-    if (line) assert.ok(url.endsWith(`:${line}`), url);
-    assert.equal(Logic.editorUrl("none", path, 1), null);
-    assert.equal(Logic.editorUrl(scheme, "", 1), null);
-  });
-});
-
 // 1.9.0 "faro_route and faro_delegate accept escalate: true… it routes to a stronger lane on the first try
 // instead of only from the third attempt."
 test("P74 route: escalate moves a read or quick job up a tier at once", () => {
@@ -1623,25 +1431,6 @@ test("P75 configCommands: the card names every command the parsed config kept, a
     assert.ok(lines.some((l) => l.includes("worktree.copyFiles: .env")));
     assert.ok(lines.some((l) => l.startsWith("problems:")));
     for (const refused of cfg.refused) assert.ok(!lines.some((l) => l.startsWith(`${refused}:`)), refused);
-  });
-});
-
-// 1.9.0 "A plain folder or branch-named workspace (five 'reports' in a row) shows its lead agent's title instead."
-test("P76 rowTitle: a generic folder or branch name yields to the lead's title; a real title stays", () => {
-  const state = g.record({
-    kind: g.oneOf("directory", "worktree"),
-    name: g.oneOf("reports", "faro/pdf-export", "My project"),
-    branch: g.oneOf(null, "reports", "faro/pdf-export"),
-    title: g.oneOf(null, "reports", "Quarterly cleanup"),
-    lead: g.oneOf(null, "Fix the PDF export"),
-  });
-  run("rowTitle", state, ({ kind, name, branch, title, lead }) => {
-    const ws = { kind, name, projectDisplayName: "reports", directory: `C:\\code\\${name}`, branch, title };
-    const got = Logic.rowTitle(ws, lead);
-    const generic = kind === "directory" || name === branch || name.toLowerCase() === "reports" || /^reports$/i.test(name);
-    if (title && title !== name && title.toLowerCase() !== "reports") assert.equal(got, title);
-    else if (lead && generic) assert.equal(got, lead);
-    else if (!lead) assert.ok(got.length > 0);
   });
 });
 

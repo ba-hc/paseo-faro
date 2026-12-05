@@ -15,130 +15,43 @@ const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url)).re
 const load = (path) => import(pathToFileURL(root + path).href);
 
 const contracts = await load("/shared/contracts.ts");
-const radar = await load("/shared/radar-contracts.ts");
-const mission = await load("/shared/mission-rpc.ts");
 const turns = await load("/shared/turns.ts");
 const accounts = await load("/shared/account-contracts.ts");
-const profile = await load("/shared/profile-contracts.ts");
-const review = await load("/shared/review-contracts.ts");
-const harvest = await load("/shared/harvest-contracts.ts");
-const stack = await load("/shared/stack-contracts.ts");
-const pins = await load("/shared/pin-contracts.ts");
-const why = await load("/shared/why-contracts.ts");
-const contractRpc = await load("/shared/contract-rpc.ts");
 
 /** Every method a smoke module may call, matched to its real defineRpc contract. */
 const RPC = {
-  "faro.steer": contracts.steerSend,
-  "faro.steer-act": contracts.steerAct,
-  "faro.run": contracts.runCommand,
-  "faro.run-read": contracts.runRead,
-  "faro.queue": contracts.queueAction,
-  "faro.claims": contracts.readClaims,
-  "faro.radar.read": radar.radarRead,
-  "faro.radar.together": radar.radarCheckTogether,
-  "faro.link.add": mission.linkAdd,
-  "faro.link.list": mission.linkList,
-  "faro.link.start": mission.linkStart,
-  "faro.crew.read": mission.crewRead,
-  "faro.crew.write": mission.crewWrite,
-  "faro.captain-home": contracts.captainHome,
-  "faro.why.commits": why.whyCommits,
-  "faro.guard-action": contracts.guardAction,
   "faro.limit-options": accounts.limitOptions,
   "faro.limit-action": contracts.limitAction,
-  "faro.snooze": contracts.snoozeAgent,
   "faro.answer": contracts.answerWait,
-  "faro.contract.start": contractRpc.startContract,
-  "faro.budget-act": turns.budgetAct,
   "faro.turns-list": turns.turnsList,
   "faro.turn-restore": turns.turnRestore,
   "faro.turn-branch": turns.turnBranch,
   "faro.handoff-prepare": turns.handoffPrepare,
   "faro.handoff-start": turns.handoffStart,
-  "faro.profile.projects": profile.profileProjects,
-  "faro.digest": contracts.sendDigest,
-  "faro.mission.tail": mission.missionTail,
   "faro.presence": contracts.reportPresence,
-  "faro.review.look": review.reviewLook,
-  "faro.review.since": review.reviewSince,
-  "faro.trust-preview": contracts.trustPreview,
-  "faro.trust": contracts.trustProject,
-  "faro.run-check": contracts.runCheck,
-  "faro.verify": contracts.verifyWorkspace,
-  "faro.quick-commit": contracts.quickCommit,
-  "faro.stack.state": stack.stackState,
-  "faro.stack.make": stack.stackMake,
-  "faro.visual-pins": pins.visualPinsSet,
-  "faro.visual-pins-send": pins.visualPinsSend,
-  "faro.someday.add": harvest.somedayAdd,
-  "faro.someday.list": harvest.somedayList,
-  "faro.someday.run": harvest.somedayRun,
-  "faro.handback": contracts.handBack,
-  "faro.scenery": contracts.readScenery,
-  "faro.wallpaper": contracts.readWallpaper,
-  "faro.wallpaper-key": contracts.wallpaperKey,
 };
 
 const MODULES = [
-  ["smoke-composer", "/bench/flows/flows/smoke-composer.mjs"],
   ["smoke-many", "/bench/flows/flows/smoke-many.mjs"],
   ["smoke-turn", "/bench/flows/flows/smoke-turn.mjs"],
   ["smoke-cost", "/bench/flows/flows/smoke-cost.mjs"],
   ["smoke-attention", "/bench/flows/flows/smoke-attention.mjs"],
-  ["smoke-trust", "/bench/flows/flows/smoke-trust.mjs"],
-  ["smoke-review", "/bench/flows/flows/smoke-review.mjs"],
-  ["smoke-recovery", "/bench/flows/flows/smoke-recovery.mjs"],
-  ["smoke-look", "/bench/flows/flows/smoke-look.mjs"],
 ];
 
 /** The methods each module promises to exercise (at least one sample for each). */
 const EXPECTED_RPC = {
-  "smoke-composer": ["faro.steer", "faro.steer-act", "faro.run", "faro.run-read", "faro.queue"],
-  "smoke-many": [
-    "faro.claims",
-    "faro.radar.read",
-    "faro.radar.together",
-    "faro.link.add",
-    "faro.link.list",
-    "faro.link.start",
-    "faro.crew.read",
-    "faro.crew.write",
-    "faro.captain-home",
-    "faro.why.commits",
-  ],
-  "smoke-turn": ["faro.guard-action", "faro.limit-options", "faro.limit-action", "faro.snooze", "faro.answer"],
-  "smoke-cost": [
-    "faro.contract.start",
-    "faro.budget-act",
-    "faro.turns-list",
-    "faro.turn-restore",
-    "faro.turn-branch",
-    "faro.handoff-prepare",
-    "faro.handoff-start",
-    "faro.profile.projects",
-  ],
-  "smoke-attention": ["faro.digest", "faro.mission.tail", "faro.presence", "faro.review.look", "faro.review.since"],
-  "smoke-trust": ["faro.trust-preview", "faro.trust", "faro.run-check", "faro.verify", "faro.quick-commit"],
-  "smoke-review": ["faro.stack.state", "faro.stack.make", "faro.visual-pins", "faro.visual-pins-send"],
-  "smoke-recovery": ["faro.someday.add", "faro.someday.list", "faro.someday.run", "faro.handback"],
-  "smoke-look": ["faro.scenery", "faro.wallpaper", "faro.wallpaper-key"],
+  "smoke-many": [],
+  "smoke-turn": ["faro.limit-options", "faro.limit-action", "faro.answer"],
+  "smoke-cost": ["faro.turns-list", "faro.turn-restore", "faro.turn-branch", "faro.handoff-prepare", "faro.handoff-start"],
+  "smoke-attention": ["faro.presence"],
 };
 
 const HEADINGS = new Set([
   "In the composer",
-  "Steer and the hold",
-  "Run",
   "Follow-up queue",
   "Many agents",
   "Delegation",
   "File claims",
-  "Collision radar",
-  "Breaks together",
-  "Linked tasks",
-  "CREW.md and trust",
-  "The Captain",
-  "Which thread made it",
   "When a turn ends",
   "Turn guard and Rewind",
   "Reading an answer",
@@ -147,25 +60,15 @@ const HEADINGS = new Set([
   "Always rules",
   "Files a thread made",
   "Turns and cost",
-  "Mission budget",
   "Restore and Branch",
   "Handoff sheet",
-  "Time per turn",
   "Getting your attention",
   "The digest",
-  "Peek",
   "The status button",
-  "Review load",
   "Trust and the project check",
   "Repo trust",
   "The project check",
-  "Verify and Commit",
-  "Evidence under an answer",
-  "Review and pull requests",
-  "Split into a stack",
-  "Pins",
   "Recovery and automation",
-  "Someday and spare quota",
   "Hand back",
   "Look",
   "Effects on Auto",
@@ -242,8 +145,9 @@ for (const [name, mod] of loaded) {
   });
 }
 
-test("every title is a heading in docs/FLOWS.md", async () => {
-  const text = await readFile(join(root, "docs", "FLOWS.md"), "utf8");
+test("every title is a heading in docs/FLOWS.md or the archived 1.x flows", async () => {
+  // The smoke titles are 1.x headings: the 2.0 FLOWS.md is short, so a title may sit in either file.
+  const text = [await readFile(join(root, "docs", "FLOWS.md"), "utf8"), await readFile(join(root, "docs", "archive", "FLOWS-1.x.md"), "utf8")].join("\n");
   const headings = new Set(
     text
       .split(/\r?\n/)

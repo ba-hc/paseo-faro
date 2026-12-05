@@ -13,7 +13,6 @@ const R = await load("/shared/router.ts");
 const C = await load("/shared/contracts.ts");
 const O = await load("/shared/onboarding.ts");
 const P = await load("/shared/route-presets.ts");
-const H = await load("/shared/harvest.ts");
 
 const NOW = Date.parse("2026-12-04T12:00:00Z");
 const at = (h) => new Date(NOW + h * 3600_000).toISOString();
@@ -176,15 +175,6 @@ test("ultra: no window, a window under reserve or a provider issue keeps the -10
   const broken = R.quotasFromUsage([{ providerId: "claude", displayName: "Claude", status: "error", problem: "auth expired", windows: [] }]);
   const res = R.route(fleet(), broken, prefs(), { kind: "review", now: NOW });
   assert.equal(partOf(pickOf(res, "claude/claude-fable-5-2"), "ultra").points, -10);
-});
-
-test("harvest never takes an ultra lane, even with an included Fable window", () => {
-  for (const kind of ["plan", "review", "build"]) {
-    const res = R.route(fleet(), usage(100), prefs(), { kind, now: NOW });
-    const pick = H.pickLane(res, "claude");
-    assert.ok(pick, kind);
-    assert.notEqual(pick.lane.tier, "ultra", kind);
-  }
 });
 
 // ── The presets ───────────────────────────────────────────────────────────────────────────────

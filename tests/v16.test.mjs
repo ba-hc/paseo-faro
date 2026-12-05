@@ -214,7 +214,6 @@ const now = 10_000_000;
 const touch = (agentId, files, folder = cwd, t = now) => ({ agentId, title: agentId, cwd: folder, files, at: t });
 const others = [touch("b", ["src/a.ts", "x.ts"]), touch("c", ["src/a.ts"], cwd + "-wt"), touch("d", ["src/a.ts"], cwd, now - 60 * 60_000), touch("a", ["src/a.ts"])];
 assert.deepEqual(guard.overlaps(touch("a", ["src/a.ts", "src/z.ts"]), others), [{ agentId: "b", title: "b", files: ["src/a.ts"] }]);
-assert.match(guard.coordinatePrompt([{ title: "b", files: ["src/a.ts"] }]), /"b": src\/a\.ts/);
 console.log("ok: overlaps");
 
 // 11. Calm pushes: a burst becomes one note; nothing while a client has focus; focus expires.

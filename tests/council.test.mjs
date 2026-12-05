@@ -17,8 +17,9 @@ function fake(picks = PICKS) {
   let n = 0;
   const meta = {};
   const answers = {};
-  const log = { created: [], sends: [], briefs: [], appended: [], notes: [] };
+  const log = { created: [], sends: [], briefs: [], appended: [], notes: [], archived: [] };
   const failing = new Set();
+  const archived = new Set();
   const paseo = {
     workspaces: {
       ref: (ws) => ({
@@ -38,7 +39,11 @@ function fake(picks = PICKS) {
     },
     agents: {
       ref: (id) => ({
-        refresh: async () => ({ agent: { id, metadata: meta[id] } }),
+        refresh: async () => ({ agent: { id, metadata: meta[id], archivedAt: archived.has(id) ? "now" : null } }),
+        archive: async () => {
+          archived.add(id);
+          log.archived.push(id);
+        },
         setMetadata: async (patch) => Object.assign((meta[id] ??= {}), patch),
         send: async (text) => {
           if (id === "broken" || failing.has(`send:${id}`)) throw new Error("closed");
@@ -59,7 +64,7 @@ function fake(picks = PICKS) {
     councils.onTurn(paseo, { id, metadata: meta[id] }, turn, { kind }, null);
     await councils.settled();
   };
-  return { paseo, councils, meta, log, finish, failing };
+  return { paseo, councils, meta, log, finish, failing, archived };
 }
 
 // 0. Parsing.
@@ -296,33 +301,33 @@ assert.match(decided.text, /Use SQLite/);
 assert.equal(decided.state.stage, "done");
 console.log("ok: decision");
 
-// 18. ADR helpers.
-const { adrSlug, adrTitle, nextAdrNumber, adrMarkdown } = await import(pathToFileURL(root + "/shared/council.ts").href);
-assert.equal(adrSlug("¿Postgres o SQLite para la agenda?"), "postgres-o-sqlite-para-la-agenda");
-assert.equal(adrSlug("!!!"), "decision");
+// 18. The decision's title (the memory record's headline).
+const { adrTitle } = await import(pathToFileURL(root + "/shared/council.ts").href);
 assert.equal(adrTitle("Q", "Decision: Use SQLite, reversible."), "Use SQLite");
 assert.equal(adrTitle("First line\nmore", "no label"), "First line");
-assert.equal(nextAdrNumber(["0001-a.md", "0007-b.md", "README.md", "12-c.txt"]), 8);
-assert.equal(nextAdrNumber([]), 1);
-const md = adrMarkdown(3, { question: "Which DB?", chair: "Opus", members: [{ lens: "Pragmatic: x", lane: "GPT-5" }] }, "Decision: SQLite", "2026-11-28");
-assert.match(md, /^# 0003\. SQLite/);
-assert.match(md, /## Context\n\nWhich DB\?/);
-assert.match(md, /- Pragmatic \(GPT-5\)/);
-console.log("ok: adr helpers");
+console.log("ok: decision title");
 
-// 19. saveAdr numbers after existing files and never overwrites.
-const { mkdtemp, readdir: ls, writeFile: put, mkdir: mk, rm } = await import("node:fs/promises");
-const { tmpdir } = await import("node:os");
-const { join } = await import("node:path");
-const { saveAdr } = await import(pathToFileURL(root + "/server/adr.ts").href);
-const dir = await mkdtemp(join(tmpdir(), "faro-adr-"));
-await mk(join(dir, "docs", "adr"), { recursive: true });
-await put(join(dir, "docs", "adr", "0004-old.md"), "x");
-const saved = await saveAdr(dir, decided.state, decided.text, new Date("2026-11-28T10:00:00Z"));
-assert.match(saved.replace(/\\/g, "/"), /docs\/adr\/0005-use-sqlite\.md$/);
-const again = await saveAdr(dir, decided.state, decided.text);
-assert.match(again.replace(/\\/g, "/"), /0006-use-sqlite\.md$/);
-assert.equal((await ls(join(dir, "docs", "adr"))).length, 3);
-await rm(dir, { recursive: true, force: true });
-console.log("ok: saveAdr");
+// 19. Review fix: a council whose chair was archived is over. Its members are archived with it, and a member that
+// still answers (or a chair read back later) does not bring it back.
+{
+  const g = fake();
+  await g.councils.start(g.paseo, null, { question: "Postgres or SQLite?", workspaceId: "ws1", size: 3 });
+  g.archived.add("chair"); // the user archived the chair: the archive hook then calls forget
+  g.councils.forget("chair", g.paseo);
+  assert.deepEqual(g.log.archived.sort(), ["m1", "m2", "m3"], "the remaining members are archived, best effort");
+  g.archived.clear();
+  g.archived.add("chair");
+  await g.finish("m1", "t1", "Stance: Postgres\nConfidence: 80%");
+  await g.finish("m2", "t1", "Stance: SQLite\nConfidence: 60%");
+  await g.finish("m3", "t1", "Stance: Postgres\nConfidence: 70%");
+  assert.equal(readCouncil(g.meta.chair).stage, "positions", "late answers don't drive an archived chair's council");
+  assert.deepEqual(g.log.sends, [], "nothing is sent on to the rebuttal round or to the chair");
+  assert.equal(readCouncil(g.meta.chair).members.every((m) => !m.rounds[0]), true, "and nothing is saved");
+  // A daemon that can't archive a member must not break the archive hook.
+  const h = fake();
+  await h.councils.start(h.paseo, null, { question: "Q?", workspaceId: "ws1", size: 3 });
+  const broken = { ...h.paseo, agents: { ref: () => { throw new Error("daemon gone"); } } };
+  assert.doesNotThrow(() => h.councils.forget("chair", broken));
+  console.log("ok: an archived chair ends its council");
+}
 console.log("council: all passed");

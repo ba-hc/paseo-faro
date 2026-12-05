@@ -127,6 +127,7 @@ export const rn = {
   PanResponder: { create: () => ({ panHandlers: {} }) },
   Linking: { openURL: async () => undefined },
   useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
+  Dimensions: { get: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }), addEventListener: gone },
 };
 
 // ── @tanstack/react-query ────────────────────────────────────────────────────────────────────────
@@ -161,6 +162,8 @@ export const client = {
   useComposer: () => null,
   useComposers: () => [],
   useHosts: () => [],
+  useProject: () => null,
+  useProjects: () => [],
   useTerminal: () => null,
   useTerminals: () => [],
   useWorkspace: () => null,

@@ -1,6 +1,6 @@
 /**
  * 1.25 runtime for a daemon that runs 24/7: per-agent maps with hard caps and archive pruning, hot
- * tree caches (affected, twice, cochange, the 2 s git summary) that serve a burst at once and drop a
+ * tree caches (affected, cochange, the 2 s git summary) that serve a burst at once and drop a
  * folder when a turn ends, and the Wave 2/3 wiring: CriticFindings in reviewHandover, durationMs in
  * what a swarm step teaches the router, flight-capped thinking for delegates, and `rev_count` on the
  * native sidecar with the git CLI behind it.
@@ -21,12 +21,11 @@ const load = (path) => import(pathToFileURL(root + path).href);
 const Git = await load("/server/git.ts");
 const Native = await load("/server/native.ts");
 const Affected = await load("/server/affected.ts");
-const Twice = await load("/server/twice.ts");
 const Cochange = await load("/server/cochange.ts");
 const F = await load("/server/fleet.ts");
 const Runtime = await load("/server/plugin/runtime.ts");
 const Archive = await load("/server/hooks/archive.ts");
-const Wire = await load("/server/contract-wire.ts");
+const Wire = await load("/server/hive-wire.ts");
 const Reviewer = await load("/server/reviewer.ts");
 const Flight = await load("/shared/flight.ts");
 
@@ -224,7 +223,7 @@ test("HotTree: bounded at 32 folders, expires after its TTL, and invalidation re
   assert.equal(hot.get("/x"), undefined, "off: nothing is served");
 });
 
-test("warm caches: affected, gitSummary, cochange and twice answer >= 5x faster, and invalidation is instant", async () => {
+test("warm caches: affected, gitSummary and cochange answer >= 5x faster, and invalidation is instant", async () => {
   const repo = await makeRepo();
   Git.setHotCaches(true);
   const changes = [{ status: "M", path: "src/a.mjs" }];
@@ -257,21 +256,11 @@ test("warm caches: affected, gitSummary, cochange and twice answer >= 5x faster,
   assert.ok(history && /^[0-9a-f]{40}$/.test(history.head));
   assert.ok(coCold >= 5 * coWarm, `cochange cold ${coCold.toFixed(2)} ms vs warm ${coWarm.toFixed(3)} ms`);
 
-  // twice: cold fingerprints the tree and indexes the corpus; warm is the hot layer.
-  Twice.resetTwice();
-  started = performance.now();
-  const view = await Twice.readTwice(repo, { wait: true });
-  const twiceCold = performance.now() - started;
-  const twiceWarm = await median(5, () => Twice.readTwice(repo, { wait: true }));
-  assert.equal(await Twice.readTwice(repo, { wait: true }), view, "the same view object is served warm");
-  assert.ok(twiceCold >= 5 * twiceWarm, `twice cold ${twiceCold.toFixed(2)} ms vs warm ${twiceWarm.toFixed(3)} ms`);
-
   // A new file, then the turn ends (turn-after calls invalidateGitCache): every layer sees it at once.
   await put(repo, "src/added.mjs", `import { alpha2 } from "./a.mjs";\nexport const added = alpha2;\n`);
   Git.invalidateGitCache(repo);
   assert.ok((await Git.sharedGitSummary(repo)).files.some((f) => f.path === "src/added.mjs"), "gitSummary sees the new file");
   assert.equal((await Affected.folderGraph(repo)).files.has("src/added.mjs"), true, "affected sees the new file");
-  assert.notEqual(await Twice.readTwice(repo, { wait: true }), view, "twice reads the tree again");
 
   // A new commit: cochange's hot HEAD goes with the invalidation.
   git(repo, "add", "-A");
@@ -390,7 +379,7 @@ test("recordCriticFindings works on any store (CriticFindings with an in-memory 
   assert.deepEqual(store.list("t"), []);
 });
 
-test("contract-wire: a swarm step's durationMs reaches track.record", async () => {
+test("hive-wire: a swarm step's durationMs reaches track.record", async () => {
   const calls = [];
   const sink = { record: (...args) => calls.push(args) };
   const learn = Wire.hiveLearner(async () => ({ learnRouting: true }), sink);
@@ -512,6 +501,4 @@ test("rev_count: NativeOp has the 1.25 ops; gitRevCount uses the sidecar and fal
 
   const native = await readFile(join(root, "server/native.ts"), "utf8");
   for (const op of ["rev_count", "diff_numstat", "log_touches", "merkle_root"]) assert.match(native, new RegExp(`"${op}"`), `NativeOp has ${op}`);
-  const open = await readFile(join(root, "server/hooks/open.ts"), "utf8");
-  assert.match(open, /gitRevCount\(request\.cwd, 2/, "the open hook's history check goes through gitRevCount");
 });

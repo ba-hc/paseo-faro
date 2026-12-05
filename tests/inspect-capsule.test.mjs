@@ -330,8 +330,8 @@ test("open hook: one faro_inspect for project leads instead of six schemas; none
     assert.ok(names.includes("faro_inspect"));
     for (const six of SIX) assert.ok(!names.includes(six), `${six} rides inside faro_inspect`);
     const inspect = lead.tools.find((t) => t.name === "faro_inspect");
-    assert.match(inspect.description, /Ops: context, why, ripple, affected, breaking, similar, capsule\./);
-    assert.equal((await inspect.execute({ op: "breaking" }, { agent: { cwd: dir } })).text, "faro_contract_changes", "the wire's own tool answers");
+    // 2.0 keeps context and capsule on the lead: the history and analyzer ops went with their wires.
+    assert.match(inspect.description, /Ops: context, capsule\./);
     const note = lead.appendSystemPrompt.join("\n");
     assert.match(note, /faro_inspect.*\{ ops: \[\.\.\.\] \}/);
     assert.match(note, /`kind: plan`, `debug` or `review`/);
