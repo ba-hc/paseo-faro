@@ -50,6 +50,7 @@ import { changedSinceSnapshot, readSnapshot } from "./handback";
 import { ASK_MODES, BYPASS_MODES, START_TREE_META, modeBase } from "../shared/contracts";
 import { latestExchange } from "./timeline";
 import { steering } from "./steer";
+import { faroState } from "./state";
 import { projectConfig, type ProjectConfig } from "./project";
 import { capThinkingOption, classifyFlight, type Flight } from "../shared/flight";
 import { sizeBucketOf, type SizeBucket } from "../shared/track";
@@ -329,10 +330,42 @@ export function prefsOf(values: FaroValues | null): RoutePrefs {
 /**
  * Gateways that ran out of quota, until when (1.23). A limit error on one OpenCode Go thread
  * marks the whole gateway, so the next delegate, checks track or handoff goes to a free model at
- * once instead of failing on Go again. Kept in memory: a restart forgets it, and the next limit
- * error marks it again.
+ * once instead of failing on Go again. 2.0.3: the real quota stops (not a swarm's soft 429 hints)
+ * are kept in `faroState` under "exhausted", so a daemon restart doesn't send the next task
+ * straight back to a spent gateway.
  */
 const exhaustedUntil = new Map<string, { at: number; soft: boolean }>();
+const EXHAUSTED_KEY = "exhausted";
+
+/** Writes the hard marks still running to `faroState`; only once a file backs it, so tests stay clean. */
+function saveExhausted(now = Date.now()): void {
+  if (!faroState.enabled) return;
+  const out: Record<string, number> = {};
+  for (const [gateway, held] of exhaustedUntil) if (!held.soft && held.at > now) out[gateway] = held.at;
+  faroState.set(EXHAUSTED_KEY, out);
+}
+
+/**
+ * Loads the hard marks kept in `faroState` that haven't run out (after a restart). A fresher mark
+ * already in memory wins, and the file is rewritten without what ran out. Returns how many were restored.
+ */
+export function restoreExhausted(now = Date.now()): number {
+  const raw = faroState.get<Record<string, number>>(EXHAUSTED_KEY);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return 0;
+  let n = 0;
+  for (const [gateway, at] of Object.entries(raw)) {
+    if (typeof at !== "number" || !Number.isFinite(at) || at <= now) continue;
+    // Never longer than markExhausted would hold one.
+    const until = Math.min(at, now + 8 * 86400_000);
+    const held = exhaustedUntil.get(gateway);
+    if (held && held.at > now && (!held.soft || held.at >= until)) continue;
+    exhaustedUntil.set(gateway, { at: until, soft: false });
+    n++;
+  }
+  // The file then holds what memory holds: expired and malformed entries go, a fresher mark stays.
+  saveExhausted(now);
+  return n;
+}
 
 /**
  * Mark a gateway or login ("opencode-go", "claude", "claude-work": see `exhaustKeyFor`) out of quota
@@ -345,6 +378,8 @@ export function markExhausted(gateway: string, until: number | null, now = Date.
   const held = exhaustedUntil.get(gateway);
   if (soft && held && !held.soft && held.at > now) return;
   exhaustedUntil.set(gateway, { at, soft });
+  // A soft hint stays in memory; replacing an old hard mark with it still rewrites the file.
+  if (!soft || held?.soft === false) saveExhausted(now);
 }
 
 /**
@@ -362,19 +397,22 @@ export function exhaustKeyFor(provider: string, model: string | null): string {
 export function clearExhaustedFor(provider: string, model: string | null): void {
   if (exhaustedUntil.size === 0) return;
   const base = providerBase(provider);
+  const before = exhaustedUntil.size;
   if (runsOpencode(provider, base)) {
     exhaustedUntil.delete(gatewayOf(provider, model, base));
-    return;
+  } else {
+    exhaustedUntil.delete(provider);
+    // A plan-level mark belongs to logins with no usage source of their own; with the reports not at
+    // hand it is left, since a sibling login's own mark must not be wiped by this one's success.
+    if (cache && !hasOwnSource(cache.quotas, provider)) exhaustedUntil.delete(subscriptionOf(provider));
   }
-  exhaustedUntil.delete(provider);
-  // A plan-level mark belongs to logins with no usage source of their own; with the reports not at
-  // hand it is left, since a sibling login's own mark must not be wiped by this one's success.
-  if (cache && !hasOwnSource(cache.quotas, provider)) exhaustedUntil.delete(subscriptionOf(provider));
+  if (exhaustedUntil.size !== before) saveExhausted();
 }
 
 /** Forgets every gateway marked out of quota (tests, and a fresh start). */
 export function resetExhausted(): void {
   exhaustedUntil.clear();
+  saveExhausted();
 }
 
 /** Gateways marked out right now: every one, or only the real quota stops (`hard`) or only a swarm's rate-limit hints (`soft`). */

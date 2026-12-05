@@ -36,10 +36,12 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
       closeQuestionForTurn(paseo, agent, turnId);
       const parent = runtime.parentOf.get(agent.id);
       if (parent) runtime.threads.get(parent)?.set(agent.id, "running");
-      // A silent checkpoint of the tree, so this turn can be rewound. 1.24: a Single agent is the plain
-      // model; its prompt never waits up to 3 s on a checkpoint.
-      if (crewOf(agent.metadata) === "solo") return;
-      await services.guards.before(paseo, agent, await ctx.valuesOrNull()).catch((error) => console.error("Faro: checkpoint:", error));
+      // A silent checkpoint of the tree, so this turn can be rewound (Single agent too, 2.0.3: /rewind works
+      // in every mode; the wait stays bounded by CHECKPOINT_WAIT_MS). A plain chat in the chats folder has
+      // no repo worth a git call.
+      const current = await ctx.valuesOrNull();
+      if (agent.cwd && inChatsFolder(agent.cwd, current)) return;
+      await services.guards.before(paseo, agent, current).catch((error) => console.error("Faro: checkpoint:", error));
     }),
   );
 
@@ -52,7 +54,7 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
       // request text is classified again only when the launch had no kind (a manual model pick).
       const routedKind = typeof agent.metadata?.[ROUTE_META.kind] === "string" ? (agent.metadata[ROUTE_META.kind] as string) : null;
       if (routedKind && !CHECKS_KINDS.has(routedKind)) return;
-      // 1.23: a single agent works alone; an orchestrator always gets the track (the build-and-test gate).
+      // 1.23: a single agent works alone; any other lead gets the track while Auto checks is on.
       const fromMeta = crewOf(agent.metadata);
       if (fromMeta === "solo") {
         skipChecksTrack(agent.id);
@@ -73,7 +75,8 @@ export function registerTurnBeforeHooks(ctx: FaroContext, services: FaroServices
           skipChecksTrack(agent.id);
           return;
         }
-        const wanted = crew === "orchestrator" || (!!current.autoChecks && !!current.routeTools);
+        // 2.0.3: Orchestrator follows the setting too; with Auto checks off the lead writes its own (mainNote says so).
+        const wanted = !!current.autoChecks && !!current.routeTools;
         if (!wanted) return;
         const born = snap?.createdAt ? Date.parse(snap.createdAt) : NaN;
         if (!(Date.now() - born < CHECKS_FIRST_TURN_MS)) return;

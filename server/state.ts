@@ -32,6 +32,11 @@ class FaroState {
     return this.loaded;
   }
 
+  /** Whether a file backs this state (`enable` ran and `dispose` didn't): unit tests without it stay memory-only. */
+  get enabled(): boolean {
+    return this.file !== null;
+  }
+
   get<T extends Json>(key: string): T | undefined {
     return this.data[key] as T | undefined;
   }

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileOptions } from "node:child_process";
 import { mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -7,10 +7,17 @@ import type { PaseoApi } from "./paseo";
 import type { FaroProfile, FaroValues } from "../shared/contracts";
 import { fallbackProfiles, usableLanes } from "../shared/router";
 import { slugify } from "../shared/slug";
+import { withToolPath } from "./shell";
 
 export { slugify };
 
-export const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+/**
+ * `execFile` as a promise, for `git` and other tools, with Homebrew's folders on PATH on macOS
+ * (`withToolPath`): Paseo Desktop opened from Finder has launchd's bare PATH.
+ */
+export const run = ((file: string, args?: readonly string[] | null, options?: ExecFileOptions) =>
+  execFileAsync(file, args ?? [], { ...options, env: withToolPath(options?.env ?? process.env) })) as unknown as typeof execFileAsync;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Only plain folders: archiving a Paseo worktree or checkout deletes its files. */
 const ARCHIVABLE_KINDS = new Set(["directory", "local_checkout"]);

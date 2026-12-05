@@ -162,11 +162,16 @@ export function Btn({
   compact,
   trailing,
   style,
+  onPressIn,
+  onPressOut,
 }: {
   c: C;
   label?: string;
   icon?: string;
   onPress?: () => void;
+  /** For a press-and-hold button (2.0.3): when the press starts and ends. */
+  onPressIn?: () => void;
+  onPressOut?: () => void;
   kind?: "primary" | "ghost" | "outline" | "soft" | "danger";
   disabled?: boolean;
   title?: string;
@@ -181,6 +186,8 @@ export function Btn({
       accessibilityLabel={title ?? label}
       disabled={disabled}
       onPress={onPress}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       // A compact button is 24 px; fingers get the same 40 px a full-size target has.
       hitSlop={compact ? 8 : undefined}
       style={(state) => {

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { FaroValues } from "../shared/contracts";
 import { cloneUrl, isOptionLike, repoName, sourceKind } from "../shared/project-contracts";
 import { PROJECTS_DEFAULT, expand, prepareFolder, run } from "./faro";
+import { withToolPath } from "./shell";
 
 type Job = { state: "running" | "done" | "failed"; path: string; progress: string | null; error: string | null; at: number };
 
@@ -80,7 +81,7 @@ export async function addProject(values: FaroValues, source: string, create: boo
   const jobId = `clone-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const job: Job = { state: "running", path, progress: null, error: null, at: Date.now() };
   jobs.set(jobId, job);
-  const child = spawn("git", cloneArgs(url, path), { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const child = spawn("git", cloneArgs(url, path), { windowsHide: true, env: withToolPath({ ...process.env, GIT_TERMINAL_PROMPT: "0" }) });
   let tail = "";
   const timer = setTimeout(() => child.kill(), CLONE_TIMEOUT_MS);
   timer.unref?.();

@@ -1,6 +1,6 @@
 {
   "name": "paseo-faro",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "A minimal Paseo plugin for running many coding agents: one New thread box, a Home with your main agent, routing across every subscription, swarms, arenas, councils and pstack.",
   "private": true,
   "license": "MIT",

@@ -1,9 +1,11 @@
 /** Core RPCs: folders and projects, git summary, Home's numbers and the sidebar sweep. */
 
 import { isAbsolute } from "node:path";
-import { autoSweep, fileDiff, gitSummary, prepareFolder } from "../../shared/contracts";
+import { approveTrust, autoSweep, fileDiff, gitSummary, prepareFolder, readTrust } from "../../shared/contracts";
 import * as actions from "../actions";
-import { checkCommand, fullCheckCommand, pendingRepoCommands } from "../check";
+import { checkCommand, fullCheckCommand, invalidateCheck, pendingRepoCommands } from "../check";
+import { trustPreview } from "../repofiles";
+import { allowCheck, trustIfUnchanged } from "../trust";
 import * as faro from "../faro";
 import { addProject, listRepos, readJob } from "../projects";
 import { projectAdd, projectJob, projectRepos, warmFolder } from "../../shared/project-contracts";
@@ -58,5 +60,32 @@ export function registerCoreRpc(ctx: FaroContext, maintenance: FaroMaintenance, 
     return { ...summary, check: check?.command ?? null, fullCheck: full, drift, untrusted };
   });
   server.handle(fileDiff, async ({ cwd, path }) => actions.fileDiff(cwd, path));
+  // 2.0.3: the Review panel's trust strip. What waits, and the exact bytes the hash covers.
+  server.handle(readTrust, async ({ cwd }) => {
+    if (!cwd || !isAbsolute(cwd)) return { pending: null, files: [], hash: null };
+    const [pending, preview] = await Promise.all([pendingRepoCommands(cwd), trustPreview(cwd)]);
+    return { pending, files: preview.files, hash: preview.hash };
+  });
+  server.handle(approveTrust, async ({ cwd, hash, allowCheck: command }) => {
+    if (!cwd || !isAbsolute(cwd)) return { ok: false, message: "The folder must be an absolute path." };
+    if (hash) {
+      // Only the bytes shown: an edit after the read leaves the files untrusted.
+      // A file over 64 KB is refused by trustIfUnchanged (it throws): said, not thrown.
+      const trusted = await trustIfUnchanged(cwd, hash).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+      if (trusted instanceof Error) return { ok: false, message: trusted.message };
+      if (trusted === null) return { ok: false, message: "The .faro files changed since they were shown. Refresh and review them again." };
+      invalidateCheck(cwd);
+      return { ok: true, message: "Trusted .faro files for this repo." };
+    }
+    if (command) {
+      // Never a client's command: only the check Faro detected itself, and only while it is still the one shown.
+      const check = await checkCommand(cwd);
+      if (!check?.detected || check.command !== command) return { ok: false, message: "The detected check changed. Refresh and try again." };
+      await allowCheck(cwd, check.command);
+      invalidateCheck(cwd);
+      return { ok: true, message: "Allowed project check for this repo." };
+    }
+    return { ok: false, message: "Nothing to trust." };
+  });
   void runtime;
 }
