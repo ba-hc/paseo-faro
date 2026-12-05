@@ -13,7 +13,9 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { heldItems, isTestFile, type HardChecks } from "./hardchecks";
-import { needsCycle, overlapPaths, planBatches, planPath, wavesOf } from "./plan";
+import { needsCycle, overlapPaths, planBatches, planPath, scopeOf, wavesOf } from "./plan";
+import { formatReproduced, withReviewFormat, type ReviewFinding } from "./review-format";
+import type { Tier } from "./router";
 
 /** Metadata on every agent of a swarm: `{ id, role: "planner" | "worker", step? }`. */
 export const HIVE_META = "faro.hive";
@@ -56,10 +58,12 @@ export const hiveStep = z.object({
   at: z.string().nullable().default(null),
   /**
    * How far it had to go: built on the first pass, fixed by the same model after Faro's check
-   * failed, or handed to a model one tier up (HIVE_LADDER).
+   * failed, handed to a model one tier up (HIVE_LADDER), or, last, to a frontier model from another
+   * vendor (2.0). It is the last rung the step reached: the one that merged it, or the one that
+   * ran out. Records saved before "frontier" existed keep parsing.
    */
-  rung: z.enum(["first", "repair", "escalate"]).default("first"),
-  /** What its models (the cheap one, and one a tier up) spent on it so far (1.21). */
+  rung: z.enum(["first", "repair", "escalate", "frontier"]).default("first"),
+  /** What its models (the cheap one, one a tier up, and a frontier one) spent on it so far (1.21). */
   spend: spendShape.nullable().default(null),
   /**
    * A 429 cooldown, while its provider's quota is cooling down (1.23): the DAG shows a countdown
@@ -76,6 +80,35 @@ export const hiveStep = z.object({
     .optional(),
 });
 export type HiveStep = z.infer<typeof hiveStep>;
+
+/**
+ * What the review at the end of a swarm said and did (2.0, see `reviewClause`). Every field has a
+ * default, so a record saved by an older Faro (which has no `review` at all) and one written by a
+ * newer one both parse.
+ */
+export const hiveReview = z.object({
+  /** "done": the reviewer answered; "failed": it started and gave nothing to use; "skipped": it never started (`note` says why). */
+  state: z.enum(["done", "failed", "skipped"]).default("done"),
+  /** The reviewing model as the card names it ("GPT-6.1"); null when the review was skipped before one was picked. */
+  lane: z.string().nullable().default(null),
+  vendor: z.string().nullable().default(null),
+  /** The model that made the one fix round, when there was one. */
+  fixer: z.string().nullable().default(null),
+  /** Findings the reviewer gave. */
+  found: z.number().default(0),
+  /** Findings whose command Faro ran and saw fail: the only ones that count. */
+  reproduced: z.number().default(0),
+  /** Findings Faro ran that did not fail, had no command, or were refused: counted, never shown as defects. */
+  dropped: z.number().default(0),
+  /** Findings of a repo Faro does not trust to run their commands: reported, never auto-fixed. */
+  unproven: z.number().default(0),
+  /** Reproduced findings whose command passes after the fix round. */
+  fixed: z.number().default(0),
+  /** The fix was undone (it broke the check or the tests' guard, or fixed nothing). */
+  reverted: z.boolean().default(false),
+  note: z.string().default(""),
+});
+export type HiveReview = z.infer<typeof hiveReview>;
 
 export const hiveView = z.object({
   id: z.string(),
@@ -108,6 +141,8 @@ export const hiveView = z.object({
    * reported a turn; `usd` null when none reported a price. Records from before read as none.
    */
   spend: spendShape.nullable().default(null),
+  /** The cross-vendor review of the merged diff and its one fix round (2.0). Absent on records from before, and when none was due. */
+  review: hiveReview.optional(),
 });
 export type HiveView = z.infer<typeof hiveView>;
 export type HiveSpend = NonNullable<HiveView["spend"]>;
@@ -224,12 +259,28 @@ export function workerPrompt(task: string, plan: string, step: { index: number; 
 /**
  * A step that misses goes up a ladder before it counts as failed: one more turn for the cheap model
  * that built it, with what Faro's check said (its context is warm, so it costs little), then one
- * model a tier up in the same worktree. A blind retry pays more everywhere; this pays only where a
- * real check said the cheap model missed.
+ * model a tier up (from another vendor when one has a usable lane) in the same worktree, and, when
+ * that one misses too, one frontier model from a vendor that hasn't tried yet (2.0). A blind retry
+ * pays more everywhere; this pays only where a real check said the cheaper models missed.
  */
-export type HiveRung = "first" | "repair" | "escalate";
+export type HiveRung = "first" | "repair" | "escalate" | "frontier";
 /** At most this share of a swarm's steps may go a tier up: past it the plan or the lane is the problem. */
 export const HIVE_ESCALATE_SHARE = 0.3;
+/** At most this share of a swarm's steps may reach the frontier rung, the costly one (2.0). */
+export const HIVE_FRONTIER_SHARE = 0.1;
+/**
+ * The circuit breaker (2.0): a lane that missed this many of a swarm's steps, and more than it
+ * merged, gets no new step of that swarm while another lane can take it.
+ */
+export const HIVE_BENCH_AFTER_FAILS = 2;
+
+/** A lane's record in one swarm: Faro's look at its tries, never a provider limit. */
+export type LaneTally = { fail: number; pass: number };
+
+/** Whether a lane's record in this swarm benches it. Pure, for tests. */
+export function laneBenched(tally: LaneTally | undefined): boolean {
+  return !!tally && tally.fail >= HIVE_BENCH_AFTER_FAILS && tally.fail > tally.pass;
+}
 
 /**
  * How many steps of a swarm of `total` may be handed a tier up: 30 %, and always at least one. A
@@ -242,10 +293,88 @@ export function escalationsAllowed(total: number): number {
 }
 
 /**
+ * How many steps of a swarm of `total` may reach the frontier rung: 10 %, and always at least one
+ * (so 1 to 10 steps allow one, 11 to 20 allow two). The nudge under the product keeps a share that
+ * is whole on paper from rounding up one (`30 * 0.1` is not exactly 3 in every engine). Same shape as
+ * `escalationsAllowed`: 0 for less than one step, never more than the steps there are. Pure, for tests.
+ */
+export function frontierAllowed(total: number): number {
+  if (!Number.isFinite(total) || total < 1) return 0;
+  return Math.max(1, Math.ceil(Math.floor(total) * HIVE_FRONTIER_SHARE - 1e-9));
+}
+
+// ── Who takes the next rung (2.0) ─────────────────────────────────────────────────────────────
+
+/**
+ * The part of a router pick the ladder reads. Structural, so these pure pickers take a real
+ * `Pick` and a test's hand-made one alike.
+ */
+export type LadderPick = {
+  score: number;
+  /** The router's score parts: the soft `avoid` penalty is taken out for the same-vendor fallback. */
+  scoreParts?: ReadonlyArray<{ key: string; points: number }>;
+  lane: { key: string; vendor: string; tier: string };
+};
+/** The score under which a lane is not worth a try: the cutoff every swarm pick uses. */
+export const LADDER_MIN_SCORE = -5;
+/** The tiers a frontier lane may be: `max` (Opus, Sol, Neon) or `ultra` (Fable). Never a fast or std lane. */
+export const FRONTIER_TIERS: ReadonlySet<string> = new Set(["max", "ultra"]);
+
+/** A pick's score without the router's soft penalty for `avoidVendors` (-8), which would hide a same-vendor lane under the cutoff. */
+function withoutAvoid(p: LadderPick): number {
+  const penalty = p.scoreParts?.find((part) => part.key === "avoid" && part.points < 0)?.points ?? 0;
+  return p.score - penalty;
+}
+
+/**
+ * The lane that takes a step a tier up after `failed` missed it twice (first try and repair). It
+ * is a lane of another vendor, so the second model doesn't repeat the first one's mistakes, and
+ * never one already tried on this step. The router's score only orders the lanes: the vendor is an
+ * explicit filter, because the soft penalty it gives `avoidVendors` can't promise one (a strong
+ * lane of the failed vendor still outscores a weak one of another). Only when no other vendor has a
+ * usable lane does it fall back to a lane of the same vendor (`sameVendor`), as before. `ranked` is
+ * the router's lanes, best first. Pure, for tests.
+ */
+export function pickEscalation<T extends LadderPick>(
+  ranked: readonly T[],
+  failed: { key: string; vendor: string },
+  tried: ReadonlySet<string>,
+): { pick: T; sameVendor: boolean } | null {
+  const open = ranked.filter((p) => p.lane.key !== failed.key && !tried.has(p.lane.key));
+  const other = open.find((p) => p.lane.vendor !== failed.vendor && p.score > LADDER_MIN_SCORE);
+  if (other) return { pick: other, sameVendor: false };
+  const same = open.find((p) => withoutAvoid(p) > LADDER_MIN_SCORE);
+  return same ? { pick: same, sameVendor: same.lane.vendor === failed.vendor } : null;
+}
+
+/**
+ * The frontier lane for a step the cheaper rungs all missed: a `max` or `ultra` lane of a vendor
+ * that hasn't tried it yet, never a lane already tried here, and only one that `allowed` (the spend
+ * setting) lets through. With no new vendor it takes an untried frontier lane of a vendor that has
+ * (`sameVendor`: a one-vendor fleet still climbs from Haiku to Sonnet to Opus). Null when there is
+ * none: the rung is skipped. `ranked` is the router's lanes, best first. Pure, for tests.
+ */
+export function pickFrontier<T extends LadderPick>(
+  ranked: readonly T[],
+  avoidVendors: ReadonlySet<string>,
+  tried: ReadonlySet<string>,
+  allowed: (p: T) => boolean = () => true,
+): { pick: T; sameVendor: boolean } | null {
+  const open = ranked.filter((p) => !tried.has(p.lane.key) && FRONTIER_TIERS.has(p.lane.tier) && allowed(p));
+  const fresh = open.find((p) => !avoidVendors.has(p.lane.vendor) && p.score > LADDER_MIN_SCORE);
+  if (fresh) return { pick: fresh, sameVendor: false };
+  const again = open.find((p) => withoutAvoid(p) > LADDER_MIN_SCORE);
+  return again ? { pick: again, sameVendor: true } : null;
+}
+
+/**
  * Why Faro didn't take a step (1.20): its check failed, it changed nothing, it edited files outside
  * its step (`scope`), or its diff holds the merge (`hold`: a weakened or skipped test, a secret).
  */
 export type HiveMiss = "check" | "empty" | "scope" | "hold";
+
+/** The head of a `scope` miss whose branch holds commits from another branch (a worker that branched from `main`, or merged it). */
+export const FOREIGN_COMMITS = "Commits from another branch:";
 
 /** What the model that built a step is told when Faro didn't take it. `overran`: Faro stopped it at its time budget. Pure, for tests. */
 export function repairPrompt(
@@ -260,6 +389,16 @@ export function repairPrompt(
   const fence = (text: string | null) => (text ? ["```", text, "```"] : []);
   if (kind === "empty" || failure === null) {
     return [...late, `Faro sees no change in your worktree, so step "${step.text}" isn't done. Do it now.${scope}`, "End with two lines: what you changed, and what you checked."].join("\n");
+  }
+  if (kind === "scope" && failure.startsWith(FOREIGN_COMMITS)) {
+    const back = /^Your step's branch is `([^`]+)`/m.exec(failure)?.[1];
+    return [
+      ...late,
+      "Your branch holds commits your step didn't make, so merging it would bring another branch's work into the swarm:",
+      ...fence(failure),
+      `${back ? `Go back to your step's branch (\`git switch ${back}\`: uncommitted edits come along) and keep` : "Keep"} only your own work on top of where your step started: cherry-pick your own commits, or redo the edit. Never merge, rebase or switch onto another branch.${scope}`,
+      "End with two lines: what you changed, and what you checked.",
+    ].join("\n");
   }
   if (kind === "scope") {
     return [
@@ -313,6 +452,70 @@ export function escalatePrompt(
     where,
     ...(kind === "empty" || failure === null ? [] : ["```", failure, "```"]),
     "Read what it left (`git diff`) first: keep what is right, fix what is wrong. Never skip, weaken or delete a test to make it pass.",
+  ].join("\n");
+}
+
+/** One earlier turn on a step that Faro didn't take: which lane, at which rung, and what Faro saw. */
+export type HiveTry = { lane: string; vendor: string; rung: HiveRung; kind: HiveMiss; failure: string | null };
+
+const RUNG_WORDS: Record<HiveRung, string> = {
+  first: "first try",
+  repair: "same model, second turn",
+  escalate: "a tier up",
+  frontier: "frontier",
+};
+
+/**
+ * What one try left, trimmed for a prompt: a failed check keeps its last lines (the summary is at the
+ * end), a scope or hold miss its first (the list of files or holds). No triple backtick survives, so
+ * the fence around it holds. Pure, for tests.
+ */
+export function triedExcerpt(t: Pick<HiveTry, "kind" | "failure">, lines = 8, chars = 500): string {
+  if (!t.failure) return "";
+  const all = t.failure.replace(/\r\n?/g, "\n").replace(/```/g, "'''").trimEnd().split("\n");
+  const kept = (t.kind === "check" ? all.slice(-lines) : all.slice(0, lines)).join("\n");
+  if (kept.length <= chars) return kept;
+  return t.kind === "check" ? `…${kept.slice(-chars)}` : `${kept.slice(0, chars)}…`;
+}
+
+/**
+ * The same step for a frontier model from another vendor, in the worktree the cheaper ones left.
+ * Unlike `escalatePrompt` it carries every earlier try, in order (lane, rung, what Faro saw, the
+ * failing check's last lines), and what is still owed: a residual contract, so the model that takes
+ * over continues from it and doesn't start again or repeat what failed twice. Pure, for tests.
+ */
+export function frontierPrompt(
+  task: string,
+  plan: string,
+  step: { index: number; text: string; files: readonly string[] },
+  check: string | null,
+  tries: readonly HiveTry[],
+): string {
+  const shown = tries.slice(-6);
+  const first = tries.length - shown.length;
+  const said = (t: HiveTry): string =>
+    t.kind === "empty" || t.failure === null
+      ? "it changed nothing that counts."
+      : t.kind === "scope"
+        ? "it also edited files outside its step:"
+        : t.kind === "hold"
+          ? "Faro wouldn't merge its diff:"
+          : `\`${check ?? "the check"}\` still failed:`;
+  const listed = shown.flatMap((t, i) => {
+    const excerpt = triedExcerpt(t);
+    return [`${first + i + 1}. ${t.lane} (${RUNG_WORDS[t.rung]}): ${said(t)}`, ...(excerpt ? ["```", excerpt, "```"] : [])];
+  });
+  return [
+    workerPrompt(task, plan, step, check),
+    "",
+    "## What was tried",
+    `${tries.length === 1 ? "One earlier model" : `${tries.length} earlier turns, by cheaper models,`} tried this step in this worktree. Their work is still here, uncommitted. Oldest first:`,
+    ...(first > 0 ? [`(${first} older ${first === 1 ? "try" : "tries"} left out.)`] : []),
+    ...listed,
+    "",
+    "## What is still owed",
+    `Step ${step.index + 1} isn't done: Faro merges it only when it changes something inside its files${check ? ` and \`${check}\` passes` : ""}. The newest failure above is what stands between it and a merge; the older ones show what not to repeat.`,
+    "Read what they left (`git diff`) first: keep what is right, fix what is wrong, and take another approach from the one that failed more than once. Never skip, weaken or delete a test to make it pass.",
   ].join("\n");
 }
 
@@ -439,12 +642,14 @@ const stemOf = (p: string): string =>
  */
 export function outOfScope(changed: readonly string[], files: readonly string[]): string[] {
   if (!files.length) return [];
+  // Scope goes by the folder a glob or `.` covers (`scopeOf`); `listed` is for the literal rules below (lockfile, test subject).
+  const scopes = files.map((f) => scopeOf(f, true)).filter((s): s is string => s !== null);
   const listed = files.map(hivePath).filter(Boolean);
-  const stems = new Set(listed.map(stemOf).filter((s) => s.length >= 2));
+  const stems = new Set(listed.filter((f) => !/[*?]/.test(f)).map(stemOf).filter((s) => s.length >= 2));
   return changed.filter((raw) => {
     const p = hivePath(raw);
     if (!p || p.startsWith(".faro/")) return false;
-    if (overlapPaths([p], listed)) return false;
+    if (scopes.some((s) => s === "" || p === s || p.startsWith(`${s}/`) || s.startsWith(`${p}/`))) return false;
     const slash = p.lastIndexOf("/");
     const dir = slash < 0 ? "" : p.slice(0, slash + 1);
     const name = p.slice(slash + 1);
@@ -505,12 +710,154 @@ export function stepBudgetMs(finishedSecs: readonly number[]): number {
   return Math.max(HIVE_BUDGET_FLOOR_MS, Math.round(mid * 3 * 1000));
 }
 
-/** "2 fixed after the check, 1 by a stronger model", or "" when every step went through first time. Pure, for tests. */
+/** "2 fixed after the check, 1 by a stronger model, 1 by a frontier model", or "" when every step went through first time. Pure, for tests. */
 export function ladderNote(steps: ReadonlyArray<{ state: HiveStepState; rung?: HiveRung }>): string {
   const ok = steps.filter((s) => s.state === "ok");
   const repaired = ok.filter((s) => s.rung === "repair").length;
   const escalated = ok.filter((s) => s.rung === "escalate").length;
-  return [repaired ? `${repaired} fixed after the check` : "", escalated ? `${escalated} by a stronger model` : ""].filter(Boolean).join(", ");
+  const frontier = ok.filter((s) => s.rung === "frontier").length;
+  return [
+    repaired ? `${repaired} fixed after the check` : "",
+    escalated ? `${escalated} by a stronger model` : "",
+    frontier ? `${frontier} by a frontier model` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+// ── The review at the end of a swarm (2.0) ────────────────────────────────────────────────────
+
+/**
+ * Once every step merged and the check passed, one model from a vendor that built little or none of it
+ * reads the merged diff (a second vendor is cheap insurance, not proof). Faro runs each finding's
+ * command in a trusted repo and keeps only the findings that fail. One fix round then tries to put
+ * those right, and its change is kept only when the check still passes and the findings' commands now
+ * pass; otherwise it is undone and they are reported as open. The runner is `server/hive-review.ts`;
+ * these are its caps and its pure pieces.
+ */
+/** A swarm of fewer steps than this gets no review: with one step there was no merge for a second pair of eyes to check. */
+export const HIVE_REVIEW_MIN_STEPS = 2;
+/**
+ * The review runs only in a repo that has a check Faro may run: that check is the gate a fix has to
+ * pass and what a finding's command is measured beside. Without one a swarm ends as it always did
+ * ("review it"). Not a user setting: the only boolean near it (`autoChecks`) is the checks writer's.
+ */
+export const HIVE_REVIEW_NEEDS_CHECK = true;
+/** The reviewer reads at most this much patch (60 KB); the stat names at most this many files. */
+export const HIVE_REVIEW_DIFF_BYTES = 60 * 1024;
+export const HIVE_REVIEW_DIFF_FILES = 60;
+/** Wall-clock caps for the reviewer's turn and for the fixer's. */
+export const HIVE_REVIEW_TIMEOUT_MS = 8 * 60_000;
+export const HIVE_FIX_TIMEOUT_MS = 10 * 60_000;
+/** The swarm's goal in the reviewer's brief is cut here. */
+export const HIVE_REVIEW_GOAL_CHARS = 1500;
+/** Reading a diff is a mid-tier job: no max-tier lane unless none below it has quota (as the plan critic is asked). */
+export const HIVE_REVIEW_CEILING: Tier = "std";
+
+/** The merged diff as the reviewer reads it: git's stat, the patch cut at `HIVE_REVIEW_DIFF_BYTES`, how many files changed. */
+export type ReviewDiff = { stat: string; patch: string; files: number; cut: boolean };
+
+/** A fence long enough that nothing inside the text can close it. */
+const fenceOf = (text: string): string => "`".repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)));
+
+const goalOf = (task: string): string => (task.length > HIVE_REVIEW_GOAL_CHARS ? `${task.slice(0, HIVE_REVIEW_GOAL_CHARS)}…` : task);
+
+/**
+ * What the reviewer is told: the goal, the merged diff and nothing else (a clean context: not the
+ * workers' reports), and the reply format that asks for findings with a command (REVIEW_FORMAT).
+ * Pure, for tests.
+ */
+export function reviewPrompt(task: string, diff: ReviewDiff): string {
+  const fence = fenceOf(diff.patch);
+  return withReviewFormat(
+    [
+      "You review the merged result of a Faro swarm: several cheaper models built the steps of one task, each alone in its own worktree, and Faro merged them. You are from another vendor than most of them: read with fresh eyes. Read-only: change nothing.",
+      "",
+      "## The goal",
+      goalOf(task),
+      "",
+      `## The change (${diff.files} file${diff.files === 1 ? "" : "s"}, against the commit the swarm started from)`,
+      diff.stat.trimEnd(),
+      "",
+      ...(diff.patch.trim() ? [`${fence}diff`, diff.patch.trimEnd(), fence] : ["(There is no patch to show: read the files in the stat.)"]),
+      ...(diff.cut ? [`(The patch was cut at ${Math.round(HIVE_REVIEW_DIFF_BYTES / 1024)} KB.)`] : []),
+      "",
+      "Look for what breaks the goal: wrong behaviour, missing cases, steps that don't fit together, tests that no longer test anything. Skip style and taste. You are in the merged worktree and may read the files the change touches; start from the diff and don't survey the repo.",
+    ].join("\n"),
+  );
+}
+
+/**
+ * What the one fixer is told: only the findings Faro saw fail (file:line, command, proof, one-line
+ * fix, as the lead reads them), and the rules of the round. Pure, for tests.
+ */
+export function reviewFixPrompt(task: string, reproduced: readonly ReviewFinding[], check: string | null): string {
+  return [
+    "A reviewer from another vendor read the merged result of a Faro swarm, and Faro ran each finding's command: every one below fails right now. You are the one fix round: nothing follows it. Faro keeps your change only when the check still passes and these commands now pass, and undoes it otherwise.",
+    "",
+    "## The goal, for context",
+    goalOf(task),
+    "",
+    "## What fails",
+    formatReproduced(reproduced, []),
+    "",
+    "## What to do",
+    "Make each command above pass with the smallest change, in the files the findings name. Fix only what they show: no refactor, no other files. Never skip, weaken or delete a test to make it pass.",
+    ...(check ? [`Then run \`${check}\` and fix what your change broke.`] : []),
+    "Don't commit, push or edit `.faro/swarm.md`: Faro commits for you. End with two lines: what you changed, and what you checked.",
+  ].join("\n");
+}
+
+/**
+ * The lanes that may review the merged diff, best first: a vendor that built none of the steps
+ * before one that built some, then the one that built the fewest, the router's order breaking ties.
+ * `built` counts merged steps per vendor. A lane is usable when its score without the router's soft
+ * `avoid` penalty (the builders' vendors are asked to be avoided, and one is still taken when it is all
+ * there is) clears the cutoff and `allowed` (the spend setting) lets it through. Pure, for tests.
+ */
+export function reviewerCandidates<T extends LadderPick>(
+  ranked: readonly T[],
+  built: Readonly<Record<string, number>>,
+  allowed: (p: T) => boolean = () => true,
+): Array<{ pick: T; builtBy: number }> {
+  return ranked
+    .map((pick, order) => ({ pick, order, builtBy: built[pick.lane.vendor] ?? 0 }))
+    .filter((c) => withoutAvoid(c.pick) > LADDER_MIN_SCORE && allowed(c.pick))
+    .sort((a, b) => a.builtBy - b.builtBy || a.order - b.order)
+    .map(({ pick, builtBy }) => ({ pick, builtBy }));
+}
+
+/**
+ * The lanes that may make the fix round, best first: another vendor than the reviewer's before the
+ * reviewer's own vendor (never its own lane), as `pickEscalation` takes another vendor first. `ranked`
+ * is the router's build lanes. Pure, for tests.
+ */
+export function fixerCandidates<T extends LadderPick>(
+  ranked: readonly T[],
+  reviewer: { key: string; vendor: string },
+  allowed: (p: T) => boolean = () => true,
+): Array<{ pick: T; sameVendor: boolean }> {
+  const open = ranked.filter((p) => p.lane.key !== reviewer.key && allowed(p));
+  return [
+    ...open.filter((p) => p.lane.vendor !== reviewer.vendor && p.score > LADDER_MIN_SCORE).map((pick) => ({ pick, sameVendor: false })),
+    ...open.filter((p) => p.lane.vendor === reviewer.vendor && withoutAvoid(p) > LADDER_MIN_SCORE).map((pick) => ({ pick, sameVendor: true })),
+  ];
+}
+
+/** "Review (GPT-6.1): 3 found, 1 reproduced, fixed." The one short clause a swarm's final line carries. Pure, for tests. */
+export function reviewClause(r: HiveReview): string {
+  const bare = (text: string): string => text.trim().replace(/[.\s]+$/, "");
+  if (r.state === "skipped") return `Review skipped: ${bare(r.note).replace(/^./, (c) => c.toLowerCase())}.`;
+  const who = `Review (${r.lane ?? "no model"})`;
+  if (r.state === "failed") return `${who}: ${bare(r.note).replace(/^./, (c) => c.toLowerCase())}.`;
+  if (!r.found) return `${who}: no findings.`;
+  if (r.unproven) return `${who}: ${r.found} found, unproven (the repo's commands aren't trusted to run), none fixed.`;
+  if (!r.reproduced) return `${who}: ${r.found} found, none reproduced.`;
+  const head = `${who}: ${r.found} found, ${r.reproduced} reproduced,`;
+  if (r.reverted) return `${head} fix undone, ${r.reproduced} open.`;
+  if (!r.fixer) return `${head} not fixed.`;
+  if (r.fixed >= r.reproduced) return `${head} fixed.`;
+  return r.fixed > 0 ? `${head} ${r.fixed} fixed, ${r.reproduced - r.fixed} open.` : `${head} still open.`;
 }
 
 /** Steps that can't run because a step they need failed or was skipped. Pure, for tests. */

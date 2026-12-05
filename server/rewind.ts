@@ -6,8 +6,9 @@
  *
  * Restoring puts the tracked files back as they were before that turn (what is there now is saved
  * as a stash, so it can come back) and hands your prompt back to the composer. Files the turn
- * created stay put: a checkpoint holds no untracked files. Nothing here calls a model, and nothing
- * runs unless you tap it.
+ * created stay put unless you ask for them to go (`removeCreated`): then they are moved into a
+ * trash folder inside .git, and Undo puts them back (see created.ts). Nothing here calls a model,
+ * and nothing runs unless you tap it.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,6 +28,7 @@ import {
   readRing,
   type RingEntry,
 } from "../shared/turns";
+import { REMOVE_MAX, createdSince, moveToTrash, putBack, seeing, summary, untrackedNow, type Seen, type Trash } from "./created";
 import { PartialRewind, changedSince, checkpointAlive, commitsSince, currentBranch, pinCheckpoint, readCheckpoint, rewindTo, rewindWithUndo, unpinCheckpoint, type Checkpoint } from "./guard";
 import { git } from "./git";
 import { invalidateCheck } from "./check";
@@ -54,14 +56,17 @@ const pinName = (agentId: string, at: string) => `${agentId.slice(0, 8)}/${at.re
 /** Metadata values must be plain JSON. */
 const plain = <T>(v: T): never => JSON.parse(JSON.stringify(v)) as never;
 
-export type TurnRow = { id: string; n: number; at: string; prompt: string; files: number; commits: number; restored: boolean; elsewhere: boolean };
+export type TurnRow = { id: string; n: number; at: string; prompt: string; files: number; commits: number; restored: boolean; elsewhere: boolean; created: { count: number; paths: string[] } | null };
 
 export class Rewinds {
   private chains = new Map<string, Promise<unknown>>();
   /** What you asked in the turn that just began, per agent: read once at its start, used when it ends. */
   private asks = new Map<string, { turnId: string | null; text: string }>();
-  /** What an undo needs, per agent: the tree before the last restore. In memory, with the stash as the lasting fallback. */
-  private undos = new Map<string, { cp: Checkpoint; at: string }>();
+  /**
+   * What an undo needs, per agent: the tree before the last restore, and the created files it moved
+   * to the trash. In memory, with the stash and the trash folder as the lasting fallback.
+   */
+  private undos = new Map<string, { cp: Checkpoint | null; at: string; trash: Trash | null }>();
 
   private chain<T>(id: string, job: () => Promise<T>): Promise<T> {
     const prev = this.chains.get(id) ?? Promise.resolve();
@@ -125,6 +130,7 @@ export class Rewinds {
         branch: cp.branch,
         cwd: cp.cwd,
         files,
+        ...(cp.untracked ? { u: cp.untracked } : {}),
       };
       try {
         await pinCheckpoint(cp, pinName(agent.id, cp.at));
@@ -165,8 +171,18 @@ export class Rewinds {
     if (!snap) return { turns: [], shared: [], busy: false };
     const ring = readRing(snap.metadata);
     const here = ring.length ? await currentBranch(ring.at(-1)!.cwd).catch(() => null) : null;
+    // What is untracked now is read once per folder, and each file's time once: ten turns share them.
+    const reads = new Map<string, { now: Promise<string[] | null>; seen: Seen }>();
+    const created = (e: RingEntry) => {
+      if (!e.u) return Promise.resolve(null);
+      const r = reads.get(e.cwd) ?? { now: untrackedNow(e.cwd), seen: seeing(e.cwd) };
+      reads.set(e.cwd, r);
+      return r.now.then((now) => createdSince(e.cwd, e.at, e.u, now, r.seen)).then(summary, () => null);
+    };
     const turns = await Promise.all(
-      ring.map(async (e): Promise<TurnRow> => ({ id: e.id, n: e.n, at: e.at, prompt: e.p, files: e.files, commits: await commitsSince(e.cwd, e.head), restored: !!e.r, elsewhere: here !== e.branch })),
+      ring.map(
+        async (e): Promise<TurnRow> => ({ id: e.id, n: e.n, at: e.at, prompt: e.p, files: e.files, commits: await commitsSince(e.cwd, e.head), restored: !!e.r, elsewhere: here !== e.branch, created: await created(e) }),
+      ),
     );
     return { turns, shared: turns.length ? await this.others(paseo, snap) : [], busy: snap.status === "running" || snap.status === "initializing" };
   }
@@ -184,11 +200,34 @@ export class Rewinds {
   }
 
   /**
+   * Moves the files a turn created out of the folder, into the trash (see created.ts). Never throws:
+   * what it did not do, it says. Run after the tracked files are back, so what a commit of the turn
+   * added is gone already and only what is still untracked is left to move.
+   */
+  private async takeOut(entry: RingEntry): Promise<{ removed: number; note: string; trash: Trash | null }> {
+    const files = (n: number) => (n === 1 ? "1 file" : `${n} files`);
+    try {
+      const created = await createdSince(entry.cwd, entry.at, entry.u);
+      if (created === null) return { removed: 0, note: "Faro can't tell which files that turn created, so it left them.", trash: null };
+      if (!created.length) return { removed: 0, note: "", trash: null };
+      if (created.length > REMOVE_MAX) return { removed: 0, note: `That turn created ${files(created.length)}. Faro moves at most ${REMOVE_MAX} at a time, so it left them.`, trash: null };
+      const r = await moveToTrash(entry.cwd, created, `turn${entry.n}`);
+      const kept = r.failed.length ? ` ${files(r.failed.length)} couldn't be moved and stayed.` : "";
+      if (!r.trash) return { removed: 0, note: `None of the ${files(created.length)} the turn created could be moved: they stayed.`, trash: null };
+      return { removed: r.moved.length, note: `Moved ${files(r.moved.length)} the turn created to ${r.trash.dir}; Undo puts ${r.moved.length === 1 ? "it" : "them"} back.${kept}`, trash: r.trash };
+    } catch (error) {
+      return { removed: 0, note: `Couldn't move the files the turn created: ${error instanceof Error ? error.message : String(error)}`, trash: null };
+    }
+  }
+
+  /**
    * Puts the tracked files back as they were before a turn, or undoes the last restore. A turn
    * that began on another branch than the one checked out now is refused (see `rewindTo`), and so
-   * is a restore while another agent works in the same folder, unless `force`.
+   * is a restore while another agent works in the same folder, unless `force`. With
+   * `removeCreated` the files the turn created go too (to the trash, and Undo brings them back);
+   * a turn Faro kept no list of untracked files for has none to remove.
    */
-  async restore(paseo: PaseoApi, agentId: string, turnId: string, action: "restore" | "undo", force = false): Promise<{ ok: boolean; message: string; prompt: string | null; undo: boolean; needsForce?: boolean }> {
+  async restore(paseo: PaseoApi, agentId: string, turnId: string, action: "restore" | "undo", force = false, removeCreated = false): Promise<{ ok: boolean; message: string; prompt: string | null; undo: boolean; needsForce?: boolean; removed?: number }> {
     return this.chain(agentId, async () => {
       const ref = paseo.agents.ref(agentId);
       const snap = (await ref.refresh().catch(() => null))?.agent as Snap | undefined;
@@ -199,13 +238,22 @@ export class Rewinds {
         const u = this.undos.get(agentId);
         if (!u) return { ok: false, message: "Nothing to undo. The tree before the restore is in git stash list, as \"Faro: before rewind\".", prompt: null, undo: false };
         try {
-          const message = await rewindTo(u.cp);
+          const message = u.cp ? (await rewindTo(u.cp)).replace("Rewound to before the turn.", "Back as it was before the restore.") : "Back as it was before the restore.";
           // The files are back already: a failed mark is a stale badge, not a failed undo.
           await ref.setMetadata({ [RING_META]: plain(clearRestored(ring, u.at)) }).catch((error: unknown) => console.error("Faro: undo mark:", error));
           this.undos.delete(agentId);
           await ref.timeline.append({ type: "plugin", id: `restored-${Date.now()}`, kind: RESTORED_KIND, version: 1, data: { at: new Date().toISOString(), turn: null, files: 0, undone: true } }).catch(() => undefined);
-          invalidateCheck(u.cp.cwd);
-          return { ok: true, message: message.replace("Rewound to before the turn.", "Back as it was before the restore."), prompt: null, undo: false };
+          const folder = u.cp?.cwd ?? u.trash?.cwd;
+          if (folder) invalidateCheck(folder);
+          // The created files the restore moved out come back too, never over a file that is there now.
+          let again = "";
+          if (u.trash) {
+            const n = u.trash.files.length;
+            const back = await putBack(u.trash).catch(() => ({ back: 0, left: u.trash!.files }));
+            again = ` Put back ${back.back === 1 ? "1 file" : `${back.back} files`} the turn created.`;
+            if (back.left.length) again += ` ${back.left.length} of ${n} couldn't come back (a file is there now, or the trash was cleared): they are in ${u.trash.dir}.`;
+          }
+          return { ok: true, message: `${message}${again}`, prompt: null, undo: false };
         } catch (error) {
           return { ok: false, message: `Undo failed: ${error instanceof Error ? error.message : String(error)}`, prompt: null, undo: true };
         }
@@ -219,13 +267,22 @@ export class Rewinds {
       const at = new Date().toISOString();
       try {
         const done = await rewindWithUndo(cp);
-        if (done.undo) this.undos.set(agentId, { cp: done.undo, at });
+        // A partial restore (below) never reaches the removal: the tree isn't what the turn began with.
+        const out = removeCreated ? await this.takeOut(entry) : null;
+        if (done.undo || out?.trash) this.undos.set(agentId, { cp: done.undo, at, trash: out?.trash ?? null });
+        else this.undos.delete(agentId);
         // The files moved already: losing the mark only leaves them looking unrestored, so never
         // report the restore itself as failed for it (the undo below stays available).
         await ref.setMetadata({ [RING_META]: plain(markRestored(ring, turnId, at)) }).catch((e: unknown) => console.error("Faro: restored mark:", e));
         await ref.timeline.append({ type: "plugin", id: `restored-${at}`, kind: RESTORED_KIND, version: 1, data: { at, turn: entry.n, files: entry.files } }).catch((e: unknown) => console.error("Faro: restored mark:", e));
         invalidateCheck(cp.cwd);
-        return { ok: true, message: done.message, prompt: await this.promptOf(paseo, agentId, entry), undo: !!done.undo };
+        return {
+          ok: true,
+          message: out?.note ? `${done.message} ${out.note}` : done.message,
+          prompt: await this.promptOf(paseo, agentId, entry),
+          undo: !!done.undo || !!out?.trash,
+          ...(out ? { removed: out.removed } : {}),
+        };
       } catch (error) {
         if (error instanceof PartialRewind) {
           invalidateCheck(cp.cwd);

@@ -555,10 +555,9 @@ export const WORKER_ROLES: ReadonlySet<string> = new Set([ROLE_SWARM, ROLE_HIVE,
 export const ROLE_ORCHESTRATOR = "orchestrator";
 /**
  * On an orchestrator: `silent` (true) keeps its workers' handovers, checks and reviews inside its own
- * sub-tree, so the main session hears only the one final wake-up; `layer` names the swimlane row
- * ("orchestrator" on it, "worker" on what it starts).
+ * sub-tree, so the main session hears only the one final wake-up.
  */
-export const ORCHESTRATOR_META = { silent: "faro.orchestrator.silent", layer: "faro.layer" } as const;
+export const ORCHESTRATOR_META = { silent: "faro.orchestrator.silent" } as const;
 /** Metadata key some Faro helpers carry their role in (the label `faro/role` is the other place). */
 export const ROLE_META = "faro.role";
 
@@ -632,20 +631,6 @@ export const profile = z.object({
 });
 export type FaroProfile = z.output<typeof profile>;
 
-export const listProfiles = defineRpc({
-  name: "faro.profiles",
-  input: z.object({}),
-  /** `configured` is false when the host has no agent profiles and the list is only a fallback. */
-  output: z.object({ profiles: z.array(profile), defaultId: z.string().nullable(), configured: z.boolean(), captainId: z.string().nullable().optional() }),
-});
-
-/** The captain's home folder and the profile it starts with (null when the host has none). */
-export const captainHome = defineRpc({
-  name: "faro.captain-home",
-  input: z.object({}),
-  output: z.object({ path: z.string(), profile: profile.nullable(), pinned: z.boolean().default(false) }),
-});
-
 export const prepareFolder = defineRpc({
   name: "faro.prepare-folder",
   input: z.object({
@@ -656,15 +641,6 @@ export const prepareFolder = defineRpc({
 });
 
 // ── Workspace hygiene ─────────────────────────────────────────────────────────────────────────
-
-export const sweepWorkspaces = defineRpc({
-  name: "faro.sweep",
-  input: z.object({ dryRun: z.boolean() }),
-  output: z.object({
-    archived: z.array(z.object({ id: z.string(), name: z.string(), idleDays: z.number() })),
-    kept: z.number(),
-  }),
-});
 
 export const autoSweep = defineRpc({
   name: "faro.auto-sweep",
@@ -723,53 +699,8 @@ export const gitSummary = defineRpc({
   }),
 });
 
-/**
- * Trust (or stop trusting) the repo's own .faro/check and .faro/config.json, as they are now; or,
- * with `check`, let Faro run the check it detected (exactly that command) on its own.
- */
-export const trustProject = defineRpc({
-  name: "faro.trust",
-  /** `hash`: the files as the trust card showed them; when they changed since, nothing is trusted. */
-  input: z.object({ cwd: z.string(), trust: z.boolean(), hash: z.string().regex(/^[0-9a-f]{64}$/).optional(), check: z.string().max(500).optional() }),
-  output: z.object({ files: z.array(z.string()) }),
-});
-
-const checkRunOut = z.object({
-  command: z.string().nullable(),
-  ok: z.boolean(),
-  code: z.number().nullable(),
-  output: z.string(),
-  ms: z.number(),
-  timedOut: z.boolean(),
-});
-
-/** Runs the project's check on the daemon, without a model, and returns pass/fail with the output's tail. */
-export const runCheck = defineRpc({
-  name: "faro.run-check",
-  input: z.object({ cwd: z.string() }),
-  output: checkRunOut,
-});
-
-/**
- * Verify without waking a model: the daemon runs the check. A pass is recorded on the agent as
- * evidence and costs nothing; only a failure goes to `agentId`, as the command and the lines that
- * matter. With no check to run, the agent is asked to verify as before.
- */
-export const verifyWorkspace = defineRpc({
-  name: "faro.verify",
-  input: z.object({ cwd: z.string(), agentId: z.string().nullable().optional() }),
-  output: checkRunOut.extend({ sent: z.boolean(), message: z.string() }),
-});
 /** Evidence of the latest local check on an agent: `{ ok, command, ms, at }`. */
 export const CHECK_META = "faro.check.last";
-
-/** Commit in a short-lived fast agent that gets only the diff and the repo's recent messages. */
-export const quickCommit = defineRpc({
-  name: "faro.quick-commit",
-  input: z.object({ workspaceId: z.string(), cwd: z.string(), parentAgentId: z.string().nullable().optional() }),
-  /** `noModel`: no fast model had quota; only then is the main agent a sensible fallback. */
-  output: z.object({ agentId: z.string().nullable(), message: z.string(), noModel: z.boolean().optional() }),
-});
 
 /** One changed file's diff for the Overview panel, read with git; no model involved. */
 export const fileDiff = defineRpc({
@@ -778,105 +709,8 @@ export const fileDiff = defineRpc({
   output: z.object({ diff: z.string(), cut: z.boolean() }),
 });
 
-/** Text for the composer's Tools: the current diff, or the last failed check's output. */
-export const attachContext = defineRpc({
-  name: "faro.attach",
-  input: z.object({ cwd: z.string(), what: z.enum(["diff", "failure"]) }),
-  output: z.object({ text: z.string().nullable(), message: z.string() }),
-});
-
-/** What the repo's .faro/config.json adds to the Tools sheet, and whether a failed check is on file. */
-export const projectTools = defineRpc({
-  name: "faro.project-tools",
-  input: z.object({ cwd: z.string() }),
-  output: z.object({
-    snippets: z.array(z.object({ label: z.string(), text: z.string(), steer: z.boolean() })),
-    lastFailure: z.boolean(),
-    changed: z.number(),
-  }),
-});
 /** Where an agent works, stamped on it so the composer (which has no cwd) can find its repo. */
 export const CWD_META = "faro.cwd";
-
-// ── Worktree GC ──────────────────────────────────────────────────────────────────────────────
-
-export const worktreeInfo = z.object({
-  id: z.string(),
-  name: z.string(),
-  path: z.string(),
-  branch: z.string().nullable(),
-  changed: z.number(),
-  ahead: z.number(),
-  /** Its branch is already in the base it was cut from. */
-  merged: z.boolean(),
-  idleDays: z.number(),
-  /** Nothing uncommitted and nothing that isn't merged: archiving it loses nothing. */
-  safe: z.boolean(),
-});
-export const listWorktrees = defineRpc({
-  name: "faro.worktrees",
-  input: z.object({}),
-  output: z.object({ worktrees: z.array(worktreeInfo) }),
-});
-/** Archives worktree workspaces. Each is checked again first; one that isn't safe is skipped. */
-export const archiveWorktrees = defineRpc({
-  name: "faro.worktrees-archive",
-  input: z.object({ ids: z.array(z.string()).max(200) }),
-  output: z.object({ archived: z.array(z.string()), skipped: z.array(z.object({ id: z.string(), why: z.string() })) }),
-});
-
-// ── Insights and doctor ──────────────────────────────────────────────────────────────────────
-
-export const insightCounts = z.object({
-  delegations: z.number(),
-  workhorse: z.number(),
-  localChecks: z.number(),
-  localPasses: z.number(),
-  verifySaved: z.number(),
-  handoffs: z.number(),
-  autoHandoffs: z.number(),
-  councilSkips: z.number(),
-  fastCommits: z.number(),
-  fastDistills: z.number(),
-});
-export type InsightCounts = z.output<typeof insightCounts>;
-/** What Faro saved over the last seven days. */
-export const readInsights = defineRpc({
-  name: "faro.insights",
-  input: z.object({ days: z.number().int().min(1).max(28).optional() }),
-  output: z.object({ days: z.number(), counts: insightCounts }),
-});
-
-/** Faro's last log lines on the daemon, newest first, for Settings → Diagnostics. */
-export const readLogs = defineRpc({
-  name: "faro.logs",
-  input: z.object({ limit: z.number().int().min(1).max(200).optional() }),
-  output: z.object({
-    entries: z.array(z.object({ at: z.string(), level: z.enum(["error", "warn", "info"]), area: z.string(), text: z.string() })),
-  }),
-});
-
-export const doctorItem = z.object({ area: z.string(), ok: z.boolean(), warn: z.boolean().optional(), detail: z.string() });
-/** A one-second audit of the setup: CLIs, quotas, decider key, paintings, the project's check. */
-export const runDoctor = defineRpc({
-  name: "faro.doctor",
-  input: z.object({ cwd: z.string().optional() }),
-  output: z.object({ items: z.array(doctorItem) }),
-});
-
-// ── Wallpaper ─────────────────────────────────────────────────────────────────────────────────
-
-export const wallpaperKey = defineRpc({
-  name: "faro.wallpaper-key",
-  input: z.object({}),
-  output: z.object({ key: z.string().nullable() }),
-});
-
-export const readWallpaper = defineRpc({
-  name: "faro.wallpaper",
-  input: z.object({}),
-  output: z.object({ dataUrl: z.string().nullable(), opacity: z.number(), error: z.string().nullable() }),
-});
 
 // ── Routing ───────────────────────────────────────────────────────────────────────────────────
 
@@ -955,6 +789,13 @@ export const routeTask = defineRpc({
     escalate: z.boolean().optional(),
     /** A swarm's workers: cheaper and faster models first. */
     cheap: z.boolean().optional(),
+    /**
+     * 2.0: the mode the thread starts in. An Orchestrator lead is picked as for a plan (the lead tier) and keeps
+     * the kind its text asks for; a chat (no project) never takes a max-tier lane. Absent: the text alone decides.
+     */
+    mode: z.enum(["single", "orchestrator", "chat"]).optional(),
+    /** The project folder, so its `.faro` route overrides apply to the pick. */
+    cwd: z.string().max(500).optional(),
   }),
   output: z.object({ kind: taskKind, picks: z.array(routePick), ranked: z.array(routePick), blocked: z.array(z.string()) }),
 });
@@ -975,6 +816,14 @@ export function crewOf(metadata: Record<string, unknown> | null | undefined): Cr
   const v = metadata?.[CREW_META];
   return v === "solo" || v === "orchestrator" ? v : null;
 }
+
+/** Marks Home's main agent: the newest open agent with it is the one Home talks to. */
+export const MAIN_META = "faro.main";
+/**
+ * Whether an agent is Home's main agent. It is always a lead: it keeps its crew tools and the full rules
+ * even in the chats folder or on a quick first message, since it plans and hands work out.
+ */
+export const isMainAgent = (metadata: Record<string, unknown> | null | undefined): boolean => metadata?.[MAIN_META] === "1";
 
 // ── Timeline cards ────────────────────────────────────────────────────────────────────────────
 
@@ -1030,8 +879,10 @@ export function readHandoff(value: unknown): { to: string; limitAt: string | nul
 /** Acts on a limit card: hand the work to another vendor, resume now, or stop the auto-resume. */
 export const limitAction = defineRpc({
   name: "faro.limit-action",
-  input: z.object({ agentId: z.string(), action: z.enum(["handoff", "resume", "cancel"]) }),
-  output: z.object({ ok: z.boolean(), agentId: z.string().nullable(), message: z.string() }),
+  // `confirmed`: the second tap on a hand-off onto a model that bills extra credits. `confirm` in the
+  // answer: this hand-off needs that tap (Paid credits is set to Ask), so the card offers it.
+  input: z.object({ agentId: z.string(), action: z.enum(["handoff", "resume", "cancel"]), confirmed: z.boolean().optional() }),
+  output: z.object({ ok: z.boolean(), agentId: z.string().nullable(), message: z.string(), confirm: z.boolean().optional() }),
 });
 
 /** A slim divider in place of the compaction row. */
@@ -1064,28 +915,6 @@ export const guardCard = z.object({
 export const GUARD_KIND = "faro-guard";
 /** The tree before the agent's latest turn, `{ at, head, stash, cwd }`, for Rewind. */
 export const CHECKPOINT_META = "faro.checkpoint";
-/** The `at` of guard cards already acted on in this chat (newest 20), so they stay folded everywhere. */
-export const GUARD_DONE_META = "faro.guard.done";
-
-export function readGuardDone(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").slice(-20) : [];
-}
-
-/** Acts on a guard card, or rewinds the agent's last turn. */
-export const guardAction = defineRpc({
-  name: "faro.guard-action",
-  input: z.object({
-    agentId: z.string(),
-    /** `dismiss`: a false alarm; the card folds as dismissed (marked `x:<at>`) and nothing runs. */
-    action: z.enum(["premise", "rethink", "escalate", "coordinate", "rewind", "dismiss"]),
-    otherId: z.string().nullable().optional(),
-    /** The card acted on, marked done on the agent so it folds on every device. */
-    at: z.string().max(40).optional(),
-  }),
-  /** `agentId`: the agent an escalation started, to open it. */
-  output: z.object({ ok: z.boolean(), message: z.string(), agentId: z.string().nullable().optional() }),
-});
-
 /**
  * A client's window gained or lost focus; finishes don't push while one has it. `busy`: you are
  * typing or working through the inbox, so notices that can wait hold for your next pause.
@@ -1120,21 +949,6 @@ export const answerWait = defineRpc({
   }),
 });
 
-const wakeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("time"), at: z.string().max(40) }),
-  z.object({ kind: z.literal("turn") }),
-  z.object({ kind: z.literal("back") }),
-  z.object({ kind: z.literal("merge"), pr: z.number().int().positive() }),
-  z.object({ kind: z.literal("checks"), pr: z.number().int().positive().nullable() }),
-]);
-
-/** Snoozes an agent out of the inbox until `wake`, or wakes it now (`wake: null`). */
-export const snoozeAgent = defineRpc({
-  name: "faro.snooze",
-  input: z.object({ agentId: z.string(), wake: wakeSchema.nullable() }),
-  output: z.object({ ok: z.boolean() }),
-});
-
 /** The council's live card in the chair's chat; the state itself is on the chair's metadata. */
 export const councilCard = z.object({ id: z.string() });
 export const COUNCIL_KIND = "faro-council";
@@ -1162,31 +976,10 @@ export const startCouncil = defineRpc({
   output: z.object({ chairId: z.string(), members: z.array(z.string()) }),
 });
 
-/**
- * What the council card can do. `force`: decide without the members still thinking. After the
- * decision: `implement` starts an agent on it, `captain` sends it to whoever convened the council,
- * `adr` writes it to `docs/adr/NNNN-title.md` in the chair's folder. After a failed council:
- * `retry` convenes it again (same question, models and lenses) and returns the new chair.
- */
-export const councilAction = defineRpc({
-  name: "faro.council-action",
-  input: z.object({ chairId: z.string(), action: z.enum(["force", "implement", "captain", "adr", "retry"]) }),
-  output: z.object({ message: z.string(), agentId: z.string().nullable(), path: z.string().nullable() }),
-});
-/** On a failed council's chair: the chair of the council Retry convened in its place, so it runs once. */
-export const COUNCIL_RETRY_META = "faro.council.retried";
-
 /** Marks an agent asked to write its progress file; its successor opens when that turn ends. */
 export const RESTART_META = "faro.restart";
 /** The progress file a restart chain shares, carried from each agent to its successor. */
 export const RESTART_FILE_META = "faro.restart.file";
-
-/** Send the digest now, even when nothing changed. */
-export const sendDigest = defineRpc({
-  name: "faro.digest",
-  input: z.object({ force: z.boolean().optional() }),
-  output: z.object({ sent: z.boolean(), message: z.string() }),
-});
 
 /** Restart fresh: the agent writes its progress, then a new agent carries on from it. */
 export const restartAgent = defineRpc({
@@ -1195,40 +988,7 @@ export const restartAgent = defineRpc({
   output: z.object({ message: z.string() }),
 });
 
-/** The painting a theme shows behind the glass, as a data URL. */
-export const readScenery = defineRpc({
-  name: "faro.scenery",
-  input: z.object({ key: z.string().regex(/^[a-z0-9-]+$/) }),
-  output: z.object({ dataUrl: z.string().nullable() }),
-});
-
-// ── 1.7.0: worktrees, PR loop, Auto-Run, handback, intake, queue, tree, schedules, visual QA, spend ──
-
-export const setupState = z.object({ command: z.string(), state: z.enum(["running", "ok", "failed"]), output: z.string(), at: z.string(), ms: z.number() });
-export const worktreeRecord = z.object({
-  path: z.string(),
-  source: z.string(),
-  branch: z.string(),
-  port: z.number().nullable(),
-  copied: z.array(z.string()),
-  missing: z.array(z.string()),
-  setup: setupState.nullable(),
-  createdAt: z.string(),
-});
-
-/** What Faro did when this worktree was created: copied files, its ports, the setup run. */
-export const worktreeStatus = defineRpc({
-  name: "faro.worktree-status",
-  input: z.object({ cwd: z.string() }),
-  output: z.object({ record: worktreeRecord.nullable() }),
-});
-
-/** Runs the worktree's setup command again. */
-export const worktreeSetup = defineRpc({
-  name: "faro.worktree-setup",
-  input: z.object({ cwd: z.string() }),
-  output: z.object({ message: z.string() }),
-});
+// ── 1.7.0: worktree setup, PR loop, queue ──
 
 export const prState = z.object({
   available: z.boolean(),
@@ -1265,139 +1025,11 @@ export const prAction = defineRpc({
   output: z.object({ message: z.string() }),
 });
 
-export const autorunState = z.object({
-  cwd: z.string(),
-  workspaceId: z.string(),
-  state: z.enum(["running", "paused", "done", "stopped", "failed"]),
-  task: z.string().nullable(),
-  agentId: z.string().nullable(),
-  attempt: z.number(),
-  done: z.number(),
-  total: z.number(),
-  message: z.string(),
-  log: z.array(z.object({ at: z.string(), text: z.string() })),
-  startedAt: z.string(),
-});
-
-/** Auto-Run of .faro/plan.md: a fresh agent per open task, the check as the gate, a commit per pass. */
-export const autorunAction = defineRpc({
-  name: "faro.autorun",
-  input: z.object({ cwd: z.string(), workspaceId: z.string().optional(), action: z.enum(["start", "stop", "status"]) }),
-  output: z.object({
-    state: autorunState.nullable(),
-    plan: z.object({ done: z.number(), total: z.number(), next: z.string().nullable(), human: z.boolean() }).nullable(),
-  }),
-});
-
-/** Where the tree stood when the agent's last turn ended, so edits made by hand since can be handed back. */
-export const TURN_END_META = "faro.turnEnd";
 /** The tree when a delegated agent was created, so its result is checked against its own changes only. */
 export const START_TREE_META = "faro.startTree";
 
-/** Hand back to agent: what you edited by hand since its last turn, as one message. */
-export const handBack = defineRpc({
-  name: "faro.handback",
-  input: z.object({ agentId: z.string(), note: z.string().max(2000).optional() }),
-  output: z.object({ message: z.string(), files: z.number() }),
-});
-
-/** A GitHub issue read with the GitHub CLI and turned into a clean brief. */
-export const readIssue = defineRpc({
-  name: "faro.issue",
-  input: z.object({ url: z.string().min(8).max(500), cwd: z.string().optional() }),
-  output: z.object({ number: z.number(), url: z.string(), title: z.string(), labels: z.array(z.string()), kind: taskKind, prompt: z.string() }),
-});
-
 /** Messages waiting for the agent's turn to end green. */
 export const QUEUE_META = "faro.queue";
-export const queueState = z.object({ items: z.array(z.string()), paused: z.string().nullable() });
-export const queueAction = defineRpc({
-  name: "faro.queue",
-  input: z.object({
-    /** Required except for `kick`, which can find the agent by its tag instead. */
-    agentId: z.string().optional(),
-    action: z.enum(["add", "remove", "clear", "resume", "read", "move", "kick"]),
-    text: z.string().max(8000).optional(),
-    index: z.number().int().min(0).optional(),
-    /** `move`: where the item at `index` goes. */
-    to: z.number().int().min(0).optional(),
-    /**
-     * `kick`: the tag the composer wrote on the queue (a composer can't name its agent). An idle
-     * agent with an unpaused queue gets the first message now.
-     */
-    kick: z.string().max(64).optional(),
-  }),
-  output: queueState,
-});
-
-/** Archives an agent and the agents under it: all of them, or only the finished ones. */
-export const archiveTree = defineRpc({
-  name: "faro.archive-tree",
-  input: z.object({ rootId: z.string(), finishedOnly: z.boolean() }),
-  output: z.object({ archived: z.number(), kept: z.number() }),
-});
-
-/** Runs a scheduled agent now instead of at its time. */
-export const runSchedule = defineRpc({
-  name: "faro.schedule-run",
-  input: z.object({ id: z.string() }),
-  output: z.object({ message: z.string(), agentId: z.string().nullable() }),
-});
-
-/** Before/after screenshots of a UI turn, with approve and reject. */
-export const VISUAL_KIND = "faro-visual";
-export const visualCard = z.object({ id: z.string(), url: z.string(), cwd: z.string(), before: z.string().nullable(), after: z.string().nullable(), error: z.string().nullable() });
-export const VISUAL_META = "faro.visual";
-export const readShot = defineRpc({
-  name: "faro.shot",
-  input: z.object({ cwd: z.string(), file: z.string().regex(/^[\w.-]+\.png$/) }),
-  output: z.object({ dataUrl: z.string().nullable() }),
-});
-export const visualAction = defineRpc({
-  name: "faro.visual-action",
-  input: z.object({ agentId: z.string(), id: z.string(), verdict: z.enum(["approve", "reject"]), note: z.string().max(2000).optional() }),
-  output: z.object({ message: z.string() }),
-});
-
-/** Claims agents hold in a folder, for the Overview panel. */
-export const readClaims = defineRpc({
-  name: "faro.claims",
-  input: z.object({ cwd: z.string() }),
-  output: z.object({ claims: z.array(z.object({ path: z.string(), agentId: z.string(), title: z.string(), at: z.number() })) }),
-});
-
-/** Agent turns and minutes by project and flow: where the subscriptions go. */
-export const spendRow = z.object({ project: z.string(), flow: z.string(), turns: z.number(), minutes: z.number() });
-export const readSpend = defineRpc({
-  name: "faro.spend",
-  input: z.object({ days: z.number().int().min(1).max(90).optional() }),
-  output: z.object({ days: z.number(), rows: z.array(spendRow) }),
-});
-
-/**
- * The repo's .faro/check and .faro/config.json as text, exactly the files trust covers, so you can
- * read them before tapping Trust. `hasConfig`: the folder (or a worktree's source) has a config;
- * `check`: what "Configure repo" would write when it hasn't.
- */
-export const trustPreview = defineRpc({
-  name: "faro.trust-preview",
-  input: z.object({ cwd: z.string() }),
-  output: z.object({
-    files: z.array(z.object({ path: z.string(), text: z.string(), cut: z.boolean() })),
-    /** The trust hash of exactly these files, for Trust to send back. Null when there are none. */
-    hash: z.string().nullable(),
-    trusted: z.boolean(),
-    hasConfig: z.boolean(),
-    check: z.string().nullable(),
-  }),
-});
-
-/** Writes a starting .faro/config.json with the detected check and trusts it. Never overwrites. */
-export const configureRepo = defineRpc({
-  name: "faro.configure-repo",
-  input: z.object({ cwd: z.string() }),
-  output: z.object({ path: z.string(), check: z.string().nullable(), trusted: z.array(z.string()) }),
-});
 
 /** Files changed since the lead's pre-turn checkpoint: what Rewind would put back. */
 export const turnChanges = defineRpc({
@@ -1415,56 +1047,8 @@ export const turnFileDiff = defineRpc({
 
 // ── 1.12 A composer ─────────────────────────────────────────────────────────────────────────────
 
-/** The agent's own id, stamped on its metadata so its composer (which can't name it) can find it. */
-export const SELF_META = "faro.me";
-/** A tag a composer writes when its agent isn't stamped yet; `composerWho` finds the agent by it. */
-export const WHO_META = "faro.who";
-export const composerWho = defineRpc({
-  name: "faro.composer-who",
-  input: z.object({ kick: z.string().min(4).max(64) }),
-  output: z.object({ agentId: z.string() }),
-});
-
-/** A message sent while a turn runs: a steer waits a few seconds on the daemon, an interrupt goes at once. */
-export const steerSend = defineRpc({
-  name: "faro.steer",
-  input: z.object({ agentId: z.string(), text: z.string().min(1).max(8000), mode: z.enum(["steer", "interrupt"]), hold: z.boolean() }),
-  output: z.object({ held: z.boolean() }),
-});
-/** `now` sends the held steer at once; `cancel` drops it and returns its text (Edit puts that back in the composer). */
-export const steerAct = defineRpc({
-  name: "faro.steer-act",
-  input: z.object({ agentId: z.string(), action: z.enum(["now", "cancel"]) }),
-  output: z.object({ text: z.string().nullable() }),
-});
-
 /** The little line Faro adds to the chat after a steer or an interrupt it sent. */
 export const MARK_KIND = "faro-mark";
-
-/** The side chat: a question about the thread, answered by a cheap read-only helper that changes nothing. */
-export const btwAsk = defineRpc({
-  name: "faro.btw-ask",
-  input: z.object({ agentId: z.string(), question: z.string().min(1).max(2000) }),
-  output: z.object({ answer: z.string(), by: z.string() }),
-});
-/** "Is this right?": the same helper from another vendor when there is one, asked for a verdict on one claim. */
-export const btwCheck = defineRpc({
-  name: "faro.btw-check",
-  input: z.object({ agentId: z.string(), claim: z.string().min(1).max(1500) }),
-  output: z.object({ verdict: z.enum(["right", "partly", "wrong"]).nullable(), evidence: z.string(), by: z.string(), otherVendor: z.boolean() }),
-});
-/** The last answer's sentences, to pick one to check. */
-export const btwClaims = defineRpc({
-  name: "faro.btw-claims",
-  input: z.object({ agentId: z.string() }),
-  output: z.object({ claims: z.array(z.string()) }),
-});
-/** Archives the helper the side chat started. Called when the panel closes. */
-export const btwClose = defineRpc({
-  name: "faro.btw-close",
-  input: z.object({ agentId: z.string() }),
-  output: z.object({ closed: z.boolean() }),
-});
 
 /** Shell commands an answer offers, as a card under it. Nothing runs until a tap. */
 export const COMMANDS_KIND = "faro-commands";
@@ -1478,26 +1062,4 @@ export const commandsCard = z.object({
       }),
     )
     .max(6),
-});
-/** Runs one of them in a terminal in the agent's folder. A destructive one needs `held` (press and hold). */
-export const runCommand = defineRpc({
-  name: "faro.run",
-  input: z.object({ agentId: z.string(), command: z.string().min(1).max(700), held: z.boolean().optional() }),
-  output: z.object({ terminalId: z.string(), name: z.string() }),
-});
-/** The terminal's latest lines, and the exit code once the command ended. */
-export const runRead = defineRpc({
-  name: "faro.run-read",
-  input: z.object({ terminalId: z.string(), command: z.string().max(700) }),
-  output: z.object({ lines: z.array(z.string()), exit: z.number().nullable(), alive: z.boolean() }),
-});
-/** Searches the attachment source Faro registers for the composer's + menu: other threads' recaps. */
-export const attachSearch = defineRpc({
-  name: "faro.attach-search",
-  input: z.object({ query: z.string().max(200).default("") }),
-  output: z.object({
-    items: z.array(
-      z.object({ id: z.string(), identifier: z.string(), title: z.string(), subtitle: z.string().optional(), url: z.string(), text: z.string(), resourceType: z.string() }),
-    ),
-  }),
 });

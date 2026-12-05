@@ -1,8 +1,6 @@
 /** The long-lived services Faro wires to the daemon: attention, limits, councils, watches and tools. */
 
 import { join } from "node:path";
-import type { FaroValues } from "../../shared/contracts";
-import { laneLabel, pickConfig } from "../../shared/router";
 import { completedBody, LEAKED_TITLE } from "../../shared/taint";
 import { Arenas } from "../arena";
 import { AutoRun } from "../autorun";
@@ -10,10 +8,9 @@ import { Bootstrap } from "../bootstrap";
 import { Claims, claimTools } from "../claims";
 import { Councils } from "../council";
 import { Digests } from "../digest";
-import { criticFindings, routeMeta, routeNow, routingTools } from "../fleet";
+import { criticFindings, routingTools } from "../fleet";
 import { Calm } from "../guard";
 import { Guards } from "../guards";
-import { insights } from "../insights";
 import { Interrupts } from "../interrupt";
 import { Limits } from "../limits";
 import { PaceWatch } from "../pace";
@@ -24,14 +21,11 @@ import { Spend } from "../spend";
 import { faroState } from "../state";
 import { Taint } from "../taint";
 import { enableTrust } from "../trust";
-import { Visual } from "../visual";
 import { Waits } from "../waiting";
 import { WorktreePool } from "../worktree-pool";
 import type { FaroContext } from "./context";
 
 export function createServices(ctx: FaroContext) {
-  // Faro Insights: local counters only, never sent anywhere.
-  void insights.enable(join(ctx.faroHome, "faro-insights.json"));
   // Which repos' .faro/check and .faro/config.json you trusted, by content hash. Kept out of the repo.
   void enableTrust(join(ctx.faroHome, "faro-trust.json"));
   void faroState.enable(join(ctx.faroHome, "faro-state.json"));
@@ -49,11 +43,7 @@ export function createServices(ctx: FaroContext) {
   const waits = new Waits((paseo, agentId, request, context) => interrupts.enrich(paseo, agentId, request, context));
 
   // Checkpoints, loops, stuck threads and overlapping edits; and finishes that wait for a quiet moment.
-  const guards = new Guards(async (paseo, { kind, cwd, avoidVendors }) => {
-    const pick = (await routeNow(paseo, await ctx.valuesOrNull(), { kind: kind as never, escalate: true, avoidVendors }, cwd)).picks[0];
-    return pick && pick.score > -5 ? { config: pickConfig(pick) as Record<string, unknown>, metadata: routeMeta(pick, kind as never), label: laneLabel(pick) } : null;
-  });
-  guards.valuesOf = ctx.valuesOrNull;
+  const guards = new Guards();
   const calm = new Calm((note) => ctx.notify(note));
 
   // ── Quota limits: Faro owns the fallback, since neither Codex nor Claude Code switches on a 429 ──
@@ -104,7 +94,6 @@ export function createServices(ctx: FaroContext) {
   const claims = new Claims();
   const claimToolset = claimTools(claims);
   const schedules = new Schedules();
-  const visual = new Visual();
   const spend = new Spend();
   const arenas = new Arenas();
   // 1.25: one pool of pre-warmed worktrees for the daemon; its standby folders are removed on unload.
@@ -141,7 +130,6 @@ export function createServices(ctx: FaroContext) {
     claims,
     claimToolset,
     schedules,
-    visual,
     spend,
     arenas,
     tools,

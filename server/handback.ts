@@ -1,17 +1,14 @@
 /**
- * Handover between you and an agent. When a turn ends, Faro notes where the tree stood (a
- * `git stash create` snapshot, or HEAD when clean). After you edit by hand, "Hand back to agent"
- * sends only what you changed since then, so the agent builds on your edit instead of rereading
- * the repo or quietly reverting it.
+ * Where the tree stood, and what changed since. A subagent's thread notes the tree when it starts
+ * (a `git stash create` snapshot, or HEAD when clean: server/hooks/threads.ts) and the fleet reads
+ * back only the files it touched. (2.0: the per-turn note on the main agent, `faro.turnEnd`, went:
+ * nothing read it.)
  */
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { PaseoApi } from "./paseo";
-import { TURN_END_META } from "../shared/contracts";
 import { git } from "./git";
 
-const MAX_DIFF = 12_000;
 const MAX_UNTRACKED = 200;
 const MAX_UNTRACKED_BYTES = 256 * 1024;
 /** Files hashed at once at a turn's end: a few, so 200 untracked files aren't 200 waits in a row. */
@@ -77,49 +74,4 @@ export async function snapshotTree(cwd: string): Promise<TurnEnd | null> {
     untrackedHashes(cwd),
   ]);
   return { sha: stash.trim() || head, at: new Date().toISOString(), untracked };
-}
-
-/** Records the snapshot on the agent when its turn ends. */
-export async function recordTurnEnd(paseo: PaseoApi, agent: { id: string; cwd?: string | null }): Promise<void> {
-  if (!agent.cwd) return;
-  const snap = await snapshotTree(agent.cwd);
-  if (snap) await paseo.agents.ref(agent.id).setMetadata({ [TURN_END_META]: snap });
-}
-
-/** The message for the agent. Exported for tests. */
-export function handbackPrompt(diff: string, added: readonly string[], note: string | undefined): string {
-  const cut = diff.length > MAX_DIFF;
-  return [
-    "I edited the code by hand since your last turn. These are my changes:",
-    "",
-    "```diff",
-    cut ? `${diff.slice(0, MAX_DIFF)}\n… (cut)` : diff || "(no changes to tracked files)",
-    "```",
-    ...(added.length ? ["", `New files: ${added.join(", ")}.`] : []),
-    ...(note?.trim() ? ["", note.trim()] : []),
-    "",
-    "Keep my edits: build on them, don't revert or reformat them. If one conflicts with what you were doing, say so before changing it.",
-  ].join("\n");
-}
-
-/** Sends the edits made since the agent's last turn. */
-export async function handBack(paseo: PaseoApi, agentId: string, note?: string): Promise<{ message: string; files: number }> {
-  const handle = paseo.agents.ref(agentId);
-  await handle.refresh();
-  const snap = handle.current();
-  if (!snap) throw new Error("Agent not found.");
-  const end = readSnapshot((snap.metadata as Record<string, unknown> | null | undefined)?.[TURN_END_META]);
-  if (!end) throw new Error("Faro has no record of where its last turn ended.");
-  const cwd = snap.cwd;
-  // The full diff and the list of changed files are independent: read them together.
-  const [raw, changed] = await Promise.all([
-    git(cwd, ["diff", "--no-color", end.sha, "--"]).catch(() => ""),
-    changedSinceSnapshot(cwd, end),
-  ]);
-  const diff = raw.trimEnd();
-  const { tracked: files, added } = changed;
-  if (!diff && !added.length) return { message: "Nothing changed since its last turn.", files: 0 };
-  await handle.send(handbackPrompt(diff, added, note), { activeTurnBehavior: "steer" } as never);
-  const n = files.length + added.length;
-  return { message: `Handed back ${n} file${n === 1 ? "" : "s"}.`, files: n };
 }

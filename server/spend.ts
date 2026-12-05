@@ -1,8 +1,7 @@
 /**
- * Where the subscriptions go: agent turns and minutes per project and flow (chat, captain,
- * delegated work, critics, council, arena, Auto-Run, schedules), kept per day in faro-state. Plus
- * a soft per-agent turn budget (one push when an agent passes it), what each turn used in tokens
- * and dollars, and a mission's budget: it asks at 80 % and stops at 100 %.
+ * What a turn costs: a soft per-agent turn budget (one push when an agent passes it), what each turn
+ * used in tokens and dollars, and a mission's budget: it asks at 80 % and stops at 100 %. Home's
+ * numbers (turns, minutes, spend per day) are `stats.ts`'s ledger, not this file's.
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,72 +26,16 @@ import {
   type TurnSpend,
   type UsageSeen,
 } from "../shared/turns";
-import { faroState } from "./state";
 
-const STATE_KEY = "spend";
-const KEEP_DAYS = 90;
-
-type DayRows = Record<string, { turns: number; ms: number }>;
-
-/** The flow an agent belongs to, from its labels and metadata. Exported for tests. */
-export function flowOf(agent: { parentAgentId?: string | null; labels?: Readonly<Record<string, string>> | null; metadata?: Readonly<Record<string, unknown>> | null }): string {
-  const m = agent.metadata ?? {};
-  const role = agent.labels?.["faro/role"] ?? (typeof m["faro.role"] === "string" ? (m["faro.role"] as string) : null);
-  // Present means part of it: Auto-Run stores a folder, a schedule stores an object.
-  if (m["faro.autorun"] != null) return "auto-run";
-  if (m["faro.schedule"] != null) return "schedule";
-  if (m["faro.harvest"] != null) return "someday";
-  if (typeof m["faro.council.id"] === "string" || role === "council" || role === "council-chair") return "council";
-  // A swarm of cheap models (Home → Swarm): its planner and workers, booked apart from chat.
-  if (role === "hive") return "swarm";
-  if (typeof m["faro.swarm.id"] === "string" || role === "swarm" || role === "judge") return "arena";
-  if (role === "critic") return "critic";
-  if (role === "captain") return "captain";
-  if (typeof m["faro.delegatedBy"] === "string") return "delegated";
-  return agent.parentAgentId ? "thread" : "chat";
-}
-
-/** The project name: the repo folder, with a worktree's suffix dropped. */
-export function projectOf(cwd: string | null | undefined): string {
-  if (!cwd) return "(none)";
-  const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/);
-  const wt = parts.lastIndexOf("worktrees");
-  // Paseo keeps worktrees under …/<repo>/worktrees/<name> or …/worktrees/<repo>/<name>.
-  if (wt > 0 && parts.length - wt === 2) return parts[wt - 1]!;
-  if (wt >= 0 && parts.length - wt === 3) return parts[wt + 1]!;
-  return parts[parts.length - 1] || "(none)";
-}
-
-const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 /** A stored number that can still be used: nothing from a corrupt row becomes NaN in a total. */
 const finite = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
-const safeAt = (at: number): number => (Number.isFinite(at) ? at : Date.now());
 
 export class Spend {
-  private started = new Map<string, number>();
   private turns = new Map<string, number>();
   private warned = new Set<string>();
 
-  turnStarted(agentId: string, at = Date.now()): void {
-    this.started.set(agentId, safeAt(at));
-  }
-
-  /** Records the turn; returns the agent's turn count this daemon run. */
-  turnEnded(agent: Parameters<typeof flowOf>[0] & { id: string; cwd?: string | null }, at = Date.now()): number {
-    const ended = safeAt(at);
-    const began = this.started.get(agent.id);
-    this.started.delete(agent.id);
-    // A clock that moved back (or a bogus timestamp) must not subtract minutes from the day.
-    const ms = began === undefined ? 0 : Math.min(Math.max(0, ended - began), 3 * 3_600_000);
-    const key = `${projectOf(agent.cwd)}\u0000${flowOf(agent)}`;
-    const all = { ...((faroState.get(STATE_KEY) as unknown as Record<string, DayRows> | undefined) ?? {}) };
-    const d = day(ended);
-    const rows = { ...(all[d] ?? {}) };
-    const cur = rows[key] ?? { turns: 0, ms: 0 };
-    rows[key] = { turns: (finite(cur.turns) ?? 0) + 1, ms: (finite(cur.ms) ?? 0) + ms };
-    all[d] = rows;
-    for (const k of Object.keys(all).sort().slice(0, Math.max(0, Object.keys(all).length - KEEP_DAYS))) delete all[k];
-    faroState.set(STATE_KEY, JSON.parse(JSON.stringify(all)));
+  /** Counts the turn; returns the agent's turn count this daemon run. */
+  turnEnded(agent: { id: string }): number {
     const n = (finite(this.turns.get(agent.id)) ?? 0) + 1;
     this.turns.set(agent.id, n);
     return n;
@@ -106,29 +49,8 @@ export class Spend {
   }
 
   forget(agentId: string): void {
-    this.started.delete(agentId);
     this.turns.delete(agentId);
     this.warned.delete(agentId);
-  }
-
-  rows(days: number, now = Date.now()): Array<{ project: string; flow: string; turns: number; minutes: number }> {
-    const all = (faroState.get(STATE_KEY) as unknown as Record<string, DayRows> | undefined) ?? {};
-    const span = Number.isFinite(days) && days > 0 ? Math.floor(days) : 1;
-    const from = day(safeAt(now) - (span - 1) * 86_400_000);
-    const sum = new Map<string, { turns: number; ms: number }>();
-    for (const [d, rows] of Object.entries(all)) {
-      if (d < from) continue;
-      for (const [k, v] of Object.entries(rows)) {
-        const cur = sum.get(k) ?? { turns: 0, ms: 0 };
-        sum.set(k, { turns: cur.turns + (finite(v?.turns) ?? 0), ms: cur.ms + (finite(v?.ms) ?? 0) });
-      }
-    }
-    return [...sum.entries()]
-      .map(([k, v]) => {
-        const [project, flow] = k.split("\u0000");
-        return { project: project ?? "", flow: flow ?? "", turns: v.turns, minutes: Math.round(v.ms / 60_000) };
-      })
-      .sort((a, b) => b.turns - a.turns);
   }
 }
 

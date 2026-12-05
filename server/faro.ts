@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { PaseoApi } from "./paseo";
 import type { FaroProfile, FaroValues } from "../shared/contracts";
@@ -58,13 +58,12 @@ export async function prepareFolder(values: FaroValues, kind: "chat" | "project"
 /**
  * Tags in a Paseo profile's notes that Faro reads: `[faro:hidden]` keeps a profile a router hands
  * work to out of the pickers (`[subagent]` too), `[faro:default]` makes it the one new chats start
- * with, `[faro:captain]` the captain's.
+ * with.
  */
 const HIDDEN_TAG = /\[(?:faro:hidden|subagent|subagente)\]/i;
 const DEFAULT_TAG = /\[faro:default\]/i;
-const CAPTAIN_TAG = /\[faro:captain\]/i;
 
-export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroProfile[]; defaultId: string | null; configured: boolean; captainId: string | null }> {
+export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroProfile[]; defaultId: string | null; configured: boolean }> {
   const { config } = (await paseo.config.get()) as { config?: Record<string, any> };
   const source = config?.agentProfiles ?? config?.daemon?.agentProfiles;
   const raw: any[] = Array.isArray(source) ? source : [];
@@ -91,31 +90,7 @@ export async function readProfiles(paseo: PaseoApi): Promise<{ profiles: FaroPro
   // Paseo has no default profile of its own: the tagged one, else the first in its list.
   const marked = tagged(DEFAULT_TAG);
   const preferred = profiles.find((p) => p.id === marked) ?? profiles[0];
-  const captain = tagged(CAPTAIN_TAG) ?? (profiles.some((p) => p.id === "captain") ? "captain" : null);
-  return { profiles, defaultId: preferred?.id ?? null, configured, captainId: captain };
-}
-
-/** Where the captain lived before its folder followed the chats setting; kept when it exists. */
-const LEGACY_CAPTAIN = join(homedir(), "Paseo", "Orquestador");
-
-/**
- * The captain's folder: "Captain" next to the chats folder (~/Paseo/Captain by default), so it
- * follows a custom chats location. A captain that already lives in the old folder stays there.
- */
-export async function captainFolder(values: Pick<FaroValues, "chatsDir"> | null): Promise<string> {
-  if (await isDirectory(LEGACY_CAPTAIN)) return LEGACY_CAPTAIN;
-  return join(dirname(chatsFolder(values)), "Captain");
-}
-
-/** The captain gets a folder of its own, so its sessions never mix with a project's. */
-export async function captainHome(paseo: PaseoApi, values: FaroValues | null = null): Promise<{ path: string; profile: FaroProfile | null; pinned: boolean }> {
-  const path = await captainFolder(values);
-  const { profiles, defaultId, captainId } = await readProfiles(paseo);
-  const own = profiles.find((p) => p.id === captainId) ?? null;
-  const profile = own ?? profiles.find((p) => p.id === defaultId) ?? profiles[0] ?? null;
-  if (profile) await mkdir(path, { recursive: true });
-  // `pinned`: a profile tagged for the captain wins over routing; otherwise the captain is routed.
-  return { path, profile, pinned: !!own };
+  return { profiles, defaultId: preferred?.id ?? null, configured };
 }
 
 export async function sweep(paseo: PaseoApi, values: FaroValues, dryRun: boolean) {
@@ -159,47 +134,4 @@ export async function sweep(paseo: PaseoApi, values: FaroValues, dryRun: boolean
     cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
   } while (cursor);
   return { archived, kept };
-}
-
-// ── Wallpaper ─────────────────────────────────────────────────────────────────────────────────
-
-const IMAGE_TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".avif": "image/avif",
-};
-const MAX_WALLPAPER_BYTES = 8 * 1024 * 1024;
-
-async function resolveWallpaper(values: FaroValues) {
-  if (!values.wallpaperPath.trim()) return null;
-  const path = await realpath(expand(values.wallpaperPath, ""));
-  const type = IMAGE_TYPES[extname(path).toLowerCase()];
-  if (!type) throw new Error("Use a PNG, JPEG, WebP, GIF or AVIF image.");
-  const info = await stat(path);
-  if (info.size > MAX_WALLPAPER_BYTES) throw new Error("Image is over 8 MB.");
-  return { path, type, size: info.size, mtimeMs: info.mtimeMs };
-}
-
-export async function wallpaperKey(values: FaroValues): Promise<{ key: string | null }> {
-  try {
-    const file = await resolveWallpaper(values);
-    return { key: file ? `${file.path}:${file.size}:${file.mtimeMs}:${values.wallpaperOpacity}` : null };
-  } catch {
-    return { key: null };
-  }
-}
-
-export async function readWallpaper(values: FaroValues) {
-  const opacity = values.wallpaperOpacity;
-  try {
-    const file = await resolveWallpaper(values);
-    if (!file) return { dataUrl: null, opacity, error: null };
-    const data = await readFile(file.path);
-    return { dataUrl: `data:${file.type};base64,${data.toString("base64")}`, opacity, error: null };
-  } catch (error) {
-    return { dataUrl: null, opacity, error: error instanceof Error ? error.message : String(error) };
-  }
 }

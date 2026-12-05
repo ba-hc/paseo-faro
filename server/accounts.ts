@@ -13,7 +13,6 @@ import { billingOf, costsExtra } from "../shared/billing";
 import { KIND_LABEL, classify, laneLabel, vendorOf, type TaskKind } from "../shared/router";
 import { DELEGATED_BY, invalidateFleet, readFleet, routeNow } from "./fleet";
 import { gitSummary } from "./git";
-import { insights } from "./insights";
 import { autoHandoffFor, beginMove, contextOf, handoffPrompt } from "./limits";
 
 /** The parts of an agent a continuation needs (the same shape the hand-off reads). */
@@ -112,7 +111,8 @@ export async function continueOn(
   agent: StoppedAgent,
   lanes: LimitLanes,
   which: "account" | "paid",
-  opts: { automatic?: boolean; confirmed?: boolean } = {},
+  /** `still`: whether the caller still owns the thread; asked right before the child is created. */
+  opts: { automatic?: boolean; confirmed?: boolean; still?: () => boolean } = {},
 ): Promise<{ agentId: string; lane: string }> {
   const refusal = laneRefusal(lanes, which, !!opts.confirmed);
   if (refusal) throw new Error(refusal);
@@ -143,6 +143,8 @@ export async function continueOn(
         ...(typeof agent.metadata["faro.role"] === "string" ? { "faro.role": agent.metadata["faro.role"] as string } : {}),
       },
     };
+    // The context and git reads above awaited: a turn of yours may have started the thread again since.
+    if (opts.still && !opts.still()) throw new Error("The thread was taken over while it was being moved.");
     const child = agent.workspaceId ? await paseo.workspaces.ref(agent.workspaceId).agents.create(options) : await paseo.agents.create({ ...options, cwd: agent.cwd });
     const handle = paseo.agents.ref(agent.id);
     const open = agent.metadata[LIMIT_OPEN_META];
@@ -164,8 +166,6 @@ export async function continueOn(
     } catch (error) {
       console.error("Faro: account handoff card:", error);
     }
-    insights.record("handoffs");
-    if (opts.automatic) insights.record("autoHandoffs");
     return { agentId: child.id, lane: laneTitle(lane) };
   } finally {
     release();
@@ -182,7 +182,8 @@ export async function unattendedContinue(
   paseo: PaseoApi,
   agent: StoppedAgent,
   values: FaroValues | null,
-  ctx: { vendorAvailable: boolean; pinned?: boolean },
+  /** `still`: whether the limit handler still owns the thread (no turn of yours, no other episode since). */
+  ctx: { vendorAvailable: boolean; pinned?: boolean; still?: () => boolean },
 ): Promise<{ agentId: string; lane: string; paid: boolean } | null> {
   if (!values || (values.otherAccounts === "never" && values.paidCredits !== "allowed")) return null;
   // Moving without a tap: decide on current quota, not on a copy that may still show the account
@@ -193,7 +194,9 @@ export async function unattendedContinue(
     paid: autoHandoffFor(values.autoHandoff, agent, !!ctx.pinned),
   });
   if (!which) return null;
-  const moved = await continueOn(paseo, agent, lanes, which, { automatic: true, confirmed: true });
+  // The usage read above awaited; a thread that is working again must not get a second one.
+  if (ctx.still && !ctx.still()) throw new Error("The thread was taken over while it was being moved.");
+  const moved = await continueOn(paseo, agent, lanes, which, { automatic: true, confirmed: true, still: ctx.still });
   return { ...moved, paid: which === "paid" };
 }
 

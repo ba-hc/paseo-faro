@@ -1,14 +1,12 @@
 /**
  * The daemon's side of "Evidence under each final answer": after a turn that changed files, read
- * the turn's own timeline (the shell commands and their exit codes, never the answer's claims),
- * keep the result on the agent for Mission, the inbox and pushes, and put one quiet card after
- * the answer. No model is called.
+ * the turn's own timeline (the shell commands and their exit codes, never the answer's claims).
+ * No model is called. (Faro 2.0 draws no evidence card; `evidenceOf` feeds the learned routing.)
  */
-import type { PaseoApi } from "./paseo";
-import { EVIDENCE_META, EVIDENCE_KIND, buildEvidence, notCoveredOf, type Evidence, type Run } from "../shared/evidence";
+import { buildEvidence, notCoveredOf, type Evidence, type Run } from "../shared/evidence";
 import { relPath } from "../shared/hardchecks";
 import { claimsOf, planFollow, sureOf } from "../shared/proof";
-import { driftOf, readPlan } from "./actions";
+import { driftOf } from "./actions";
 import type { TurnEntry } from "./turns";
 
 /** A tool result as text, whatever shape the provider gave it. */
@@ -75,32 +73,4 @@ export function evidenceOf(entries: readonly TurnEntry[], now = new Date().toISO
     claims: claimsOf(text, changed),
     plan: planFollow(todos, outside),
   });
-}
-
-/**
- * Keeps the evidence on the agent and, when cards are on, appends the strip after the answer.
- * A turn that changed no files writes nothing: a chat-only turn has nothing to prove.
- */
-export async function recordEvidence(
-  paseo: PaseoApi,
-  agent: { id: string; background: boolean },
-  turnId: string | null,
-  entries: readonly TurnEntry[],
-  cards: boolean,
-): Promise<Evidence | null> {
-  if (agent.background) return null;
-  const plan = (agent as { cwd?: string | null }).cwd ? await readPlan((agent as { cwd?: string | null }).cwd!).catch(() => null) : null;
-  const evidence = evidenceOf(entries, new Date().toISOString(), { cwd: (agent as { cwd?: string | null }).cwd ?? null, plan });
-  const ref = paseo.agents.ref(agent.id);
-  if (!evidence) return null;
-  await ref.setMetadata({ [EVIDENCE_META]: evidence as unknown as Record<string, never> });
-  if (!cards) return evidence;
-  await ref.timeline.append({
-    type: "plugin",
-    id: `evidence-${turnId ?? evidence.at}`,
-    kind: EVIDENCE_KIND,
-    version: 1,
-    data: { at: evidence.at, turnId, edited: evidence.edited, ran: evidence.ran, proofs: evidence.proofs, verdict: evidence.verdict, notCovered: evidence.notCovered, sure: evidence.sure ?? null, claims: evidence.claims ?? [], plan: evidence.plan ?? null },
-  });
-  return evidence;
 }

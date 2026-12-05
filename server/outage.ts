@@ -36,6 +36,9 @@ export function outageWho(provider: string, model: string | null): string {
 
 export const CONTINUE_TEXT = "Continue exactly where you left off.";
 
+/** How long after Faro's own "continue" a user-message stamp still counts as that message, not you. */
+const OWN_SEND_GRACE_MS = 15_000;
+
 type OutageAgent = {
   id: string;
   title?: string | null;
@@ -195,7 +198,7 @@ export class Outages {
     try {
       const at = new Date(this.now()).toISOString();
       const who = outageWho(agent.provider, snap.model ?? agent.model ?? null);
-      const base = { who, since: prev?.since ?? at, max: OUTAGE_TRIES, message: message.replace(/\s+/g, " ").trim().slice(0, 280) };
+      const base = { who, since: prev?.since ?? at, max: OUTAGE_TRIES, message: message.replace(/\s+/g, " ").trim().slice(0, 280), ...(prev?.sentAt ? { sentAt: prev.sentAt } : {}) };
       const alt = await this.deps.alternative(paseo, snap).catch(() => null);
       // A quota limit for the same thread took over while the lane was read: it decides now.
       if (!holdsEpisode("outage", agent.id)) return true;
@@ -260,9 +263,12 @@ export class Outages {
       await this.write(paseo, agentId, null);
       return { sent: false, why: "It is working again." };
     }
-    // You wrote something since it failed: the retry would answer a question nobody asked.
+    // You wrote something since it failed: the retry would answer a question nobody asked. Faro's own
+    // "continue" is a user message too, so only a message after it counts (a moment past it, for the stamp).
     const wrote = Date.parse(snap.lastUserMessageAt ?? "");
-    if (Number.isFinite(wrote) && wrote > Date.parse(state.since)) {
+    const sent = Date.parse(state.sentAt ?? "");
+    const after = Number.isFinite(sent) ? sent + OWN_SEND_GRACE_MS : -Infinity;
+    if (Number.isFinite(wrote) && wrote > Date.parse(state.since) && wrote > after) {
       this.clear(agentId);
       await this.write(paseo, agentId, null);
       return { sent: false, why: "You wrote since it failed." };
@@ -276,14 +282,16 @@ export class Outages {
       this.own.add(agentId);
       this.sending.add(agentId);
       try {
-        // The state now has no next try: a failure from here is the try itself failing.
-        await this.write(paseo, agentId, { ...state, nextAt: null, state: state.state === "down" || state.state === "held" ? state.state : "waiting" });
+        // The state now has no next try: a failure from here is the try itself failing. It also keeps
+        // when the "continue" went out, so the next try doesn't take that message for you writing.
+        await this.write(paseo, agentId, { ...state, nextAt: null, state: state.state === "down" || state.state === "held" ? state.state : "waiting", sentAt: new Date(this.now()).toISOString() });
         // Retry now, or Cancel, may have been pressed while that write waited.
         if ((this.epochs.get(agentId) ?? 0) !== epoch) return { sent: false, why: "That retry was cancelled." };
         await ref.send(CONTINUE_TEXT);
       } catch (error) {
         this.own.delete(agentId);
         // The send never started a turn, so no failure hook will clear the "waiting" state: hold it.
+        // Nothing went out, so the mark of an earlier send (if any) stays as it was.
         await this.write(paseo, agentId, { ...state, nextAt: null, state: state.state === "down" || state.state === "held" ? state.state : "held" });
         throw error;
       } finally {

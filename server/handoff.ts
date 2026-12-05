@@ -16,7 +16,6 @@ import type { z } from "zod";
 import { readPlan } from "./actions";
 import { routeMeta, routeNow } from "./fleet";
 import { gitSummary } from "./git";
-import { insights } from "./insights";
 import { contextOf, paidRefusal } from "./limits";
 
 type Prepared = z.output<typeof handoffPrepare.output>;
@@ -197,7 +196,6 @@ export class Handoffs {
         data: { fromId: input.agentId, title, goal: input.goal, done: input.done, next: input.next, files: input.files },
       })
       .catch((e: unknown) => console.error("Faro: handoff note:", e));
-    insights.record("handoffs");
     try {
       await this.deps.afterHandoff?.({ paseo, from: snap, childId: child.id, lane, promptChars: prompt.length });
     } catch (error) {

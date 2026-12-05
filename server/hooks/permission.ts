@@ -1,4 +1,4 @@
-/** Permission requests: contract limits, the rule of two, auto-allow rules, review, and your notices. */
+/** Permission requests: the rule of two, auto-allow rules and your notices. */
 
 import { LEAK_TITLE, sentenceOf } from "../../shared/taint";
 import { redactSecrets } from "../../shared/redact";
@@ -14,12 +14,9 @@ export function registerPermissionHooks(ctx: FaroContext, services: FaroServices
 
   removers.push(
     ctx.server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
-      const wires = late.wires;
-      if (!wires) throw new Error("Faro's feature wires are not ready.");
+      if (!late.wires) throw new Error("Faro's feature wires are not ready.");
       if (agent.background) return;
       ctx.remember({ paseo });
-      // 1.12 D: a limit of the agent's mission refuses the request first, before a rule of yours could allow it.
-      if (await wires.contract.enforce(paseo, agent, request as never)) return;
       const current = await ctx.valuesOrNull();
       await services.interrupts.note(paseo, agent, request).catch((error) => console.error("Faro: request:", error));
       // 1.13 T: a request that would complete untrusted content, a secret and a way to send data out is answered for nobody.
@@ -29,8 +26,6 @@ export function registerPermissionHooks(ctx: FaroContext, services: FaroServices
       if (!leak && typeof reqId === "string" && (await services.guards.respondToPermission(paseo, agent.id, { id: reqId, command: shellOf(request)?.command ?? null, cwd: agent.cwd }))) return;
       // Covered by an Always rule of yours, or only the thread's own files: answered before you see it.
       if (!leak && (await services.interrupts.autoAllow(paseo, agent, request, current))) return;
-      // 1.12 F: Approve for me (only with its setting and this thread's switch on).
-      if (!leak && (await wires.review.approve(paseo, agent, request as never, current).catch((error) => (console.error("Faro: approve:", error), false)))) return;
       // A snoozed agent asking again wakes early; this notice speaks for it.
       services.interrupts.event(paseo, agent.id, "asked");
       void services.waits.request(paseo, agent.id, request, { cwd: agent.cwd, workspaceId: agent.workspaceId }).catch((error) => console.error("Faro: waiting mark:", error));

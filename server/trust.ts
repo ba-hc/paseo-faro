@@ -193,14 +193,34 @@ export async function oversizedCommandFiles(cwd: string): Promise<string[]> {
 
 const tooBig = (names: string[]) => new Error(`${names.join(" and ")} ${names.length > 1 ? "are" : "is"} over 64 KB; Faro won't trust ${names.length > 1 ? "them" : "it"}. Shorten it first.`);
 
-/** The trust hash of a set of command files, in TRUSTED_FILES order. Line endings don't count. */
+/**
+ * The bytes a file is trusted by. A Windows worktree with core.autocrlf=true reads the same file as
+ * CRLF while its main checkout has LF; trust is about what the file says, not which checkout wrote it.
+ */
+const trustedBody = (body: Buffer): Buffer => (body.includes("\r\n") ? Buffer.from(body.toString("utf8").replace(/\r\n/g, "\n"), "utf8") : body);
+
+/**
+ * The trust hash of a set of command files, in TRUSTED_FILES order. Line endings don't count. Each
+ * file is `name\0<byte length>\0body`: the length says where the body ends, so no body can carry
+ * another file's header inside it and hash the same as the two files apart.
+ */
 export function hashCommandFiles(files: ReadonlyArray<{ name: string; body: Buffer }>): string {
   const hash = createHash("sha256");
   for (const name of TRUSTED_FILES) {
     const f = files.find((x) => x.name === name);
-    // A Windows worktree with core.autocrlf=true reads the same file as CRLF while its main
-    // checkout has LF; trust is about what the file says, not which checkout wrote it.
-    if (f) hash.update(`${name}\0`).update(f.body.includes("\r\n") ? Buffer.from(f.body.toString("utf8").replace(/\r\n/g, "\n"), "utf8") : f.body).update("\0");
+    if (!f) continue;
+    const body = trustedBody(f.body);
+    hash.update(`${name}\0${body.length}\0`).update(body);
+  }
+  return hash.digest("hex");
+}
+
+/** What Faro hashed up to 2.0: `name\0body\0` with no length. A body holding a NUL could pass for two files. */
+function legacyHash(files: ReadonlyArray<{ name: string; body: Buffer }>): string {
+  const hash = createHash("sha256");
+  for (const name of TRUSTED_FILES) {
+    const f = files.find((x) => x.name === name);
+    if (f) hash.update(`${name}\0`).update(trustedBody(f.body)).update("\0");
   }
   return hash.digest("hex");
 }
@@ -254,8 +274,24 @@ export async function trustState(cwd: string): Promise<TrustState> {
   await loaded;
   const { home, files, oversized, main } = await commandHome(cwd);
   const hash = files.length ? hashCommandFiles(files) : null;
-  const trusted = oversized.length === 0 && (hash === null || (await entryOf(home))?.hash === hash || (!!main && (await entryOf(main))?.hash === hash));
+  const trusted = oversized.length === 0 && (hash === null || (await holds(home, files, hash)) || (!!main && (await holds(main, files, hash))));
   return { files, oversized, home, hash, trusted };
+}
+
+/**
+ * Whether a folder's saved decision covers these files. A decision saved by an older Faro holds the
+ * old, unframed hash: it still counts when these files hash to it that way and none holds a NUL
+ * byte (the only way two different file sets share that hash), and is saved again under the new
+ * one, so nobody is asked twice. With a NUL in any file it counts for nothing.
+ */
+async function holds(at: string, files: ReadonlyArray<{ name: string; body: Buffer }>, hash: string): Promise<boolean> {
+  const saved = (await entryOf(at))?.hash;
+  if (!saved) return false;
+  if (saved === hash) return true;
+  if (saved !== legacyHash(files) || files.some((f) => f.body.includes(0))) return false;
+  await put(at, { hash });
+  await save();
+  return true;
 }
 
 /**

@@ -1,5 +1,5 @@
 /**
- * Faro's own state files (trust, state, insights) written whole or not at all: to a temp file
+ * Faro's own state files (trust, state) written whole or not at all: to a temp file
  * beside the target, then renamed over it. A crash or a full disk mid-write leaves the old file,
  * never half of a new one, and saves to one path run one at a time, in the order they were asked.
  */

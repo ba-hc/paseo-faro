@@ -2,7 +2,6 @@ import type { PaseoApi } from "./paseo";
 import {
   COUNCIL_KIND,
   COUNCIL_META,
-  COUNCIL_RETRY_META,
   LABEL_ROLE,
   ROLE_COUNCIL,
   ROLE_COUNCIL_CHAIR,
@@ -26,7 +25,6 @@ import {
 import { laneLabel, pickConfig, type Pick } from "../shared/router";
 import { routeMeta, routeNow } from "./fleet";
 import { repoSnapshot } from "./snapshot";
-import { insights } from "./insights";
 
 /**
  * Council: several models from different vendors debate one decision.
@@ -182,6 +180,8 @@ export class Councils {
   private queues = new Map<string, Promise<void>>();
   /** Answers read this session, by `${memberId}:${round}`, so a fallback needs no timeline read. */
   private answers = new Map<string, string>();
+  /** The last daemon handle seen, for a `forget` that arrives without one. */
+  private lastPaseo: PaseoApi | null = null;
 
   private notify: Notify;
   private routeFn: typeof routeNow;
@@ -216,6 +216,7 @@ export class Councils {
       lanes?: string[];
     },
   ): Promise<{ chairId: string; members: string[] }> {
+    this.lastPaseo = paseo;
     const size = Math.max(2, Math.min(4, input.size));
     const routed = await this.routeFn(paseo, values, { kind: "plan", count: size });
     const usable = routed.picks.filter((p) => p.score > -5);
@@ -319,6 +320,7 @@ export class Councils {
 
   /** Every turn hook lands here; one council at a time, in order, so two members never race. */
   onTurn(paseo: PaseoApi, agent: HookAgent, turnId: string | null, outcome: Outcome, values: FaroValues | null): void {
+    this.lastPaseo = paseo;
     const memberOf = typeof agent.metadata?.[COUNCIL_META.chair] === "string" ? (agent.metadata[COUNCIL_META.chair] as string) : null;
     const asChair = readCouncil(agent.metadata);
     const chairId = memberOf ?? (asChair ? agent.id : null);
@@ -339,6 +341,8 @@ export class Councils {
   private async load(paseo: PaseoApi, chairId: string): Promise<CouncilState | null> {
     for (const s of this.states.values()) if (s.chairId === chairId) return s;
     const result = await paseo.agents.ref(chairId).refresh();
+    // An archived chair closed its council: members that answer late must not bring it back.
+    if ((result?.agent as { archivedAt?: string | null } | undefined)?.archivedAt) return null;
     const state = readCouncil((result?.agent.metadata ?? {}) as Record<string, unknown>);
     // A finished council is read back from metadata when needed; only live ones stay in memory.
     if (state && state.stage !== "done" && state.stage !== "failed") this.states.set(state.id, state);
@@ -414,7 +418,6 @@ export class Councils {
     // Everyone on the same option with high confidence: a rebuttal would only add agreement.
     if (round === 0 && !state.debate && unanimous(state.members)) {
       state.unanimous = true;
-      insights.record("councilSkips");
     }
     if (round === 0 && answers.size >= 2 && !state.unanimous && !state.forced && !state.quick) {
       state.stage = "rebuttals";
@@ -509,47 +512,6 @@ export class Councils {
     });
   }
 
-  /**
-   * A failed council, convened again through `start`: the same question, lenses and models (where
-   * still available), in the same workspace and under the same parent. It runs once: the new chair
-   * is written on the old one, and a second press, here or on another device, returns it.
-   */
-  retry(paseo: PaseoApi, values: FaroValues | null, chairId: string): Promise<{ chairId: string; message: string }> {
-    return new Promise((resolve, reject) => {
-      this.enqueue(chairId, async () => {
-        try {
-          const handle = paseo.agents.ref(chairId);
-          const chair = (await handle.refresh())?.agent as { workspaceId?: string | null; parentAgentId?: string | null; metadata?: Record<string, unknown> | null } | undefined;
-          const meta = chair?.metadata ?? {};
-          const state = readCouncil(meta);
-          if (!state) throw new Error("No council in this chat.");
-          const already = meta[COUNCIL_RETRY_META];
-          if (typeof already === "string") {
-            resolve({ chairId: already, message: "Already convened again." });
-            return;
-          }
-          if (state.stage !== "failed") throw new Error("Only a council that failed can be retried.");
-          if (!chair?.workspaceId) throw new Error("The council's workspace is gone.");
-          const next = await this.start(paseo, values, {
-            question: state.question,
-            workspaceId: chair.workspaceId,
-            size: Math.max(2, state.members.length),
-            parentAgentId: chair.parentAgentId ?? null,
-            ...(state.debate ? { debate: true } : {}),
-            ...(state.quick ? { quick: true } : {}),
-            ...(state.pack ? { pack: state.pack } : {}),
-            lenses: state.members.map((m) => m.lens),
-            lanes: state.members.map((m) => m.lane),
-          });
-          await handle.setMetadata({ [COUNCIL_RETRY_META]: next.chairId });
-          resolve({ chairId: next.chairId, message: "Convened again." });
-        } catch (error) {
-          reject(error);
-        }
-      });
-    });
-  }
-
   /** The council's question and the chair's latest answer, once it has decided. */
   async decision(paseo: PaseoApi, chairId: string): Promise<{ state: CouncilState; text: string }> {
     const state = await this.load(paseo, chairId);
@@ -566,6 +528,7 @@ export class Councils {
    * longer running counts as silent, and the round moves on.
    */
   watch(paseo: PaseoApi, now = Date.now(), staleMs = 15 * 60_000): void {
+    this.lastPaseo = paseo;
     for (const state of [...this.states.values()]) {
       if (state.stage !== "positions" && state.stage !== "rebuttals") continue;
       const last = Date.parse(state.updatedAt ?? state.startedAt);
@@ -594,8 +557,21 @@ export class Councils {
     }
   }
 
-  forget(agentId: string): void {
-    for (const s of [...this.states.values()]) if (s.chairId === agentId) this.release(s);
+  /** An agent was archived. When it was a council's chair the council is over: its members are archived too (best effort), or they would go on talking to nobody. */
+  forget(agentId: string, paseo: PaseoApi | null = this.lastPaseo): void {
+    for (const s of [...this.states.values()]) {
+      if (s.chairId !== agentId) continue;
+      if (paseo) {
+        for (const m of s.members) {
+          try {
+            void Promise.resolve(paseo.agents.ref(m.id).archive()).catch(() => undefined);
+          } catch {
+            // A member already gone needs nothing.
+          }
+        }
+      }
+      this.release(s);
+    }
     this.queues.delete(agentId);
   }
 }

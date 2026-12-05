@@ -6,7 +6,10 @@
  * decides what the limit card may offer and in what order, and prices nothing.
  */
 import { billingOf, type Billing } from "./billing";
-import { healthByProvider, subscriptionOf, tierOf, vendorOf, type ProviderInfo, type QuotaInfo } from "./router";
+import { OUT_AT, healthByProvider, sourceMatches, subscriptionOf, tierOf, vendorOf, type ProviderInfo, type QuotaInfo } from "./router";
+
+// The router needs both to read a login's own quota, and accounts imports the router: they live there.
+export { OUT_AT, sourceMatches };
 
 export type AccountKind = "plan" | "credits";
 export type AccountDef = { provider: string; name: string; kind: AccountKind };
@@ -14,8 +17,6 @@ export type AcctPolicy = "ask" | "own" | "never";
 export type PaidPolicy = "ask" | "never" | "allowed";
 export type Policy = { accounts: AcctPolicy; paid: PaidPolicy };
 
-/** At or under this share left, an account counts as empty: offering it would only stop again. */
-export const OUT_AT = 0.02;
 export const MAX_ACCOUNTS = 12;
 export const NAME_MAX = 40;
 
@@ -33,13 +34,6 @@ export function cleanAccounts(value: unknown): AccountDef[] {
   }
   return out;
 }
-
-/**
- * Whether a usage source belongs to this provider: its own id, or one with an account suffix
- * ("claude-work:max"). The suffix can have more segments, and a provider id may itself contain a
- * colon, so match the whole prefix rather than the text before the first colon.
- */
-export const sourceMatches = (sourceId: string, provider: string): boolean => sourceId === provider || sourceId.startsWith(`${provider}:`);
 
 /** The provider's own label, else its id with the first letter raised. */
 const prettify = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);

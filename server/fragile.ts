@@ -2,38 +2,25 @@
  * Handle with care (Faro 1.16 D), read with git and nothing else: no model, no network. One `git log` of the
  * last year per repository (20 s at most, 5000 commits at most, names and statuses only, no patches), turned
  * into counts by `shared/fragile.ts`. The answer is kept per repository and per commit it was read at, in
- * memory and (the files that matter, 200 at most) in Faro's state file, so opening an agent never waits for it:
- * the note for an agent is read from what is kept, and a cold repository starts a read in the background and
- * gets no note this time. The Changes tab's card and "Tell the agent" read the same answer.
+ * memory and (the files that matter, 200 at most) in Faro's state file. Faro 2.0 dropped the card, the note and
+ * "Tell the agent"; what stays is `latestFragile`, which the project capsule reads to rank files.
  */
-import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { READ_ONLY_ROLES } from "../shared/contracts";
-import { fragileRead, fragileTell } from "../shared/fragile-contracts";
 import { normPath } from "../shared/path";
-import { redactSecrets } from "../shared/redact";
 import {
   LOG_FORMAT,
   WINDOW_DAYS,
   buildFragile,
   calmFile,
   evidenceLine,
-  noteText,
   pack,
   parseLog,
-  signatureOf,
   sortFiles,
-  tellText,
-  topFragile,
   unpack,
-  withLine,
   type FragileFile,
 } from "../shared/fragile";
 import { git } from "./git";
-import { baseRef } from "./hardchecks";
 import { repoTop } from "./lab";
-import { fixDepsOf } from "./review-wire";
 import { faroState } from "./state";
 
 type Run = typeof git;
@@ -47,16 +34,11 @@ const REFRESH_MS = 60_000;
 const FAIL_MS = 10 * 60_000;
 /** A folder's repository top is kept this long: card polls and notes repeat the same git answer. */
 const TOP_MS = 60_000;
-/** A card waits this long for a first reading before it says "not yet". */
-const WAIT_MS = 5_000;
 /** An agent opening in a folder starts a read for it at most this often. */
 const WARM_MS = 5 * 60_000;
 const STATE_KEY = "fragile";
 const REPOS_KEPT = 6;
 const FILES_KEPT = 200;
-/** Files a card lists; the rest are counted. */
-const LISTED = 40;
-const TOLD_META = "faro.fragile.told";
 
 type Entry = {
   top: string;
@@ -264,75 +246,6 @@ export function warmFragile(cwd: string, now = Date.now()): void {
   void history(cwd).catch(() => undefined);
 }
 
-function within<T>(job: Promise<T>, ms: number): Promise<T | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms);
-    (timer as { unref?: () => void }).unref?.();
-    job.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(null);
-      },
-    );
-  });
-}
-
-// ── What this branch changes ───────────────────────────────────────────────────────────────────
-
-/** A file the change touches, and the name it had when the change renamed it and the rename isn't in the history yet. */
-export type Change = { path: string; from: string | null };
-
-/**
- * The files a branch changes that still exist, from the repository's top: since it forked from the default
- * branch plus what isn't committed (or only the latter, for `uncommitted`), as `baseRef` reads it for the hard
- * checks. A file renamed in the change is listed under its new name, with the old one in `from`.
- */
-export async function changedFiles(cwd: string, scope: "branch" | "uncommitted" = "branch", run: Run = git): Promise<Change[]> {
-  const head = await run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((s) => s.trim() || null, () => null);
-  const base = scope === "branch" ? await baseRef(cwd, run) : null;
-  const target = base ?? head;
-  if (!target) return [];
-  const raw = await run(cwd, ["diff", "--name-status", "-z", "-M", "--diff-filter=ACMRT", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", target, "--", "."], { timeout: 15_000 }).catch(() => "");
-  const tokens = raw.split("\0");
-  const out: Change[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const status = tokens[i];
-    if (!status) continue;
-    // A rename or a copy names two paths, the old one first.
-    if (status[0] === "R" || status[0] === "C") {
-      const from = tokens[i + 1];
-      const to = tokens[i + 2];
-      i += 2;
-      if (to) out.push({ path: to, from: status[0] === "R" && from ? from : null });
-    } else {
-      const path = tokens[++i];
-      if (path) out.push({ path, from: null });
-    }
-  }
-  return out;
-}
-
-/** The paths of `changedFiles`. */
-export async function changedPaths(cwd: string, scope: "branch" | "uncommitted" = "branch", run: Run = git): Promise<string[]> {
-  return [...new Set((await changedFiles(cwd, scope, run)).map((c) => c.path))];
-}
-
-/** What the history says about each of these paths (from the repository's top, or absolute), in the order given. A path it has nothing on is calm. */
-export async function fragileFor(cwd: string, paths: readonly string[], opts: ReadOptions = {}): Promise<FragileFile[]> {
-  const entry = await history(cwd, opts);
-  return entry ? paths.map((p) => lookup(entry, cwd, p)) : [];
-}
-
-/** The repository's worst five fragile files. */
-export async function repoFragile(cwd: string, opts: ReadOptions = {}): Promise<FragileFile[]> {
-  const entry = await history(cwd, opts);
-  return entry ? topFragile(entry.files, 5) : [];
-}
-
 export type LatestFragile = {
   /** The commit the history was read at. */
   head: string;
@@ -355,155 +268,4 @@ export function latestFragile(cwd: string, paths: readonly string[]): LatestFrag
     [...new Set(paths)].map((p) => lookup(entry, cwd, p)).filter((f) => f.level !== "calm"),
   );
   return { head: entry.head, at: new Date(entry.at).toISOString(), files, line: evidenceLine(files) };
-}
-
-/** The same line for the branch's own changed files, reading the history if it isn't kept yet. Null when none is fragile. */
-export async function fragileEvidence(cwd: string, opts: ReadOptions = {}): Promise<string | null> {
-  try {
-    const paths = await changedPaths(cwd, "branch", opts.run ?? git);
-    if (!paths.length) return null;
-    return evidenceLine((await fragileFor(cwd, paths, opts)).filter((f) => f.level !== "calm"));
-  } catch {
-    return null;
-  }
-}
-
-export type FragileView = { files: Array<FragileFile & { line: string }>; more: number; calm: number; ready: boolean; at: string };
-
-/** The changed files whose history says they break often. `all` holds every changed file with its stats. */
-async function changedFragile(cwd: string, scope: "branch" | "uncommitted", opts: ReadOptions): Promise<{ ready: boolean; at: string; all: FragileFile[] }> {
-  const iso = new Date(opts.now ?? Date.now()).toISOString();
-  if (!isAbsolute(cwd)) return { ready: false, at: iso, all: [] };
-  const run = opts.run ?? git;
-  // The branch's files and its history are independent: read them together, waiting no longer than the card may.
-  const changesP = changedFiles(cwd, scope, run).catch((): Change[] => []);
-  const entryP = within(history(cwd, opts), WAIT_MS);
-  const changes = await changesP;
-  const entry = await entryP;
-  if (!entry) return { ready: false, at: iso, all: [] };
-  const seen = new Set<string>();
-  const all: FragileFile[] = [];
-  for (const ch of changes) {
-    let f = lookup(entry, cwd, ch.path);
-    // A rename that isn't committed yet: the file is what it was called before.
-    if (!f.commits && ch.from) f = { ...lookup(entry, cwd, ch.from), path: f.path };
-    if (seen.has(f.path)) continue;
-    seen.add(f.path);
-    all.push(f);
-  }
-  return { ready: true, at: new Date(entry.at).toISOString(), all };
-}
-
-/**
- * The files this branch changes that the history says are fragile or on watch, fragile first (40 at most; the
- * rest are counted). Never throws: a folder that isn't a repository has none.
- */
-export async function readFragile(cwd: string, scope: "branch" | "uncommitted" = "branch", opts: ReadOptions = {}): Promise<FragileView> {
-  try {
-    const { ready, at, all } = await changedFragile(cwd, scope, opts);
-    const worth = sortFiles(all.filter((f) => f.level !== "calm"));
-    return { files: worth.slice(0, LISTED).map(withLine), more: Math.max(0, worth.length - LISTED), calm: all.length - worth.length, ready, at };
-  } catch {
-    return { files: [], more: 0, calm: 0, ready: false, at: new Date().toISOString() };
-  }
-}
-
-// ── The note an agent gets ─────────────────────────────────────────────────────────────────────
-
-/**
- * The one note for an agent opening in `cwd`, from what is kept only: no git call, no waiting. A folder whose
- * history isn't kept yet gets no note this time and a read starts in the background, so the next agent has it.
- * A repository that has moved on is read again in the background, and the note stands on what was read.
- * Paths are from the folder the agent works in. Null when no file there is fragile.
- */
-export function fragileNote(cwd: string, now = Date.now()): string | null {
-  const entry = cachedFor(cwd);
-  if (!entry) {
-    warmFragile(cwd, now);
-    return null;
-  }
-  if (now - entry.at > REFRESH_MS) warmFragile(cwd, now);
-  const prefix = prefixOf(entry.top, cwd);
-  const lead = prefix ? `${prefix}/` : "";
-  const files = lead ? entry.files.filter((f) => startsWithPath(f.path, lead)).map((f) => ({ ...f, path: f.path.slice(lead.length) })) : entry.files;
-  return noteText(files);
-}
-
-/**
- * Whether an agent opening like this gets the note: not a chat with no project, not a council seat or another
- * read-only helper, not a quick look or an explore task. Delegated builders and the lead do.
- */
-export function wantsFragileNote(a: { role: unknown; kind: string | null; plainChat: boolean }): boolean {
-  if (a.plainChat) return false;
-  if (typeof a.role === "string" && READ_ONLY_ROLES.has(a.role)) return false;
-  return a.kind !== "explore" && a.kind !== "quick";
-}
-
-// ── Wired to the daemon ────────────────────────────────────────────────────────────────────────
-
-const busy = (status: unknown): boolean => status === "running" || status === "initializing";
-const firstLine = (error: unknown): string => String(error instanceof Error ? error.message : error).split(/\r?\n/)[0]!.trim();
-
-export type FragileWire = {
-  /** The note for an agent opening in this folder (cache only), or null. The caller checks the `fragileNote` setting. */
-  note(cwd: string): string | null;
-  wants(a: { role: unknown; kind: string | null; plainChat: boolean }): boolean;
-  dispose(): void;
-};
-
-export function registerFragile(server: PluginServerContext): FragileWire {
-  // The card always reads, whatever the note's setting says.
-  server.handle(fragileRead, async ({ cwd, scope }) => readFragile(cwd, scope ?? "branch"));
-
-  // Sent now, or queued for the end of the turn when the agent is working, through the same send and queue Fix
-  // uses. Built here from the history, never taken from the client; once for each list of files.
-  server.handle(fragileTell, async ({ cwd, agentId }, { paseo }) => {
-    const send = fixDepsOf(paseo);
-    try {
-      const agent = await send.agent(agentId);
-      if (!agent) return { ok: false, message: "That agent is gone.", queued: false };
-      const { all } = await changedFragile(cwd, "branch", {});
-      const files = all.filter((f) => f.level !== "calm");
-      const text = tellText(files);
-      if (!text) return { ok: false, message: "Nothing to send: no changed file is known to break often.", queued: false };
-      const sig = createHash("sha1").update(signatureOf(files)).digest("hex").slice(0, 16);
-      if (agent.metadata?.[TOLD_META] === sig) return { ok: true, queued: false, message: "The agent already has this list." };
-      const mark = (): Promise<void> => paseo.agents.ref(agentId).setMetadata({ [TOLD_META]: sig } as never).then(() => undefined, () => undefined);
-      const message = redactSecrets(text);
-      if (!busy(agent.status)) {
-        await send.send(agentId, message);
-        await mark();
-        return { ok: true, queued: false, message: "Sent to the agent." };
-      }
-      if ((await send.queue.read(agentId)).includes(message)) return { ok: true, queued: true, message: "That is already queued for the agent." };
-      await send.queue.add(agentId, message);
-      await mark();
-      return { ok: true, queued: true, message: "Queued for when the turn ends." };
-    } catch (error) {
-      return { ok: false, message: firstLine(error) || "Couldn't reach the agent.", queued: false };
-    }
-  });
-
-  return {
-    note: (cwd) => fragileNote(cwd),
-    wants: wantsFragileNote,
-    dispose() {
-      // The handlers live as long as the daemon's plugin does; a read that is still running ends by itself.
-    },
-  };
-}
-
-/** Waits for the reads in progress (tests). */
-export async function fragileIdle(): Promise<void> {
-  await Promise.allSettled([...running.values()]);
-}
-
-/** Tests. */
-export function resetFragile(): void {
-  memory.clear();
-  running.clear();
-  failed.clear();
-  via.clear();
-  warming.clear();
-  tops.clear();
 }

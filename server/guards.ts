@@ -1,20 +1,13 @@
 import type { PaseoApi } from "./paseo";
 import { track } from "./track";
-import { CHECKPOINT_META, DELEGATED_BY, GUARD_DONE_META, GUARD_KIND, readGuardDone, type FaroValues } from "../shared/contracts";
-import { vendorOf } from "../shared/router";
-import { firstRequest, latestExchange } from "./timeline";
+import { CHECKPOINT_META, DELEGATED_BY, GUARD_KIND, type FaroValues } from "../shared/contracts";
 import {
-  STEERS,
   Strikes,
   TOUCH_WINDOW_MS,
   Thrash,
   checkKey,
-  coordinatePrompt,
   escalationReason,
   overlaps,
-  PartialRewind,
-  readCheckpoint,
-  rewindTo,
   statusOf,
   takeCheckpoint,
   turnFacts,
@@ -23,11 +16,8 @@ import {
 } from "./guard";
 import { normPath } from "../shared/path";
 import { knownRun } from "../shared/together";
-import { git } from "./git";
-import { invalidateCheck } from "./check";
 import { runsOf, treeOf } from "./lab";
 import type { TurnEntry } from "./turns";
-import { recordSwitch } from "./modellog";
 
 type HookAgent = {
   id: string;
@@ -61,12 +51,6 @@ export function isPostGreenLoop(command: string | null | undefined): boolean {
   for (const m of c.match(TEMP_PATH) ?? []) if (AD_HOC.test(m)) return true;
   return SHELL_LOOP.test(c) && /\bdo\b/.test(c) && RUNS_SOMETHING.test(c);
 }
-
-/** How an escalated thread is placed: the strongest lane free for this kind of task, away from `avoid`. */
-export type EscalateRoute = (
-  paseo: PaseoApi,
-  input: { kind: string; cwd: string; avoidVendors: string[] },
-) => Promise<{ config: Record<string, unknown>; metadata: Record<string, string>; label: string } | null>;
 
 /**
  * The post-green guard: the files a turn's passing check was run on, remembered per folder. Once
@@ -165,16 +149,6 @@ export class Guards {
   private raised = new Set<string>();
   /** The trees each folder's check last passed on, for the post-green guard. */
   readonly green = new GreenState();
-  /** Per agent: the last write to its done marks, so two marks in a row both land. */
-  private marking = new Map<string, Promise<void>>();
-  private readonly route: EscalateRoute | null;
-  /** Faro's settings, for the switch line an escalation leaves (set by the entry). */
-  valuesOf: () => Promise<FaroValues | null> = async () => null;
-
-  constructor(route: EscalateRoute | null = null) {
-    this.route = route;
-  }
-
   /** Threads report to whoever delegated them; Faro's own seats and candidates are left alone. */
   private parentOf(agent: HookAgent): string | null {
     const by = agent.metadata?.[DELEGATED_BY];
@@ -358,145 +332,6 @@ export class Guards {
     if (data.variant === "thrash") track.mark(agentId, "loop");
     else if (data.variant === "escalate" && data.otherId) track.mark(data.otherId, "escalated");
     await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: `guard-${data.variant}-${data.at}`, kind: GUARD_KIND, version: 1, data });
-  }
-
-  /** A card's button, or Rewind from the panel. A card that worked is marked done on its agent. */
-  async act(
-    paseo: PaseoApi,
-    input: { agentId: string; action: "premise" | "rethink" | "escalate" | "coordinate" | "rewind" | "dismiss"; otherId?: string | null; at?: string },
-  ): Promise<{ ok: boolean; message: string; agentId?: string | null }> {
-    if (input.action === "dismiss") {
-      if (!input.at) return { ok: false, message: "No card to dismiss." };
-      await this.markDone(paseo, input.agentId, `x:${input.at}`);
-      return { ok: true, message: "Dismissed." };
-    }
-    const result = await this.run(paseo, { ...input, action: input.action });
-    if (result.ok && input.at) await this.markDone(paseo, input.agentId, input.at).catch((error) => console.error("Faro: guard mark:", error));
-    return result;
-  }
-
-  /** Read, add and write the agent's marks, one write at a time per agent. */
-  private markDone(paseo: PaseoApi, agentId: string, at: string): Promise<void> {
-    const write = async () => {
-      const ref = paseo.agents.ref(agentId);
-      const agent = (await ref.refresh())?.agent as { metadata?: Record<string, unknown> | null } | undefined;
-      const done = readGuardDone(agent?.metadata?.[GUARD_DONE_META]).filter((x) => x !== at);
-      await ref.setMetadata({ [GUARD_DONE_META]: [...done, at].slice(-20) });
-    };
-    const next = (this.marking.get(agentId) ?? Promise.resolve()).then(write, write);
-    const settled = next.catch(() => undefined);
-    this.marking.set(agentId, settled);
-    void settled.then(() => {
-      if (this.marking.get(agentId) === settled) this.marking.delete(agentId);
-    });
-    return next;
-  }
-
-  private async run(
-    paseo: PaseoApi,
-    input: { agentId: string; action: "premise" | "rethink" | "escalate" | "coordinate" | "rewind"; otherId?: string | null },
-  ): Promise<{ ok: boolean; message: string; agentId?: string | null }> {
-    const ref = paseo.agents.ref(input.agentId);
-    if (input.action === "premise" || input.action === "rethink") {
-      await ref.send(STEERS[input.action], { activeTurnBehavior: "steer" });
-      this.thrash.forget(input.agentId);
-      return { ok: true, message: input.action === "premise" ? "Asked it to attack the premise." : "Asked it to stop and rethink." };
-    }
-    if (input.action === "escalate") {
-      if (!input.otherId) return { ok: false, message: "No thread to escalate." };
-      return this.escalate(paseo, input.agentId, input.otherId);
-    }
-    if (input.action === "coordinate") {
-      const other = input.otherId ? this.touches.get(input.otherId) : undefined;
-      const mine = this.touches.get(input.agentId);
-      const shared = other && mine ? other.files.filter((f) => mine.files.includes(f)) : (other?.files ?? []);
-      await ref.send(coordinatePrompt([{ title: other?.title ?? "another agent", files: shared }]), { activeTurnBehavior: "steer" });
-      return { ok: true, message: "Asked it to coordinate before editing those files again." };
-    }
-    const agent = (await ref.refresh())?.agent as { status?: string; cwd?: string; metadata?: Record<string, unknown> | null } | undefined;
-    if (agent?.status === "running" || agent?.status === "initializing") return { ok: false, message: "Stop the agent first: it is still working." };
-    const cp = readCheckpoint(agent?.metadata?.[CHECKPOINT_META]);
-    if (!cp) return { ok: false, message: "No checkpoint for this agent yet." };
-    // A checkpoint names the folder it was taken in; never reset a different repo from a moved or forged mark.
-    if (agent?.cwd && normPath(agent.cwd) !== normPath(cp.cwd)) {
-      await ref.setMetadata({ [CHECKPOINT_META]: null }).catch(() => undefined);
-      return { ok: false, message: "That checkpoint belongs to another folder." };
-    }
-    try {
-      const message = await rewindTo(cp);
-      await ref.setMetadata({ [CHECKPOINT_META]: null });
-      invalidateCheck(cp.cwd);
-      this.thrash.forget(input.agentId);
-      return { ok: true, message };
-    } catch (error) {
-      // Past the reset the tree has moved: this checkpoint can't be applied again as it was.
-      if (error instanceof PartialRewind) {
-        await ref.setMetadata({ [CHECKPOINT_META]: null }).catch(() => undefined);
-        invalidateCheck(cp.cwd);
-        this.thrash.forget(input.agentId);
-        return { ok: false, message: `Rewound only partly. ${error.message}` };
-      }
-      return { ok: false, message: `Rewind failed: ${error instanceof Error ? error.message : String(error)}` };
-    }
-  }
-
-  /**
-   * Starts the thread again on the strongest free model, under the same parent: its original task,
-   * what the first attempt answered, and the current diff. Falls back to asking the parent to
-   * re-delegate when Faro can't route it itself.
-   */
-  private async escalate(paseo: PaseoApi, parentId: string, threadId: string): Promise<{ ok: boolean; message: string; agentId?: string | null }> {
-    type ThreadAgent = { title?: string | null; cwd?: string; workspaceId?: string | null; provider?: string; model?: string | null; status?: string; metadata?: Record<string, unknown> | null };
-    const thread = (await paseo.agents.ref(threadId).refresh())?.agent as ThreadAgent | undefined;
-    if (!thread?.cwd) return { ok: false, message: "That thread is gone." };
-    // The card may be pressed after the thread was resumed: escalating it again would run the task twice.
-    if (thread.status === "running" || thread.status === "initializing") return { ok: false, message: "That thread is still working: stop it before escalating." };
-    const title = thread.title?.trim() || threadId.slice(0, 8);
-    const stat = (await git(thread.cwd, ["diff", "--stat", "HEAD"]).catch(() => "")).trim().split("\n").slice(-25).join("\n");
-    const { answer, page } = await latestExchange(paseo, threadId);
-    const task = await firstRequest(paseo, threadId, page);
-    this.strikes.clear(threadId);
-    const kind = typeof thread.metadata?.["faro.route.kind"] === "string" ? (thread.metadata["faro.route.kind"] as string) : "build";
-    // The vendor behind the model, not the runner: DeepSeek through OpenCode is DeepSeek.
-    const vendor = thread.provider ? vendorOf(thread.provider, thread.model ?? null) : "";
-    const placed = task && this.route ? await this.route(paseo, { kind, cwd: thread.cwd, avoidVendors: vendor ? [vendor] : [] }).catch(() => null) : null;
-    if (!task || !placed) {
-      await paseo.agents
-        .ref(parentId)
-        .send(
-          [
-            `The delegated thread "${title}" needs a stronger model.`,
-            `Re-delegate the same task with faro_delegate and escalate: true${vendor ? `, avoid: ["${vendor}"]` : ""}. Pass it the thread's last answer and the current diff, and say what the first attempt got wrong.`,
-            stat ? `Current diff:\n${stat}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n"),
-          { activeTurnBehavior: "steer" },
-        );
-      return { ok: true, message: "Asked the parent to re-delegate on the strongest model.", agentId: null };
-    }
-    const prompt = [
-      task,
-      "",
-      "## A first attempt fell short",
-      `Another model tried this and stopped. Its last answer:\n${(answer ?? "(no answer)").slice(0, 3000)}`,
-      stat ? `\nThe working tree now (git diff --stat):\n${stat}` : "",
-      "\nStart from what is already there: check what it got wrong before changing anything.",
-    ].join("\n");
-    const options = {
-      config: placed.config as never,
-      prompt,
-      title: `↑ ${title}`.slice(0, 70),
-      parent: parentId,
-      metadata: { ...placed.metadata, [DELEGATED_BY]: parentId, "faro.escalatedFrom": threadId },
-    };
-    const child = thread.workspaceId ? await paseo.workspaces.ref(thread.workspaceId).agents.create(options) : await paseo.agents.create({ ...options, cwd: thread.cwd });
-    // The new thread's chat says where it came from (modellog.ts; off with the setting).
-    const from = thread.model ?? thread.provider ?? "";
-    void this.valuesOf()
-      .then((values) => recordSwitch(paseo, child.id, { from, to: placed.label, why: "the guard flagged a loop" }, values))
-      .catch(() => undefined);
-    return { ok: true, message: `Escalated to ${placed.label}.`, agentId: child.id };
   }
 
   forget(agentId: string): void {

@@ -12,7 +12,7 @@ import type { PaseoApi } from "./paseo";
 import { classify, type TaskKind } from "../shared/router";
 import { ROUTE_META } from "../shared/contracts";
 import { estimateTurnCostUsd } from "../shared/prices";
-import { nudgesOf, readOutcome, scoreboard, signalOfVerdict, trackLane, trackTable, TRACK_KINDS, type LaneStat, type Outcome, type Signal, type SizeBucket } from "../shared/track";
+import { nudgesOf, readOutcome, signalOfVerdict, trackLane, trackTable, TRACK_KINDS, type LaneStat, type Outcome, type Signal, type SizeBucket } from "../shared/track";
 
 const MAX = 4000;
 const KEEP_DAYS = 180;
@@ -176,10 +176,6 @@ export class Track {
 
   nudges(now = Date.now()) {
     return nudgesOf(this.table(now));
-  }
-
-  rows(now = Date.now()): LaneStat[] {
-    return scoreboard(this.table(now));
   }
 
   count(): number {

@@ -141,13 +141,33 @@ export const planPath = (p: string): string => {
   return normPath(out);
 };
 
-/** Two lists of paths share a file: the same path, or one inside the other's folder. */
+/**
+ * The folder a plan path covers, for comparing: a glob counts from its fixed leading folder
+ * (`src/**`, `src/*.ts` → `src`), and `.`, `./`, `*`, `**` are the whole repo (""). null: no path at
+ * all. A planner writes globs and `.` for "everything here"; compared literally they matched nothing.
+ * `literalBrackets`: `[` and `{` stay part of the name (a route folder like `app/[slug]/`), for the scope
+ * gate, where reading them as a glob would widen a step to the whole parent folder.
+ */
+export const scopeOf = (raw: string, literalBrackets = false): string | null => {
+  if (!raw.trim()) return null;
+  let p = planPath(raw);
+  if (p === ".") return "";
+  const glob = p.search(literalBrackets ? /[*?]/ : /[*?[{]/);
+  if (glob >= 0) {
+    const head = p.slice(0, glob);
+    const cut = head.lastIndexOf("/");
+    p = cut < 0 ? "" : head.slice(0, cut);
+  }
+  return p;
+};
+
+/** Two lists of paths share a file: the same path, or one inside the other's folder (a glob or `.` counts as its folder). */
 export const overlapPaths = (a: readonly string[], b: readonly string[]): boolean =>
   a.some((x) => {
-    const p = planPath(x);
-    return b.some((y) => {
-      const q = planPath(y);
-      return !!p && !!q && (p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`));
+    const p = scopeOf(x);
+    return p !== null && b.some((y) => {
+      const q = scopeOf(y);
+      return q !== null && (p === "" || q === "" || p === q || p.startsWith(`${q}/`) || q.startsWith(`${p}/`));
     });
   });
 

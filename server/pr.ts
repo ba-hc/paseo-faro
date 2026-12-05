@@ -105,19 +105,22 @@ async function unresolvedThreads(cwd: string, url: string): Promise<ReviewThread
   }
 }
 
-/** The PR for the folder's current branch, or why there is none. */
-export async function prStatus(cwd: string): Promise<PrStatus> {
-  const view = await gh(cwd, ["pr", "view", "--json", "number,url,title,state,isDraft,mergeable,reviewDecision,headRefName,headRefOid,statusCheckRollup"]);
+/** The PR for the folder's current branch, or why there is none. `run` is the GitHub CLI call (tests give their own). */
+export async function prStatus(cwd: string, run: typeof gh = gh): Promise<PrStatus> {
+  const view = await run(cwd, ["pr", "view", "--json", "number,url,title,state,isDraft,mergeable,reviewDecision,headRefName,headRefOid,statusCheckRollup"]);
   const watch = watches()[norm(cwd)];
   const watching = watch ? { attempts: watch.attempts, max: watch.max } : null;
   if (!view.ok) {
     const err = view.stderr;
+    // No PR, or no GitHub remote for one to live on: nothing to show, not an error. Asked first: gh's own
+    // "none of the git remotes…" line ends with "gh auth login", and the no-PR line quotes the branch name.
+    const nothing = /no pull requests? found|no git remotes|none of the git remotes|not a git repository/i.test(err);
     const reason = view.missing
       ? GH_MISSING
-      : /auth|login/i.test(err)
-        ? "gh isn't signed in: run gh auth login on the host."
-        : /no pull requests? found/i.test(err)
-          ? null
+      : nothing
+        ? null
+        : /not logged in|not logged into|authentication required|bad credentials|http 401|gh auth login/i.test(err)
+          ? "gh isn't signed in: run gh auth login on the host."
           : err.split("\n")[0]?.slice(0, 200) || "No pull request.";
     return { available: !reason || /no pull/i.test(reason), reason, pr: null, checks: EMPTY_CHECKS, threads: [], watching };
   }

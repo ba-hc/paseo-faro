@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { projectConfig, type WorktreeSetup } from "./project";
 import { runShell, type ShellRun } from "./shell";
 import { faroState } from "./state";
+import { realUnder } from "./trust";
 import { normPath } from "../shared/path";
 
 const STATE_KEY = "worktrees";
@@ -107,12 +108,17 @@ async function copyListed(source: string, dest: string, files: readonly string[]
   const copied: string[] = [];
   const missing: string[] = [];
   for (const rel of files) {
-    const from = join(source, rel);
-    const to = join(dest, rel);
     try {
+      // Resolved through symlinks on both ends: a linked folder in the repo that points elsewhere
+      // (`config -> ~/.ssh`) must not read a file from outside it, or write one outside the worktree.
+      const [from, to] = await Promise.all([realUnder(source, rel), realUnder(dest, rel)]);
+      if (!from || !to) {
+        missing.push(rel);
+        continue;
+      }
       // lstat, not stat: a `.env.local` that is a link to your keys is not a file to copy into a
       // worktree an agent can read and commit. (The same rule boot.ts's copy has.)
-      const info = await lstat(from);
+      const info = await lstat(join(source, rel));
       if (!info.isFile() || info.size > COPY_MAX_BYTES) {
         missing.push(rel);
         continue;

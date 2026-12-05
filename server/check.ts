@@ -7,9 +7,11 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { normPath } from "../shared/path";
+import { vacuousRun } from "../shared/vacuous";
+import { git } from "./git";
 import { runShell } from "./shell";
 import { CONFIG_FILE, parseProjectConfig, projectConfig, type ProjectConfig } from "./project";
-import { COMMAND_FILE_MAX_BYTES, allowedCheck, safeCommand, trustGeneration, trustState, type TrustState } from "./trust";
+import { allowedCheck, safeCommand, trustGeneration, trustState, type TrustState } from "./trust";
 
 /**
  * `detected`: Faro found it in the repo's own build files (package.json, a Makefile, Cargo.toml…)
@@ -27,6 +29,9 @@ const CACHE_MS = 2 * 60 * 1000;
 const TRUST_MS = 5_000;
 /** `stamp`: the size and mtime of every file detection reads, so an edit to one is seen at once. */
 const cache = new Map<string, { at: number; stamp: string; hot: string; value: Check | null }>();
+/** Whether a folder tracks test files (`hasTestFiles`), for a minute: gates call `runCheck` often. */
+const TEST_FILES_MS = 60_000;
+const testFiles = new Map<string, { at: number; has: boolean }>();
 
 /** Scripts in the order that best means "the whole check". */
 const SCRIPT_ORDER = ["verify", "check", "validate", "ci", "test", "typecheck"];
@@ -97,8 +102,13 @@ async function stampOf(cwd: string): Promise<string> {
 
 /** Forget the cached check of `cwd` (or of every folder), so the next read detects it again. */
 export function invalidateCheck(cwd?: string): void {
-  if (cwd) cache.delete(normPath(cwd));
-  else cache.clear();
+  if (cwd) {
+    cache.delete(normPath(cwd));
+    testFiles.delete(normPath(cwd));
+  } else {
+    cache.clear();
+    testFiles.clear();
+  }
 }
 const TARGET_ORDER = ["verify", "check", "test"];
 
@@ -265,6 +275,17 @@ export async function runnableCheck(cwd: string): Promise<Check | null> {
   return (await allowedCheck(cwd)) === check.command ? check : null;
 }
 
+/**
+ * Whether Faro may run this repo's own code on its own initiative (a reviewer's `npm test` repro):
+ * the same rule as `runnableCheck`. A repo with no .faro files is not trusted by that alone, since
+ * the command is model-written and the script behind it is the repo's.
+ */
+export async function mayRunRepoCode(cwd: string): Promise<boolean> {
+  const state = await trustState(cwd);
+  if (state.files.length && state.trusted) return true;
+  return (await allowedCheck(cwd)) !== null;
+}
+
 async function isMonorepo(cwd: string, pkg: { workspaces?: unknown }): Promise<boolean> {
   if (Array.isArray(pkg.workspaces) || (pkg.workspaces && typeof pkg.workspaces === "object")) return true;
   for (const f of MONOREPO_FILES) if (await exists(join(cwd, f))) return true;
@@ -397,14 +418,72 @@ export function checkNote(check: Check, full: string | null = null): string {
   ].join("\n");
 }
 
-export type CheckRun = { command: string | null; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean };
+/** `vacuous`: why a check that exited 0 doesn't count as green: its test runner ran no tests, in a repo that has test files. */
+export type CheckRun = { command: string | null; ok: boolean; code: number | null; output: string; ms: number; timedOut: boolean; vacuous?: string };
+
+/**
+ * Files whose names say "test" (a runner may find none of them, which `vacuousRun` reads). Glob
+ * pathspecs below the folder, case-insensitive as `Tests/` is common. Prose and data under `spec/` or
+ * `test/` (a Markdown spec, a JSON fixture) are not tests, so a greenfield repo with only those is not
+ * held to "ran no tests".
+ */
+const TEST_FILE_PATHSPECS = [
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/*_test.*",
+  "**/test_*.py",
+  "**/tests/**",
+  "**/test/**",
+  "**/__tests__/**",
+  "**/spec/**",
+  ...["md", "mdx", "txt", "json", "jsonc", "yml", "yaml", "toml", "snap", "html", "csv", "svg", "png", "jpg", "jpeg", "gif"].map((ext) => `:(exclude,icase,glob)**/*.${ext}`),
+].map((p) => (p.startsWith(":") ? p : `:(icase,glob)${p}`));
+
+/**
+ * Whether the folder tracks any test file (`git ls-files`, so staged work counts and the repo's
+ * ignore rules apply), or null when git can't say: not a repository, a failure, an enormous answer.
+ * Null is never a reason to fail a check. Cached a minute; `invalidateCheck` drops it.
+ */
+export async function hasTestFiles(cwd: string, now = Date.now()): Promise<boolean | null> {
+  if (!cwd || !isAbsolute(cwd)) return null;
+  const key = normPath(cwd);
+  const hit = testFiles.get(key);
+  if (hit && now >= hit.at && now - hit.at < TEST_FILES_MS) return hit.has;
+  let has: boolean;
+  try {
+    has = (await git(cwd, ["ls-files", "--", ...TEST_FILE_PATHSPECS])).trim().length > 0;
+  } catch {
+    return null;
+  }
+  testFiles.set(key, { at: now, has });
+  if (testFiles.size > 100) testFiles.delete(testFiles.keys().next().value as string);
+  return has;
+}
+
+/**
+ * A check that exited 0 but whose test runner ran no tests is not green, when the repo has tests:
+ * every gate trusts `ok`, and an empty run (a misconfigured glob, a filter that matched nothing, test
+ * files deleted) would pass them all. A repo with no test files yet (a swarm scaffolding a project)
+ * and an answer that can't be trusted are left as they were: `raw` is null when not all of the output
+ * was kept, and `hasTests` null means git couldn't say. `hasTests` is only asked when the output looks
+ * vacuous, so a normal green run costs no git call. Pure apart from that call, for tests.
+ */
+export async function judgeVacuous(run: CheckRun, raw: string | null, hasTests: () => Promise<boolean | null>): Promise<CheckRun> {
+  if (!run.ok || raw === null) return run;
+  const reason = vacuousRun(raw);
+  if (!reason) return run;
+  const tests = await hasTests().catch((): null => null);
+  if (!tests) return run;
+  const note = `Faro: the check passed but ran no tests (${reason}), though this repo has test files, so it doesn't count as green.`;
+  return { ...run, ok: false, vacuous: reason, output: `${note}\n${run.output}` };
+}
 
 const RUN_TIMEOUT_MS = 5 * 60_000;
 const OUTPUT_TAIL = 6000;
 /** Output kept while it runs; only the tail is returned. */
 const KEEP = 256 * 1024;
 const running = new Map<string, Promise<CheckRun>>();
-/** The latest finished run per folder, for "Attach last check failure" and Insights. */
+/** The latest finished run per folder, for "Attach last check failure". */
 const lastRuns = new Map<string, CheckRun & { at: string }>();
 
 export function lastCheckRun(cwd: string): (CheckRun & { at: string }) | null {
@@ -454,9 +533,11 @@ export function runCheck(cwd: string, opts: { asked?: boolean } = {}): Promise<C
         return undefined;
       }
     });
-    // runShell: its own process tree, stopped whole on timeout, only the cleaned tail kept.
-    const run = await runShell(cwd, check.command, { timeoutMs: RUN_TIMEOUT_MS, keep: KEEP, tail: OUTPUT_TAIL });
-    const result = { ...run, command: check.command };
+    // runShell: its own process tree, stopped whole on timeout, only the cleaned tail kept. The raw
+    // output comes along only for `judgeVacuous`: the cleaned tail folds a runner's summary away.
+    const { raw, ...run } = await runShell(cwd, check.command, { timeoutMs: RUN_TIMEOUT_MS, keep: KEEP, tail: OUTPUT_TAIL, withRaw: true });
+    // Over KEEP bytes the start was cut off: a package's summary may be missing, so no verdict.
+    const result = await judgeVacuous({ ...run, command: check.command }, raw !== undefined && raw.length < KEEP ? raw : null, () => hasTestFiles(cwd));
     watching.forEach((o, i) => {
       try {
         o.done(cwd, result, started[i]);

@@ -67,12 +67,11 @@ export function registerArchiveHook(ctx: FaroContext, services: FaroServices, ru
       .then((a) => (a ? arena.arenaDone(a, paseo) : undefined))
       .catch((error) => console.error("Faro: arena:", error));
     services.limits.cancel(agent.id, paseo);
-    services.councils.forget(agent.id);
+    services.councils.forget(agent.id, paseo);
     services.restarts.forget(agent.id);
     services.guards.forget(agent.id);
     services.claims.release(agent.id);
     services.spend.forget(agent.id);
-    services.visual.forget(agent.id);
     for (const siblings of runtime.threads.values()) siblings.delete(agent.id);
   });
 }

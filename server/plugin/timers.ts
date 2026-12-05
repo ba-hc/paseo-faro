@@ -1,4 +1,4 @@
-/** The two intervals: a digest tick every ten minutes and the minute's schedules, harvest and PR work. */
+/** The two intervals: a digest tick every ten minutes and the minute's schedules and PR work. */
 
 import { readFleet as loadFleet } from "../fleet";
 import type { FaroContext } from "./context";
@@ -38,11 +38,6 @@ export function startTimers(ctx: FaroContext, services: FaroServices, maintenanc
       .valuesOrNull()
       .then((current) => services.schedules.tick(paseo, current))
       .catch((error) => console.error("Faro: schedules:", error));
-    // 1.13 H: with Use quota that would expire on, a plan about to reset with plenty left takes the oldest Someday task.
-    void ctx
-      .valuesOrNull()
-      .then((current) => wires.harvest.tick(paseo, current))
-      .catch((error) => console.error("Faro: harvest:", error));
     if (minute % 2 === 0) void services.prWatch.tick(paseo).catch((error) => console.error("Faro: PR watch:", error));
     // Snoozes "after the checks" and "when #N merges".
     void services.interrupts.tickPrs(paseo).catch((error) => console.error("Faro: snooze PR:", error));

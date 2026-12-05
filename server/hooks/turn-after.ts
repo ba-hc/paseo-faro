@@ -7,9 +7,8 @@ import { asksUser } from "../../shared/recap";
 import { redactSecrets } from "../../shared/redact";
 import { FAILED_META } from "../../shared/waiting";
 import { doneNote, failNote, finishPushOn, quietFinish } from "../done";
-import { checksHandover, isSilentOrchestrator, orchestratorHandover, reviewHandover, settleChecksTrack, sizeBucketOfAgent } from "../fleet";
+import { checksHandover, clearExhaustedFor, isSilentOrchestrator, orchestratorHandover, reviewHandover, settleChecksTrack, sizeBucketOfAgent } from "../fleet";
 import { invalidateGitCache } from "../git";
-import { recordTurnEnd } from "../handback";
 import { invalidateCheck } from "../check";
 import { isLimitError } from "../limits";
 import { clearTurnEnding, markTurnEnding, onQueueTurn } from "../queue";
@@ -21,7 +20,6 @@ import type { FaroContext } from "../plugin/context";
 import type { FaroMaintenance } from "../plugin/maintenance";
 import type { FaroRuntime } from "../plugin/runtime";
 import type { FaroServices } from "../plugin/services";
-import type { Wires } from "../plugin/wires";
 import type { FaroArena } from "./arena";
 import type { LateWires } from "./open";
 
@@ -98,8 +96,13 @@ export function registerTurnAfterHook(
     runtime.stampCwd(paseo, agent);
     // A snooze "until its next turn ends" wakes now, and that notice stands in for the finish's.
     const snoozedBefore = services.interrupts.isSnoozed(agent.id);
-    if (outcome.kind === "completed") services.interrupts.event(paseo, agent.id, "ended");
-    else if (outcome.kind === "failed") services.interrupts.event(paseo, agent.id, "failed");
+    if (outcome.kind === "completed") {
+      services.interrupts.event(paseo, agent.id, "ended");
+      // A turn that went through proves the lane's quota works: whatever marked it out stops, and
+      // the thread's run of passing rate limits is over.
+      clearExhaustedFor(agent.provider, (agent as { model?: string | null }).model ?? null);
+      services.limits.completed(agent.id);
+    } else if (outcome.kind === "failed") services.interrupts.event(paseo, agent.id, "failed");
     if (outcome.kind === "completed") {
       void ctx
         .valuesOrNull()
@@ -114,33 +117,22 @@ export function registerTurnAfterHook(
             return;
           }
           void services.guards.after(paseo, agent, outcome, entries, current).catch((error) => console.error("Faro: guard:", error));
-          // 1.12 F: evidence under the answer, hard checks, PR care.
-          void wires.review.afterTurn(paseo, agent, turnId, entries, current).catch((error) => console.error("Faro: review:", error));
-          // 1.12 C: which threads edited the same files.
-          wires.mission.afterTurn(agent, entries);
           const recap = await recordTurn(paseo, agent, turnId, current, mine);
           // 1.13 turn: features that read a finished turn (entries and recap are already read).
           // A swarm worker's record comes from Faro's own look at its step (server/hive.ts), so it isn't counted twice.
           const hiveWorker = (agent.metadata?.[HIVE_META] as { role?: unknown } | undefined)?.role === "worker";
           if (current?.learnRouting !== false && !hiveWorker) void track.turn(paseo, agent, entries, undefined, trackSignals(agent.metadata)).catch((error) => console.error("Faro: track:", error));
-          // 1.13 R: the workspace whose agent just finished is read again for collisions (about 20 s later).
-          wires.radar.afterTurn(paseo, agent, current);
-          // 1.13 P: with "Prove after turns" on, a turn that changed tests and code is proven in the background.
-          wires.lab.afterTurn(paseo, agent, turnId, current);
           // 1.13 M: what this turn asked and found goes into the project's memory (nothing waits on it).
           void wires.memory.afterTurn(agent, turnId, entries, recap, current).catch((error) => console.error("Faro: memory:", error));
           // 1.13 T: the legs this turn's calls added; a turn that completed all three without asking tells you once.
           void services.taint.turn(paseo, agent, entries, current).catch((error) => console.error("Faro: rule of two:", error));
           if (!agent.background) {
-            // Hand back works with the main agent; threads don't need a snapshot every turn.
-            if (!agent.parentAgentId) void recordTurnEnd(paseo, agent).catch((error) => console.error("Faro: turn end:", error));
             void onQueueTurn(paseo, agent, "completed", asksUser(recap)).catch((error) => console.error("Faro: queue:", error));
-            void services.visual.after(paseo, agent).catch((error) => console.error("Faro: visual:", error));
+            // PR care: the "waiting on checks / review" line after a turn on a branch with a watched PR.
+            void wires.pr.afterTurn(paseo, agent).catch((error) => console.error("Faro: pr care:", error));
             if (!quietFinish(agent)) ctx.fire({ event: "onTurnAfter", cwd: agent.cwd ?? "", title: `${agent.title ?? "An agent"} finished`, detail: recap?.gist ?? undefined, agentId: agent.id, ok: true });
           }
           if (agent.metadata?.[SCHEDULE_META]) void services.schedules.settle(paseo, agent).catch((error) => console.error("Faro: schedule:", error));
-          // 1.13 H: a Someday run is archived when it changed nothing, checked when it did.
-          if (agent.metadata?.["faro.harvest"]) void wires.harvest.settle(paseo, agent).catch((error) => console.error("Faro: harvest:", error));
           // 1.20: a mid-tier judge that ended unsure hands the arena to a stronger one.
           if (agent.metadata?.["faro.arena"]) void arena.judgeTurn(paseo, agent).catch((error) => console.error("Faro: second judge:", error));
           if (!current || quietFinish(agent) || snoozedBefore) return;
@@ -172,7 +164,6 @@ export function registerTurnAfterHook(
     }
     if (outcome.kind !== "completed" && !agent.background) {
       void onQueueTurn(paseo, agent, outcome.kind, false).catch((error) => console.error("Faro: queue:", error));
-      services.visual.forget(agent.id);
     }
     // A subagent's work ends with its turn: its claims go back.
     if (typeof agent.metadata?.[DELEGATED_BY] === "string" && agent.cwd) services.claims.release(agent.id, agent.cwd);

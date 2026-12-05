@@ -205,8 +205,3 @@ export function resetDecider(): void {
   downUntil.go = 0;
   downUntil.gemini = 0;
 }
-
-/** Whether a key for `mode` is on this machine (env or OpenCode's own login). No network call. */
-export async function hasDeciderKey(mode: Exclude<Decider, "off">): Promise<boolean> {
-  return !!(await keyFor(mode));
-}

@@ -1,12 +1,9 @@
-import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 /**
- * "Lines no test ran" (Faro 1.15): the calls the Checks tab makes to the daemon. The daemon runs the
- * folder's coverage command once in a throwaway copy, only on your tap, and says which of the lines
- * the change added never ran. The command is detected on the daemon (from the trusted
- * .faro/config.json, or from the repo's own files) and never taken from a client. The pure logic is
- * in shared/coverage.ts.
+ * "Lines no test ran" (Faro 1.15): the shape of the last coverage result for a folder. The daemon
+ * runs the folder's coverage command once in a throwaway copy and says which of the lines the change
+ * added never ran. The pure logic is in shared/coverage.ts.
  */
 
 const verdict = z.enum(["covered", "gaps", "not-measured", "no-lines", "no-command", "inconclusive"]);
@@ -52,51 +49,3 @@ export const coverageRecord = z.object({
 });
 
 export type CoverageResult = z.output<typeof coverageRecord>;
-
-/** A run under way: what it is doing now (a code the client words), and whether a Stop was asked. */
-export const coverageJob = z.object({
-  startedAt: z.string(),
-  step: z.object({ code: z.string().max(20), n: z.number().int().min(0), of: z.number().int().min(0) }),
-  stopping: z.boolean(),
-});
-
-/** What the Checks tab shows, read each couple of seconds while a run is under way. */
-export const coverageState = defineRpc({
-  name: "faro.coverage.state",
-  input: z.object({ cwd: z.string(), agentId: z.string().nullable().optional() }),
-  output: z.object({
-    /** The command Faro would run here and the report it reads, as Faro finds them. Shown before you tap. */
-    setup: z.object({ command: z.string(), report: z.string(), source: z.string() }).nullable(),
-    /** Why there is none, in a sentence. */
-    why: z.string().nullable(),
-    /** Turns Faro kept for this folder: with some, "Last turn" is a choice. */
-    turns: z.number().int().min(0),
-    job: coverageJob.nullable(),
-    result: coverageRecord.nullable(),
-  }),
-});
-
-/** Starts the measuring in the background. `turn`: what the lead's last turn changed; `branch`: everything since the branch forked. */
-export const coverageRun = defineRpc({
-  name: "faro.coverage.run",
-  input: z.object({ cwd: z.string(), agentId: z.string().nullable().optional(), scope: z.enum(["turn", "branch"]) }),
-  output: z.object({ ok: z.boolean(), message: z.string() }),
-});
-
-/** Stops the run now: the command in progress is killed and the copy is removed. */
-export const coverageStop = defineRpc({
-  name: "faro.coverage.stop",
-  input: z.object({ cwd: z.string() }),
-  output: z.object({ ok: z.boolean(), message: z.string() }),
-});
-
-/**
- * Sends the lead the lines that never ran, asking for tests that run them. The text is built on
- * the daemon from the stored result, never taken from the client. It goes in at once, or at the end
- * of the turn when the agent is working (the same queue Fix and the lab's Tell use).
- */
-export const coverageTell = defineRpc({
-  name: "faro.coverage.tell",
-  input: z.object({ cwd: z.string(), agentId: z.string() }),
-  output: z.object({ ok: z.boolean(), message: z.string(), queued: z.boolean() }),
-});

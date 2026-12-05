@@ -370,7 +370,7 @@ export async function readArena(arena: Arena): Promise<ArenaRead> {
     2,
   );
   const summaries = await Promise.all(candidates.map((c) => gitSummary(c.cwd)));
-  const rows = await Promise.all(
+  const read = await Promise.all(
     candidates.map(async (c, i): Promise<ArenaRow> => {
       const run = checks[i] ?? null;
       const tree = await treeOf(c.cwd).catch(() => null);
@@ -383,6 +383,9 @@ export async function readArena(arena: Arena): Promise<ArenaRead> {
       };
     }),
   );
+  // The pre-pass picks a winner without a judge: a candidate whose turn failed half-way is never that, even when
+  // its partial change passes the check. It stays in `candidates`, `checks` and `summaries`, so a judge still sees it.
+  const rows = read.filter((_, i) => candidates[i]!.state !== "failed");
   return { candidates, checks, summaries, rows, base };
 }
 

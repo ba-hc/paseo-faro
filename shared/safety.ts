@@ -33,9 +33,6 @@ export function entropy(text: string): number {
 /** Keys of the decisions kept for these findings. A skipped test has no prefix (`path\0text`, as in 1.12). */
 export const KEY_SECRET = "secret:";
 export const KEY_HIDDEN = "hidden:";
-export const KEY_DEP = "dep:";
-export type KeyKind = "skip" | "secret" | "hidden" | "dep";
-export const keyKind = (key: string): KeyKind => (key.startsWith(KEY_SECRET) ? "secret" : key.startsWith(KEY_HIDDEN) ? "hidden" : key.startsWith(KEY_DEP) ? "dep" : "skip");
 
 type Part = { text: string; keep?: boolean };
 
@@ -66,24 +63,6 @@ function windowed(text: string, at: number, max = 160): string {
 // ── 1. Secrets in the diff ─────────────────────────────────────────────────────────────────────
 
 export type SecretKind = "aws-key" | "aws-secret" | "github" | "openai" | "anthropic" | "slack" | "slack-webhook" | "google" | "stripe" | "npm" | "gitlab" | "private-key" | "jwt" | "generic";
-
-/** The words a row uses for each kind, after "Looks like"; the client translates them. */
-export const SECRET_LABEL: Readonly<Record<SecretKind, string>> = {
-  "aws-key": "an AWS access key",
-  "aws-secret": "an AWS secret key",
-  github: "a GitHub token",
-  openai: "an OpenAI key",
-  anthropic: "an Anthropic key",
-  slack: "a Slack token",
-  "slack-webhook": "a Slack webhook",
-  google: "a Google API key",
-  stripe: "a Stripe live key",
-  npm: "an npm token",
-  gitlab: "a GitLab token",
-  "private-key": "a private key",
-  jwt: "a JSON web token",
-  generic: "a secret in an assignment",
-};
 
 export type SecretFinding = {
   path: string;
@@ -586,17 +565,4 @@ export function agentFilesOf(files: readonly FileDiff[], hiddenPaths: ReadonlySe
     out.push({ path, status: f.status, notes: notes.slice(0, 12), hidden });
   }
   return out;
-}
-
-/** Everything notable in one instruction file as it is now: the same patterns, over every line and not only the added ones. */
-export function scanAgentText(path: string, text: string): AgentNote[] {
-  const lines = text.split(/\r?\n/).map((t, i) => ({ line: i + 1, text: t }));
-  const json = /\.json$/i.test(path);
-  const notes = agentLineNotes(lines, json);
-  if (json) notes.push(...agentJsonNotes(path, "{}", text));
-  for (const l of lines) {
-    const found = hiddenIn(l.text, l.line);
-    if (found.length) notes.push({ line: l.line, kind: "hidden", text: showHidden(l.text, found) });
-  }
-  return notes.slice(0, 40);
 }
