@@ -15,7 +15,7 @@ import { INTRO, LAUNCH_WINDOW_MS, WORD, claimIntro, easedRange, introLedger, int
 import { SANS, type Colors } from "./tokens";
 import { useReducedMotion } from "./ui";
 import { holdStage } from "./stage";
-import { installKeys } from "./web";
+import { hostOverlayOpen, installKeys, watchHostOverlay } from "./web";
 
 const WEB = Platform.OS === "web";
 const NATIVE_DRIVER = !WEB;
@@ -71,6 +71,8 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
     const now = Date.now();
     const ledger = introLedger(now);
     if (!enabled) return "wait";
+    // A host overlay (Paseo 0.19.1's #overlay-root) is up: its focus trap and the Modal's would fight.
+    if (hostOverlayOpen()) return "gone";
     // Taken by another copy: wait, it may be one Paseo is about to unmount (claim below decides).
     return mayPlayIntro(ledger, token, now) ? "play" : now - ledger.bornAt <= LAUNCH_WINDOW_MS ? "wait" : "gone";
   });
@@ -80,6 +82,7 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
   const sweep = useRef(new Animated.Value(0)).current;
   const out = useRef(new Animated.Value(0)).current;
   const left = useRef(false);
+  const ended = useRef(false);
   const live = useRef(true);
   const latest = useRef({ onLeave, onDone });
   useLayoutEffect(() => {
@@ -89,6 +92,10 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
   // Claim before the first paint, so a second copy of Faro (one per host) never shows a frame.
   useLayoutEffect(() => {
     if (!enabled || (phase !== "wait" && phase !== "play")) return;
+    if (hostOverlayOpen()) {
+      setPhase("gone");
+      return;
+    }
     const mine = claimIntro(introLedger(), token, Date.now());
     if (!mine) setPhase("gone");
     else if (phase === "wait") setPhase("play");
@@ -141,9 +148,10 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
       const ms = reduce ? INTRO.stillExitMs : skipped ? INTRO.skipExitMs : INTRO.exitMs;
       let done = false;
       const finish = () => {
-        if (done) return;
+        if (done || ended.current) return;
         done = true;
         if (!live.current) return;
+        ended.current = true;
         setPhase("gone");
         latest.current.onDone?.();
       };
@@ -153,6 +161,23 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
     },
     [clock, out, reduce],
   );
+
+  // A host overlay opened over it: go at once, with no exit, so the Modal never shares the screen
+  // with the host's focus trap (they would bounce focus every microtask and freeze the renderer).
+  const abort = useCallback(() => {
+    const first = !left.current;
+    left.current = true;
+    clock.stopAnimation();
+    sweep.stopAnimation();
+    out.stopAnimation();
+    release.current?.();
+    release.current = null;
+    setPhase("gone");
+    if (first) latest.current.onLeave?.();
+    if (ended.current) return;
+    ended.current = true;
+    latest.current.onDone?.();
+  }, [clock, sweep, out]);
 
   // The run: the clock drives every letter and word; the word lights up at its beat; the intro
   // leaves when the clock ends. With reduced motion, one still frame instead, then a fade.
@@ -197,6 +222,11 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
     return () => turn.stop();
   }, [reduce, showing, spin]);
 
+  useLayoutEffect(() => {
+    if (!showing) return;
+    return watchHostOverlay(abort);
+  }, [showing, abort]);
+
   // Any key skips (web; phones have no keyboard). See introSwallows for which keys it keeps.
   useEffect(() => {
     if (phase !== "play") return;
@@ -221,7 +251,7 @@ export function FaroIntro({ c, enabled, onLeave, onDone }: { c: Colors; enabled:
     [out, reduce],
   );
 
-  if (!showing) return null;
+  if (!showing || hostOverlayOpen()) return null;
 
   // 136px on a desktop window, smaller on a phone; the italic's overhang gets room on both sides.
   const size = Math.round(Math.min(136, Math.max(64, win.width * 0.28)));

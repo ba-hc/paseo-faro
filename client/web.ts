@@ -1,6 +1,7 @@
 import { createWeb, type WebApi } from "./web/create";
 
 export { createWeb, type WebApi };
+export { hostOverlayOpen, watchHostOverlay } from "./web/overlay";
 export { BOOT_IN_MS, MAIN_GLASS, PIXEL_MS, PIXEL_ORDER, SIDE_GLASS, SIDE_MARK } from "./web/types";
 export type {
   AtmosphereConfig,

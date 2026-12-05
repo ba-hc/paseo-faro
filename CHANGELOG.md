@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.26.1 — 2026-12-04
+
+A hotfix for Paseo 0.19.1, where the desktop app could freeze at startup.
+
+### Fixed
+- Paseo 0.19.1 draws its own modals, such as the plugin execution approval, into `#overlay-root` with a global focus trap. A react-native `<Modal>` brings react-native-web's `ModalFocusTrap` with it. When both were on screen they passed focus back and forth every microtask, and the Electron renderer froze at over 100 % CPU and 1 GB of RAM. The usual trigger was the startup intro.
+- `hostOverlayOpen()` and `watchHostOverlay()` (`client/web/overlay.ts`) detect a host overlay. Faro's four react-native Modals (the intro, `Popover`, the pins viewer and the screenshot lightbox) no longer open while one is up, and close at once, with no exit animation, when one appears.
+- `tests/overlay-guard.test.mjs` covers the detection and checks that every `client/*.tsx` file importing `Modal` from `react-native` uses both guards.
+
 ## 1.26.0 — 2026-12-04
 
 A four-step setup wizard, answers that draw their own tables and charts in a compact ChatGPT-web layout, and a lighter plugin: it activates in about 1 ms, highlights code in Rust/WASM instead of Shiki, and keeps memory nearly flat as worktrees multiply, with no artificial limits.

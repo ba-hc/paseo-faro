@@ -6,7 +6,7 @@ Faro is a [Paseo](https://paseo.sh) plugin for running many coding agents withou
 
 ![Home](docs/screenshots/home.png)
 
-**v1.26.0** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
+**v1.26.1** · Paseo 0.18 or later · Claude Code, Codex and OpenCode · desktop, web, iOS and Android · MIT
 
 [Why Faro](#why-faro) · [Showcase](#highlights--ui-showcase) · [Architecture](#architecture--measured-performance) · [Install](#install--first-steps) · [Commands](#slash-commands) · [Docs](#documentation)
 
@@ -128,7 +128,7 @@ Node v26.13.1 on win32-x64, with the live `faro-core.wasm` and `faro-native` 0.1
 On the machine that runs the Paseo daemon:
 
 ```bash
-paseo plugin install git:ba-hc/paseo-faro --ref v1.26.0
+paseo plugin install git:ba-hc/paseo-faro --ref v1.26.1
 ```
 
 Faro ships prebuilt, so there's nothing to build and no npm install. To update, install the new tag and run `paseo plugin reload faro`.

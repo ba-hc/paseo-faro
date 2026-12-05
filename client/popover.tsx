@@ -5,7 +5,7 @@ import { SPRING } from "./motion";
 import { placePopover, type Rect } from "./overlays";
 import { EASE_OUT, R, SANS, T, alpha, isLight, neutral, springCss, type Colors, type Hover } from "./tokens";
 import { edge, useReducedMotion } from "./ui";
-import { anchorRect } from "./web";
+import { anchorRect, hostOverlayOpen, watchHostOverlay } from "./web";
 
 /**
  * A frosted panel that floats from the control that opened it, like a macOS menu: it springs out
@@ -275,7 +275,20 @@ export function Popover({
     [v, closing, sheet, shift],
   );
 
-  if (!mounted) return null;
+  // Paseo 0.19.1's own overlays (#overlay-root) trap focus too: next to this Modal's trap they
+  // would bounce focus forever and freeze the window. One opening closes this at once.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    return watchHostOverlay(() => {
+      setMounted(false);
+      setClosing(false);
+      closeRef.current();
+    });
+  }, [mounted]);
+
+  if (!mounted || hostOverlayOpen()) return null;
 
   const light = isLight(c.surface0);
   const place: ViewStyle = frame

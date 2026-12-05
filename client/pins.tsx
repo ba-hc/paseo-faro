@@ -9,7 +9,7 @@
 import { useAgent, useComposers, useRpc, type PluginClientContext, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Image, Modal, Platform, Pressable, Text, TextInput, View, useWindowDimensions, type GestureResponderEvent, type ViewStyle } from "react-native";
 import type { z } from "zod";
 import { readShot } from "../shared/contracts";
@@ -43,7 +43,7 @@ import { useT } from "./i18n";
 import { Collapse } from "./motion";
 import { MONO, R, SANS, alpha, isLight, type Colors, type Hover, accentInk } from "./tokens";
 import { Button, Enter, Kbd, edge, useReducedMotion } from "./ui";
-import { installKeys } from "./web";
+import { hostOverlayOpen, installKeys, watchHostOverlay } from "./web";
 
 const WEB = Platform.OS === "web";
 const RATIO = 16 / 10;
@@ -738,6 +738,13 @@ function Viewer({ c, card, host, at, onClose, onStep }: { c: Colors; card: SentC
       return false;
     });
   }, [at, card.frames.length, onClose, onStep]);
+  // Paseo 0.19.1's own overlays (#overlay-root) trap focus too; with this Modal's trap they would
+  // bounce focus forever and freeze the window. So it yields to one at once, and never opens over one.
+  useLayoutEffect(() => {
+    if (at == null) return;
+    return watchHostOverlay(onClose);
+  }, [at, onClose]);
+  if (hostOverlayOpen()) return null;
   const wide = width >= 760;
   const pictureWidth = Math.max(240, Math.min(wide ? width - 360 : width - 32, ((height - 200) * 1.6) | 0, 1000));
   const ink = "#FFFFFF";

@@ -5,7 +5,7 @@
  */
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Modal, Platform, Pressable, Text, View, type GestureResponderEvent, type ViewStyle } from "react-native";
 import type { z } from "zod";
 import { VISUAL_META, visualAction, visualCard } from "../shared/contracts";
@@ -16,6 +16,7 @@ import { useTooltip } from "./motion";
 import { PinLayer, PinPanel, naturalSize, useShot, usePinEditor, type NumberedPin, type PinEditor } from "./pins";
 import { R, SANS, T, alpha, type Colors, type Hover } from "./tokens";
 import { Chip, Enter, InlineInput, PixelLoader, Segmented, Sheen, edge, listGlass, useEase } from "./ui";
+import { hostOverlayOpen, watchHostOverlay } from "./web";
 
 /** The reading column the other chat cards sit in. */
 const COLUMN = { width: "100%" as const, maxWidth: 760, alignSelf: "center" as const, paddingHorizontal: 8 };
@@ -193,6 +194,13 @@ function Lightbox({ c, shot, onClose }: { c: Colors; shot: Shown | null; onClose
     win.addEventListener("keydown", onKey, true);
     return () => win.removeEventListener?.("keydown", onKey, true);
   }, [shot, onClose]);
+  // Paseo 0.19.1's own overlays (#overlay-root) trap focus too; with this Modal's trap they would
+  // bounce focus forever and freeze the window. So it yields to one at once, and never opens over one.
+  useLayoutEffect(() => {
+    if (!shot) return;
+    return watchHostOverlay(onClose);
+  }, [shot, onClose]);
+  if (hostOverlayOpen()) return null;
   return (
     <Modal visible={!!shot} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable
