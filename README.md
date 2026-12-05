@@ -4,7 +4,7 @@
 
 Faro is a [Paseo](https://paseo.sh) plugin for running many coding agents at once. You write a task, pick a mode, and Faro routes it to the best model your subscriptions can pay for right now. It tells you when an agent needs you, and stays out of the way otherwise.
 
-**v2.0.0** · Paseo 0.18 or later (tested on 0.19.1) · Claude Code, Codex, OpenCode, Antigravity · desktop, web, iOS and Android · MIT
+**v2.0.1** · Paseo 0.18 or later (tested on 0.19.1) · Claude Code, Codex, OpenCode, Antigravity · desktop, web, iOS and Android · MIT
 
 ---
 
