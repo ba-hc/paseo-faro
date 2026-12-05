@@ -2,12 +2,25 @@
 
 ## 1.26.1 — 2026-12-04
 
-A hotfix for Paseo 0.19.1, where the desktop app could freeze at startup.
+A hotfix for Paseo 0.19.1, where the desktop app could freeze at startup, plus a router fix and a "Neon + Opus" preset for a Claude Team plan, Gemini AI Pro (Antigravity) and OpenCode Go/Free side by side.
 
-### Fixed
+### Fixed: Paseo 0.19.1 focus trap
 - Paseo 0.19.1 draws its own modals, such as the plugin execution approval, into `#overlay-root` with a global focus trap. A react-native `<Modal>` brings react-native-web's `ModalFocusTrap` with it. When both were on screen they passed focus back and forth every microtask, and the Electron renderer froze at over 100 % CPU and 1 GB of RAM. The usual trigger was the startup intro.
 - `hostOverlayOpen()` and `watchHostOverlay()` (`client/web/overlay.ts`) detect a host overlay. Faro's four react-native Modals (the intro, `Popover`, the pins viewer and the screenshot lightbox) no longer open while one is up, and close at once, with no exit animation, when one appears.
 - `tests/overlay-guard.test.mjs` covers the detection and checks that every `client/*.tsx` file importing `Modal` from `react-native` uses both guards.
+
+### Fixed: router
+- Workhorses no longer hijack quality and escalated picks. The +5 workhorse / −2 "kept for heavy work" lean on builds, reads and quick jobs now steps aside under the `quality` strategy and on escalations (a swarm's cheap escalation, which only goes one tier up, keeps it), so the cascade's Frontier rung lands on a max or ultra lane (Opus, Sol, Neon) instead of DeepSeek V4.1 Flash (`shared/router.ts`).
+- `routeOverrides` take the same `<glob>[@effort]` form as workhorses, parsed by the shared `splitHorse`/`matchesGlob` (`overrideMatch()`): `"antigravity*/*neon*"`, `"claude/claude-opus-*@xhigh"`. The pinned effort still yields to a critical job's `effortCeiling`. An explicit glob may pin an ultra lane (`"claude/claude-fable-*"`) like an exact key does; a bare provider pin (`"claude"`) still never does. A pin no available lane matches (no `agy` CLI, say) falls back to normal routing.
+- An ultra lane with its own included window (`weekly_model_fable`) at or above the reserve is no longer billed as extra credits on plans, reviews, hard bugs, the `quality` strategy or an escalation. With no such window, a provider error or the window under reserve, it keeps the −10 "pin it in settings" penalty. Harvest still never takes an ultra lane.
+
+### Neon + Opus preset
+- A fifth onboarding preset, **Neon + Opus**: Antigravity's Gemini Neon plans and designs, Fable reviews, Opus at xhigh takes hard bugs, and Opus (medium), Sonnet (xhigh), DeepSeek Flash, its $0 twin and Gemini Hydrogen build. It writes its `routeOverrides` and `routeWorkhorses`; the other presets leave yours alone. Step 2's live preview and 3-rung cascade use the preset's own pins, and the preset cards wrap three to a row.
+- The same tuning is a Settings route preset, **Neon + Opus & Fable** (`neon-opus`, `shared/route-presets.ts`), with Spanish strings for both.
+
+### Tests
+- `tests/router-neon.test.mjs` covers the frontier rung, glob and `@effort` pins with the Antigravity fallback, the included Fable window (and P09: no window still means no ultra), harvest, and both presets.
+- `tests/perf-budget.test.mjs`: the live bundle activation budget is 150 ms under CI (50 ms uncontended), matching the p50 headroom for shared 2-vCPU runners.
 
 ## 1.26.0 — 2026-12-04
 

@@ -443,8 +443,9 @@ export function RouterStep({
       routeReserve: posture.routeReserve,
       routeOpencode: posture.routeOpencode,
       routeSpend: draft.routeSpend,
-      routeOverrides: base.routeOverrides,
-      routeWorkhorses: base.routeWorkhorses,
+      // 1.26.1: a preset with its own pins (Neon) previews them, not the saved ones.
+      routeOverrides: posture.routeOverrides ?? base.routeOverrides,
+      routeWorkhorses: posture.routeWorkhorses ?? base.routeWorkhorses,
       routeBlocked: base.routeBlocked,
     });
     return {
@@ -465,7 +466,7 @@ export function RouterStep({
       <SectionLabel k={k}>{t("Routing preset")}</SectionLabel>
       <View accessibilityRole="radiogroup" style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
         {ROUTING_PRESETS.map((p) => (
-          <ChoiceCard key={p} c={c} icon={PRESET_COPY[p].icon} label={t(PRESET_COPY[p].label)} hint={t(PRESET_COPY[p].hint)} on={draft.preset === p} onPress={() => onPreset(p)} minWidth={140} />
+          <ChoiceCard key={p} c={c} icon={PRESET_COPY[p].icon} label={t(PRESET_COPY[p].label)} hint={t(PRESET_COPY[p].hint)} on={draft.preset === p} onPress={() => onPreset(p)} minWidth={200} />
         ))}
       </View>
       <Group c={c}>

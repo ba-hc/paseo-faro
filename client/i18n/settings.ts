@@ -335,6 +335,9 @@ export const ES_SETTINGS: Readonly<Record<string, string>> = {
   "Balanced multi-vendor": "Multi-vendor equilibrado",
   "Spreads builds between Sonnet and DeepSeek Flash while keeping Opus/Sol for plans and hard bugs.":
     "Reparte implementaciones entre Sonnet y DeepSeek Flash manteniendo Opus/Sol para planes y bugs difíciles.",
+  "Neon + Opus & Fable": "Neon + Opus y Fable",
+  "Gemini Neon (Antigravity) plans and designs, Fable reviews, Opus at xhigh takes hard bugs; Opus, Sonnet, DeepSeek Flash and free swarms build.":
+    "Gemini Neon (Antigravity) planifica y diseña, Fable revisa, Opus en xhigh se ocupa de los bugs difíciles; Opus, Sonnet, DeepSeek Flash y enjambres gratis construyen.",
   "Save Claude quota": "Ahorrar cuota Claude",
   "Moves builds and quick work to DeepSeek Flash first, raises reserve to 20%, and hands off across vendors.":
     "Mueve builds y tareas rápidas a DeepSeek Flash primero, sube la reserva al 20% y activa traspaso entre proveedores.",

@@ -586,6 +586,24 @@ export function horseEffort(lane: Lane, globs: string[] | undefined): string | n
   return null;
 }
 
+/**
+ * 1.26.1: whether a per-kind override (`routeOverrides`) pins this lane, and the effort it pins.
+ * An override is an exact lane key, a provider id (never an ultra lane: those bill extra credits),
+ * or a workhorse-style `<glob>[@effort]` parsed by `splitHorse`. An explicit glob may reach an ultra
+ * lane ("claude/claude-fable-*"), like an exact key does; a bare provider id never does.
+ */
+export function overrideMatch(lane: Lane, pinned: string | null | undefined): { effort: string | null } | null {
+  if (typeof pinned !== "string") return null;
+  const raw = pinned.trim();
+  if (!raw) return null;
+  if (raw === lane.key) return { effort: null };
+  const ultra = lane.tier === "ultra";
+  const { glob, effort } = splitHorse(raw);
+  const offered = effort && lane.thinkingOptions.includes(effort) ? effort : null;
+  if (glob === lane.provider) return ultra ? null : { effort: offered };
+  return matchesGlob(lane.key, glob) ? { effort: offered } : null;
+}
+
 /** Kinds the workhorses take first; planning, UI, hard bugs and reviews stay with the premium models. */
 const WORKHORSE_KINDS = new Set<TaskKind>(["build", "explore", "quick"]);
 
@@ -810,18 +828,33 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
     };
     const ultra = lane.tier === "ultra";
     const cls = costClass(lane.provider, lane.model);
+    const outOf = gatewayOf(lane.provider, lane.model);
     // "any" lifts the spend rule and keeps the old lean away from free and preview models.
     const priced = (prefs.spend ?? "cheap") !== "any";
     const asked = !!prefer && !ultra && `${lane.key} ${lane.modelLabel ?? ""}`.toLowerCase().includes(prefer);
-    const pin = pinned === lane.key || (pinned === lane.provider && !ultra) || asked;
+    const override = overrideMatch(lane, pinned);
+    const pin = !!override || asked;
+    // 1.26.1: an ultra lane with its own included window (Fable's weekly_model_fable) is quota you
+    // already pay for: on plans, reviews, hard bugs, quality or an escalation it competes like a
+    // max lane. With no such window, a provider issue or the window under reserve it stays extra credits.
+    const base = cls === "free" ? null : (health.get(subscriptionOf(lane.provider)) ?? (lane.provider === "opencode" ? health.get(outOf) : undefined) ?? null);
+    const scoped = base && !base.problem ? base.models.find((m) => (lane.model ?? "").toLowerCase().includes(m.hint)) : undefined;
+    const includedUltra =
+      ultra && !!scoped && scoped.remaining >= reserve && (PREMIUM_KINDS.has(req.kind) || prefs.strategy === "quality" || !!req.escalate);
     if (pin) {
       pinnedKeys.add(lane.key);
       add("pin", asked ? "Asked by lead" : "Pinned in settings", 20, asked ? "asked by the main agent" : "pinned in settings");
+    } else if (includedUltra) {
+      reasons.push(`included ${scoped!.window || "model"} window (${pct(scoped!.remaining)})`);
     } else if (ultra) {
       add("ultra", "Ultra paid tier", -10, "bills extra credits: pin it in settings to use it");
     }
     const horse = horses.has(lane.key) && !(req.cheap && !req.escalate && lane.tier !== "fast");
-    if (workKind && horses.size > 0) {
+    // 1.26.1: quality and escalations want the strongest lane, so the workhorse lean steps aside
+    // there; otherwise a cascade's frontier rung would land on DeepSeek Flash. A swarm's escalation
+    // (cheap) only goes one tier up and keeps its workhorses.
+    const frontierAsk = prefs.strategy === "quality" || (!!req.escalate && !req.cheap);
+    if (workKind && horses.size > 0 && !frontierAsk) {
       if (horse) add("workhorse", "Workhorse", 5, "workhorse");
       else if (!pin) add("workhorse", "Kept for heavy work", -2, "kept for heavy work");
     } else {
@@ -859,7 +892,6 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       if (FREE_KINDS.has(req.kind)) add("cost", known ? "Free ($0)" : "Free stealth model", known ? 1.5 : 0, known ? "free: costs nothing" : "free, but a stealth model of unknown quality");
       else add("cost", "Free model on a critical job", known ? -1 : -3, "free: uneven on plans, hard bugs and UI");
     } else if (priced && cls === "cheap" && !pin) add("cost", "Cheap", 0.5, "cheap per token");
-    const outOf = gatewayOf(lane.provider, lane.model);
     if (cls !== "free" && req.exhausted?.includes(outOf)) add("quota", "Quota used up", -12, `${outOf} quota used up`);
     if (req.twinOf && freeTwins(req.twinOf).includes((lane.model ?? "").toLowerCase())) add("twin", "Free twin", 8, "the same model, free, while the paid one is out");
     if (avoid.has(lane.vendor)) add("avoid", "Same vendor as author", -8, "same vendor as the author");
@@ -875,9 +907,8 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       if (bonus) add("value", "Price/quality value", bonus, bonus > 0 ? "strong quality per dollar" : "higher token cost");
     }
 
-    // A free lane draws on no quota; an OpenCode lane on its own gateway's when the host reports one.
-    const base = cls === "free" ? null : (health.get(subscriptionOf(lane.provider)) ?? (lane.provider === "opencode" ? health.get(outOf) : undefined) ?? null);
-    const scoped = base && !base.problem ? base.models.find((m) => (lane.model ?? "").toLowerCase().includes(m.hint)) : undefined;
+    // A free lane draws on no quota; an OpenCode lane on its own gateway's when the host reports one
+    // (`base` and `scoped` are read above, next to the ultra check).
     const h = base && scoped && scoped.remaining < base.remaining ? { ...base, remaining: scoped.remaining, window: scoped.window, resetsAt: scoped.resetsAt } : base;
     let quota: Pick["quota"] = null;
     if (!h) {
@@ -910,7 +941,7 @@ export function route(providers: ProviderInfo[], quotas: QuotaInfo[], prefs: Rou
       }
     }
     if (ceiling !== null && !pin && TIERS.indexOf(lane.tier) > ceiling) add("ceiling", "Above tier ceiling", -4, "more than this job needs");
-    const pinnedEffort = horseEffort(lane, prefs.workhorses);
+    const pinnedEffort = override?.effort ?? horseEffort(lane, prefs.workhorses);
     let thinking = pinnedEffort ?? pickEffort(lane, req.kind, prefs.strategy, light && !pin);
     thinking = capEffort(lane, thinking, effortCeiling);
     // 1.25: a small task needs no deep thinking, unless it escalated, asks for quality or is critical.

@@ -1,8 +1,9 @@
 import { DEFAULT_WORKHORSES, type FaroValues } from "./contracts";
+import { NEON_OVERRIDES, NEON_WORKHORSES } from "./onboarding";
 import type { SpendPolicy } from "./prices";
 import type { OpencodeScope, RoutePrefs, Strategy } from "./router";
 
-export type RoutePresetId = "balanced" | "save-claude" | "no-claude-delegates" | "quality-first" | "go-fast";
+export type RoutePresetId = "balanced" | "neon-opus" | "save-claude" | "no-claude-delegates" | "quality-first" | "go-fast";
 
 export type RoutePreset = {
   id: RoutePresetId;
@@ -31,6 +32,22 @@ export const ROUTE_PRESETS: readonly RoutePreset[] = [
       routeOverrides: {},
       autoChecks: true,
       autoHandoff: "subagents",
+    },
+  },
+  {
+    id: "neon-opus",
+    label: "Neon + Opus & Fable",
+    hint: "Gemini Neon (Antigravity) plans and designs, Fable reviews, Opus at xhigh takes hard bugs; Opus, Sonnet, DeepSeek Flash and free swarms build.",
+    patch: {
+      routeStrategy: "balanced",
+      routeReserve: 10,
+      routeOpencode: "go",
+      routeSpend: "cheap",
+      routeBlocked: [],
+      routeWorkhorses: [...NEON_WORKHORSES],
+      routeOverrides: { ...NEON_OVERRIDES },
+      autoChecks: true,
+      autoHandoff: "all",
     },
   },
   {

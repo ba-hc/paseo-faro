@@ -229,7 +229,8 @@ export function prefsOf(values: FaroValues | null): RoutePrefs {
   });
   const overrides: RoutePrefs["overrides"] = {};
   for (const [kind, lane] of Object.entries((values?.routeOverrides ?? {}) as RoutePrefs["overrides"])) {
-    if (typeof lane === "string" && lane.trim() && !keyBlocked(lane, blocked)) (overrides as Record<string, string>)[kind] = lane;
+    // 1.26.1: an override may be a `<glob>@effort` like a workhorse; the blocklist sees the glob.
+    if (typeof lane === "string" && lane.trim() && !keyBlocked(splitHorse(lane).glob, blocked)) (overrides as Record<string, string>)[kind] = lane;
   }
   return {
     strategy: values?.routeStrategy ?? "balanced",

@@ -741,6 +741,9 @@ export const ES_HOME: Readonly<Record<string, string>> = {
   "Cheap models build, frontier models plan and review.": "Los modelos baratos construyen; los de frontera planifican y revisan.",
   "Flash models first, a wider quota reserve, hand-offs on.": "Primero modelos Flash, más reserva de cuota y traspasos activados.",
   "All-Free": "Todo gratis",
+  "Neon + Opus": "Neon + Opus",
+  "Antigravity Neon leads; Opus 5.5 & Fable take hard jobs; DeepSeek & $0 swarms.":
+    "Antigravity Neon lidera; Opus 5.5 y Fable se encargan de lo difícil; DeepSeek y enjambres a 0 $.",
   "Only $0 OpenCode models; plans you pay for stay as they are.": "Solo modelos de OpenCode a 0 $; los planes que pagas siguen igual.",
   "The strongest model for every task, a thin reserve.": "El modelo más potente para cada tarea, con poca reserva.",
   "Make Faro yours": "Haz tuyo Faro",

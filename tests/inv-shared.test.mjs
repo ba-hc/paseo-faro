@@ -104,7 +104,7 @@
 // 97 contracts    faroSettings defaults round-trip; parse(parse(x)) == parse(x)                      property 600                      holds
 // 98 contracts    faroSettings route globs obey the 200-char / 3-star bounds                          exhaustive defaults               holds
 // 99 contracts    faroAttention defaults round-trip and respect their bounds                         property 400                      holds
-// 100 contracts   ROUTE_PRESETS: 5 unique ids; every patch parses; prefsFromValues round-trips        exhaustive 5 presets              holds
+// 100 contracts   ROUTE_PRESETS: 6 unique ids; every patch parses; prefsFromValues round-trips        exhaustive 6 presets              holds
 // 101 queue       afterTurn advances once, pauses on failure/cancel and a paused queue absorbs       exhaustive outcomes / property    holds
 // 102 queue       moveItem is a permutation and out-of-range moves are no-ops                        property 500                      holds
 // 103 queue       readQueue/queueValue/kickedValue/queueKick round-trip                              property 500                      holds
@@ -907,8 +907,8 @@ test("router: lanes, globs, ranking and picks", () => {
   );
 
   // route-presets round-trip and settings merge.
-  assert.equal(PRESETS.ROUTE_PRESETS.length, 5);
-  assert.equal(new Set(PRESETS.ROUTE_PRESETS.map((p) => p.id)).size, 5);
+  assert.equal(PRESETS.ROUTE_PRESETS.length, 6);
+  assert.equal(new Set(PRESETS.ROUTE_PRESETS.map((p) => p.id)).size, 6);
   for (const preset of PRESETS.ROUTE_PRESETS) {
     const parsed = C.faroSettings.schema.parse(preset.patch);
     assert.ok(parsed.routeBlocked.length <= 16);
